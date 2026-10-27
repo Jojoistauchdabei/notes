@@ -134,15 +134,54 @@ var GrimoirePencil = (function () {
    * Pointer-Punkt durch push() jagen, Rendern via smoothPolyline(). */
 
   var INPUT_PREFS_KEY = 'grimoireInputPrefs';
-  var DEFAULT_INPUT_PREFS = Object.freeze({ fingerDraw: false, penOnly: true });
+  var DEFAULT_INPUT_PREFS = Object.freeze({ fingerDraw: false, penOnly: true, palmGuard: true });
+
+  /* Zwei bedienbare Eingabe-Modi. 'pen'   -> nur der Apple Pencil schreibt,
+   * der Finger scrollt (Palm-Rejection an, Default).
+   *              'finger' -> Finger/Maus schreiben mit, der Finger scrollt nicht
+   * mehr auf der Seite (Pinch/Zwei-Finger bleiben).
+   * Die Modi sind nur die Oberflaeche von fingerDraw; gespeichert wird weiter
+   * das Praef, damit alte Installationen unveraendert weiterlaufen. */
+  var INPUT_MODES = Object.freeze(['pen', 'finger']);
 
   function sanitizeInputPrefs(input) {
-    var out = { fingerDraw: DEFAULT_INPUT_PREFS.fingerDraw, penOnly: DEFAULT_INPUT_PREFS.penOnly };
+    var out = {
+      fingerDraw: DEFAULT_INPUT_PREFS.fingerDraw,
+      penOnly: DEFAULT_INPUT_PREFS.penOnly,
+      palmGuard: DEFAULT_INPUT_PREFS.palmGuard
+    };
     if (!input || typeof input !== 'object') return out;
     out.fingerDraw = !!input.fingerDraw;
     // penOnly=true heißt: Touch wird als Scroll/Pinch behandelt (Palm-Rejection an).
     out.penOnly = input.penOnly !== false;
+    // palmGuard=false schaltet nur die Zeit-Sperre fuer Touch-Kontakte kurz
+    // nach dem Stift ab. Das Scrollen mit der Hand bleibt unberuehrt.
+    out.palmGuard = input.palmGuard !== false;
     return out;
+  }
+
+  function sanitizeInputMode(mode) {
+    var m = String(mode == null ? '' : mode).toLowerCase().trim();
+    return INPUT_MODES.indexOf(m) >= 0 ? m : INPUT_MODES[0];
+  }
+
+  // Aus den Praeferenzen den bedienbaren Modus ableiten (und umgekehrt) –
+  // damit Taste, Kontextmenue und Statuszeile dieselbe Quelle nutzen.
+  function modeFromPrefs(prefs) {
+    return sanitizeInputPrefs(prefs).fingerDraw ? 'finger' : 'pen';
+  }
+
+  function prefsFromMode(mode, prefs) {
+    var base = sanitizeInputPrefs(prefs);
+    var m = sanitizeInputMode(mode);
+    base.fingerDraw = (m === 'finger');
+    base.penOnly = (m === 'pen');
+    return base;
+  }
+
+  // Der Stift-Knopf schaltet zwischen den beiden Modi um.
+  function nextMode(mode) {
+    return sanitizeInputMode(mode) === 'pen' ? 'finger' : 'pen';
   }
 
   function getInputPrefs(store) {
@@ -312,6 +351,9 @@ var GrimoirePencil = (function () {
    * Palm-Rejection: Touch kurz nach Pen-Kontakt wird ignoriert. */
 
   function getPointerProfile(ev) {
+    // Auch eine blosse Typ-Angabe ('pen', 'touch', 'mouse') genügt – so lässt
+    // sich der laufende Zeiger direkt als String weitergeben.
+    if (typeof ev === 'string') ev = { pointerType: ev };
     ev = ev || {};
     var t = String(ev.pointerType || (typeof ev.type === 'string' && ev.type.indexOf('touch') === 0 ? 'touch' : 'mouse')).toLowerCase();
     if (t !== 'pen' && t !== 'touch' && t !== 'mouse') t = 'mouse';
@@ -338,6 +380,27 @@ var GrimoirePencil = (function () {
     if (prof.button === 2) return false;
     if (prof.buttons != null && prof.buttons !== 0 && !(prof.buttons & 1)) return false;
     return true;
+  }
+
+  /* Soll ein neu hinzugekommener Zeiger den laufenden Stroke abbrechen?
+   * `running` = Profil des Pointers, der den Stroke haelt (oder null),
+   * `incoming` = Profil des neuen Pointers.
+   *
+   * Kern des Ganzen: laeuft der Stroke vom Apple Pencil, bricht NICHTS ab.
+   * Wer gerade mit dem Stift schreibt, scrollt mit der freien Hand – der
+   * Handballen soll den Strich nicht zerstoeren (Palm-Scroll). Nur wenn der
+   * laufende Stroke selbst vom Finger/Maus kommt, bleibt die alte SPEC-25-
+   * Regel: ein zweiter Finger bricht die Ein-Finger-Zeichnung ab, damit ein
+   * Zwei-Finger-Tap kein Undo-Artefakt (Leerstrich) hinterlaesst. */
+  function shouldAbortStroke(running, incoming) {
+    if (!running) return false;
+    var run = (running.isPen != null && running.type)
+      ? running : getPointerProfile(running);
+    var inc = (incoming && incoming.isPen != null && incoming.type)
+      ? incoming : getPointerProfile(incoming);
+    if (run.isPen) return false;          // Stift-Stroke bleibt heil
+    if (inc.isPen) return false;          // ein Stift startet nie den Abbruch
+    return true;                          // Finger/Maus laufend -> abbrechen
   }
 
   // Palm-Guard: merkt sich letzten Pen-Kontakt; Touch in der Sperrzeit = Handballen.
@@ -369,8 +432,17 @@ var GrimoirePencil = (function () {
     applyDefaultToBox: applyDefaultToBox,
     editorStyleFromComputed: editorStyleFromComputed,
     INPUT_PREFS_KEY: INPUT_PREFS_KEY,
-    DEFAULT_INPUT_PREFS: { fingerDraw: DEFAULT_INPUT_PREFS.fingerDraw, penOnly: DEFAULT_INPUT_PREFS.penOnly },
+    DEFAULT_INPUT_PREFS: {
+      fingerDraw: DEFAULT_INPUT_PREFS.fingerDraw,
+      penOnly: DEFAULT_INPUT_PREFS.penOnly,
+      palmGuard: DEFAULT_INPUT_PREFS.palmGuard
+    },
+    INPUT_MODES: INPUT_MODES.slice(),
     sanitizeInputPrefs: sanitizeInputPrefs,
+    sanitizeInputMode: sanitizeInputMode,
+    modeFromPrefs: modeFromPrefs,
+    prefsFromMode: prefsFromMode,
+    nextMode: nextMode,
     getInputPrefs: getInputPrefs,
     setInputPrefs: setInputPrefs,
     createLowPass: createLowPass,
@@ -381,6 +453,7 @@ var GrimoirePencil = (function () {
     collectCoalesced: collectCoalesced,
     getPointerProfile: getPointerProfile,
     shouldInkForPointer: shouldInkForPointer,
+    shouldAbortStroke: shouldAbortStroke,
     createPalmGuard: createPalmGuard
   };
 })();

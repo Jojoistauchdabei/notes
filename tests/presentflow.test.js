@@ -229,7 +229,15 @@ describe('SPEC-38 Einbau', () => {
 
   it('app.js meldet Seitenwechsel, Inhaltsänderungen und Laser an den Controller', () => {
     const src = read('js/app.js');
-    assert.match(src, /FederwerkPresent\.onPage\(pid\)/, 'Seitenwechsel steuert die Show');
+    assert.match(src, /function notifyPresentPageChange\(pageId\)/);
+    // BEIDE Seitenwechsel-Pfade müssen melden: `setActivePageId` (Programm,
+    // Undo, Import) und `activatePanePage` (Blättern, Scrollen, Rail-Klick).
+    // Nur an den ersten zu hängen war ein echter Fehler – beim Scrollen und
+    // Blättern blieb der Schirm dann stehen.
+    assert.match(src, /notifyPresentPageChange\(pid\);/, 'setActivePageId meldet');
+    assert.match(src, /notifyPresentPageChange\(pageId\);/, 'activatePanePage meldet');
+    assert.match(src, /function touchBook\(\)[\s\S]{0,600}FederwerkPresent\.syncDeck\(\)/,
+      'touchBook meldet eine geänderte Seitenliste');
     assert.match(src, /FederwerkPresent\.onCanvas\(\)/, 'Inhaltsänderung folgt auf den Schirm');
     assert.match(src, /FederwerkPresent\.onLaser\(idx, pos\)/, 'Laserpointer wird weitergereicht');
     // Die Haken dürfen die Hauptansicht nicht verändern.
@@ -261,6 +269,17 @@ describe('SPEC-38 Einbau', () => {
     for (const a of ['present.html', 'js/presentflow.js', 'js/present.js', 'js/present-view.js', 'js/inkdraw.js']) {
       assert.match(sw, new RegExp(`'${a.replace(/\//g, '\\/')}'`), a + ' in ASSETS');
     }
+  });
+
+  it('sw.js cacht jede Navigation unter ihrer eigenen URL', () => {
+    // Mit einem festen Schlüssel ('index.html') überschrieb die zuletzt
+    // besuchte Seite den Cache-Eintrag der Startseite: nach einem Besuch von
+    // present.html oder /agent hätte man offline die falsche Seite bekommen.
+    const sw = read('sw.js');
+    const nav = sw.slice(sw.indexOf("req.mode === 'navigate'"));
+    assert.match(nav, /c\.put\(req, copy\)/, 'Cache-Schlüssel ist die Anfrage-URL');
+    assert.ok(!/c\.put\('index\.html'/.test(sw), 'kein fester Schlüssel mehr');
+    assert.match(nav, /caches\.match\(req\)/, 'Offline-Rückfall sucht zuerst die eigene URL');
   });
 
   it('der Build bündelt die Empfängerseite mit, ohne index.html anzufassen', () => {

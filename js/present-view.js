@@ -46,7 +46,7 @@
   var black = false;
   var laserEnabled = false;
   var trail = [];
-  var laserRaf = 0;
+  var laserTimer = 0;
   var barTimer = 0;
   var lastActivity = 0;
 
@@ -189,6 +189,10 @@
     var w = (root && root.clientWidth) || window.innerWidth || 0;
     var h = (root && root.clientHeight) || window.innerHeight || 0;
     if (guard && !(w > 0 && h > 0)) { retryFit(); return; }
+    // Erfolgreicher Fit: Zaehler zuruecksetzen, sonst blieben nach drei
+    // Fehlversuchen (z.B. Stylesheet noch nicht angewendet) alle spaeteren
+    // render()-Aufrufe mit transient 0-Size stumm.
+    fitAttempts = 0;
     var size = F.fitPage(d, w, h, 24);
     var page = el.page;
     if (!page) return;
@@ -198,23 +202,22 @@
     sizeCanvas(el.laser, d);
   }
 
-  /* Nachholen, sobald die Bühne wirklich eine Größe hat – in der Praxis kommt
-   * das mit dem Stylesheet oder dem ersten Bildlauf. */
+  /* Nachholen, sobald die Bühne wirklich eine Größe hat. In der Praxis kommt
+   * das mit dem Stylesheet oder dem ersten Bildlauf. Ebenfalls ohne rAF – der
+   * ist suspendiert, sobald das Fenster in den Hintergrund geht, und dann bliebe
+   * die Seite bei 1×1 stehen. Drei Versuche, jeweils prüfend. */
   function retryFit() {
-    if (fitPending) return;
+    if (fitPending || fitAttempts >= 3) return;
     fitPending = true;
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(function () {
-        fitPending = false;
-        var root = el.root;
-        if (root && root.clientWidth > 0 && root.clientHeight > 0) fit(false);
-        else setTimeout(function () { fitPending = false; fit(false); }, 120);
-      });
-    } else {
-      setTimeout(function () { fitPending = false; fit(false); }, 120);
-    }
+    setTimeout(function () {
+      fitPending = false;
+      var root = el.root;
+      if (root && root.clientWidth > 0 && root.clientHeight > 0) { fitAttempts++; fit(false); }
+      else { fitAttempts++; retryFit(); }
+    }, 60);
   }
   var fitPending = false;
+  var fitAttempts = 0;
 
   function sizeCanvas(cv, d) {
     if (!cv) return null;
@@ -318,17 +321,32 @@
     var dim = dimsOf(slide);
     if (Laser) trail = Laser.push(trail, { x: d.nx * dim.w, y: d.ny * dim.h, t: Date.now() });
     else { trail.push({ x: d.nx * dim.w, y: d.ny * dim.h, t: Date.now() }); while (trail.length > 24) trail.shift(); }
-    scheduleLaser();
+    // Sofort zeichnen: der Punkt soll im selben Ereignis erscheinen, nicht erst
+    // einen Frame später. Nebeneffekt: es funktioniert auch dann, wenn der
+    // Timer eines Hintergrund-Fensters gedehnt wird (Verblasszeit 700 ms, Timer
+    // im Hintergrund bis 1 s) – dann wäre der Trail schon leer.
+    drawLaser();
+    scheduleLaser(); // und danach weiter ausblenden
   }
 
+  /* Antrieb für den verblassenden Laserpunkt.
+   *
+   * Bewusst `setTimeout` statt requestAnimationFrame: rAF wird suspendiert, sobald
+   * das Fenster den Fokus verliert oder der Tab in den Hintergrund geht. Der
+   * Schirm ist beim Präsentieren aber genau dann oft nicht im Vordergrund (der
+   * Nutzer klickt im Hauptfenster weiter). Mit rAF bliebe der Laser dort
+   * einfach stehen. Ein Timer im Hintergrund wird nur gedehnt (min. 1 s), läuft
+   * aber – und auf dem sichtbaren Fenster ist 16 ms ohnehin ausreichend für
+   * einen verblassenden Punkt. */
   function scheduleLaser() {
-    if (laserRaf) return;
-    try { laserRaf = requestAnimationFrame(drawLaser); }
-    catch { laserRaf = 0; drawLaser(); }
+    if (laserTimer) return;
+    laserTimer = setTimeout(function () {
+      laserTimer = 0;
+      drawLaser();
+    }, 16);
   }
 
   function drawLaser() {
-    laserRaf = 0;
     var cv = el.laser;
     if (!cv) return;
     var ctx = cv.getContext('2d');
@@ -342,7 +360,7 @@
     var fade = (Laser && Laser.FADE_MS) || 700;
     if (Laser) trail = Laser.prune(trail, now, fade);
     else trail = trail.filter(function (p) { return (now - p.t) <= fade; });
-    if (!trail.length) return;
+    if (!trail.length) return;   // nichts mehr zu verblassen: Schleife beendet
     var col = (Laser && Laser.COLOR) || '#ff2211';
     var dot = (Laser && Laser.DOT_R) || 9;
     ctx.save();
@@ -373,7 +391,7 @@
 
   function clearLaser() {
     trail = [];
-    if (laserRaf) { try { cancelAnimationFrame(laserRaf); } catch { /* ignore */ } laserRaf = 0; }
+    if (laserTimer) { try { clearTimeout(laserTimer); } catch { /* ignore */ } laserTimer = 0; }
     var cv = el.laser;
     if (!cv) return;
     var ctx = cv.getContext('2d');
@@ -487,6 +505,11 @@
 
     document.addEventListener('mousemove', wake);
     document.addEventListener('touchstart', wake, { passive: true });
+
+    // Nach dem Laden ist das Stylesheet sicher angewendet: noch einmal einpassen.
+    // Das ist der verlässlichste Zeitpunkt, unabhängig von rAF im Hintergrund.
+    if (document.readyState === 'complete') setTimeout(function () { fit(false); }, 0);
+    else window.addEventListener('load', function () { setTimeout(function () { fit(false); }, 0); });
 
     window.addEventListener('resize', function () { fit(false); });
     window.addEventListener('orientationchange', function () { fit(false); });

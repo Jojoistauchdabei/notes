@@ -45,8 +45,6 @@
   var ready = false;       // Empfänger hat sich gemeldet
   var lastKey = '';        // zuletzt gesendeter Inhaltsschlüssel (s. contentKey)
   var blackOn = false;
-  var laserPending = false;
-  var laserRaf = 0;
   var laserLast = null;
 
   function F() { return (typeof FederwerkPresentFlow !== 'undefined') ? FederwerkPresentFlow : null; }
@@ -264,7 +262,15 @@
     lastKey = ''; blackOn = false; ready = false;
     syncChrome();
 
-    if (t.mode !== 'presentation') return Promise.resolve(openWindowChannel(f));
+    if (t.mode !== 'presentation') {
+      var started = openWindowChannel(f);
+      // Deck und aktuelle Seite sofort schicken UND beim `hello` des Schirms
+      // noch einmal. Nur auf das Handshake zu bauen wäre eine Race: der Schirm
+      // kann sein `hello` losschicken, bevor der Kanal hier steht – dann bliebe
+      // er für immer schwarz. `sendDeck`/`sendSlide` sind idempotent.
+      if (started) { sendDeck(); sendSlide(true); }
+      return Promise.resolve(!!started);
+    }
 
     return requestPresentation(f)
       .then(function (c) { return adoptConnection(c); })
@@ -298,6 +304,11 @@
     if (!on) { try { c.close(); } catch { /* ignore */ } return; }
     conn = c;
     wireConnection(c);
+    // Gleiche Race wie beim Fenster: nicht auf das `hello` warten. Der Schirm
+    // ist zu diesem Zeitpunkt eventuell noch gar nicht geladen – deshalb
+    // zusätzlich `onHello`, sobald er sich meldet.
+    sendDeck();
+    sendSlide(true);
   }
 
   /* Fenster-Fallback (Safari -> Apple TV über AirPlay). */
@@ -323,7 +334,6 @@
   function voidReset() {
     on = false; mode = 'none'; conn = null; win = null; bc = null;
     deck = null; idx = 0; ready = false; lastKey = ''; blackOn = false; deckSig = '';
-    if (laserRaf) { try { cancelAnimationFrame(laserRaf); } catch { /* ignore */ } laserRaf = 0; }
     laserLast = null;
   }
 
@@ -457,26 +467,25 @@
 
   /* Wird vom Laserpointer gefüttert (laserPushFor), in Seitenkoordinaten.
    * Normiert auf 0..1, weil der Empfänger die Seite in unbekannter Größe
-   * zeigt – Quadrat-Pixel würden auf einem 4K-Fernseher danebenliegen.
-   * Pro Frame höchstens eine Nachricht. */
+   * zeigt – Pixelkoordinaten lägen auf einem 4K-Fernseher daneben.
+   *
+   * Bewusst OHNE Drosselung über requestAnimationFrame: rAF wird suspendiert,
+   * sobald das Fenster den Fokus verliert oder in den Hintergrund geht – und
+   * beim Präsentieren hat das Hauptfenster genau dann den Fokus nicht, weil der
+   * Nutzer auf dem Schirm-Fenster arbeitet. Der Laser wäre dann stumm.
+   * Stattdessen nur bewegen, wenn sich der Punkt wirklich verschoben hat: bei
+   * ruhiger Hand bleiben es ~4 kB/s, sonst ein Paket pro Pointer-Event. */
   function onLaser(paneIdx, pos) {
     if (!on) return;
     var d = null;
     try { d = (typeof paneDims === 'function') ? paneDims(paneIdx) : null; } catch { d = null; }
     if (!d || !d.w || !d.h) return;
-    laserLast = { nx: pos.x / d.w, ny: pos.y / d.h };
-    if (laserPending) return;
-    laserPending = true;
-    try {
-      laserRaf = requestAnimationFrame(function () {
-        laserPending = false;
-        if (laserLast) send({ t: 'laser', nx: laserLast.nx, ny: laserLast.ny });
-      });
-    } catch {
-      // Kein rAF (Tests): sofort senden.
-      laserPending = false;
-      if (laserLast) send({ t: 'laser', nx: laserLast.nx, ny: laserLast.ny });
-    }
+    var nx = pos.x / d.w, ny = pos.y / d.h;
+    if (!isFinite(nx) || !isFinite(ny)) return;
+    // Kaum bewegter Zeiger: der Schirm rührt sich ohnehin nicht sichtbar.
+    if (laserLast && Math.abs(nx - laserLast.nx) < 0.002 && Math.abs(ny - laserLast.ny) < 0.002) return;
+    laserLast = { nx: nx, ny: ny };
+    send({ t: 'laser', nx: nx, ny: ny });
   }
 
   /* ------------------------------------------------------------- Verdrahtung */
@@ -538,6 +547,7 @@
     gotoSlide: gotoSlide,
     setBlack: setBlack,
     toggleBlack: toggleBlack,
+    syncDeck: syncDeck,
     onPage: onPage,
     onCanvas: onCanvas,
     onLaser: onLaser,

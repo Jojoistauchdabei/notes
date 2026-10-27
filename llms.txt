@@ -22,6 +22,11 @@
 - `texts[].html`: getippter Rich-Text. `images[].src`: Bild-`dataURL`
   (`data:image/...`) oder App-interne `blob:`-URL. `bg`: Hintergrundbild oder null.
 - `x`/`y`/`w` bei Texten/Bildern sind normiert (0..1), `folderId: null` = Unsortiert.
+- Optional je Seite `audio` (Sprachaufnahme, SPEC-39): `{v,id,src,mime,dur,startedAt,stt,lang,segments[],peak[]}`.
+  `src` wie Bilder (dataURL `data:audio/...` oder App-`blob:`-URL), `dur`/`segments[].from|to` in ms
+  seit Aufnahmebeginn. Die zugehörigen Strokes tragen `rec` (= `audio.id`) und `recT`
+  (Offset in ms) – daraus lässt sich der Schreibvorgang mit Ton abspielen.
+  Striche ohne `rec`/`recT` sind „Basis" und gehören nicht zum Zeitlauf.
 - Karteikarten (`kind: "flashcards"`): `cards[{id,front,back,frontImg?,backImg?,ease,interval,reps,lapses,due,lastReview,suspended}]`,
   SM-2-Buttons Nochmal/Hart/Gut/Leicht (q 0/3/4/5), Ease 1.3..2.8 ab 2.5,
   Intervalle in Tagen (0 = ~10 Min fällig), `due` in ms-Epoch.

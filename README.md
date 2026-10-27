@@ -2,7 +2,7 @@
 
 [![CI – Tests](https://github.com/Jojoistauchdabei/notes/actions/workflows/ci.yml/badge.svg)](https://github.com/Jojoistauchdabei/notes/actions/workflows/ci.yml)
 
-Handschrift-Notizbuch im Papier-Stil: Stift, Marker, Radierer, Textboxen mit Rich-Text-Editor, Bilder, Seiten mit Thumbnails. Das Dokument wird **durchgängig gescrollt** (alle Seiten in einem Stack, keine Seitenwechsel-Gesten – siehe [SPEC-37](specs/37-continuous-scroll-dokument.md)). Mehrere Dokumente, JSON-Einzel-/Gesamt-Export, **GoodNotes-Import (`.goodnotes`)**. Lokal im Browser, offline-fähig (PWA).
+Handschrift-Notizbuch im Papier-Stil: Stift, Marker, Radierer, Textboxen mit Rich-Text-Editor, Bilder, Seiten mit Thumbnails. Das Dokument wird **durchgängig gescrollt** (alle Seiten in einem Stack, keine Seitenwechsel-Gesten – siehe [SPEC-37](specs/37-continuous-scroll-dokument.md)). Mehrere Dokumente, JSON-Einzel-/Gesamt-Export, **GoodNotes-Import (`.goodnotes`)**, **Sprachaufnahme mit Stroke-Zeitachse + Replay** (siehe [SPEC-39](specs/39-sprachaufnahme-replay.md)), **Präsentationsmodus für den zweiten Bildschirm** (Monitor/Apple TV – siehe [SPEC-38](specs/38-praesentationsmodus.md)). Lokal im Browser, offline-fähig (PWA).
 
 Einfach `index.html` öffnen oder hosten – kein Build, kein Server nötig.
 
@@ -91,6 +91,50 @@ und werden vom Service Worker nach dem ersten Gebrauch gecacht.
 Direktaufruf zum Ansehen/Verlinken, ohne die eigene Auswahl zu aendern:
 `index.html?theme=12-herbarium&scheme=hell` (`scheme` = `hell|dunkel|auto`).
 Geprueft von `tests/themes.test.js` (12 Tests).
+
+## Stift, Finger & Vorschau-Seiten (SPEC-40)
+
+Der **✍ Stift**-Knopf in der Werkzeugleiste ist der Eingabe-Schalter.
+**Tippen** schaltet um (Nur Stift ⇄ Stift + Finger) und klappt ein kleines
+Kontextmenü auf; **noch ein Tippen** schließt es wieder, ohne ein zweites
+Umschalten. Im Menü steht direkt, was gilt: *Nur Stift* (Finger scrollt, Stift
+schreibt), *Stift + Finger* (Finger schreibt mit, Scrollen auf der Seite
+gesperrt) und *Handballen-Sperre* (ignoriert Touch-Kontakte 1,2 s nach dem Stift).
+
+- **Palm-Scroll:** der Apple Pencil schreibt, der Finger scrollt – auch *während*
+  eines laufenden Strichs. Vorher hat der zweite Zeiger den Strich abgebrochen und
+  das Loslassen der Hand hat ihn vorzeitig beendet; jetzt gehört der Strich dem
+  Zeiger, der ihn begonnen hat (`GrimoirePencil.shouldAbortStroke`,
+  `drawing.pointerId`). Ein zweiter Finger bricht weiterhin nur dann ab, wenn der
+  laufende Strich selbst vom Finger kam (SPEC-25: Zwei-/Drei-Finger-Tap = Undo/Redo).
+- **Vorschau-Seiten:** ein Tippen auf ein Vorschaubild springt direkt auf die Seite
+  (weich an die Fokuslinie), **Halten** öffnet die große Seitenvorschau wie bisher.
+  Scrollen im Rail bleibt scrollen, das System-Kontextmenü beim Langtipp nicht.
+- Aufbau: `js/pencil.js` (reine Logik, DOM-frei, `tests/palm-scroll.test.js`),
+  DOM-Glue in `js/app.js`, Knopf/Menü in `index.html` + `css/styles.css`.
+  Gespeichert wird unverändert `grimoireInputPrefs = {fingerDraw, penOnly, palmGuard}`.
+
+## Stimme + Replay (SPEC-39)
+
+🎙 **Aufnehmen** in der Werkzeugleiste: diktieren und dabei schreiben. Jeder
+Strich bekommt beim Setzen seinen Audio-Offset (`stroke.rec` = ID der Aufnahme,
+`stroke.recT` = Millisekunde im Audio) – er hängt am Strich selbst und übersteht
+darum Undo, Duplizieren und Import ohne Sondercode. ↺ **Replay** spielt die
+Aufnahme ab und zeichnet die Striche im Takt mit (der aktuelle wächst sichtbar
+nach); ein Klick auf einen Strich springt im Audio zu seinem Zeitpunkt.
+
+- **Transkript clientseitig, zweistufig:** Web Speech API läuft live während der
+  Aufnahme (Chrome/Edge/Safari; in Chrome rechnet die Erkennung trotzdem auf
+  Googles Servern und liefert keine Zeitstempel – die Segmente sind Satz-Anker).
+  Optional **Whisper im Browser** (WebGPU/WASM) für echtes Offline mit echten
+  Segmentzeiten; lädt das Modell (~40–80 MB) erst auf Klick, von einem im
+  Quelltext benannten CDN. Kein Tracking, kein Konto.
+- **Überlebt alles:** Audio liegt als Blob im IndexedDB, wird im JSON-Export zur
+  `data:audio/...`-URL und geht über den Appwrite-Sync mit. „📝 Als Textbox“ legt
+  das Transkript als durchsuchbare Textbox mit Zeitmarken auf die Seite.
+- Aufbau: `js/voice.js` (reiner Logik-Kern, DOM-frei, `tests/voice.test.js`),
+  `js/voice-rec.js` (MediaRecorder, Pegel, STT), `js/voice-view.js` (Overlay).
+  Grenzen: eine Aufnahme pro Seite, kein Trimmen, Liveshare überträgt kein Audio.
 
 ## Speicher (IndexedDB + Bild-Blobs)
 

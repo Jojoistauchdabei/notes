@@ -28,10 +28,11 @@
       openPageId: 'Zuletzt geöffnete Seite (UI-Hinweis, optional).',
       book: 'Ein Buch: {id,title,kind?,papers?,updatedAt,folderId,lang,pages[],cards?,deckOptions?,reviewLog?}. paper = Papiervorlagen-ID, Buch-weit (Katalog js/paper-templates.js; Legacy ""|lined|grid = blank-a4|lined-a4|grid-a4). kind = notebook (Default, Feld darf fehlen) oder flashcards (Karteikarten-Deck, js/flashcards.js).',
       page: 'Eine Seite: {id,strokes[],texts[],images[],bg,size?}. Canvas-Default 1000x1414 px (A4); size={w,h} bei abweichendem Format (Vorlage/Bild/PDF), fehlt = A4.',
-      strokes: 'Handschrift-Pfade: {tool:pen|marker,color,size,points[{x,y,p}]}. x/y in Canvas-px (0..1000, 0..1414), p = Stift-Druck 0..1 (optional, Default 0.5). tool=marker ist halbtransparenter Highlighter.',
+      strokes: 'Handschrift-Pfade: {tool:pen|marker,color,size,points[{x,y,p}]}. x/y in Canvas-px (0..1000, 0..1414), p = Stift-Druck 0..1 (optional, Default 0.5). tool=marker ist halbtransparenter Highlighter. Optional rec (=page.audio.id) + recT (Offset in ms im Audio) bei aufgenommenen Seiten.',
       texts: 'Getippte Textboxen: {id,x,y,html}. x/y normiert 0..1 relativ zur Seite, html ist Rich-Text (h1/h2/b/i/u/listen, inline style).',
       images: 'Eingebettete Bilder: {id,x,y,w,src}. x/y/w normiert 0..1 (h aus Seitenverhältnis), src ist dataURL (data:image/...) oder blob:-Ref (nur App-intern auflösbar).',
       bg: 'Seiten-Hintergrund: dataURL-Bild oder null.',
+      audio: 'Optional (SPEC-39): Sprachaufnahme der Seite als Take. {v,id,src,mime,dur,startedAt,stt,lang,segments[],peak[]} – src = dataURL (data:audio/...) oder App-interner blob:-Ref, dur/segments-Zeiten in ms seit Aufnahmebeginn, stt = webspeech|whisper|null. Fehlt = keine Aufnahme. Die zugehoerigen Strokes tragen rec (=audio.id) und recT (=Offset in ms).',
       folderId: 'Ordner-ID des Buchs oder null (= Unsortiert).',
       kind: 'Dokumenttyp: notebook (Notizbuch, Default) oder flashcards (Karteikarten-Deck).',
       cards: 'Karteikarten (nur bei kind=flashcards): [{id,front,back,frontImg?,backImg?,ease,interval,reps,lapses,due,lastReview,suspended,totalReviews,correctReviews}]. front/back = Text (HTML light ok), Bilder als dataURL/blob:-Ref. SM-2: ease 1.3..2.8 (Start 2.5), interval in Tagen (0 = ~10 Min), due/lastReview als ms-Epoch.',
@@ -50,6 +51,7 @@
       fields: fieldDocs(),
       promptHint: 'Dieses JSON ist ein Federwerk-Notizbuch (Handschrift-App, Canvas 1000x1414). '
         + 'Strokes sind Handschrift-Pfade (points mit x,y in Canvas-px, p = Druck 0..1). '
+        + 'Hat eine Seite audio (Sprachaufnahme), tragen ihre Strokes rec (=audio.id) und recT (Offset in ms) – daraus lässt sich der ganze Schreibvorgang mit Ton abspielen. '
         + 'Texts enthalten getippten Rich-Text als html. Images verweisen per src auf dataURLs (data:image/...) oder App-interne blob:-URLs. '
         + 'bg ist der Seiten-Hintergrund (Bild-dataURL oder null). '
         + 'folderId ordnet Bücher Ordnern zu (null = Unsortiert). Details: FEDERWERK_FORMAT.md, Typen: federwerk.schema.json.'
@@ -94,6 +96,20 @@
       if (typeof im.src !== 'string') errs.push(path + '.images[' + i + '].src muss String sein (dataURL/blob)');
     });
     if (pg.bg != null && typeof pg.bg !== 'string') errs.push(path + '.bg muss dataURL-String oder null sein');
+    // Sprachaufnahme (SPEC-39): nur Form pruefen, wenn sie da ist – `id` traegt
+    // die Zeitbezuege der Strokes, ohne sie waeren die recT-Werte sinnlos.
+    if (pg.audio != null) {
+      if (!isObj(pg.audio)) { errs.push(path + '.audio muss Objekt oder null sein'); }
+      else {
+        if (typeof pg.audio.id !== 'string' || !pg.audio.id) errs.push(path + '.audio.id muss nicht-leerer String sein');
+        if (pg.audio.src != null && typeof pg.audio.src !== 'string') errs.push(path + '.audio.src muss dataURL-String oder null sein');
+        if (pg.audio.segments != null && !Array.isArray(pg.audio.segments)) errs.push(path + '.audio.segments muss Array sein');
+        else (pg.audio.segments || []).forEach((sg, i) => {
+          if (!isObj(sg) || typeof sg.text !== 'string') { errs.push(path + '.audio.segments[' + i + '] braucht text'); return; }
+          if (typeof sg.from !== 'number' || sg.from < 0) errs.push(path + '.audio.segments[' + i + '].from muss Zahl >= 0 sein (ms)');
+        });
+      }
+    }
   }
 
   function checkBook(b, path, errs) {

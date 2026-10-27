@@ -76,9 +76,12 @@ describe('Pencil-vs-Finger', () => {
   it('Input-Prefs Roundtrip + Sanitize', () => {
     const mem = (() => { const d = {}; return { getItem: k => (k in d ? d[k] : null), setItem: (k, v) => { d[k] = String(v); } }; })();
     const back = P.setInputPrefs({ fingerDraw: true }, mem);
-    assert.deepEqual(back, { fingerDraw: true, penOnly: true });
-    assert.deepEqual(P.getInputPrefs(mem), { fingerDraw: true, penOnly: true });
-    assert.deepEqual(P.sanitizeInputPrefs(null), { fingerDraw: false, penOnly: true });
+    assert.deepEqual(back, { fingerDraw: true, penOnly: true, palmGuard: true });
+    assert.deepEqual(P.getInputPrefs(mem), { fingerDraw: true, penOnly: true, palmGuard: true });
+    assert.deepEqual(P.sanitizeInputPrefs(null), { fingerDraw: false, penOnly: true, palmGuard: true });
+  });
+  it('alte Praeferenz ohne palmGuard gilt als "Sperre an"', () => {
+    assert.deepEqual(P.sanitizeInputPrefs({ fingerDraw: false, penOnly: true }), { fingerDraw: false, penOnly: true, palmGuard: true });
   });
   it('collectCoalesced fallback ohne OS-API', () => {
     const ev = { clientX: 1 };

@@ -97,6 +97,14 @@
         const nb = rep(p.bg);
         p.bg = nb || null;
       }
+      // Sprachaufnahme (SPEC-39): nicht materialisierbar -> ganzer Take fliegt
+      // raus, nicht nur die Bytes. So bleibt kein Audio-Geruest zurueck, dessen
+      // Strich-Marken (rec/recT) dann ohne Zeitbezug waeren.
+      if (p.audio && typeof p.audio === 'object' && typeof p.audio.src === 'string') {
+        const na = rep(p.audio.src);
+        if (!na) delete p.audio;
+        else p.audio.src = na;
+      }
     }
     return { pages: out, missing: [...new Set(missing)] };
   }
@@ -432,6 +440,7 @@
     for (const p of pages || []) {
       if (Array.isArray(p.images)) for (const im of p.images) if (im) visit(im.src);
       if (typeof p.bg === 'string') visit(p.bg);
+      if (p.audio && typeof p.audio === 'object' && typeof p.audio.src === 'string') visit(p.audio.src);
     }
     await Promise.all(jobs);
     return out;

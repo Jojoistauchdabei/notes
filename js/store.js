@@ -13,6 +13,9 @@
  * - Ohne IndexedDB (sehr alt/privat): Fallback = altes Inline-Verhalten.
  * - Kein GC in v1: geteilte Blobs (Duplizieren) + Multi-Tab machen Löschen
  *   unsicher; Blobs sind klein (max 800-1000px JPEG), verwaiste Reste ok.
+ * - Gilt genauso fuer Sprachaufnahmen (SPEC-39): page.audio.src ist derselbe
+ *   kurze Ref. maybeDownscale fasst sie nicht an (kein image/*), die Bytes
+ *   bleiben 1:1.
  */
 (function () {
   'use strict';
@@ -80,7 +83,12 @@
   /* ---------- reine Helfer (testbar) ---------- */
   function isBlobRef(s) { return typeof s === 'string' && s.startsWith('blob:') && s.length > 5; }
   function blobId(ref) { return ref.slice(5); }
-  function isDataUrl(s) { return typeof s === 'string' && s.startsWith('data:image/'); }
+  // Audio-dataURLs (SPEC-39) zaehlen mit: sonst bliebe eine importierte
+  // Aufnahme als base64 im State stehen – und genau daran scheitert dann das
+  // localStorage-Quota, dessen Umgehung dieser Blob-Store ja ist.
+  function isDataUrl(s) {
+    return typeof s === 'string' && (s.startsWith('data:image/') || s.startsWith('data:audio/'));
+  }
 
   function dataUrlToBytes(du) {
     const m = /^data:([^;,]+)?(;base64)?,(.*)$/.exec(du || '');
@@ -110,7 +118,8 @@
     }
     return 'data:' + mime + ';base64,' + btoa(bin);
   }
-  // Alle Bild-Referenzen eines Buchs einsammeln (src + bg + Karteikarten-Bilder)
+  // Alle Blob-Referenzen eines Buchs einsammeln (Bild-src + bg + Karteikarten-
+  // Bilder + Sprachaufnahme aus SPEC-39)
   function collectRefs(book) {
     const refs = [];
     if (!book) return refs;
@@ -118,6 +127,7 @@
       for (const p of book.pages) {
         if (Array.isArray(p.images)) for (const im of p.images) if (im && im.src) refs.push(im.src);
         if (p.bg) refs.push(p.bg);
+        if (p.audio && p.audio.src) refs.push(p.audio.src);
       }
     }
     // Karteikarten (js/flashcards.js): frontImg/backImg nutzen denselben Blob-Store
@@ -334,6 +344,7 @@
           }
         }
         if (isBlobRef(p.bg)) p.bg = await dataUrl(p.bg);
+        if (p.audio && isBlobRef(p.audio.src)) p.audio.src = await dataUrl(p.audio.src);
       }
     }
     if (Array.isArray(copy.cards)) {
@@ -355,6 +366,7 @@
           }
         }
         if (isDataUrl(p.bg)) p.bg = await putDataUrl(p.bg);
+        if (p.audio && isDataUrl(p.audio.src)) p.audio.src = await putDataUrl(p.audio.src);
       }
     }
     if (Array.isArray(book.cards)) {

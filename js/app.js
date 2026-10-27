@@ -175,7 +175,7 @@ function setEraserHighlighterOnly(v) { eraserHighlighterOnly = !!v; saveEraserPr
  * Apple Pencil schreibt immer. Finger und Maus scrollen standardmäßig; der
  * eine Schreib-Button schaltet Finger/Maus-Eingabe zum Zeichnen frei.
  * Palm-Rejection: Touch kurz nach Pen-Kontakt wird ignoriert. */
-let inputPrefs = { fingerDraw: false, penOnly: true };
+let inputPrefs = { fingerDraw: false, penOnly: true, palmGuard: true };
 try {
   if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.getInputPrefs) {
     inputPrefs = GrimoirePencil.getInputPrefs(typeof localStorage !== 'undefined' ? localStorage : null);
@@ -193,10 +193,42 @@ function saveInputPrefs() {
     }
   } catch { /* ignore */ }
 }
-function setFingerDraw(v) {
-  inputPrefs.fingerDraw = !!v;
-  saveInputPrefs(); syncToolbar(); applyStageTouchAction();
+/* ---------- Eingabe-Modus: Stift oder Finger (SPEC-40) ----------
+ * 'pen'   -> nur der Apple Pencil schreibt, der Finger scrollt (Default),
+ * 'finger' -> Finger/Maus schreibt mit. Beides steckt in inputPrefs; der
+ * Modus ist nur die bedienbare Oberflaeche fuer Knopf, Kontextmenue und
+ * Statuszeile. */
+function inputMode() {
+  try {
+    if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.modeFromPrefs) {
+      return GrimoirePencil.modeFromPrefs(inputPrefs);
+    }
+  } catch { /* Fallback unten */ }
+  return inputPrefs.fingerDraw ? 'finger' : 'pen';
 }
+function applyInputPrefs() {
+  saveInputPrefs(); syncToolbar(); applyStageTouchAction(); syncInputMenu();
+}
+function setInputMode(mode) {
+  try {
+    if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.prefsFromMode) {
+      inputPrefs = GrimoirePencil.prefsFromMode(mode, inputPrefs);
+    } else {
+      inputPrefs.fingerDraw = (String(mode) === 'finger');
+      inputPrefs.penOnly = !inputPrefs.fingerDraw;
+    }
+  } catch { /* Fallback unten */ }
+  applyInputPrefs();
+}
+function setFingerDraw(v) { setInputMode(v ? 'finger' : 'pen'); }
+function setPalmGuard(v) { inputPrefs.palmGuard = !!v; applyInputPrefs(); }
+/* Palm-Guard nur, solange er eingeschaltet ist: sonst ist ein Finger direkt
+ * nach dem Stift wieder ein Finger (Handballen-Sperre aus). */
+function palmGuardBlocksTouch(now) {
+  if (!palmGuard) return false;
+  try { return !!inputPrefs.palmGuard && palmGuard.isPalmTouch(now == null ? Date.now() : now); } catch { return false; }
+}
+let inputMenuOpen = false;
 function applyStageTouchAction() {
   // Continuous Scroll: der Scroller (.stage-scroll) darf immer nativ pan-y.
   // "Finger zeichnen" sperrt das Panning auf der Seite, damit der Finger
@@ -536,6 +568,7 @@ function activatePanePage(i, pageId, opts) {
     try { renderTextInto(stagePartOf(prev, 'textLayer'), panePage(key), null, key); } catch { /* ignore */ }
     try { renderImgInto(stagePartOf(prev, 'imgLayer'), panePage(key), null, key); } catch { /* ignore */ }
   }
+  notifyPresentPageChange(pageId);
   return true;
 }
 /* Papier/Hintergrund/Tinte/Text/Bilder der aktiven Seite neu zeichnen plus
@@ -1215,7 +1248,15 @@ function currentPage() {
   const b = openBook(); if (!b) return null;
   return b.pages.find(x => x.id === state.openPageId) || b.pages[0] || null;
 }
-function touchBook() { const b = openBook(); if (b) b.updatedAt = Date.now(); }
+function touchBook() {
+  const b = openBook();
+  if (b) b.updatedAt = Date.now();
+  // SPEC-38: Hier ist das Dokument wirklich verändert worden – und damit auch
+  // möglicherweise die Seitenliste (Import, Seite löschen, Undo). Ohne diese
+  // Meldung bliebe die Show auf einem Deck stehen, das die neue Seite nicht
+  // kennt, und der Schirm stünde auf einer gelöschten.
+  try { if (typeof window !== 'undefined' && window.FederwerkPresent) window.FederwerkPresent.syncDeck(); } catch { /* Praesentation optional */ }
+}
 /* Liveshare: Gäste im Lesemodus schauen nur zu (Schreiben/Radieren/Text blockiert). */
 function liveReadonly() {
   try {
@@ -2441,6 +2482,18 @@ function renderLibrary() {
 
 /* ---------- Seiten (pane-bewusst: aktiver Pane) ---------- */
 function activePageId() { return panePageId(activePaneIdx()) || state.openPageId; }
+/* SPEC-38: Die Hauptansicht steuert die Show. Beide Seitenwechsel-Pfade
+ * melden hierher – `setActivePageId` (Programm/Undo/Import) und
+ * `activatePanePage` (Blättern, Scrollen, Rail-Klick). Letzterer setzt die
+ * Pane-Seite bewusst selbst, statt `setActivePageId` aufzurufen, weil er auch
+ * die inaktive Pane einer Split-Ansicht umschaltet und dort `activePaneIdx()`
+ * nicht passt. */
+function notifyPresentPageChange(pageId) {
+  try { if (typeof window !== 'undefined' && window.FederwerkPresent) window.FederwerkPresent.onPage(pageId); } catch { /* Praesentation optional */ }
+  // SPEC-39: eine Aufnahme gehoert genau einer Seite. Beim Blaettern wird sie
+  // deshalb beendet (sonst hinge Audio im Raum, dessen Striche woanders liegen).
+  try { if (typeof window !== 'undefined' && window.FederwerkVoice && window.FederwerkVoice.onPageChange) window.FederwerkVoice.onPageChange(pageId); } catch { /* Voice optional */ }
+}
 function setActivePageId(pid) {
   const i = activePaneIdx();
   const api = splitApi();
@@ -2449,10 +2502,7 @@ function setActivePageId(pid) {
   else split.panes[i] = { bookId: bid, pageId: pid };
   if (i === 0) state.openPageId = pid;
   syncSplitToState();
-  // Praesentationsmodus (SPEC-38): die Hauptansicht steuert die Show. Wer hier
-  // blättert, blättert auch auf dem zweiten Schirm – ohne dass sich die
-  // Haupt-UI im geringsten veraendert.
-  try { if (typeof window !== 'undefined' && window.FederwerkPresent) window.FederwerkPresent.onPage(pid); } catch { /* Praesentation optional */ }
+  notifyPresentPageChange(pid);
 }
 function historyState(allPages = false, pageId) {
   const b = openBook(); if (!b) return null;
@@ -2650,6 +2700,8 @@ async function clearPage() {
   if (!ok) return;
   snapshot();
   p.strokes = []; p.texts = []; p.images = [];
+  // SPEC-39: die Sprachaufnahme gehoert zur Seite – mit leeren.
+  try { if (typeof window !== 'undefined' && window.FederwerkVoice && window.FederwerkVoice.onPageCleared) window.FederwerkVoice.onPageCleared(p); } catch { /* Voice optional */ }
   touchBook(); persistSoon(); renderAll();
 }
 function gotoPage(id) { setPanePageAndRender(activePaneIdx(), id); }
@@ -2793,29 +2845,100 @@ function syncToolbar() {
   if (eh) eh.checked = eraserHighlighterOnly;
   const fd = $('fingerDrawToggle');
   if (fd) {
-    fd.classList.toggle('picked', !!inputPrefs.fingerDraw);
-    // Auf schmalen Geraeten bricht "✍ Schreiben: aus" in vier Zeilen um und
-    // reisst die ganze Werkzeugleiste auf 83px hoch. Kurzform in die
-    // Fusszeile, vollstaendiger Text bleibt im Tooltip.
+    // SPEC-40: der Knopf heisst jetzt "Stift" und traegt den Modus. Tippen
+    // schaltet um und oeffnet das Kontextmenue, ein zweites Tippen schliesst
+    // es wieder (toggleInputMenu).
+    const m = inputMode();
+    fd.classList.toggle('picked', m === 'finger');
+    // Auf schmalen Geraeten bricht die Langform in vier Zeilen um und reisst
+    // die ganze Werkzeugleiste auf 83px hoch. Kurzform rein, Tooltip voll.
     const schmal = (typeof window.innerWidth === 'number' && window.innerWidth <= 860);
-    const lang = inputPrefs.fingerDraw ? '✍ Schreiben: an' : '✍ Schreiben: aus';
-    const kurz = inputPrefs.fingerDraw ? '✍ an' : '✍ aus';
+    const lang = m === 'finger' ? '✍ Stift + Finger' : '✍ Stift';
+    const kurz = m === 'finger' ? '✍ +Finger' : '✍ Stift';
     fd.textContent = schmal ? kurz : lang;
-    // Der Hinweis ist wichtig: bei "an" ist der Finger-Scroll absichtlich
+    fd.setAttribute('aria-haspopup', 'menu');
+    fd.setAttribute('aria-expanded', inputMenuOpen ? 'true' : 'false');
+    // Der Hinweis ist wichtig: bei "+ Finger" ist der Finger-Scroll absichtlich
     // gesperrt (touch-action: none). Wer dann auf der Seite wischen will,
     // muss den Grund hier finden und nicht in der App suchen.
-    fd.title = inputPrefs.fingerDraw
-      ? 'Finger/Maus SCHREIBEN – zum Scrollen mit dem Finger ausschalten'
-      : 'Finger/Maus SCROLLEN – zum Schreiben mit dem Finger einschalten';
-    fd.setAttribute('aria-label', inputPrefs.fingerDraw
-      ? 'Finger- und Maus-Schreiben ist an – ausschalten, um mit dem Finger zu scrollen'
-      : 'Finger- und Maus-Schreiben ist aus – einschalten, um mit dem Finger zu schreiben');
+    fd.title = m === 'finger'
+      ? 'Apple Pencil UND Finger schreiben – zum Scrollen mit dem Finger ausschalten'
+      : 'Nur der Apple Pencil schreibt, der Finger scrollt (auch während eines Strichs) – zum Mitschreiben mit dem Finger einschalten';
+    fd.setAttribute('aria-label', m === 'finger'
+      ? 'Stift und Finger schreiben – ausschalten, um mit dem Finger zu scrollen'
+      : 'Nur Stift schreibt – einschalten, um auch mit dem Finger zu schreiben');
   }
+  syncInputMenu();
   const st0 = $('statusTool');
   if (st0) {
     const names = { pen: '✒ Stift', marker: '🖍 Marker', eraser: '⌫ Radierer', text: 'T Text', move: '✥ Auswahl', laser: '🔦 Laser' };
-    st0.textContent = (names[tool] || tool) + (inputPrefs.fingerDraw ? ' · Finger/Maus schreiben' : ' · Finger/Maus scrollen');
+    st0.textContent = (names[tool] || tool) + (inputMode() === 'finger' ? ' · Finger/Maus schreiben' : ' · Finger/Maus scrollen');
   }
+  // SPEC-39: der Replay-Knopf folgt der Seite (nur wo eine Aufnahme liegt).
+  try { if (typeof window !== 'undefined' && window.FederwerkVoice && window.FederwerkVoice.syncChrome) window.FederwerkVoice.syncChrome(); } catch { /* Voice optional */ }
+}
+/* ---------- Stift-Knopf: Kontextmenue (SPEC-40) ----------
+ * Tippen auf den Knopf schaltet den Modus um und klappt das Menue auf.
+ * Noch ein Tippen schliesst es wieder – ohne ein zweites Umschalten, sonst
+ * waere der Zustand nach zwei Tippen wieder wie vorher. */
+function inputMenuEl() { return $('inputModeMenu'); }
+function closeInputMenu() {
+  inputMenuOpen = false;
+  const m = inputMenuEl();
+  if (m) m.classList.remove('open');
+  const fd = $('fingerDrawToggle');
+  if (fd) fd.setAttribute('aria-expanded', 'false');
+  try { document.removeEventListener('pointerdown', onInputMenuOutside, true); } catch { /* ignore */ }
+}
+function toggleInputMenu() {
+  if (inputMenuOpen) { closeInputMenu(); return; }
+  // Umstellen + Menue auf: so sieht man sofort, was jetzt gilt.
+  let next = 'finger';
+  try {
+    if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.nextMode) next = GrimoirePencil.nextMode(inputMode());
+  } catch { next = inputMode() === 'pen' ? 'finger' : 'pen'; }
+  setInputMode(next);
+  inputMenuOpen = true;
+  const m = inputMenuEl();
+  if (m) {
+    m.classList.add('open');
+    const btn = $('fingerDrawToggle');
+    try {
+      const box = btn ? btn.getBoundingClientRect() : { left: 8, bottom: 8 };
+      m.style.left = Math.max(4, Math.min(box.left, window.innerWidth - (m.offsetWidth || 240) - 8)) + 'px';
+      m.style.top = Math.max(4, box.bottom + 6) + 'px';
+    } catch { /* Position optional */ }
+  }
+  const fd = $('fingerDrawToggle');
+  if (fd) fd.setAttribute('aria-expanded', 'true');
+  // Erst nach dem Tipp lauschen, sonst schliesst der eigene Klick sofort.
+  setTimeout(() => {
+    try { document.addEventListener('pointerdown', onInputMenuOutside, true); } catch { /* ignore */ }
+  }, 0);
+}
+function onInputMenuOutside(ev) {
+  const m = inputMenuEl();
+  const t = ev && ev.target;
+  if (m && t && m.contains(t)) return;
+  if ($('fingerDrawToggle') && t && $('fingerDrawToggle').contains(t)) return; // Knopf regelt sich selbst
+  closeInputMenu();
+}
+// Status im Menue nachziehen (Modus + Handballen-Sperre).
+function syncInputMenu() {
+  const m = inputMenuEl();
+  if (!m) return;
+  const mode = inputMode();
+  const setOpt = (id, on, hint) => {
+    const b = $(id);
+    if (!b) return;
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+    b.classList.toggle('picked', !!on);
+    const d = b.querySelector('.menu-hint');
+    if (d && hint) d.textContent = hint;
+  };
+  setOpt('inputModePen', mode === 'pen', 'Finger scrollt, Stift schreibt');
+  setOpt('inputModeFinger', mode === 'finger', 'Finger schreibt mit, Scrollen gesperrt');
+  setOpt('inputModePalm', !!inputPrefs.palmGuard, 'Finger direkt nach dem Stift wird ignoriert');
 }
 function openTextEditorForSelected() {
   if (selectedBox) { editorPaneIdx = activePaneIdx(); openTextEditorForBox(selectedBox, 'Textbox'); }
@@ -3058,8 +3181,18 @@ function bindStageFor(idx, el) {
     if (activePaneIdx() !== idx) setActivePane(idx, true);
     // SPEC-25: Zweit-/Dritt-Finger bricht laufende Ein-Finger-Zeichnung ab
     // (kein Commit), damit Zwei-/Drei-Finger-Tap kein Undo-Artefakt hinterlässt.
+    // SPEC-40: laeuft der Strich vom Apple Pencil, wird NICHTS abgebrochen –
+    // wer gerade mit dem Stift schreibt, scrollt mit der freien Hand, und der
+    // Handballen darf den Strich nicht zerstoeren.
     if (ev.isPrimary === false) {
       activePointers.add(ev.pointerId);
+      let abort = !!drawing;
+      try {
+        if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.shouldAbortStroke) {
+          abort = GrimoirePencil.shouldAbortStroke(drawing ? (drawing.pointerType || 'mouse') : null, ev);
+        }
+      } catch { abort = !!drawing; }
+      if (!abort) return;
       if (drawing && !drawing.erasing) {
         drawing = null;
         try { clearOverlayFor(idx); } catch { /* ignore */ }
@@ -3074,7 +3207,7 @@ function bindStageFor(idx, el) {
       if (pt === 'pen') {
         penActive = true;
         if (palmGuard) palmGuard.markPen(Date.now());
-      } else if (pt === 'touch' && palmGuard && palmGuard.isPalmTouch(Date.now())) {
+      } else if (pt === 'touch' && palmGuardBlocksTouch(Date.now())) {
         return;
       }
     } catch { /* Palm-Guard optional */ }
@@ -3103,14 +3236,14 @@ function bindStageFor(idx, el) {
       try { stage.setPointerCapture(ev.pointerId); } catch { /* Touch-Scroll darf nicht capturen */ }
       const stab = (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.createStabilizer)
         ? GrimoirePencil.createStabilizer({ minDistance: 0.9 }) : null;
-      drawing = { tool, color: penColor, size: tool === 'marker' ? penSize * 3 : penSize, points: [], stabilizer: stab, pointerType: String(ev.pointerType || 'mouse') };
+      drawing = { tool, color: penColor, size: tool === 'marker' ? penSize * 3 : penSize, points: [], stabilizer: stab, pointerType: String(ev.pointerType || 'mouse'), pointerId: ev.pointerId };
       pushCoalesced(ev, drawing);
       if (!drawing.points.length) drawing.points.push({ x: pos.x, y: pos.y, p: pos.p });
       previewStroke(drawing.points, drawing.color, drawing.size, drawing.tool, stage, idx);
     } else if (tool === 'eraser') {
       snapshot();
       try { stage.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
-      drawing = { erasing: true, pointerType: String(ev.pointerType || 'mouse') };
+      drawing = { erasing: true, pointerType: String(ev.pointerType || 'mouse'), pointerId: ev.pointerId };
       eraseTrail = [{ x: pos.x, y: pos.y, t: Date.now() }];
       eraseAt(pos);
     } else if (tool === 'text') {
@@ -3175,6 +3308,10 @@ function bindStageFor(idx, el) {
       }
     } catch { /* ignore */ }
     if (!drawing) return;
+    // SPEC-40: der Strich gehoert genau einem Pointer. Laesst man waehrend des
+    // Zeichnens mit dem Stift die scrollende Hand oben, ist das ein fremder
+    // Pointer – der darf den Strich nicht committen oder beenden.
+    if (drawing.pointerId != null && ev && ev.pointerId != null && ev.pointerId !== drawing.pointerId) return;
     const p = currentPage();
     // SPEC-25 Scribble-Erase: schnelles Hin-und-Her im Radierer löscht alle
     // berührten Strokes ganz (Stroke-Delete), auch im Precision-Modus.
@@ -3203,6 +3340,9 @@ function bindStageFor(idx, el) {
       if (!liveReadonly()) {
         p.strokes.push(clean);
         touchBook(); persistSoon(); renderCanvas(); renderRail();
+        // SPEC-39: haengt den Offset ans laufende Sprachaufnahme (nur wenn
+        // gerade aufgenommen wird, sonst ein No-Op).
+        try { if (typeof window !== 'undefined' && window.FederwerkVoice && window.FederwerkVoice.noteStroke) window.FederwerkVoice.noteStroke(p, clean); } catch { /* Voice optional */ }
         try { if (typeof window !== 'undefined' && window.FederwerkLive) window.FederwerkLive.emitLocalStroke(clean); } catch { /* Liveshare optional */ }
       }
     }
@@ -3746,9 +3886,11 @@ function renderRailFor(idx) {
     label.className = 'thumb-label';
     label.textContent = 'Seite ' + (i + 1);
     d.appendChild(c); d.appendChild(label);
-    d.title = 'Vorschau öffnen (Doppelklick: direkt öffnen)';
-    d.onclick = () => { setActivePane(idx, true); openPagePreview(p.id); };
-    d.ondblclick = (e) => { if (e) e.stopPropagation(); gotoPageInPane(p.id, idx); };
+    // SPEC-40: ein Tippen auf die Vorschau springt direkt auf die Seite (das
+    // war der Umweg ueber das Overlay). Die grosse Vorschau bleibt per
+    // Langtipp (Finger/Stift/Maus) erreichbar, fuer Blättern im Overlay.
+    d.title = 'Tippen: zur Seite springen · halten: große Vorschau';
+    bindThumbTap(d, idx, p.id);
     rail.appendChild(d);
   });
   // Button am Ende der letzten Seite: saubere Vorlagen-Kopie (ohne
@@ -3796,6 +3938,48 @@ function renderRailFor(idx) {
   }
 }
 function renderRail() { renderRailFor(activePaneIdx()); }
+/* Thumbnail-Tap (SPEC-40): kurz = Seite wechseln, lang = grosse Vorschau.
+ * Fuenf haelt kein Touch-Capture, damit der Rail weiter scrollbar bleibt;
+ * der Timer bricht bei Bewegung/Ende ab, damit Scrollen kein Tippen wird.
+ * Der Timer liegt AM ELEMENT (nicht modulweit): sonst wuerde pointerup auf
+ * einer Vorschau den laufenden Langtipp einer anderen Vorschau abschiessen
+ * (Multi-Touch / zwei Finger auf dem Rail). */
+function bindThumbTap(el, idx, pid) {
+  const disarm = () => { try { clearTimeout(el._pressTimer); } catch { /* ignore */ } el._press = null; el._pressTimer = null; };
+  el.addEventListener('pointerdown', (e) => {
+    el._longPressed = false; // neuer Versuch: alte Langtipp-Marke verwerfen
+    if (e && e.button != null && e.button !== 0) return;
+    el._press = { x: e ? e.clientX : 0, y: e ? e.clientY : 0 };
+    try { clearTimeout(el._pressTimer); } catch { /* ignore */ }
+    el._pressTimer = setTimeout(() => {
+      if (!el._press) return;
+      el._press = null;
+      el._longPressed = true; // der folgende Klick darf nicht zusaetzlich springen
+      setActivePane(idx, true);
+      openPagePreview(pid);
+    }, 520);
+  });
+  el.addEventListener('pointermove', (e) => {
+    const p = el._press;
+    if (!p || !e) return;
+    if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 12) disarm();
+  });
+  el.addEventListener('pointerup', disarm);
+  el.addEventListener('pointercancel', disarm);
+  el.addEventListener('pointerleave', disarm);
+  el.addEventListener('click', (e) => {
+    if (e) e.stopPropagation();
+    if (el._longPressed) { el._longPressed = false; return; }
+    gotoPageInPane(pid, idx);
+  });
+  el.addEventListener('contextmenu', (e) => {
+    // Langtipp auf dem Handy loest im Browser das System-Kontextmenue aus.
+    // Das ist hier als "grosse Vorschau" besetzt, damit der Weg nicht ins
+    // System laeuft und der Rail-Weg nicht blockiert wird. Ein Rechtsklick
+    // mit der Maus (kein laufender Druck) bleibt unangetastet.
+    if (el._press || el._longPressed) { try { e.preventDefault(); } catch { /* ignore */ } }
+  });
+}
 function applyPaperToStage(st, page, book) {
   if (!st) return;
   // Alle Papier-Klassen abräumen (Legacy 'lined'/'grid' inkl.), dann die der
@@ -4495,6 +4679,10 @@ if (typeof GrimoireStore !== 'undefined') {
   });
 }
 document.addEventListener('keydown', e => {
+  // SPEC-40: Escape schliesst das Stift-Kontextmenue (wie bei den Ordnern).
+  try {
+    if (e.key === 'Escape' && inputMenuOpen) { e.preventDefault(); closeInputMenu(); }
+  } catch { /* Menue optional */ }
   // Split-Shortcuts (nur in Buchansicht, ohne Editor/Overlays/Input-Fokus)
   try {
     const tag = (document.activeElement && document.activeElement.tagName) || '';
@@ -4502,6 +4690,7 @@ document.addEventListener('keydown', e => {
     const overlayOpen = ($('editorOverlay') && $('editorOverlay').classList.contains('active'))
       || ($('previewOverlay') && $('previewOverlay').classList.contains('active'))
       || ($('graphOverlay') && $('graphOverlay').classList.contains('active'))
+      || ($('voiceOverlay') && $('voiceOverlay').classList.contains('active')) // SPEC-39 Replay
       || ($('awOverlay') && $('awOverlay').classList.contains('active'));
     if (!typing && !overlayOpen && $('viewBook') && $('viewBook').classList.contains('active')) {
       const mod = e.ctrlKey || e.metaKey;

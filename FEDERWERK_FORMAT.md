@@ -48,6 +48,7 @@ Format-Metadaten setzt `js/format-doc.js` (`GrimoireFormat.attachFormatMeta`).
 | `texts` | TextBox[] | Getippte Textboxen |
 | `images` | Image[] | Eingebettete Bilder |
 | `bg` | string \| null | Seiten-Hintergrund als Bild-`dataURL` oder `null` |
+| `audio` | Take \| fehlt | Sprachaufnahme der Seite (s. unten, SPEC-39). Fehlt = keine Aufnahme. |
 | `size` | `{w,h}` \| fehlt | Eigenes Seitenformat in Canvas-px (Seitenformat-Wahl, Bild-/PDF-Import mit nativem Seitenverhältnis). Fehlt = Buchvorlage folgen (UI: „Buchvorlage (auto)"); Vorlage selbst defaultet auf A4 (1000×1414). `page.size` gewinnt immer gegen das Buch-Template; Bild-/PDF-Seiten bleiben vom Vorlagenwechsel unangetastet. A4-Default wird nicht persistiert. |
 
 ### Stroke (Handschrift)
@@ -58,6 +59,7 @@ Format-Metadaten setzt `js/format-doc.js` (`GrimoireFormat.attachFormatMeta`).
 - `color`: CSS-Farbe, `size`: Strichbreite in Canvas-px.
 - `points`: Pfadpunkte; `x`/`y` in Canvas-px, `p` = Stift-Druck 0–1 (optional, Default 0.5).
 - Optional (Shapes): `closed`, `fill` + `fillAlpha`, `dash` (Strichelung), `alpha`, `highlighter`.
+- Optional (Sprachaufnahme, SPEC-39): `rec` = ID der Aufnahme dieser Seite, `recT` = Offset des Strichs **in Millisekunden seit Aufnahmebeginn**. Fehlen beide, ist der Strich „Basis": er gehört nicht zum Zeitlauf und ist im Replay sofort da. Genau ein Take pro Seite – eine zweite Aufnahme ersetzt die erste (die Marken der alten werden entfernt).
 
 ### TextBox (getippt)
 
@@ -70,6 +72,33 @@ Format-Metadaten setzt `js/format-doc.js` (`GrimoireFormat.attachFormatMeta`).
 `src` ist eine `dataURL` (`data:image/...;base64,...`) oder eine App-interne
 `blob:`-URL (nur innerhalb der laufenden App auflösbar – beim Export via
 `GrimoireStore.inlineBook` werden Blobs zu dataURLs aufgelöst).
+
+### Take (Sprachaufnahme, optional, SPEC-39)
+
+`page.audio` – eine Aufnahme pro Seite. `src` ist eine `dataURL`
+(`data:audio/webm;base64,...` o. ä.) oder eine App-interne `blob:`-URL, gleicher
+Blob-Store wie Seitenbilder. Beim Export löst `GrimoireStore.inlineBook` sie zu
+dataURLs auf, beim Import legt `extractBook` sie wieder ab.
+
+| Feld | Typ | Bedeutung |
+|---|---|---|
+| `v` | integer | Format-Version (aktuell `1`) |
+| `id` | string | Take-ID; ein Stroke gehört dazu, wenn sein `rec` hierher zeigt |
+| `src` | string \| null | Aufnahme-Bytes (`data:audio/...` oder `blob:<id>`) |
+| `mime` | string | Container, z. B. `audio/webm` (Opus) oder `audio/mp4` (Safari) |
+| `dur` | number | Aufnahmedauer in ms |
+| `startedAt` | number | Beginn als ms-Epoch |
+| `stt` | string \| null | `webspeech` (live während der Aufnahme) oder `whisper` (im Browser, offline) |
+| `lang` | string | Sprache der Erkennung, z. B. `de-DE` |
+| `segments` | Segment[] | `[{from, to, text, conf?}]`, `from`/`to` in ms seit Aufnahmebeginn |
+| `peak` | number[] | ~96 Pegelbalken 0..1 für die Zeitleiste |
+| `marks` | number | Anzahl zeitgestempelter Striche (nur Hinweis) |
+
+Die Zeiten stammen aus zwei Quellen mit unterschiedlicher Genauigkeit: Web Speech
+liefert keine Zeitstempel, dort ist `from` das Ende des vorigen Satzes
+(Satz-Anker, meist ±1 s). Whisper liefert echte Segmentzeiten (Genauigkeit ca.
+±0,2 s). Nach dem ersten Abspielen wird `dur` auf die tatsächliche Audiolänge
+nachgezogen, damit die Zeitleiste nicht zu kurz ist.
 
 ### Ordner
 
