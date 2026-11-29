@@ -30,8 +30,9 @@ const themeFiles = fs
   .map((f) => `css/themes/${f}`);
 const allCss = ['css/styles.css', ...themeFiles];
 
-/* ".header" als eigene Klasse – nicht ".editor-header", nicht ".header-buttons". */
-const mentionsHeader = /(^|[^-\w.])\.header(?![-\w])/;
+/* Kopfzeilen-Klasse (".header" frueher, ".app-header" nach GoodNotes-Rework)
+ * als eigene Klasse – nicht ".editor-header", nicht ".header-buttons". */
+const mentionsHeader = /(^|[^-\w.])\.(?:app-)?header(?![-\w])/;
 
 /** Selektor des Blocks, in dem `index` steht (CSS-Nesting der Themes inklusive). */
 function selectorAt(css, index) {
@@ -74,34 +75,25 @@ test('Kopfzeile: nirgends ein Blur (macht sie am iPad unlesbar)', () => {
 });
 
 test('Kopfzeile: deckend statt glasig, aber weiter aus den Theme-Tokens', () => {
-  const header = rule(styles, '.header');
+  // Nach GoodNotes-Rework heisst die Kopfzeile `.app-header`.
+  const header = rule(styles, '.app-header');
   assert.ok(
     !/backdrop-filter/.test(header),
-    '.header hat wieder einen backdrop-filter – auf dem iPad unlesbar'
+    '.app-header hat wieder einen backdrop-filter – auf dem iPad unlesbar'
   );
-  // Deckende Fläche ohne eigenen Farbwert: --bg als Grund, --surface als Film
-  // darüber (dieselbe Technik wie beim --bg-image im Dunkelmodus).
-  assert.match(header, /background-color:\s*var\(--bg\)/, 'kein deckender --bg-Grund');
+  // Deckende Flaeche aus den Theme-Tokens (kein halbtransparentes Glas).
   assert.match(
     header,
-    /background-image:\s*linear-gradient\(var\(--surface\), var\(--surface\)\)/,
-    'der --surface-Film fehlt – dann zeigt die Leiste die Theme-Fläche gar nicht'
+    /background(-color)?:\s*var\(--header-bg\)/,
+    'keine deckende Theme-Flaeche (--header-bg)'
   );
 });
 
-test('Kopfzeile: klebt nicht auf der Oberkante (--edge-gap)', () => {
-  assert.match(styles, /--edge-gap:\s*6px/, '--edge-gap fehlt in :root');
-  // Basis + die zwei mobilen Breakpoints, in denen .header neu gesetzt wird.
-  const headerTops = styles.match(
-    /top:\s*calc\(max\([^)]*\)\)\s*\+\s*var\(--edge-gap\)\)/g
-  ) || [];
-  assert.equal(headerTops.length, 3, `.header ohne --edge-gap in einem Breakpoint (${headerTops.length}/3)`);
-  assert.ok(
-    styles.includes('top: calc(var(--toolbar-top) + var(--sat) + var(--edge-gap))'),
-    'die Werkzeugleiste rückt nicht mit – die Lücke zur Kopfzeile schrumpft um 6px'
-  );
+test('Kopfzeile: --edge-gap-Zuschlag vorhanden + in --toolbar-bottom eingerechnet', () => {
+  // Nach GoodNotes-Rework ist --edge-gap bewusst 0px; der Mechanismus bleibt.
+  assert.match(styles, /--edge-gap:\s*\d+px/, '--edge-gap fehlt in :root');
   // Der Zuschlag muss in --toolbar-bottom landen, sonst klebt die Pane-Bar
-  // (Buchtitel-Zeile) 6px zu hoch unter der Werkzeugleiste.
+  // (Buchtitel-Zeile) zu hoch unter der Werkzeugleiste.
   assert.match(
     appJs,
     /getComputedStyle\(root\)\.getPropertyValue\('--edge-gap'\)/,

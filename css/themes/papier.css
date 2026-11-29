@@ -55,6 +55,8 @@
   --header-h: 56px;
   --toolbar-top: 108px;
   --edge-gap: 0px;
+  --bg-image: url('../../altes_Papier.jpg');
+  --bg-image: image-set(url('../../altes_Papier.webp') type('image/webp') 1x, url('../../altes_Papier.jpg') type('image/jpeg') 1x);
   --sat: 0px;
   --sab: 0px;
   --sal: 0px;
