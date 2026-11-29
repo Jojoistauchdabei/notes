@@ -1,8 +1,8 @@
 /** Offline-Sync: SQLite <-> shared Backend (PocketBase), op-basierte Sync-Queue. */
 
-import { createNote, deleteNote, listNotes, updateNote } from './pocketbase';
+import { createCraftImport, createNote, deleteNote, listNotes, updateNote } from './pocketbase';
 import { query, run } from './sqlite';
-import type { PkNoteDraft, SyncResult } from './types';
+import type { CraftImport, PkNoteDraft, SyncResult } from './types';
 
 export async function enqueueNote(note: PkNoteDraft): Promise<void> {
   const payload = JSON.stringify({
@@ -36,6 +36,14 @@ export async function enqueueNoteDelete(id: string): Promise<void> {
   await run(`INSERT INTO sync_queue (op, note_id) VALUES (?, ?)`, ['delete', id]);
 }
 
+/** Craft-Import zum Sync-Queue dazu: note_id = CraftImport-ID, Payload = Datei-Info. */
+export async function enqueueCraftImport(entry: CraftImport): Promise<void> {
+  await run(
+    `INSERT INTO sync_queue (op, note_id, payload) VALUES (?, ?, ?)`,
+    ['craft_import', entry.id, JSON.stringify({ title: entry.title, kind: entry.kind, file_uri: entry.file_uri, size: entry.size, created: entry.created })],
+  );
+}
+
 /** Bestehende lokale Notizen alle einmal auf das Backend hochladen. */
 export async function syncNow(): Promise<SyncResult> {
   const result: SyncResult = { ok: true, uploaded: 0, deleted: 0 };
@@ -53,6 +61,11 @@ export async function syncNow(): Promise<SyncResult> {
       } else if (op.op === 'update') {
         const payload = op.payload ? JSON.parse(op.payload) : {};
         await updateNote(op.note_id, payload);
+        result.uploaded++;
+      } else if (op.op === 'craft_import') {
+        const payload = op.payload ? JSON.parse(op.payload) : {};
+        await createCraftImport(payload);
+        await run('UPDATE craft_imports SET synced = 1 WHERE id = ?', [op.note_id ?? '']);
         result.uploaded++;
       } else if (op.op === 'delete') {
         try {

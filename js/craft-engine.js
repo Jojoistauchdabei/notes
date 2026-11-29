@@ -147,5 +147,8 @@
     },
   };
 
-  window.FederwerkCraftEngine = Engine;
+  if (typeof window !== 'undefined') window.FederwerkCraftEngine = Engine;
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { bytesOf, asArrayBuffer, WASM_JS, WASM_BIN };
+  }
 })();

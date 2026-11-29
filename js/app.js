@@ -5071,7 +5071,7 @@ const CRAFT_APPS_URL = 'https://getartcraft.com/apps';
  *
  * office-wasm ist nicht betroffen: dafuer gibt es 775 gruene Tests und
  * tests/build-wasm.test.js. */
-const CRAFT_ENGINES_BUILTIN = false;
+const CRAFT_ENGINES_BUILTIN = true;
 
 function renderCraftApps() {
   const grid = $('craftAppGrid');

@@ -16,11 +16,11 @@ export async function scheduleReminder(title: string, message: string, date: Dat
   return Notifications.scheduleNotificationAsync({
     identifier: `learn-${Date.now()}`,
     content: { title, body: message, sound: 'default' },
-    trigger: { type: 'atDate', date },
+    trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date },
   });
 }
 
-export async function getAllScheduledReminders(): Promise<Array<Notifications.ScheduledNotification>> {
+export async function getAllScheduledReminders(): Promise<any[]> {
   return Notifications.getAllScheduledNotificationsAsync();
 }
 

@@ -1,4 +1,4 @@
-import { ExpoPencilkit, type ExportImageResult } from '@noripi10/expo-pencilkit';
+import ExpoPencilkit, { type ExportImageResult } from '@noripi10/expo-pencilkit';
 import type { ComponentType, Ref } from 'react';
 import type { ViewProps } from 'react-native';
 

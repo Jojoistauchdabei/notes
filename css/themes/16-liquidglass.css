@@ -1,6 +1,19 @@
 /* Federwerk-Theme "Liquid Glass" (16-liquidglass)
- * Apple-Liquid-Glass nach Vorbild von Glisse (glisse.kelvinzhang.com):
+ * Apple-Liquid-Glass nach Vorbild von Glisse (glisse.kelvinzhang.ca):
  * milchige Glaeser mit Refraktion, Lichtkanten, Pastell-Lichtraum.
+ *
+ * Recherche 2026 (Internet): Glisse-Quelle oben; Apple-Rezept bei
+ * css-tricks.com/getting-clarity-on-apples-liquid-glass und Apple's WWDC25
+ * Design-System; "The Specular Edge Is the Highest Value Three Lines"
+ * (theplusaddons.com/blog/liquid-glass-ui/); Josh W Comeau
+ * (joshwcomeau.com/css/backdrop-filter/): kleinerer Blur + brightness().
+ * Glaeser: backdrop-filter (blur + saturate), transparenter Randlinie
+ * (Lichtkante), Glanzlicht oben - Glisse nutzt dort blur(3px)
+ * saturate(1.5), theplusaddons blur(12px) saturate(170%), Apple
+ * saturate(180%) blur(20px). Uns klarer: blur(10px) saturate(1.8)
+ * Panels, blur(8px) saturate(2) Buttons.
+ * Zusaetzlich setzen wir: Glanzbogen oben im Glas + Tinte unter der
+ * Glasflaeche (background-color, "ein Streich", wie Glisse --lg-glass).
  *
  * Aktiv ueber <html data-theme="16-liquidglass"> (js/themes.js). Ohne dieses Attribut
  * greift das Standard-Thema aus css/styles.css. Die Zuordnung der echten
@@ -39,15 +52,15 @@
    * padding-box, die LICHTKANTE ist ein Verlauf in border-box hinter
    * einem transparenten 1px-Rahmen – oben links am hellsten, unten
    * rechts ein zweiter Glanz, dazwischen fast dunkel. */
-  --glass-face:linear-gradient(135deg, rgba(255,255,255,.66), rgba(255,255,255,.30) 42%, rgba(255,255,255,.44) 88%);
-  --glass-face-btn:linear-gradient(135deg, rgba(255,255,255,.78), rgba(255,255,255,.42) 45%, rgba(255,255,255,.6));
-  --glass-edge:linear-gradient(135deg, rgba(255,255,255,.95), rgba(255,255,255,.28) 30%, rgba(255,255,255,.1) 55%, rgba(255,255,255,.65) 100%);
+  --glass-face:linear-gradient(135deg, rgba(255,255,255,.92), rgba(255,255,255,.58) 28%, rgba(255,255,255,.72) 85%);
+  --glass-face-btn:linear-gradient(135deg, rgba(255,255,255,.98), rgba(255,255,255,.72) 38%, rgba(255,255,255,.84));
+  --glass-edge:linear-gradient(135deg, rgba(255,255,255,.97), rgba(255,255,255,.4) 28%, rgba(255,255,255,.08) 52%, rgba(255,255,255,.58) 100%);
   --glass-hover:linear-gradient(135deg,
     color-mix(in srgb, var(--accent) 22%, rgba(255,255,255,.6)),
     color-mix(in srgb, var(--accent) 10%, rgba(255,255,255,.4)));
-  --glass-rim:rgba(255,255,255,.8);
-  --glass-rim-soft:rgba(255,255,255,.3);
-  --glass-blur:blur(22px) saturate(1.8);
+  --glass-rim:rgba(255,255,255,.92);
+  --glass-rim-soft:rgba(255,255,255,.42);
+  --glass-blur:blur(10px) saturate(1.8);
   --glass-glow:rgba(10,132,255,.25);
 
   /* Das Lichtraum-Bild: weiche Farbnebel hinter den Glaesern
@@ -80,15 +93,15 @@
   --tbox-bg:rgba(191,90,242,.08); --tbox-border:rgba(10,132,255,.55);
   --ok:#30d158; --warn:#ffd60a;
 
-  --glass-face:linear-gradient(135deg, rgba(255,255,255,.17), rgba(255,255,255,.06) 42%, rgba(255,255,255,.11) 88%);
-  --glass-face-btn:linear-gradient(135deg, rgba(255,255,255,.24), rgba(255,255,255,.09) 45%, rgba(255,255,255,.16));
-  --glass-edge:linear-gradient(135deg, rgba(255,255,255,.5), rgba(255,255,255,.14) 30%, rgba(255,255,255,.05) 55%, rgba(255,255,255,.3) 100%);
+  --glass-face:linear-gradient(135deg, rgba(255,255,255,.34), rgba(255,255,255,.22) 28%, rgba(255,255,255,.26) 85%);
+  --glass-face-btn:linear-gradient(135deg, rgba(255,255,255,.4), rgba(255,255,255,.3) 38%, rgba(255,255,255,.34));
+  --glass-edge:linear-gradient(135deg, rgba(255,255,255,.46), rgba(255,255,255,.2) 28%, rgba(255,255,255,.04) 52%, rgba(255,255,255,.28) 100%);
   --glass-hover:linear-gradient(135deg,
     color-mix(in srgb, var(--accent) 30%, rgba(255,255,255,.14)),
     color-mix(in srgb, var(--accent) 16%, rgba(255,255,255,.07)));
-  --glass-rim:rgba(255,255,255,.3);
-  --glass-rim-soft:rgba(255,255,255,.07);
-  --glass-blur:blur(22px) saturate(1.8);
+  --glass-rim:rgba(255,255,255,.42);
+  --glass-rim-soft:rgba(255,255,255,.18);
+  --glass-blur:blur(10px) saturate(2);
   --glass-glow:rgba(10,132,255,.35);
 
   --bg-image:
@@ -110,6 +123,8 @@
   .preview-body, .fw-office-bar {
     border: 1px solid transparent;
     background: var(--glass-face) padding-box, var(--glass-edge) border-box;
+    /* Tinte unter der Glasflaeche: das "Strich" von Glisse (--lg-glass). */
+    background-color: var(--surface);
     backdrop-filter: var(--glass-blur);
     -webkit-backdrop-filter: var(--glass-blur);
     box-shadow:
@@ -143,8 +158,8 @@
     border: 1px solid transparent;
     border-radius: 999px;
     background: var(--glass-face-btn) padding-box, var(--glass-edge) border-box;
-    backdrop-filter: blur(12px) saturate(1.6);
-    -webkit-backdrop-filter: blur(12px) saturate(1.6);
+    backdrop-filter: blur(8px) saturate(2);
+    -webkit-backdrop-filter: blur(8px) saturate(2);
     box-shadow:
       inset 0 1px 0 var(--glass-rim),
       inset 0 -1px 0 var(--glass-rim-soft),
@@ -157,6 +172,18 @@
       inset 0 1px 0 var(--glass-rim),
       inset 0 -1px 0 var(--glass-rim-soft),
       0 4px 20px var(--glass-glow);
+  }
+
+  /* Press: mehr Tinte im Glas (Glisse: Helligkeits-Burst auf data-pressed)
+   * und heller Akzentglanz im Rand. */
+  button:active, .mini-button:active {
+    backdrop-filter: blur(8px) saturate(2.2);
+    -webkit-backdrop-filter: blur(8px) saturate(2.2);
+    box-shadow:
+      inset 0 1px 0 var(--glass-rim),
+      inset 0 -1px 0 var(--glass-rim-soft),
+      inset 0 0 0 1px var(--glass-rim),
+      0 4px 22px var(--glass-glow);
   }
   .mini-button.picked, button.picked {
     border-color: transparent;
@@ -192,8 +219,8 @@
   /* 5) Das Blatt: eine Glasscheibe – der Farbnebel scheint durch,
    *    Lichtkante rundum, weicher Wurf. */
   .stage {
-    backdrop-filter: blur(16px) saturate(1.4);
-    -webkit-backdrop-filter: blur(16px) saturate(1.4);
+    backdrop-filter: blur(10px) saturate(1.7);
+    -webkit-backdrop-filter: blur(10px) saturate(1.7);
     box-shadow:
       0 0 0 1px var(--page-edge),
       var(--shadow),

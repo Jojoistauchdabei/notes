@@ -2,6 +2,8 @@
 
 import * as SQLite from 'expo-sqlite';
 
+import type { CraftImport } from './types';
+
 type DbLike = {
   runAsync?: (sql: string, params?: any[]) => Promise<void>;
   runSync?: (sql: string, params?: any[]) => void;
@@ -26,6 +28,15 @@ CREATE TABLE IF NOT EXISTS learn_items (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS craft_imports (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  file_uri TEXT,
+  size INTEGER NOT NULL DEFAULT 0,
+  created TEXT NOT NULL,
+  synced INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sync_queue (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -67,4 +78,11 @@ export async function query<T = any[]>(sql: string, params: any[] = []): Promise
   const fn = d.getAllAsync ?? d.getAllSync ?? (() => []);
   const rows = await fn(sql, params);
   return (Array.isArray(rows) ? rows : []) as T[];
+}
+
+/** Importierte Craft-Dateien auflisten (Home-Screen-Liste). */
+export async function listCraftImports(): Promise<CraftImport[]> {
+  return query<CraftImport>(
+    'SELECT id, kind, title, file_uri, size, created, synced FROM craft_imports ORDER BY created DESC LIMIT 50',
+  );
 }
