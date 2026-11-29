@@ -16,3 +16,7 @@ node_modules/
 scraped_data.json
 scraper.log
 .venv/
+
+# Python-Cache
+__pycache__/
+*.pyc
