@@ -94,7 +94,7 @@ function loadOriginal(): Harness {
   g.location = { search: '', pathname: 'index.html' }
 
   const require = createRequire(import.meta.url)
-  require('../../../js/themes.js')
+  require('../../reference/themes.js')
   const api = g.FederwerkThemes
 
   return {
@@ -158,7 +158,7 @@ const EXPECTED: ExpectedTheme[] = [
   { id: '16-liquidglass', name: 'Liquid Glass', file: '16-liquidglass', noAdapter: false, desc: 'Apfels Liquid Glass: milchige Glaeser, Lichtkanten, Pastellnebel.', sw: ['#dfe9f7', '#0a84ff', '#bf5af2', '#ffffff', '#101828'] },
 ]
 
-const CSS_DIR = path.resolve(import.meta.dir, '../../../css/themes')
+const CSS_DIR = path.resolve(import.meta.dir, '../../reference/themes-css')
 
 function readBlock(css: string, selector: string): string {
   const start = css.indexOf(selector)
