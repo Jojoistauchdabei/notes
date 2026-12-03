@@ -1,9 +1,0 @@
-name = "federwerk-api"
-main = "index.js"
-compatibility_date = "2024-11-01"
-
-[vars]
-POCKETBASE_URL = "https://federwerk.ponnet.org"
-
-# Secrets: nichts noetig – der Worker proxt durch mit dem Bearer-Token
-# des Frontends (Authorization-Header).

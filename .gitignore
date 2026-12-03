@@ -1,22 +1,4 @@
-tmp/
-.DS_Store
-dist/
-# dist/ ist ein reines Build-Artefakt (npm run build) und wird NICHT
-# eingecheckt: Jedes GitHub Release enthält Federwerk-<version>-web.zip
-# mit den fertigen Cloudflare-Dateien (release.yml baut + lädt hoch),
-# die Desktop-/Android-Installer baut tauri.yml dazu.
-# Tauri: privater Updater-Signierschlüssel (NIE committen – Inhalt als
-# GitHub-Secret TAURI_SIGNING_PRIVATE_KEY hinterlegen) + Build-Artefakte.
-src-tauri/updater-key
-src-tauri/gen/
-src-tauri/target/
-src-tauri/**/*.key
-node_modules/
-# Python-Scraper: Ausgaben/Logs nicht einchecken
-scraped_data.json
-scraper.log
-.venv/
-
-# Python-Cache
-__pycache__/
-*.pyc
+# Only the native Exact port is kept.
+exact-port/target/
+exact-port/.exact/
+exact-port/node_modules/
