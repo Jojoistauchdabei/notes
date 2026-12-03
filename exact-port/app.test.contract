@@ -1,0 +1,93 @@
+test "the app starts at the library with its seed notebook and deck"
+  expect tree has "root"
+  expect tree has "book-seed"
+  expect tree has "book-seed-deck"
+
+test "add a notebook"
+  tap "add-book"
+  clock data
+  expect state lib.books.0 .title == "Unbenannt"
+
+test "a notebook opens its native page canvas and switches tools"
+  tap "book-seed"
+  clock data
+  expect tree has "page"
+  expect text "page-label" == "1 / 1"
+  expect tree missing "md-editor"
+  tap "tool-text"
+  expect tree has "md-editor"
+
+test "a page keeps Markdown text"
+  tap "book-seed"
+  clock data
+  tap "tool-text"
+  type "page-md" "# Hallo Welt"
+  tap "save-md"
+  clock data
+  expect text "page-md" == "# Hallo Welt"
+
+test "a page's paper changes and persists in the library"
+  tap "book-seed"
+  clock data
+  tap "paper-grid-a4"
+  clock data
+  tap "back"
+  clock data
+  reload
+  clock data
+  expect text "paper-seed" == "grid-a4"
+
+test "add a page and move between pages"
+  tap "book-seed"
+  clock data
+  tap "add-page"
+  clock data
+  expect text "page-label" == "1 / 2"
+  tap "next"
+  expect text "page-label" == "2 / 2"
+  tap "prev"
+  expect text "page-label" == "1 / 2"
+
+test "a deck adds cards and grades them"
+  tap "book-seed-deck"
+  clock data
+  expect tree has "deck-title"
+  expect text "deck-title" == "Startdeck"
+  expect text "deck-total" == "1 Karten"
+  expect text "card-text" == "Hauptstadt von Frankreich"
+  tap "flip"
+  expect text "card-text" == "Paris"
+  tap "grade-good"
+  clock data
+  expect text "deck-total" == "1 Karten"
+  type "new-front" "2 + 2"
+  type "new-back" "4"
+  tap "add-card"
+  clock data
+  expect text "deck-total" == "2 Karten"
+
+test "search finds a notebook by title"
+  type "search" "Federwerk"
+  clock data
+  expect tree has "book-seed"
+  type "search" "zzzz"
+  clock data
+  expect tree missing "book-seed"
+  expect tree has "empty"
+
+test "the graph lists notebooks"
+  tap "open-graph"
+  clock data
+  expect tree has "graph-seed"
+  expect tree has "graph-seed-deck"
+
+test "present mode shows the page and returns"
+  tap "book-seed"
+  clock data
+  tap "present"
+  clock data
+  expect tree has "present-page"
+  expect text "present-label" == "1 / 1"
+  tap "present-close"
+  clock data
+  expect tree has "page"

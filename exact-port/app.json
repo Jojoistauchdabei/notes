@@ -1,0 +1,22 @@
+{
+  "host": {
+    "web": {},
+    "linux": {}
+  },
+  "deploy": {
+    "store": {
+      "web": "0",
+      "linux": "0"
+    }
+  },
+  "$schema": ".exact/checkout/scripts/app.schema.json",
+  "name": "federwerk",
+  "short_name": "federwerk",
+  "id": "com.federwerk.app",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "id": "com.federwerk.app",
+    "name": "federwerk"
+  }
+}

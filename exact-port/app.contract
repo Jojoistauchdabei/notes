@@ -1,0 +1,542 @@
+// Federwerk, nativ auf Exact. Notizbuch, Karteikarten, Markdown, Papier.
+// Format `federwerk-1`. app.ts antwortet. Layout bleibt CSS; Farbe/Schrift/
+// Präsentation bleibt Plattform.
+
+shape Point
+  x: number
+  y: number
+  p: number
+
+shape Stroke
+  id: string
+  tool: string
+  color: string
+  size: number
+  points: Point[]
+  updatedAt: number
+
+shape TextBox
+  id: string
+  x: number
+  y: number
+  html: string
+  updatedAt: number
+  fontSize: number
+  color: string
+  align: string
+
+shape ImageItem
+  id: string
+  x: number
+  y: number
+  w: number
+  src: string
+
+shape Page
+  id: string
+  strokes: Stroke[]
+  texts: TextBox[]
+  images: ImageItem[]
+  bg: string
+  sizeW: number
+  sizeH: number
+  hasSize: bool
+  markdown: string
+  paper: string
+
+shape BookSummary
+  id: string
+  title: string
+  paper: string
+  updatedAt: number
+  folderId: string
+  folderName: string
+  kind: string
+  pageCount: number
+  dueCount: number
+  cardCount: number
+
+shape Folder
+  id: string
+  name: string
+  parentId: string
+  createdAt: number
+  updatedAt: number
+
+shape Library
+  ready: bool
+  books: BookSummary[]
+  folders: Folder[]
+
+shape Book
+  id: string
+  title: string
+  paper: string
+  updatedAt: number
+  folderId: string
+  lang: string
+  kind: string
+  pages: Page[]
+
+shape Card
+  id: string
+  front: string
+  back: string
+  due: number
+  interval: number
+  reps: number
+  suspended: bool
+  dueLabel: string
+
+shape Deck
+  bookId: string
+  title: string
+  cards: Card[]
+  dueCount: number
+  newCount: number
+  total: number
+  retention: number
+  streak: number
+
+shape SearchHit
+  id: string
+  score: number
+
+shape SearchHits
+  hits: SearchHit[]
+
+shape GraphNode
+  id: string
+  title: string
+  pages: number
+  degree: number
+
+shape GraphData
+  nodes: GraphNode[]
+
+shape Ack
+  ok: bool
+  error: string
+
+routes nav
+  library "/"
+  book "/book/:id"
+  deck "/deck/:id"
+  graph "/graph"
+  present "/present/:id"
+
+component Federwerk
+  resource lib = library() as shape Library else empty(ready=false)
+  state query = ""
+  state tool = "pen"
+  state penColor = "#2a1a0e"
+  state penSize = 3
+  state eraserMode = "standard"
+  state folderFilter = ""
+  state renameId = ""
+  state renameTitle = ""
+  state moveId = ""
+  resource hits = search(query) when query != "" as shape SearchHits else empty(hits=[])
+
+  derive shown = query != "" ? lib.books.filter(b => hits.hits.filter(h => h.id == b.id).length > 0) : lib.books.filter(b => folderFilter == "" or b.folderId == folderFilter)
+
+  mutation added as shape Ack queue refreshes lib
+  mutation changed as shape Ack queue refreshes lib
+  mutation removed as shape Ack queue refreshes lib
+  mutation folderAdded as shape Ack queue refreshes lib
+
+  action addBook
+    send added = addBook("Unbenannt", "notebook")
+  action addDeck
+    send added = addBook("Neues Deck", "flashcards")
+  action addFolder
+    send folderAdded = addFolder("Neuer Ordner", "")
+  action rename(id: string, title: string)
+    send changed = renameBook(id, title)
+  action move(id: string, folderId: string)
+    send changed = moveBook(id, folderId)
+  action remove(id: string)
+    send removed = deleteBook(id)
+  action backToLibrary
+    nav = back(nav)
+  action setQuery(v: string)
+    query = v
+  action setFolder(v: string)
+    folderFilter = v
+  action askRename(id: string)
+    renameId = id
+    renameTitle = ""
+    showModal("rename-book")
+  action editRename(v: string)
+    renameTitle = v
+  action saveRename
+    rename(renameId, renameTitle)
+    close("rename-book")
+  action askMove(id: string)
+    moveId = id
+    showModal("move-book")
+  action moveTo(folderId: string)
+    move(moveId, folderId)
+    close("move-book")
+  action setTool(t: string)
+    tool = t
+  action setPenColor(c: string)
+    penColor = c
+  action setPenSize(n: number)
+    penSize = n
+  action setEraserMode(m: string)
+    eraserMode = m
+
+  view
+    main testId="root" navigationKey=`${top(nav).id}` width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` navigationScroll="content" position="absolute" inset=0 display="flex" flex-direction="column"
+          header display="flex" align-items="center" gap=8 padding=12
+            if e.name == "book" or e.name == "deck" or e.name == "present"
+              button press=backToLibrary aria-label="Zurück" testId="back"
+                image "symbol:back"
+            text "Federwerk" role="heading" aria-level=1 flex=1
+            if e.name == "library"
+              input type="search" value=query input=setQuery placeholder="Suchen…" aria-label="Suchen" testId="search" max-width="20rem"
+              link href=path("graph") testId="open-graph"
+                text "Graph"
+            button press=addBook aria-label="Neues Notizbuch" testId="add-book" buttonStyle="bordered-prominent"
+              image "symbol:add"
+          scroll id="content" flex=1 min-height=0
+            if e.name == "present"
+              PresentView(bookId=e.params.id, closePresent=backToLibrary)
+            else if e.name == "book"
+              BookCanvas(bookId=e.params.id, tool=tool, penColor=penColor, penSize=penSize, eraserMode=eraserMode, setTool=setTool, setPenColor=setPenColor, setPenSize=setPenSize, setEraserMode=setEraserMode)
+            else if e.name == "deck"
+              DeckScreen(bookId=e.params.id)
+            else if e.name == "graph"
+              GraphView()
+            else
+              LibraryView(lib=lib, shown=shown, query=query, folderFilter=folderFilter, addBook=addBook, addDeck=addDeck, addFolder=addFolder, askRename=askRename, askMove=askMove, remove=remove, setFolder=setFolder)
+      dialog id="rename-book" aria-label="Umbenennen"
+        column gap=8 padding=16
+          text "Titel" role="heading" aria-level=2
+          input id="rename-title" value=renameTitle input=editRename aria-label="Titel" testId="rename-title"
+          row gap=8 justify-content="flex-end"
+            button commandfor="rename-book" command="close"
+              text "Abbrechen"
+            button press=saveRename buttonStyle="bordered-prominent" testId="rename-save"
+              text "Speichern"
+      dialog id="move-book" aria-label="Ordner wählen"
+        column gap=8 padding=16
+          text "Ordner" role="heading" aria-level=2
+          button press=moveTo("") testId="move-none"
+            text "Kein Ordner"
+          for f in lib.folders key=f.id
+            button press=moveTo(f.id) testId=`move-${f.id}`
+              text f.name
+          button commandfor="move-book" command="close"
+            text "Abbrechen"
+
+fn matchesBook(b: BookSummary, q: string): bool = b.title.toLowerCase().includes(q.trim().toLowerCase())
+fn toolLabel(t: string): string = t == "pen" ? "Stift" : t == "marker" ? "Marker" : t == "eraser" ? "Radierer" : t == "text" ? "Text" : t == "move" ? "Auswahl" : t == "laser" ? "Laser" : t
+fn kindLabel(k: string): string = k == "flashcards" ? "Karteikarten" : "Notizbuch"
+
+component LibraryView
+  props
+    lib: Library
+    shown: BookSummary[]
+    query: string
+    folderFilter: string
+    addBook: action
+    addDeck: action
+    addFolder: action
+    askRename: action
+    askMove: action
+    remove: action
+    setFolder: action
+  view
+    column padding=16 gap=12
+      row gap=8 flex-wrap="wrap"
+        button press=addBook testId="new-notebook"
+          image "symbol:add"
+          text "Notizbuch"
+        button press=addDeck testId="new-deck"
+          text "Karteikarten"
+        button press=addFolder testId="new-folder"
+          text "Ordner"
+      if lib.folders.length > 0
+        row gap=6 flex-wrap="wrap" testId="folder-bar"
+          button press=setFolder("") aria-pressed=(folderFilter == "")
+            text "Alle"
+          for f in lib.folders key=f.id
+            button press=setFolder(f.id) aria-pressed=(folderFilter == f.id) testId=`folder-${f.id}`
+              text f.name
+      if shown.length == 0
+        text (query != "" ? "Keine Treffer." : "Noch keine Dokumente.") testId="empty"
+      else
+        for b in shown key=b.id
+          column gap=2 border-bottom="1px solid -exact-separator" padding="8px 0"
+            if b.kind == "flashcards"
+              link href=path("deck", b.id) testId=`book-${b.id}` display="block" width="100%" text-align="left" padding=12 border-radius=12 background-color="transparent" box-sizing="border-box"
+                BookRowFace(book=b)
+            else
+              link href=path("book", b.id) testId=`book-${b.id}` display="block" width="100%" text-align="left" padding=12 border-radius=12 background-color="transparent" box-sizing="border-box"
+                BookRowFace(book=b)
+            row gap=6 padding="0 12px 4px 12px" flex-wrap="wrap"
+              button press=askRename(b.id) aria-label="Umbenennen" testId=`rename-${b.id}`
+                text "Umbenennen"
+              button press=askMove(b.id) aria-label="Ordner wählen" testId=`move-${b.id}`
+                text "Ordner"
+              button press=remove(b.id) destructive=true aria-label="Löschen" testId=`delete-${b.id}`
+                image "symbol:delete"
+
+component BookRowFace
+  props
+    book: BookSummary
+  view
+    row gap=12 align-items="center"
+      column flex=1 min-width=0 gap=4
+        text book.title role="heading" aria-level=2 font="-exact-headline" min-width=0
+        text kindLabel(book.kind) + " · " + book.pageCount.toString() + " Seite(n)" + (book.folderName != "" ? " · " + book.folderName : "") font="-exact-footnote" color="-exact-secondary-label"
+        text book.paper font="-exact-caption1" color="-exact-tertiary-label" testId=`paper-${book.id}`
+        if book.kind == "flashcards"
+          text (book.dueCount.toString() + " fällig · " + book.cardCount.toString() + " Karten") font="-exact-caption1" color="-exact-secondary-label"
+      image "symbol:forward-chevron" aria-hidden=true font="-exact-footnote" color="-exact-tertiary-label"
+
+component BookCanvas
+  props
+    bookId: string
+    tool: string
+    penColor: string
+    penSize: number
+    eraserMode: string
+    setTool: action
+    setPenColor: action
+    setPenSize: action
+    setEraserMode: action
+  resource book = book(bookId) as shape Book else empty()
+  state pageIdx = 0
+  state drawing: Point[] = []
+  state active = false
+  state draft = ""
+  state draftPage = ""
+  mutation strokeAdded as shape Ack queue refreshes book
+  mutation erased as shape Ack queue refreshes book
+  mutation pageAdded as shape Ack queue refreshes book
+  mutation pageDeleted as shape Ack queue refreshes book
+  mutation cleared as shape Ack queue refreshes book
+  mutation paperSet as shape Ack queue refreshes book
+  mutation textSet as shape Ack queue refreshes book
+  derive page = match book.pages.at(pageIdx) { case some(p) => p, case none => Page(id="", strokes=[], texts=[], images=[], bg="", sizeW=1000, sizeH=1414, hasSize=false, markdown="", paper="") }
+  derive canPrev = pageIdx > 0
+  derive canNext = pageIdx < book.pages.length - 1
+  derive isPen = tool == "pen" or tool == "marker"
+  derive md = draftPage == page.id ? draft : page.markdown
+
+  action prevPage
+    if pageIdx > 0
+      pageIdx = pageIdx - 1
+  action nextPage
+    if pageIdx < book.pages.length - 1
+      pageIdx = pageIdx + 1
+  action appendPage
+    send pageAdded = addPage(bookId, page.id)
+  action removePage
+    send pageDeleted = deletePage(bookId, page.id)
+  action wipePage
+    send cleared = clearPage(bookId, page.id)
+  action choosePaper(p: string)
+    send paperSet = setPaper(bookId, p)
+  action editMd(v: string)
+    draft = v
+    draftPage = page.id
+  action saveMd
+    send textSet = setPageText(bookId, page.id, md)
+    draft = ""
+    draftPage = ""
+  action penDown(e: PointerEvent)
+    if isPen
+      active = true
+      drawing = [Point(x=e.offsetX, y=e.offsetY, p=e.pressure)]
+    else if tool == "eraser"
+      send erased = eraseAt(bookId, page.id, e.offsetX, e.offsetY, penSize, eraserMode)
+  action penMove(e: PointerEvent)
+    if tool == "eraser"
+      send erased = eraseAt(bookId, page.id, e.offsetX, e.offsetY, penSize, eraserMode)
+    else if active
+      drawing = drawing.concat([Point(x=e.offsetX, y=e.offsetY, p=e.pressure)])
+  action penUp(e: PointerEvent)
+    if active and isPen
+      let next = drawing.concat([Point(x=e.offsetX, y=e.offsetY, p=e.pressure)])
+      drawing = next
+      active = false
+      send strokeAdded = addStroke(bookId, page.id, tool, penColor, penSize, next)
+      drawing = []
+    else
+      active = false
+
+  view
+    column flex=1
+      row gap=8 padding=8 align-items="center" flex-wrap="wrap" testId="toolbar"
+        for t in ["pen", "marker", "eraser", "text", "laser"] key=t
+          button press=setTool(t) testId=`tool-${t}` aria-label=toolLabel(t) aria-pressed=(tool == t) appearance="none"
+            text toolLabel(t)
+        for c in ["#2a1a0e", "#c62828", "#1565c0", "#2e7d32", "#6a1b9a"] key=c
+          button press=setPenColor(c) aria-label=`Farbe ${c}` testId=`color-${c}` appearance="none" padding=4 min-width=24 min-height=24
+            text "●"
+        button press=setPenSize(penSize > 2 ? penSize - 1 : 1) aria-label="Dünner" testId="size-down"
+          text "−"
+        text penSize.toString() testId="size-label"
+        button press=setPenSize(penSize < 30 ? penSize + 1 : 30) aria-label="Dicker" testId="size-up"
+          text "+"
+        button press=setEraserMode("standard") aria-pressed=(eraserMode == "standard") testId="eraser-standard"
+          text "Radierer"
+        button press=setEraserMode("stroke") aria-pressed=(eraserMode == "stroke") testId="eraser-stroke"
+          text "Ganz"
+        button press=setEraserMode("precision") aria-pressed=(eraserMode == "precision") testId="eraser-precision"
+          text "Präzise"
+        button press=prevPage disabled=(not canPrev) aria-label="Vorige Seite" testId="prev"
+          image "symbol:back"
+        text (pageIdx + 1).toString() + " / " + book.pages.length.toString() testId="page-label"
+        button press=nextPage disabled=(not canNext) aria-label="Nächste Seite" testId="next"
+          image "symbol:forward-chevron"
+        button press=appendPage aria-label="Seite hinzufügen" testId="add-page"
+          image "symbol:add"
+        button press=removePage disabled=(book.pages.length <= 1) aria-label="Seite löschen" testId="delete-page"
+          image "symbol:delete"
+        button press=wipePage aria-label="Seite leeren" testId="clear-page" destructive=true
+          image "symbol:delete"
+        link href=path("present", bookId) testId="present"
+          text "Präsentieren"
+      row gap=6 padding="0 8px 8px 8px" flex-wrap="wrap" testId="paper-bar"
+        for p in ["blank-a4", "lined-a4", "grid-a4", "dots-a4", "cornell-a4", "todo-a4"] key=p
+          button press=choosePaper(p) aria-pressed=(book.paper == p) testId=`paper-${p}`
+            text p
+      if tool == "text"
+        column gap=6 padding=8 border-bottom="1px solid -exact-separator" testId="md-editor"
+          text "Markdown" role="heading" aria-level=2
+          textarea id="page-md" value=md input=editMd markup="markdown" rows=6 aria-label="Seitentext" testId="page-md"
+          row gap=8 flex-wrap="wrap"
+            button press=saveMd buttonStyle="bordered-prominent" testId="save-md"
+              text "Speichern"
+            text "Markdown wird als Text auf der Seite abgelegt." font="-exact-footnote" color="-exact-secondary-label"
+      scroll flex=1 min-height=0 id="page-scroll"
+        row overflow-x="scroll" overflow-y="hidden" min-width=0
+          canvas surface=ink(page) pointerdown=penDown pointermove=penMove pointerup=penUp touch-action="none" width=1000 height=1414 testId="page" background-color="Canvas"
+
+component PresentView
+  props
+    bookId: string
+    closePresent: action
+  resource book = book(bookId) as shape Book else empty()
+  state idx = 0
+  derive page = match book.pages.at(idx) { case some(p) => p, case none => Page(id="", strokes=[], texts=[], images=[], bg="", sizeW=1000, sizeH=1414, hasSize=false, markdown="", paper="") }
+  action prevPage
+    if idx > 0
+      idx = idx - 1
+  action nextPage
+    if idx < book.pages.length - 1
+      idx = idx + 1
+  view
+    column flex=1 min-height=0 background-color="Canvas"
+      row gap=8 padding=8 align-items="center" flex-wrap="wrap" background-color="-exact-secondary-grouped-background"
+        button press=closePresent aria-label="Beenden" testId="present-close"
+          text "Fertig"
+        text "Präsentation" flex=1
+        text (idx + 1).toString() + " / " + book.pages.length.toString() testId="present-label"
+      canvas surface=ink(page) width="100%" height="100%" flex=1 min-height=0 testId="present-page" background-color="Canvas"
+      row gap=8 padding=8 justify-content="center"
+        button press=prevPage disabled=(idx == 0) testId="present-prev" aria-label="Vorige Seite"
+          image "symbol:back"
+        button press=nextPage disabled=(idx >= book.pages.length - 1) testId="present-next" aria-label="Nächste Seite"
+          image "symbol:forward-chevron"
+
+component GraphView
+  resource g = graph() as shape GraphData else empty(nodes=[])
+  view
+    column padding=16 gap=8
+      text "Graph" role="heading" aria-level=2
+      text "Wikilinks verbinden Notizen: [[Titel]]." font="-exact-footnote" color="-exact-secondary-label"
+      if g.nodes.length == 0
+        text "Noch keine Notizen." testId="graph-empty"
+      else
+        for n in g.nodes key=n.id
+          link href=path("book", n.id) testId=`graph-${n.id}` display="block" width="100%" text-align="left" padding=12 border-radius=12 border="1px solid -exact-separator" box-sizing="border-box"
+            row gap=8 align-items="center"
+              column flex=1 min-width=0 gap=2
+                text n.title role="heading" aria-level=3 font="-exact-headline" min-width=0
+                text n.pages.toString() + " Seiten · " + n.degree.toString() + " Verbindungen" font="-exact-footnote" color="-exact-secondary-label"
+              image "symbol:forward-chevron" aria-hidden=true font="-exact-footnote"
+
+component DeckScreen
+  props
+    bookId: string
+  resource deck = deck(bookId) as shape Deck else empty()
+  state idx = 0
+  state flipped = false
+  state front = ""
+  state back = ""
+  mutation added as shape Ack queue refreshes deck
+  mutation reviewed as shape Ack queue refreshes deck
+  mutation deleted as shape Ack queue refreshes deck
+  derive card = match deck.cards.at(idx) { case some(c) => c, case none => Card(id="", front="", back="", due=0, interval=0, reps=0, suspended=false, dueLabel="") }
+
+  action addCard
+    if front.trim() != "" and back.trim() != ""
+      send added = addCard(bookId, front.trim(), back.trim())
+      front = ""
+      back = ""
+  action editFront(v: string)
+    front = v
+  action editBack(v: string)
+    back = v
+  action flip
+    flipped = not flipped
+  action grade(g: string)
+    if card.id != ""
+      send reviewed = reviewCard(bookId, card.id, g)
+      flipped = false
+      if idx + 1 < deck.cards.length
+        idx = idx + 1
+      else
+        idx = 0
+  action removeCard
+    if card.id != ""
+      send deleted = deleteCard(bookId, card.id)
+      flipped = false
+      if idx + 1 < deck.cards.length
+        idx = idx + 1
+      else
+        idx = 0
+
+  view
+    column padding=16 gap=12
+      text deck.title role="heading" aria-level=2 testId="deck-title"
+      row gap=12 flex-wrap="wrap"
+        text deck.total.toString() + " Karten" font="-exact-footnote" testId="deck-total"
+        text deck.dueCount.toString() + " fällig" font="-exact-footnote" testId="deck-due"
+        text deck.newCount.toString() + " neu" font="-exact-footnote"
+        text deck.retention.toString() + "% richtig" font="-exact-footnote"
+        text deck.streak.toString() + " Tage Serie" font="-exact-footnote"
+      if deck.cards.length == 0
+        text "Noch keine Karten." testId="deck-empty"
+      else
+        column gap=8 padding=16 border-radius=12 border="1px solid -exact-separator" testId="card"
+          text (flipped ? card.back : card.front) role="heading" aria-level=3 font="-exact-title3" testId="card-text"
+          text card.dueLabel font="-exact-footnote" color="-exact-secondary-label"
+          button press=flip testId="flip"
+            text (flipped ? "Vorderseite" : "Umdrehen")
+        if flipped
+          row gap=6 flex-wrap="wrap" testId="grades"
+            button press=grade("again") testId="grade-again" destructive=true
+              text "Nochmal"
+            button press=grade("hard") testId="grade-hard"
+              text "Schwer"
+            button press=grade("good") testId="grade-good" buttonStyle="bordered-prominent"
+              text "Gut"
+            button press=grade("easy") testId="grade-easy"
+              text "Leicht"
+        button press=removeCard aria-label="Karte löschen" testId="delete-card" destructive=true
+          image "symbol:delete"
+      column gap=8 padding-top=12 border-top="1px solid -exact-separator"
+        text "Neue Karte" role="heading" aria-level=2
+        input value=front input=editFront placeholder="Vorderseite" aria-label="Vorderseite" testId="new-front"
+        input value=back input=editBack placeholder="Rückseite" aria-label="Rückseite" testId="new-back"
+        button press=addCard buttonStyle="bordered-prominent" testId="add-card"
+          text "Karte hinzufügen"

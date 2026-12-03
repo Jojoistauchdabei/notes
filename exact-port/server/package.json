@@ -1,0 +1,19 @@
+{
+  "name": "federwerk-server",
+  "version": "1.9.0",
+  "description": "Federwerk HTTP server, ported to clean TypeScript / Node ESM. Zero external dependencies (node:http, node:sqlite, node:crypto).",
+  "type": "module",
+  "main": "index.ts",
+  "bin": {
+    "federwerk-gc": "gc.ts"
+  },
+  "scripts": {
+    "start": "node index.ts",
+    "gc": "node gc.ts",
+    "test": "node --test test/"
+  },
+  "dependencies": {},
+  "engines": {
+    "node": ">=22.6.0"
+  }
+}
