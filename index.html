@@ -746,6 +746,11 @@
   <!-- Übersetzt zwischen Office-Modell und dem WordCraft-JSON. Muss nach dem
        Adapter geladen werden, wird aber von ihm nicht referenziert. -->
   <script src="js/office-bridge.js"></script>
+  <!-- Editoren für Tabelle und Präsentation. Der Writer fragt sie über
+       window.FederwerkOfficeSheet / FederwerkOfficeSlides; fehlen sie, zeigt er
+       statt dessen einen Hinweis statt eines leeren Editors. -->
+  <script src="js/office-sheet.js"></script>
+  <script src="js/office-slides.js"></script>
   <!-- Grafik-Engine (PSD/SVG/IDML aus craft-wasm). Wie das Office-WASM laedt sie
        die 13 MB erst bei Bedarf nach, deshalb nur der Adapter im Bundle. -->
   <script src="js/craft-engine.js"></script>
