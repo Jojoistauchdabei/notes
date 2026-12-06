@@ -16,6 +16,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { Readable } = require('stream');
 
 const db = require('./db.js');
 const auth = require('./auth.js');
@@ -93,6 +94,25 @@ const readJson = async (req) => {
   try { return JSON.parse(raw.toString('utf8')); }
   catch { throw Object.assign(new Error('Ungültiges JSON.'), { status: 400 }); }
 };
+
+/* KI-Chat: Nachrichtenliste aus dem Request pruefen.
+ *
+ * Bewusst streng und klein: Rollen nur user/assistant/system, Inhalt als
+ * Text begrenzt, die letzten 24 Nachrichten. Alles andere wird nicht
+ * "gedeutet", sondern abgelehnt bzw. abgeschnitten - der Chat geht an ein
+ * Modell, das keine Dateien oder Sonderfelder braucht.
+ */
+function aiMessages(body) {
+  const raw = Array.isArray(body && body.messages) ? body.messages : [];
+  const out = [];
+  for (const m of raw.slice(-24)) {
+    const role = m && m.role === 'assistant' ? 'assistant' : m && m.role === 'system' ? 'system' : 'user';
+    const content = String((m && m.content) || '').slice(0, 16000);
+    if (content.trim()) out.push({ role, content });
+  }
+  if (!out.length) throw Object.assign(new Error('messages fehlt.'), { status: 400 });
+  return out;
+}
 
 /* Multipart-Parser fuer Datei-Uploads.
  *
@@ -347,6 +367,73 @@ async function handleApi(req, res, u) {
     const handle = createMcpHandler(deps);
     const result = await handle(body);
     return sendJson(res, 200, result);
+  }
+
+  // ---- KI-Chat ----
+  //
+  // Ein duenner Proxy zum lokalen llama.cpp (OpenAI-kompatibel). Die URL
+  // steht in FW_AI_URL, das Modell optional in FW_AI_MODEL. Der Server
+  // streamt die Antwort durch (SSE), damit auf dem iPad Woerter erscheinen,
+  // waehrend das Modell rechnet - bei 27B auf CPU zaehlt das.
+  if (p === '/api/ai/chat' && m === 'POST') {
+    const body = await readJson(req);
+    const base = String(process.env.FW_AI_URL || '').replace(/\/+$/, '');
+    if (!base) throw Object.assign(new Error('KI-Backend nicht konfiguriert (FW_AI_URL).'), { status: 503 });
+    const messages = aiMessages(body);
+    const context = typeof body.context === 'string' ? body.context.slice(0, 16000) : '';
+    if (context.trim()) {
+      messages.unshift({
+        role: 'system',
+        content:
+          'Du bist der KI-Assistent in Federwerk, einer Handschrift-Notizbuch-App. ' +
+          'Antworte knapp und auf Deutsch.\n\nAuszug aus dem gerade geoeffneten Dokument:\n' + context,
+      });
+    }
+    const controller = new AbortController();
+    // Nur abbrechen, wenn der Client wirklich weg ist - res 'close' kommt
+    // auch nach einer fertigen Antwort.
+    res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+    let upstream;
+    try {
+      upstream = await fetch(base + '/v1/chat/completions', {
+        method: 'POST',
+        headers: Object.assign(
+          { 'Content-Type': 'application/json' },
+          process.env.FW_AI_KEY ? { Authorization: 'Bearer ' + process.env.FW_AI_KEY } : {},
+        ),
+        body: JSON.stringify({
+          model: process.env.FW_AI_MODEL || 'local',
+          messages,
+          stream: true,
+          temperature: Number(process.env.FW_AI_TEMPERATURE || 0.7),
+          max_tokens: Math.min(Math.max(Number(body.max_tokens) || 1024, 64), 4096),
+        }),
+        signal: controller.signal,
+      });
+    } catch (e) {
+      throw Object.assign(new Error('KI-Backend nicht erreichbar: ' + ((e && e.message) || e)), { status: 502 });
+    }
+    if (!upstream.ok) {
+      let detail = '';
+      try { detail = (await upstream.text()).slice(0, 300); } catch { /* ignore */ }
+      throw Object.assign(
+        new Error('KI-Backend antwortet mit HTTP ' + upstream.status + (detail ? ': ' + detail : '')),
+        { status: 502 },
+      );
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
+    });
+    const upstreamStream = Readable.fromWeb(upstream.body);
+    // Der Client kann jederzeit weg sein (Tab zu, iPad gesperrt) – das ist
+    // Abbruch, kein Serverfehler: Fehler schlucken, statt den Prozess mit
+    // einem unbehandelten 'error'-Event zu beenden.
+    upstreamStream.on('error', () => { try { res.end(); } catch { /* ignore */ } });
+    res.on('error', () => upstreamStream.destroy());
+    upstreamStream.pipe(res);
+    return undefined;
   }
 
   // ---- Live-Kanal ----

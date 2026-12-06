@@ -1835,3 +1835,70 @@ button.inactive:hover { background: var(--mini-button-hover-bg); }
 @media print {
   .ipad-rail, .ipad-sheet, .ipad-sheet-backdrop, .ipad-pages-backdrop { display: none !important; }
 }
+
+/* ===== KI-Chat (js/ai-chat.js) ============================================
+ * Gespraech mit dem selbst gehosteten Modell. Formen wie die uebrigen
+ * Overlays; der Verlauf ist eine schlichte Blasenliste.
+ * ====================================================================== */
+.ai-chat-modal { max-width: 640px; }
+.ai-chat-messages {
+  flex: 1;
+  min-height: 220px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--field-bg);
+  -webkit-overflow-scrolling: touch;
+}
+.ai-chat-empty { color: var(--muted); font-size: 14px; text-align: center; margin: auto; }
+.ai-chat-msg { display: flex; }
+.ai-chat-msg--user { justify-content: flex-end; }
+.ai-chat-bubble {
+  max-width: 86%;
+  padding: 9px 13px;
+  border-radius: 16px;
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  color: var(--ink);
+}
+.ai-chat-msg--user .ai-chat-bubble { background: var(--accent); color: #fff; border-color: var(--accent); border-bottom-right-radius: 6px; }
+.ai-chat-msg--assistant .ai-chat-bubble { border-bottom-left-radius: 6px; }
+.ai-chat-bubble.is-thinking { opacity: 0.6; font-style: italic; }
+.ai-chat-bubble.is-error { border-color: var(--danger); color: var(--danger); background: rgba(239, 68, 68, 0.08); }
+.ai-chat-status { font-size: 12px; color: var(--muted); padding: 0 16px; min-height: 18px; }
+.ai-chat-inputrow {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--toolbar-bg);
+}
+.ai-chat-inputrow textarea {
+  flex: 1;
+  resize: none;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.4;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--field-bg);
+  color: var(--ink);
+  max-height: 160px;
+}
+.ai-chat-inputrow textarea:focus { outline: none; border-color: var(--accent); }
+.ai-chat-inputrow button { flex: 0 0 auto; min-height: 40px; }
+.ai-chat-foot { justify-content: space-between; align-items: center; gap: 8px; }
+.ai-chat-context { display: flex; gap: 6px; align-items: center; margin: 0; font-size: 13px; }
+.ai-chat-context input { width: auto; }
+.ipad-ui .ai-chat-modal { border-radius: 22px; }
+.ipad-ui .ai-chat-messages { max-height: 56vh; }
+@media print { .ai-chat-modal { display: none !important; } }

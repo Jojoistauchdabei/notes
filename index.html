@@ -128,6 +128,7 @@
         <button class="mini-button" onclick="openTextEditorForSelected()" aria-label="Texteditor öffnen">✎ Texteditor</button>
         <button class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('host')" aria-label="Seite live mit anderen teilen" title="Seite live teilen (Share-Link + Live-Cursor)">🔴 Live</button>
         <button class="mini-button" id="presentBtn" onclick="presentToggle()" aria-label="Auf zweiten Bildschirm präsentieren" aria-pressed="false" title="Dokument auf zweiten Monitor / Apple TV spiegeln. Die Hauptansicht bleibt unverändert und steuert die Show.">▶ Präsentieren</button>
+        <button class="mini-button" onclick="window.FederwerkChat && FederwerkChat.open()" aria-label="KI-Chat öffnen" title="KI-Chat: das selbst gehostete Sprachmodell fragen, optional mit der aktuellen Seite als Kontext">💬 KI-Chat</button>
         <button class="mini-button" onclick="clearPage()" aria-label="Seite leeren">Seite leeren</button>
       </div>
     </div>
@@ -687,6 +688,30 @@
   </div>
   <div id="liveBar" class="no-print" aria-live="polite"></div>
 
+  <!-- KI-CHAT-OVERLAY: Gespräch mit dem selbst gehosteten Modell
+       (Server-Route /api/ai/chat → llama.cpp im LLM-LXC).
+       Der Verlauf lebt nur im Speicher dieses Tabs. -->
+  <div id="aiChatOverlay" class="editor-overlay" onclick="if (event.target === this) FederwerkChat.close()">
+    <div class="editor-modal ai-chat-modal" role="dialog" aria-modal="true" aria-label="KI-Chat">
+      <div class="editor-header">
+        <div class="editor-header-title">💬 KI-CHAT</div>
+        <button type="button" class="mini-button" onclick="FederwerkChat.close()" style="font-size:14px;padding:2px 8px;line-height:1" aria-label="KI-Chat schließen">✕</button>
+      </div>
+      <div class="ai-chat-messages" id="aiChatMessages" aria-live="polite">
+        <div class="ai-chat-empty" id="aiChatEmpty">Frag etwas zu deinen Notizen – oder einfach drauflos.</div>
+      </div>
+      <div class="ai-chat-status" id="aiChatStatus" aria-live="polite"></div>
+      <div class="ai-chat-inputrow">
+        <textarea id="aiChatInput" rows="1" placeholder="Frage an das lokale Modell … (Enter sendet, Shift+Enter = Zeile)" aria-label="Nachricht"></textarea>
+        <button type="button" id="aiChatSend" onclick="FederwerkChat.send()" aria-label="Senden">Senden</button>
+      </div>
+      <div class="editor-footer ai-chat-foot">
+        <label class="ai-chat-context"><input type="checkbox" id="aiChatContext" checked> aktuelle Seite als Kontext</label>
+        <button type="button" class="inactive" onclick="FederwerkChat.clear()" aria-label="Chat-Verlauf löschen">Verlauf löschen</button>
+      </div>
+    </div>
+  </div>
+
   <!-- iPad-UI (js/ipad.js): schwebendes Werkzeug-Rail + Sheet.
        Auf dem Desktop ausgeblendet. Die vorhandenen Gruppen aus Kopf- und
        Werkzeugleiste werden auf dem iPad hier hinein verschoben statt
@@ -696,6 +721,7 @@
     <div class="ipad-rail-sep" aria-hidden="true"></div>
     <div class="ipad-rail-slot" id="ipadRailActions"></div>
     <div class="ipad-rail-sep" aria-hidden="true"></div>
+    <button type="button" class="ipad-rail-btn" id="ipadRailChat" onclick="window.FederwerkChat && FederwerkChat.open()" aria-label="KI-Chat">💬</button>
     <button type="button" class="ipad-rail-btn" id="ipadRailPages" onclick="toggleRail(0, event)" aria-label="Seitenübersicht">🗎</button>
     <button type="button" class="ipad-rail-btn" id="ipadRailMore" aria-label="Weitere Werkzeuge und Aktionen" aria-expanded="false">⋯</button>
   </div>
@@ -764,6 +790,7 @@
   <script src="js/appwrite-sync.js"></script>
   <script src="js/liveshare.js"></script>
   <script src="js/updater.js"></script>
+  <script src="js/ai-chat.js"></script>
   <script src="js/ipad.js"></script>
 </body>
 </html>
