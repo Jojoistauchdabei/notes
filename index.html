@@ -687,6 +687,28 @@
   </div>
   <div id="liveBar" class="no-print" aria-live="polite"></div>
 
+  <!-- iPad-UI (js/ipad.js): schwebendes Werkzeug-Rail + Sheet.
+       Auf dem Desktop ausgeblendet. Die vorhandenen Gruppen aus Kopf- und
+       Werkzeugleiste werden auf dem iPad hier hinein verschoben statt
+       nachgebaut – IDs und onclick-Handler bleiben dieselben. -->
+  <div class="ipad-rail no-print" id="ipadRail" hidden aria-label="Werkzeugleiste (iPad)">
+    <div class="ipad-rail-slot" id="ipadRailTools"></div>
+    <div class="ipad-rail-sep" aria-hidden="true"></div>
+    <div class="ipad-rail-slot" id="ipadRailActions"></div>
+    <div class="ipad-rail-sep" aria-hidden="true"></div>
+    <button type="button" class="ipad-rail-btn" id="ipadRailPages" onclick="toggleRail(0, event)" aria-label="Seitenübersicht">🗎</button>
+    <button type="button" class="ipad-rail-btn" id="ipadRailMore" aria-label="Weitere Werkzeuge und Aktionen" aria-expanded="false">⋯</button>
+  </div>
+  <div class="ipad-sheet-backdrop no-print" id="ipadSheetBackdrop" hidden></div>
+  <div class="ipad-sheet no-print" id="ipadSheet" role="dialog" aria-modal="true" aria-label="Werkzeuge und Aktionen" hidden>
+    <div class="ipad-sheet-head">
+      <strong>Werkzeuge</strong>
+      <button type="button" class="ipad-sheet-close" id="ipadSheetClose" aria-label="Schließen">✕</button>
+    </div>
+    <div class="ipad-sheet-body" id="ipadSheetBody"></div>
+  </div>
+  <div class="ipad-pages-backdrop no-print" id="ipadPagesBackdrop" hidden></div>
+
   <script src="js/sanitize.js"></script>
   <script src="js/pencil.js"></script>
   <script src="js/inkdraw.js"></script>
@@ -737,5 +759,6 @@
   <script src="js/appwrite-sync.js"></script>
   <script src="js/liveshare.js"></script>
   <script src="js/updater.js"></script>
+  <script src="js/ipad.js"></script>
 </body>
 </html>
