@@ -194,6 +194,32 @@
     checkAuto: function () { return check(false); }
   };
 
+  /* Service-Worker-Update: Der GitHub-Check laeuft hoechstens 1x/24h – ein
+   * frisch installierter Service Worker ist das verlaesslichere Signal.
+   * Sobald die neue Version die Seite kontrolliert (skipWaiting +
+   * clients.claim in sw.js), gibt es einen sichtbaren Hinweis mit Reload.
+   * Ohne das bleibt eine iPad-PWA tagelang auf der alten App-Shell. */
+  if ('serviceWorker' in navigator) {
+    var hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hadController) return; // erster Install: nichts zu aktualisieren
+      showBanner(
+        '<span>Neue Federwerk-Version geladen.</span>' +
+        '<button id="fw-sw-reload" style="background:#8b5a2b;border:none;color:#fff;border-radius:6px;padding:4px 12px;cursor:pointer">Neu laden</button>'
+      );
+      var btn = document.getElementById('fw-sw-reload');
+      if (btn) btn.onclick = function () { location.reload(); };
+    });
+    // Beim Zurueckkommen in den Vordergrund (PWA-Resume) nach einem Update
+    // fragen – sonst passiert das nie, weil die Seite nie neu laedt.
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState !== 'visible') return;
+      navigator.serviceWorker.getRegistration()
+        .then(function (r) { if (r) r.update(); })
+        .catch(function () {});
+    });
+  }
+
   // Verzögerter Autocheck, damit der App-Start nicht blockiert.
   if (document.readyState === 'complete' || document.readyState === 'interactive') {
     setTimeout(function () { check(false); }, 6000);
