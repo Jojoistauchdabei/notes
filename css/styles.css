@@ -1256,6 +1256,207 @@ select { cursor: pointer; }
 
 .fw-office-placeholder { color: var(--muted, #6b6b6b); padding: 20px 0; }
 
+/* ---------- Office: Tabelle ---------- */
+/* Tabelle und Präsentation sind Werkzeuge, kein Blatt: kein Papier, keine
+   78-Zeichen-Spalte, sondern der ganze Bereich. Die Klasse setzt der Writer
+   beim Öffnen (office-writer.js). */
+.fw-office-canvas .fw-office-page { padding: 0; overflow: hidden; }
+.fw-office-canvas .fw-office-paper {
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.fw-office-canvas #officeBlocks { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+
+.fw-sheetleiste {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  flex-wrap: wrap;
+}
+.fw-sheet-ref {
+  font: 600 12px/1 var(--mono, ui-monospace, monospace);
+  min-width: 62px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  text-align: center;
+}
+.fw-sheet-formel {
+  flex: 1 1 240px;
+  min-width: 160px;
+  padding: 5px 8px;
+  font: 13px/1.3 var(--mono, ui-monospace, monospace);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg, transparent);
+  color: inherit;
+}
+.fw-sheet-entwurf { font-size: 11px; opacity: .6; }
+
+.fw-sheet-scroll { overflow: auto; flex: 1 1 auto; background: var(--bg, transparent); }
+.fw-sheet-grid {
+  border-collapse: collapse;
+  table-layout: fixed;
+  font: 13px/1.4 var(--mono, ui-monospace, monospace);
+  width: max-content;
+}
+.fw-sheet-grid th,
+.fw-sheet-grid td {
+  border: 1px solid var(--border);
+  padding: 2px 6px;
+  min-width: 88px;
+  max-width: 260px;
+  height: 24px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.fw-sheet-kopf {
+  background: var(--surface);
+  font-weight: 600;
+  font-size: 11px;
+  opacity: .75;
+  text-align: center;
+  min-width: 34px !important;
+  width: 34px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.fw-sheet-grid td.fw-sheet-kopf, .fw-sheet-grid tr > th.fw-sheet-kopf { z-index: 1; }
+.fw-sheet-grid th.fw-sheet-kopf { left: 0; position: sticky; }
+.fw-sheet-corner { background: var(--surface); min-width: 34px; width: 34px; }
+.fw-sheet-zelle { cursor: cell; }
+.fw-sheet-aktiv { outline: 2px solid var(--accent); outline-offset: -2px; background: rgba(127, 127, 127, .08); }
+.fw-sheet-eingabe {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+}
+
+.fw-sheet-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+  background: var(--surface);
+}
+.fw-sheet-tab {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fw-sheet-tab.is-active { border-color: var(--accent); opacity: 1; font-weight: 600; }
+.fw-sheet-neu { opacity: .7; }
+
+/* ---------- Office: Präsentation ---------- */
+.fw-slide-raster {
+  display: grid;
+  flex: 1 1 auto;
+  min-height: 0;
+  grid-template-columns: minmax(140px, 200px) 1fr;
+  grid-template-rows: auto 1fr;
+  gap: 10px;
+  padding: 10px;
+  height: 100%;
+  min-height: 0;
+}
+.fw-slide-leiste {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.fw-slide-btn {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.fw-slide-btn:hover { border-color: var(--accent); }
+.fw-slide-btn.is-primary { border-color: var(--accent); font-weight: 600; }
+.fw-slide-trenner { flex: 1 1 auto; }
+.fw-slide-zaehler { font-size: 12px; opacity: .7; }
+
+.fw-slide-liste { overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.fw-slide-zeile {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.fw-slide-zeile.is-active { border-color: var(--accent); font-weight: 600; }
+.fw-slide-nr { opacity: .6; min-width: 1.4em; text-align: right; }
+.fw-slide-vorschau { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.fw-slide-flaeche { display: flex; align-items: center; justify-content: center; min-width: 0; }
+.fw-slide-buehne {
+  position: relative;
+  width: min(100%, 960px);
+  aspect-ratio: 16 / 9;
+  background: #fff;
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, .08);
+  overflow: hidden;
+}
+.fw-slide-box {
+  position: absolute;
+  padding: 2px 4px;
+  color: #111;
+  background: transparent;
+  border: 1px dashed transparent;
+  font-size: clamp(11px, 2.2vw, 22px);
+  line-height: 1.25;
+  overflow: hidden;
+  white-space: pre-wrap;
+  outline: none;
+  cursor: text;
+}
+.fw-slide-box:hover { border-color: rgba(0, 0, 0, .2); }
+.fw-slide-box.is-markiert { border-color: var(--accent); border-style: solid; }
+.fw-slide-box.is-drag { cursor: grabbing; border-color: var(--accent); border-style: solid; }
+
+@media (max-width: 720px) {
+  .fw-slide-raster { grid-template-columns: 1fr; grid-template-rows: auto minmax(80px, 30%) 1fr; }
+}
+
 .fw-office-status {
   padding: 6px 12px;
   border-top: 1px solid var(--border);

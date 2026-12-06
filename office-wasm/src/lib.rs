@@ -211,4 +211,38 @@ mod tests {
         assert!(json_to_xlsx("[]").is_err());
         assert!(json_to_pptx("null").is_err());
     }
+
+    /// Das JSON, das js/office-bridge.js fuer Tabelle und Praesentation
+    /// schreibt, muss hier deserialisieren - es hat kein serde(default), also
+    /// bricht der Export bei jedem fehlenden Feld sofort. Gespeist wird von
+    /// den Fixtures, die derselbe Test in JS gegen echte Engine-Ausgabe
+    /// prueft: ein Feld weg aus dem einen, und beide Seiten melden es.
+    #[test]
+    fn federwerk_xlsx_json_laesst_sich_schreiben() {
+        let json = include_str!("../../tests/fixtures/gridcraft-export.json");
+        let bytes = json_to_xlsx(json).expect("Federwerk-JSON wird zu XLSX");
+        assert!(zip_has_part(&bytes, "xl/workbook.xml"), "das Ergebnis ist ein XLSX");
+        let (zurueck, _) = gridcraft_xlsx::read_xlsx(&bytes).expect("und laesst sich lesen");
+        assert_eq!(zurueck.sheets.len(), 1);
+        assert_eq!(zurueck.sheets[0].name, "Tabelle1");
+        assert_eq!(zurueck.sheets[0].cells.len(), 3);
+    }
+
+    #[test]
+    fn federwerk_pptx_json_laesst_sich_schreiben() {
+        let json = include_str!("../../tests/fixtures/deckcraft-export.json");
+        let p: deckcraft_model::Presentation = serde_json::from_str(json).expect("Praesentation deserialisiert");
+        assert!(p.validate().is_empty(), "Folien muessen ihr Layout finden: {:?}", p.validate());
+        let bytes = deckcraft_pptx::export(&p).expect("Praesentation exportieren");
+        assert!(zip_has_part(&bytes, "ppt/presentation.xml"), "das Ergebnis ist ein PPTX");
+        let zurueck = deckcraft_pptx::import(&bytes).expect("und laesst sich lesen");
+        assert_eq!(zurueck.slides.len(), 1);
+        // Federwerk schreibt freie Textfelder, keine Titel-Platzhalter -
+        // deshalb wird der Text der ersten Shape geprueft, nicht title().
+        assert_eq!(zurueck.slides[0].shapes.len(), 1);
+        assert_eq!(
+            zurueck.slides[0].shapes[0].text.as_ref().map(|t| t.text()).as_deref(),
+            Some("Hallo")
+        );
+    }
 }

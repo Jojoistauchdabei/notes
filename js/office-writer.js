@@ -293,19 +293,43 @@ function rememberSelection() {
 
     el('officeTitle').textContent = book.title;
     el('officeKind').textContent = doc.kindLabel(book.office.kind);
+    const dateiFeld2 = el('officeFile');
+    if (dateiFeld2) dateiFeld2.accept = acceptFuerArt(book.office.kind);
 
     if (book.office.kind !== 'doc') {
-      // Stufe 2/3: Tabelle und Präsentation folgen. Der Writer ist hier der
-      // einzige vollwertige Editor.
-      el('officeBlocks').innerHTML = '';
-      const hint = document.createElement('p');
-      hint.className = 'fw-office-placeholder';
-      hint.textContent = doc.kindLabel(book.office.kind) + ' ist für Stufe 2/3 vorgesehen – derzeit nur der Texteditierer.';
-      el('officeBlocks').appendChild(hint);
+      // Tabelle und Präsentation haben eigene Editoren. Der Writer-Block ist
+      // nur der Container; Toolbar und Import/Export belong dem jeweiligen
+      // Editor (siehe js/office-sheet.js und js/office-slides.js).
       el('officeToolbar').hidden = true;
+      // Ohne die Papier-Flaeche: Raster und Buehne brauchen den ganzen Raum,
+      // ein Blatt mit 78 Zeichen Breite wuerde sie auf eine Spalte
+      // zusammenquetschen.
+      const view = el('viewOffice');
+      if (view) view.classList.add('fw-office-canvas');
+      if (typeof localStorage !== 'undefined' && book.office.kind === 'sheet') {
+        // Das zuletzt benutzte Blatt gilt fuer alle Tabellen.
+        state.officeBlatt = Number(localStorage.getItem('fw-sheet-active') || 0);
+      }
+      const editor = book.office.kind === 'sheet'
+        ? window.FederwerkOfficeSheet
+        : window.FederwerkOfficeSlides;
+      if (!editor || !editor.open(book)) {
+        el('officeBlocks').innerHTML = '';
+        const hint = document.createElement('p');
+        hint.className = 'fw-office-placeholder';
+        hint.textContent = doc.kindLabel(book.office.kind) + ' – der Editor hat nicht geladen. Bitte die Seite neu laden.';
+        el('officeBlocks').appendChild(hint);
+      }
       updateStatusBar();
+      if (typeof renderLibrary === 'function') renderLibrary();
       return;
     }
+    if (window.FederwerkOfficeSheet) window.FederwerkOfficeSheet.close();
+    if (window.FederwerkOfficeSlides) window.FederwerkOfficeSlides.close();
+    // Wieder zum Blatt: sonst bleibt die Tabelle nach einem Blick auf ein
+    // Dokument ohne Papier und der Writer passt nicht mehr hinein.
+    const view0 = el('viewOffice');
+    if (view0) view0.classList.remove('fw-office-canvas');
 
     el('officeToolbar').hidden = false;
     renderBlocks(book, el('officeBlocks'));
@@ -319,6 +343,8 @@ function rememberSelection() {
 
   function closeOffice() {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (window.FederwerkOfficeSheet) window.FederwerkOfficeSheet.close();
+    if (window.FederwerkOfficeSlides) window.FederwerkOfficeSlides.close();
     const book = currentView();
     if (book) {
       const host = el('officeBlocks');
@@ -392,6 +418,23 @@ function rememberSelection() {
   /* -- DOCX rein und raus (office-bridge.js + office-engine.js) ----------- */
 
   const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
+  /* Welche Dateiart zu welcher Art gehoert. Der Import laeuft ueber sniff(),
+   * damit eine falsch benannte Datei nicht am Namen scheitert. */
+  const ARTEN = {
+    doc: { endung: 'docx', mime: DOCX_MIME, editor: null },
+    sheet: { endung: 'xlsx', mime: XLSX_MIME, editor: 'FederwerkOfficeSheet' },
+    slides: { endung: 'pptx', mime: PPTX_MIME, editor: 'FederwerkOfficeSlides' },
+  };
+
+  function acceptFuerArt(kind) {
+    return '.docx,.xlsx,.pptx,'
+      + 'application/vnd.openxmlformats-officedocument.wordprocessingml.document,'
+      + 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,'
+      + 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  }
 
   function sag(text) {
     const s = el('officeStatus');
@@ -405,12 +448,42 @@ function rememberSelection() {
     return (e && b) ? { e, b } : null;
   }
 
-  /* Nur der Writer hat eine Flaeche fuer Bloecke. Fuer Tabelle und Praesentation
-   * gibt es noch keine, also wird nicht still ein leeres Dokument gebaut. */
+  /* Import/Export laufen ueber die Art des geoeffneten Buchs. Die
+   * Tabelle- und Folien-Editoren bringen ihre Dateikennung mit, damit hier
+   * kein zweites Wissen ueber Endungen steht. */
+  async function importDatei(datei) {
+    const book = currentView();
+    if (!book || !book.office) { sag('Kein Office-Dokument geöffnet.'); return; }
+    const art = ARTEN[book.office.kind];
+    if (!art) return;
+    if (art.editor) {
+      const e = window[art.editor];
+      if (e && e.importXlsx && e.importPptx) {
+        return book.office.kind === 'sheet' ? e.importXlsx(datei) : e.importPptx(datei);
+      }
+    }
+    return importDocx(datei);
+  }
+
+  async function exportDatei() {
+    const book = currentView();
+    if (!book || !book.office) return;
+    const art = ARTEN[book.office.kind];
+    if (!art) return;
+    if (art.editor) {
+      const e = window[art.editor];
+      if (e && e.importXlsx && e.importPptx) {
+        return book.office.kind === 'sheet' ? e.exportXlsx() : e.exportPptx();
+      }
+    }
+    return exportDocx();
+  }
+  /* Nur der Writer hat eine Flaeche fuer Bloecke. Tabelle und Praesentation
+   * laufen ueber ihre eigenen Editoren, nicht ueber exportDocx. */
   function pruefeDokument(book) {
     if (!book) { sag('Kein Dokument geöffnet.'); return false; }
     if (!book.office || book.office.kind !== 'doc') {
-      sag('DOCX gibt es nur für Dokumente – Tabelle und Präsentation folgen.');
+      sag('DOCX gibt es nur für Dokumente.');
       return false;
     }
     return true;
@@ -523,15 +596,22 @@ function rememberSelection() {
       const dateiFeld = el('officeFile');
       const importKnopf = el('officeImport');
       const exportKnopf = el('officeExport');
+      // Das Dateifeld nimmt alle drei Office-Arten an; welcher Endung der
+      // Dialog beim Klick vorschlaegt, richtet sich nach dem geoeffneten Buch.
+      if (dateiFeld) dateiFeld.accept = acceptFuerArt('doc');
       if (importKnopf && dateiFeld) {
-        importKnopf.onclick = function () { dateiFeld.click(); };
+        importKnopf.onclick = function () {
+          const book = currentView();
+          dateiFeld.accept = acceptFuerArt(book && book.office ? book.office.kind : 'doc');
+          dateiFeld.click();
+        };
         dateiFeld.onchange = function () {
           const datei = dateiFeld.files && dateiFeld.files[0];
           dateiFeld.value = '';
-          if (datei) importDocx(datei);
+          if (datei) importDatei(datei);
         };
       }
-      if (exportKnopf) exportKnopf.onclick = exportDocx;
+      if (exportKnopf) exportKnopf.onclick = exportDatei;
 
       // Aus dem Writer heraus ein weiteres Dokument anlegen. Vorher gab es den
       // Knopf nur in der Bibliothek - wer im Editor war und ein zweites
