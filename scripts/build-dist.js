@@ -11,7 +11,7 @@
 // - dist/sw.js precacht nur noch die App-Shell statt aller Einzeldateien.
 // - dist/_headers: immutable für gehashte Assets, must-revalidate für HTML/SW.
 //
-// Minifiziert wird mit esbuild (npx, wie wrangler@4 im Release-Workflow).
+// Minifiziert wird mit esbuild (npx im Release-Workflow).
 // Ohne Netz/ohne esbuild baut der Schritt ohne Minifizierung weiter – die
 // Bundle-/Hash-/Caching-Optimierungen greifen unabhängig davon immer.
 const fs = require('fs');

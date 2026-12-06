@@ -10,8 +10,8 @@ Einfach `index.html` öffnen oder hosten – kein Build, kein Server nötig.
 
 `dist/` ist nur ein lokales Build-Artefakt (`npm run build`) und wird nicht
 eingecheckt. Jedes GitHub Release enthält:
-- `Federwerk-vX.Y.Z-web.zip` – fertige Cloudflare-/Web-Dateien (entpacken,
-  z. B. als `wrangler`-Assets-Verzeichnis nutzen),
+- `Federwerk-vX.Y.Z-web.zip` – fertige Web-Dateien (entpacken und z. B. im
+  LXC als `dist/` ablegen oder auf einem beliebigen statischen Host),
 - Linux: `.deb`, `.AppImage`, `.rpm` – Windows: `-setup.exe`, `.msi`,
 - Android: universelles `.apk` (GitHub-Verteilung, kein Play Store),
 - `latest.json` + Signaturen fürs Desktop-Autoupdate.
@@ -27,14 +27,28 @@ manuell via Actions → „Auto-Release", oder Release im Web-UI anlegen.
 Opt-out per Commit: `[skip release]` in der Commit-Message.
 
 Einmalig nötige Secrets (Repo → Settings → Secrets and variables → Actions):
-`TAURI_SIGNING_PRIVATE_KEY` (Inhalt von `src-tauri/updater-key`, nie committen),
-`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`; optional für stabile
-Android-Updatekette: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
-`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (ohne sie: Debug-APK).
+`TAURI_SIGNING_PRIVATE_KEY` (Inhalt von `src-tauri/updater-key`, nie committen);
+optional für stabile Android-Updatekette: `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
+(ohne sie: Debug-APK).
 
-## CDN-Größe (Cloudflare Workers Static Assets)
+## Hosting: lokal im LXC, online über den Cloudflare-Tunnel
 
-`npm run build` erzeugt eine fürs CDN optimierte `dist/` (~0,9 MB statt ~3,5 MB):
+Die Web-App wird **nicht** mehr als Cloudflare Worker deployt. Sie läuft im
+Proxmox-LXC (`deploy/lxc/`) als Node-Server (`server/`) mit SQLite und NAS-Ablage
+und wird über den bestehenden Cloudflare-Tunnel veröffentlicht
+(`cloudflared` im selben LXC, Ingress auf `127.0.0.1:8090` → nginx → Node).
+
+- App: `https://federwerk.ponnet.org/`
+- Deploy im LXC: `bash deploy/lxc/deploy-app.sh /pfad/zum/repo`
+- Die PocketBase-Datenbank der iPad-App bleibt unter `/_/` und `/api/collections/…`
+  erreichbar (Pfad-Aufteilung in nginx).
+
+Das Web-ZIP am Release bleibt als portables Artefakt für andere Hosts erhalten.
+
+## Web-Build-Größe
+
+`npm run build` erzeugt eine optimierte `dist/` (~0,9 MB statt ~3,5 MB):
 
 - `altes_Papier.png` (2,5 MB) bleibt Quell-Asset, im Build kommt nur die
   Papier-Textur als WebP (95K) + JPEG-Fallback (176K) mit – `css/styles.css`

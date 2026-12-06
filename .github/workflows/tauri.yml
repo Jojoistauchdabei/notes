@@ -27,7 +27,7 @@ name: Tauri – Linux / Windows / Android
 #   TAURI_SIGNING_PRIVATE_KEY – Inhalt von src-tauri/updater-key ( приват-Datei,
 #     NIE committen). Public Key steht in src-tauri/tauri.conf.json → plugins.updater.
 #     Ohne dieses Secret schlägt der signierte Desktop-Build fehl.
-#   CLOUDFLARE_… – nicht nötig hier (Deploy macht release.yml).
+#   Cloudflare-Secrets – nicht nötig (kein Cloudflare-Deploy mehr).
 # Optional für stabile Android-Updatekette (gleiche Signatur über Releases):
 #   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
 #   ANDROID_KEY_PASSWORD. Ohne diese Secrets wird ein Debug-APK gebaut

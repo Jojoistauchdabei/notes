@@ -1,4 +1,4 @@
-name: Auto-Release – Test + Release + Deploy
+name: Auto-Release – Test + Release
 
 # Release-Automation (Alternative zum manuellen Release im Web-UI):
 # - Manuell: Actions → „Auto-Release" → Run workflow → Version (z. B. v1.7.0)
@@ -7,18 +7,21 @@ name: Auto-Release – Test + Release + Deploy
 #   hochgezählt (v1.7.2 → v1.7.3 …), bis der Tag frei ist. Für Minor/Major
 #   die Version vorher in package.json erhöhen (+ `npm run sync-version`).
 # - Opt-out: Commit-Message mit „[skip release]" oder „[no release]".
-# Ablauf: Tests (Pflicht, sonst Stopp) → Tag + GitHub Release → Web-ZIP → Deploy
+# Ablauf: Tests (Pflicht, sonst Stopp) → Tag + GitHub Release → Web-ZIP
 # → Tauri-Installer (als wiederverwendbarer Workflow im selben Lauf).
+# Es gibt bewusst KEINEN Cloudflare-Deploy mehr: die Web-App laeuft lokal im
+# LXC (Node-Server) und wird ueber den bestehenden Cloudflare-Tunnel
+# veroeffentlicht. Das Web-ZIP bleibt als portables Artefakt am Release.
 # Bei manuell (Web-UI) erstellten Releases laufen automatisch:
-# - release.yml: baut dist/ frisch (nicht eingecheckt), hängt
-#   Federwerk-<tag>-web.zip ans Release und deployed auf Cloudflare.
+# - release.yml: baut dist/ frisch (nicht eingecheckt) und hängt
+#   Federwerk-<tag>-web.zip ans Release.
 # - tauri.yml: hängt Linux- (deb/AppImage/rpm), Windows- und Android-Installer
 #   + latest.json (Desktop-Autoupdate) an dasselbe Release.
 # Office hat keinen eigenen Worker mehr: der ONLYOFFICE-Editor wird als
 # Komponente in Federwerks Oberfläche eingebettet, nichts wird separat deployed.
 # Hinweis: Ein per GITHUB_TOKEN erstelltes Release startet KEINE weiteren
 # Workflow-Läufe (GitHub unterdrückt Workflow-Ketten) – darum passieren
-# Web-ZIP, Deploy und Tauri-Builds für diesen Weg direkt hier im selben Lauf.
+# Web-ZIP und Tauri-Builds für diesen Weg direkt hier im selben Lauf.
 
 "on":
   workflow_dispatch:
@@ -39,7 +42,7 @@ concurrency:
 
 jobs:
   release:
-    name: Test + Release + Deploy
+    name: Test + Release
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -117,15 +120,6 @@ jobs:
           gh release create "$VERSION" --title "$VERSION" --generate-notes --target "$GITHUB_SHA"
           echo "released=true" >> "$GITHUB_OUTPUT"
 
-      - name: Secrets prüfen
-        if: steps.gate.outputs.wanted == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::Secret CLOUDFLARE_API_TOKEN fehlt (Repo → Settings → Secrets and variables → Actions)."; exit 1; }
-          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::Secret CLOUDFLARE_ACCOUNT_ID fehlt (Repo → Settings → Secrets and variables → Actions)."; exit 1; }
-
       - name: Office-WASM bauen (DOCX/XLSX/PPTX-Engine)
         if: steps.gate.outputs.wanted == 'true'
         uses: ./.github/actions/build-office-wasm
@@ -144,14 +138,7 @@ jobs:
           REQUIRE_CRAFT_WASM: "1"
         run: npm run release-web
 
-      - name: Auf Cloudflare deployen (wrangler.toml → Worker „notes", wrangler@4)
-        if: steps.gate.outputs.wanted == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes wrangler@4 deploy
-
-      - name: Web-ZIP bauen + an Release hängen (Cloudflare-Dateien, dist/ ist nicht eingecheckt)
+      - name: Web-ZIP bauen + an Release hängen (dist/ ist nicht eingecheckt)
         if: steps.gate.outputs.wanted == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
