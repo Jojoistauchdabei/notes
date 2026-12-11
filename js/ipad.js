@@ -94,11 +94,55 @@
   });
 
   const toolRow = section('Werkzeuge');
+  // Der Canvas-Schreibfluss ist ein eigener Modus, kein Stift – er gehoert
+  // ins Sheet, damit das Rail kuerzer bleibt.
+  move($('toolButtons') && $('toolButtons').querySelector('[onclick="openCanvasFlow()"]'), toolRow);
   move($('eraserMode') && $('eraserMode').closest('.tool-group'), toolRow);
   move($('fingerDrawToggle') && $('fingerDrawToggle').closest('.tool-group'), toolRow);
 
   if (actionsGroup) move(actionsGroup, section('Aktionen'));
   move(doc.querySelector('.app-header .header-buttons'), section('App'));
+
+  /* ---------- Zoom ---------- */
+  // Die Seite wird ueber CSS-zoom auf dem Seitenstapel skaliert (app.js
+  // rechnet Rechtecke ueber getBoundingClientRect, das skaliert mit).
+  // Der Wert ueberlebt das Neuladen. Zwei kleine Knoepfe in der Status-Pille.
+  const ZOOM_KEY = 'fw-ipad-zoom';
+  let zoom = 1;
+  try {
+    const saved = parseFloat(localStorage.getItem(ZOOM_KEY));
+    if (saved >= 0.5 && saved <= 3) zoom = saved;
+  } catch { /* Speicher optional */ }
+  const zoomLabel = () => {
+    const el = $('ipadZoomLabel');
+    if (el) el.textContent = Math.round(zoom * 100) + '%';
+  };
+  const applyZoom = () => {
+    root.style.setProperty('--stage-zoom', String(zoom));
+    zoomLabel();
+    try { localStorage.setItem(ZOOM_KEY, String(zoom)); } catch { /* optional */ }
+    // Seitenbreite haengt am Zoom: neu vermessen statt nur CSS zu skalieren,
+    // damit Papier, Raster und Handschrift gemeinsam wachsen.
+    try { measureFlow(0); } catch { /* optional */ }
+    try { measureFlow(1); } catch { /* optional */ }
+  };
+  const stepZoom = (d) => {
+    zoom = Math.min(3, Math.max(0.5, Math.round((zoom + d) * 10) / 10));
+    applyZoom();
+  };
+  const status = doc.querySelector('#pane0 .status-line');
+  if (status) {
+    const wrap = doc.createElement('span');
+    wrap.className = 'ipad-zoom';
+    wrap.innerHTML =
+      '<button type="button" class="ipad-zoom-btn" id="ipadZoomOut" aria-label="Verkleinern">−</button>' +
+      '<span id="ipadZoomLabel" class="ipad-zoom-label" aria-live="polite">100%</span>' +
+      '<button type="button" class="ipad-zoom-btn" id="ipadZoomIn" aria-label="Vergrößern">+</button>';
+    status.appendChild(wrap);
+    $('ipadZoomIn').addEventListener('click', () => stepZoom(0.1));
+    $('ipadZoomOut').addEventListener('click', () => stepZoom(-0.1));
+    applyZoom();
+  }
 
   /* ---------- Sheet auf/zu ---------- */
   const sheet = $('ipadSheet');

@@ -229,8 +229,12 @@ function applyTouchActionToStage(el, laserOn) {
   const on = laserOn == null
     ? ((typeof GrimoireLaser !== 'undefined' && GrimoireLaser.isLaserTool) ? GrimoireLaser.isLaserTool(tool) : tool === 'laser')
     : !!laserOn;
-  const writingTool = (tool === 'pen' || tool === 'marker' || tool === 'eraser');
-  el.style.touchAction = (on || writingTool || inputPrefs.fingerDraw) ? 'none' : 'pan-x pan-y';
+  // Pinch-Zoom bleibt erlaubt, solange der Finger nicht zeichnet: auf dem
+  // iPad ist die Seite der einzige Ort, an dem man die Seite vergroessern
+  // kann – "none" sperrte Scrollen UND Zoom komplett. Mit aktiven
+  // Schreibwerkzeugen zeichnet der Finger weiterhin (fingerDraw), dann bleibt
+  // die Geste gesperrt.
+  el.style.touchAction = (on || inputPrefs.fingerDraw) ? 'none' : 'pan-x pan-y pinch-zoom';
   el.classList.toggle('finger-ink', !!inputPrefs.fingerDraw);
   el.classList.toggle('tool-laser', !!on);
   el.style.cursor = on ? 'none' : stageCursorFor(tool);
@@ -404,6 +408,14 @@ function measureFlow(i) {
   let avail = 0;
   if (sc && sc.parentElement) { try { avail = sc.parentElement.clientWidth; } catch { avail = 0; } }
   if (viewH > 0 && b && b.pages && b.pages.length === f.slots.length) {
+    // Auf dem iPad zaehlt die BREITE: quer ist reichlich Platz, und eine
+    // seitenhohe A4-Seite waere nur ein schmaler Streifen links. Am Desktop
+    // bleibt es bei "Seite passt komplett in den Sichtbereich".
+    const ipad = document.documentElement.classList.contains('ipad-ui');
+    let zoom = 1;
+    if (ipad) {
+      try { zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--stage-zoom')) || 1; } catch { zoom = 1; }
+    }
     let widest = 0;
     for (let k = 0; k < f.slots.length; k++) {
       const p = b.pages[k];
@@ -412,7 +424,12 @@ function measureFlow(i) {
       if (!(d.w > 0) || !(d.h > 0)) continue;
       // Hoehe passt -> Breite, plus etwas Luft, damit die Seiten-Nummer
       // unterhalb des Papiers Platz hat und nicht am Rand klebt.
-      const fit = Math.max(160, Math.min(760, Math.floor((viewH - 26) * d.w / d.h)));
+      // Zoom vergroessert die Seite ueber den Sichtbereich hinaus – dann
+      // scrollt der Scroller (overflow-x), statt die Seite zu verkleinern.
+      const base = ipad && avail > 0
+        ? Math.min(760, avail - 8)
+        : Math.min(760, (viewH - 26) * d.w / d.h);
+      const fit = Math.max(160, Math.floor(base * (ipad ? zoom : 1)));
       f.slots[k].style.setProperty('--slot-max-w', fit + 'px');
       if (fit > widest) widest = fit;
     }
