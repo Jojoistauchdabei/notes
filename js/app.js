@@ -1300,6 +1300,10 @@ function touchPaneBook(i) { const b = paneBook(i); if (b) b.updatedAt = Date.now
 
 /* ---------- Bibliothek ---------- */
 function showLibrary() {
+  // Der Canvas-Schreibfluss gehoert zum Dokument: beim Zurueck in die
+  // Bibliothek schliessen, sonst bleibt seine Toolbar ueber der Liste stehen
+  // (und body.canvas-writing blendet weiter App-Toolbar/Statuszeile aus).
+  try { if (typeof closeCanvasFlow === 'function') closeCanvasFlow(); } catch { /* optional */ }
   $('viewLibrary').classList.add('active');
   $('viewBook').classList.remove('active');
   renderLibrary();
