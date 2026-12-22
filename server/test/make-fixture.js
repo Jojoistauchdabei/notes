@@ -12,7 +12,10 @@ const HOT = process.argv[3];
 const COLD = process.argv[4];
 
 const db = new DatabaseSync(dbPath);
-db.exec(fs.readFileSync('/tmp/schema.sql', 'utf8'));
+db.exec(fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8'));
+// gc.js zaehlt fuer seine Verriegelung auch die Dokumente - die Tabelle
+// gehoert in die echte Nutzer-DB (server/db.js) und fehlt in schema.sql.
+db.exec('CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, folder_id TEXT, updated_at INTEGER)');
 
 // schema.sql setzt die Produktionspfade (/srv/federwerk/files, ...). Die
 // Fixture zeigt auf Testverzeichnisse, sonst sucht der GC die Dateien an

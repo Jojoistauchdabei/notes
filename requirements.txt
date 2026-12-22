@@ -1,5 +1,6 @@
 # Python-Abhängigkeiten für scraper.py
 # Installation: python3 -m pip install -r requirements.txt  (oder: uv pip install -r requirements.txt)
-requests>=2.31
-youtube-transcript-api>=1.0
-beautifulsoup4>=4.12
+# Exakt gepinnt für reproduzierbare Builds.
+requests==2.34.2
+youtube-transcript-api==1.2.6
+beautifulsoup4==4.15.0
