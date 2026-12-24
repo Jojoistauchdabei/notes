@@ -116,7 +116,7 @@ for (const ext of ['webp', 'jpg']) {
 }
 
 // 3) CSS: Quell-URLs auf gehashte Bilder, dann minifizieren + hashen
-const cssSource = ['styles', 'canvas', 'dashboard', 'home-chat', 'ink-editor']
+const cssSource = ['styles', 'canvas', 'dashboard', 'home-chat', 'ink-editor', 'dark']
   .map(name => path.join(root, 'css', name + '.css'))
   .filter(file => fs.existsSync(file))
   .map(file => fs.readFileSync(file, 'utf8')).join('\n')
@@ -165,7 +165,7 @@ function bundlePage(htmlRel, prefix, required) {
 
   const eol = h.includes('\r\n') ? '\r\n' : '\n';
   h = h.replace(/<link\b[^>]*href="css\/styles\.css"[^>]*>/, `<link rel="stylesheet" href="css/${cssName}">`);
-  h = h.replace(/<link\b[^>]*href="css\/(canvas|dashboard|home-chat|ink-editor)\.css"[^>]*>/g, '');
+  h = h.replace(/<link\b[^>]*href="css\/(canvas|dashboard|home-chat|ink-editor|dark)\.css"[^>]*>/g, '');
   const scriptTag = /[ \t]*<script src="js\/[^"]+\.js"><\/script>[ \t]*\r?\n?/g;
   const found = (h.match(scriptTag) || []).length;
   if (found !== scriptSrcs.length) {

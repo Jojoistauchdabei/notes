@@ -245,6 +245,16 @@ async function handleApi(req, res, u) {
   // ---- Alles ab hier braucht eine Session ----
   const user = requireUser(req);
 
+  const chatAction = /^\/api\/ai\/chatgpt\/(status|start|finish|disconnect|send)$/.exec(p);
+  if (chatAction && m === 'POST') {
+    if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
+      return sendJson(res, 415, { error: 'JSON erforderlich.' });
+    const body = await readJson(req);
+    if (chatAction[1] === 'send') body.messages = aiMessages(body);
+    const result = await require('./chatgpt')(chatAction[1], user.id, auth.parseCookies(req.headers.cookie)[auth.COOKIE], body);
+    return sendJson(res, 200, result, { 'Cache-Control': 'no-store' });
+  }
+
   // ---- Dokumente ----
   if (p === '/api/docs' && m === 'GET') {
     const kind = u.searchParams.get('kind') || 'note';

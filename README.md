@@ -164,3 +164,23 @@ Vollständige Doku: [`docs/mcp.md`](docs/mcp.md), KI-Version:
 Dekodierlogik portiert aus [parser-for-goodnotes](https://github.com/Kaih1825/parser-for-goodnotes) von Kaih1825 (MIT License, © 2025 Document Parser for GoodNotes contributors).
 
 Dekodierlogik portiert aus [parser-for-goodnotes](https://github.com/Kaih1825/parser-for-goodnotes) von Kaih1825 (MIT License, © 2025 Document Parser for GoodNotes contributors).
+
+### ChatGPT im selbst gehosteten Web-Chat
+
+Am Rechner bei Federwerk anmelden und im Projektordner mit Node.js
+`node scripts/chatgpt-login.js https://federwerk.ponnet.org` ausführen.
+Den ausgegebenen Link innerhalb von fünf Minuten im selben Browser öffnen,
+„Mit ChatGPT fortfahren“ wählen und bei OpenAI bestätigen. Der Helfer lauscht
+nur auf 127.0.0.1. Bei eigener Installation die eigene HTTPS-Adresse einsetzen.
+Danach im iPad-Browser auf demselben Server mit demselben Federwerk-Konto
+den KI-Chat öffnen. Voraussetzung ist ein für die Plannutzung freigegebenes
+ChatGPT-Konto. Pro Federwerk-Konto wird eine Registrierung unterstützt.
+
+Beim Senden gehen bis zu 24 Nachrichten der aktuellen Verbindung im gewählten
+Chat an OpenAI. Lokale Entwürfe und Notizbuchinhalte werden nicht angehängt.
+Der Verlauf liegt im lokalen Browserprofil. Auf gemeinsam genutzten Geräten
+getrennte Browserprofile verwenden. „Trennen“ widerruft den Refresh-Token,
+entfernt die Tokens auf dem Server und behält die Registrierungskennung für
+die erneute Anmeldung. Die Zugangsdaten liegen als Dateien mit Modus 0600
+unter FW_DATA_DIR/chatgpt. Dieses Verzeichnis vor Zugriff schützen und aus
+unverschlüsselten Backups ausschließen.

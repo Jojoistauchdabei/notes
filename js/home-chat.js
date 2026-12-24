@@ -4,6 +4,62 @@
   const STORAGE_KEY = 'federwerk.homeChat.v1';
   let state = { chats: [], activeId: null, draft: '' };
   let root;
+  let provider = {}, waiting = false, hint = '', selected = '';
+  const setup = location.hash.match(/^#chatgpt-(port|callback)=(.+)$/);
+  if (setup) history.replaceState(null, '', location.pathname + location.search);
+  async function api(action, data = {}) {
+    const response = await fetch('/api/ai/chatgpt/' + action, {
+      method: 'POST', credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+    });
+    if (response.status === 401) throw new Error('Bitte zuerst bei Federwerk anmelden.');
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'ChatGPT nicht erreichbar.');
+    return result;
+  }
+  function providerBar() {
+    const bar = root.querySelector('[data-provider]');
+    bar.innerHTML = provider.connected ?
+      '<span>ChatGPT-Abo · Nachrichten gehen an OpenAI</span><select aria-label="ChatGPT-Modell">' +
+      provider.models.map(m => '<option value="' + esc(m.slug) + '">' + esc(m.display_name) + '</option>').join('') +
+      '</select><button data-provider-action="disconnect">Trennen</button>' :
+      '<span>Nur lokal · keine KI-Antworten</span><button data-provider-action="start">Mit ChatGPT fortfahren</button>';
+    const select = bar.querySelector('select');
+    if (select) {
+      if (provider.models.some(m => m.slug === selected)) select.value = selected;
+      selected = select.value;
+      select.onchange = () => { selected = select.value; };
+    }
+    const note = document.createElement('span');
+    note.textContent = waiting ? 'Bitte warten …' : hint;
+    bar.append(note);
+    bar.querySelectorAll('button,select').forEach(el => { el.disabled = waiting; });
+    root.querySelector('[type=submit]').disabled = waiting || (provider.connected && !selected);
+  }
+  async function connect(action) {
+    if (waiting) return;
+    waiting = true; hint = ''; providerBar();
+    try {
+      if (action === 'start') {
+        if (setup?.[1] !== 'port') {
+          hint = 'Am PC im Projektordner ausführen und den angezeigten Link öffnen: node scripts/chatgpt-login.js ' + location.origin;
+          return;
+        }
+        const result = await api('start', { port: Number(setup[2]) });
+        location.assign(result.url);
+        return;
+      }
+      if (action === 'finish') await api('finish', Object.fromEntries(new URLSearchParams(setup[2])));
+      provider = await api(action === 'disconnect' ? action : 'status', { connection: provider.connection });
+      if (provider.unavailable) hint = 'Verbindung fehlgeschlagen. Chat erneut öffnen oder Verbindung trennen.';
+      else if (provider.connected && !provider.models.length) hint = 'Kein Modell verfügbar.';
+      if (!provider.connected && setup?.[1] === 'port') hint = 'Bereit zur Anmeldung. Klicke auf „Mit ChatGPT fortfahren“.';
+    } catch (error) {
+      if (action === 'status') provider = {};
+      hint = error instanceof SyntaxError || error instanceof TypeError ? 'ChatGPT-Dienst nicht erreichbar.' : error.message;
+    } finally { waiting = false; render(); }
+  }
+
 
   const icon = (name) => {
     const paths = {
@@ -56,6 +112,7 @@
             <div class="fw-home-chat__local-note">${icon('alert')}<span>Chats werden nur auf diesem Gerät gespeichert.</span></div>
           </nav>
           <main class="fw-home-chat__main">
+            <div class="fw-home-chat__provider" aria-live="polite" data-provider></div>
             <div class="fw-home-chat__conversation" data-chat-conversation></div>
             <form class="fw-home-chat__composer" data-chat-form>
               <label class="fw-home-chat__input-wrap"><span class="fw-home-chat__sr-only">Nachricht schreiben</span><textarea rows="1" maxlength="4000" placeholder="Frag etwas oder notiere einen Gedanken …" data-chat-input></textarea><button type="submit" aria-label="Nachricht senden" title="Nachricht senden">${icon('send')}</button></label>
@@ -77,6 +134,8 @@
   }
 
   function onClick(event) {
+    const action = event.target.closest('[data-provider-action]');
+    if (action) return connect(action.dataset.providerAction);
     if (event.target.closest('[data-chat-close]')) close();
     if (event.target.closest('[data-chat-new]')) newChat();
     const item = event.target.closest('[data-chat-id]');
@@ -90,23 +149,37 @@
     }
   }
 
-  function onSubmit(event) {
+  async function onSubmit(event) {
     event.preventDefault();
     const input = root.querySelector('[data-chat-input]');
     const text = input.value.trim();
-    if (!text) return;
+    if (!text || waiting || (provider.connected && !selected)) return;
     let chat = activeChat();
     if (!chat) {
       chat = { id: (window.crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now())), title: text.slice(0, 42), updated: Date.now(), messages: [] };
       state.chats.unshift(chat); state.activeId = chat.id;
     }
-    chat.messages.push({ role: 'user', text, at: Date.now() });
+    chat.messages.push({ role: 'user', text, at: Date.now(), connection: provider.connection });
     chat.title = chat.messages.length === 1 ? text.slice(0, 42) : chat.title;
     chat.updated = Date.now();
     input.value = '';
     state.draft = '';
     const stored = save(); render();
     root.querySelector('[data-chat-state]').textContent = stored ? 'Lokal gespeichert' : 'Speichern fehlgeschlagen';
+    if (!provider.connected) return;
+    waiting = true; hint = ''; providerBar();
+    const connection = provider.connection;
+    try {
+      const messages = chat.messages.filter(m => m.connection === connection).slice(-24)
+        .map(m => ({ role: m.role, content: m.text }));
+      const reply = await api('send', { model: selected, messages, connection });
+      chat.messages.push({ role: 'assistant', text: reply.text, at: Date.now(), connection });
+      if (!save()) hint = 'Antwort konnte nicht lokal gespeichert werden.';
+    } catch (error) { hint = 'Keine Antwort. ' + error.message; }
+    finally { waiting = false; render();
+      const area = root.querySelector('[data-chat-conversation]');
+      area.scrollTop = area.scrollHeight;
+    }
   }
 
   function newChat() {
@@ -116,6 +189,7 @@
 
   function render() {
     if (!root) return;
+    providerBar();
     const history = root.querySelector('[data-chat-history]');
     const chat = activeChat();
     history.innerHTML = state.chats.length ? state.chats.slice().sort((a, b) => b.updated - a.updated).map(item =>
@@ -123,17 +197,18 @@
     ).join('') : '<p class="fw-home-chat__empty-history">Noch keine Chats</p>';
     const conversation = root.querySelector('[data-chat-conversation]');
     if (!chat || !chat.messages.length) {
-      conversation.innerHTML = `<div class="fw-home-chat__welcome"><div class="fw-home-chat__orb">${icon('spark')}</div><p class="fw-home-chat__eyebrow">Lernen beginnt mit einer Frage</p><h2>Wobei kann ich dir helfen?</h2><p class="fw-home-chat__welcome-copy">Schreib deine Frage oder halte hier einen Gedanken fest. Deine Eingaben bleiben als lokaler Entwurf erhalten.</p><div class="fw-home-chat__suggestions"><button type="button" data-suggestion="Erkläre mir ein schwieriges Thema einfach">${icon('spark')}Ein Thema einfach erklären</button><button type="button" data-suggestion="Hilf mir, einen Lernplan zu erstellen">${icon('chat')}Lernplan erstellen</button></div><div class="fw-home-chat__availability">${icon('alert')}<span><strong>KI-Modell nicht verbunden</strong><br>Nachrichten werden gespeichert, aber derzeit nicht beantwortet.</span></div></div>`;
+      conversation.innerHTML = `<div class="fw-home-chat__welcome"><div class="fw-home-chat__orb">${icon('spark')}</div><p class="fw-home-chat__eyebrow">Lernen beginnt mit einer Frage</p><h2>Wobei kann ich dir helfen?</h2><p class="fw-home-chat__welcome-copy">${provider.connected ? 'Beim Senden wird der verbundene Chatverlauf an OpenAI übermittelt.' : 'Deine Eingaben bleiben als lokaler Entwurf auf diesem Gerät.'}</p><div class="fw-home-chat__suggestions"><button type="button" data-suggestion="Erkläre mir ein schwieriges Thema einfach">${icon('spark')}Ein Thema einfach erklären</button><button type="button" data-suggestion="Hilf mir, einen Lernplan zu erstellen">${icon('chat')}Lernplan erstellen</button></div></div>`;
       conversation.querySelectorAll('[data-suggestion]').forEach(button => button.addEventListener('click', () => {
         const input = root.querySelector('[data-chat-input]'); input.value = button.dataset.suggestion; input.focus();
       }));
     } else {
-      conversation.innerHTML = `<div class="fw-home-chat__message-list">${chat.messages.map(message => `<article class="fw-home-chat__message fw-home-chat__message--${message.role}"><div class="fw-home-chat__message-avatar">${message.role === 'user' ? 'Du' : icon('spark')}</div><div class="fw-home-chat__message-body"><span class="fw-home-chat__message-author">${message.role === 'user' ? 'Du' : 'Federwerk KI'}</span><p>${esc(message.text).replace(/\n/g, '<br>')}</p></div></article>`).join('')}<div class="fw-home-chat__availability fw-home-chat__availability--inline">${icon('alert')}<span><strong>KI-Modell nicht verbunden</strong><br>Dieser Chat wird lokal als Entwurf gespeichert. Eine KI-Antwort ist aktuell nicht verfügbar.</span></div></div>`;
+      conversation.innerHTML = `<div class="fw-home-chat__message-list">${chat.messages.map(message => `<article class="fw-home-chat__message fw-home-chat__message--${message.role}"><div class="fw-home-chat__message-avatar">${message.role === 'user' ? 'Du' : icon('spark')}</div><div class="fw-home-chat__message-body"><span class="fw-home-chat__message-author">${message.role === 'user' ? 'Du' : 'Federwerk KI'}</span><p>${esc(message.text).replace(/\n/g, '<br>')}</p></div></article>`).join('')}</div>`;
     }
   }
 
-  function open() {
+  function open(action = "status") {
     mount(); root.inert = false; root.classList.add('is-open'); document.body.classList.add('fw-home-chat-open');
+    connect(action);
     root.querySelector('[data-chat-input]').focus({ preventScroll: true });
   }
   function close() {
@@ -145,4 +220,5 @@
   };
   window.addEventListener('keydown', event => { if (event.key === 'Escape') close(); });
   load();
+  if (setup) window.addEventListener('load', () => open(setup[1] === 'callback' ? 'finish' : 'status'));
 })();

@@ -1,0 +1,145 @@
+/* themes.js resolves both the system setting and the user's override. */
+@media screen {
+  :root[data-scheme="dark"] {
+    color-scheme: dark;
+    --lift: color-mix(in srgb, var(--toolbar-bg), var(--ink) 6%);
+    --selected: color-mix(in srgb, var(--toolbar-bg), var(--accent) 16%);
+    --on-accent: var(--app-bg);
+  }
+  :root[data-theme="papier"][data-scheme="dark"] body {
+    --app-bg: #1b1918;
+    --bg: var(--app-bg);
+    --sidebar-bg: #211f1e;
+    --header-bg: var(--sidebar-bg);
+    --toolbar-bg: #292624;
+    --surface: var(--toolbar-bg);
+    --surface-strong: #312d2a;
+    --field-bg: #24211f;
+    --ink: #f7eee3;
+    --text: var(--ink);
+    --muted: #c1b4a7;
+    --accent: #f3b582;
+    --accent-hover: #ffceaa;
+    --border: #484039;
+    --toolbar-border: var(--border);
+    --sidebar-border: #39332e;
+    --button-bg: var(--accent);
+    --button-text: #2b1c12;
+    --button-inactive-bg: #38322e;
+    --mini-button-hover-bg: var(--button-inactive-bg);
+    --lift: #36312d;
+    --selected: #483326;
+    --on-accent: #291a10;
+    --shadow-sm: 0 3px 12px #0002;
+    --shadow: 0 10px 28px #0003;
+    background: var(--app-bg);
+    color: var(--ink);
+  }
+
+  :root[data-scheme="dark"] :is(.library-home, #viewOffice.active, .dash-logo, .dash-search input, .dash-welcome h1, .dash-section-head h2, .dash-activity h2, .dash-recent-card b, .notebook-title) {
+    color: var(--ink);
+  }
+  :root[data-scheme="dark"] :is(.dash-sidebar, .office-sidebar) {
+    background: var(--sidebar-bg);
+    border-color: var(--sidebar-border);
+  }
+  :root[data-scheme="dark"] :is(.dash-sidebar, .office-sidebar) nav hr { background:var(--border); border-color:var(--border) }
+  :root[data-scheme="dark"] :is(.dash-sidebar, .office-sidebar) nav button { color:var(--ink) }
+  :root[data-scheme="dark"] :is(.dash-sidebar, .office-sidebar) nav button:hover,
+  :root[data-scheme="dark"] #viewOffice .office-sidebar nav button:hover { background:var(--lift) }
+  :root[data-scheme="dark"] .dash-sidebar nav button.active { background:var(--selected); color:var(--accent) }
+  :root[data-scheme="dark"] :is(.dash-sync, .dash-search, .dashboard-tools, .dash-activity, #createMenu div, .notebook-menu),
+  :root[data-scheme="dark"] #viewLibrary.active :is(.dash-recent-card, .notebook-cover) {
+    background:var(--toolbar-bg);
+    border-color:var(--border);
+    color:var(--ink);
+    box-shadow:var(--shadow-sm);
+  }
+  :root[data-scheme="dark"] .dash-search:focus-within { border-color:var(--accent) }
+  :root[data-scheme="dark"] .dash-search input::placeholder { color:var(--muted); opacity:1 }
+  :root[data-scheme="dark"] :is(.dash-search .ico, .dash-sync small, .dash-top-status, .dash-welcome p, .activity-row small, .dash-recent-card small, .notebook-meta, .notebook-preview, .library-empty, .explorer-empty),
+  :root[data-scheme="dark"] #viewLibrary.active .dash-recent:not(:has(button)) { color:var(--muted); opacity:1 }
+  :root[data-scheme="dark"] [data-sync-state] span { color:var(--muted) }
+  :root[data-scheme="dark"] :is([data-sync-state="live"],[data-sync-state="success"]) span { color:#8dd49c }
+  :root[data-scheme="dark"] [data-sync-state="error"] span { color:#ff9486 }
+  :root[data-scheme="dark"] :is(.dash-user,.dash-section-head button,.dash-activity>button,.dash-plus,#folderTrail button) {
+    color:var(--accent); border-color:var(--border);
+  }
+  :root[data-scheme="dark"] :is(#createMenu summary,#showTools,#focusToggle,.ink-clock button:first-of-type) {
+    background:var(--accent); color:var(--on-accent); border-color:transparent;
+  }
+  :root[data-scheme="dark"] .dashboard-tools :is(header b, header button, h3, strong, button, button .ico, h3 .ico) { color:var(--ink) }
+  :root[data-scheme="dark"] .dashboard-tools header .ico { color:var(--muted) }
+  :root[data-scheme="dark"] .dashboard-tools hr { background:var(--border);border-color:var(--border) }
+  :root[data-scheme="dark"] :is(#focusReset,.notebook-menu-btn) { background:var(--lift);border-color:var(--border);color:var(--ink) }
+  :root[data-scheme="dark"] #viewLibrary.active .activity-row { color:var(--ink);border-color:var(--border) }
+  :root[data-scheme="dark"] #viewLibrary.active :is(.activity-row,.dash-recent-card,.dashboard-tools>button,.library-actions button,.dash-activity>button,#folderTrail button):hover {
+    background:var(--lift);color:var(--accent-hover);
+  }
+  :root[data-scheme="dark"] #viewLibrary .dash-document-preview { background:var(--lift);color:var(--accent) }
+  :root[data-scheme="dark"] .dash-document-preview span { color:var(--ink);opacity:1 }
+  :root[data-scheme="dark"] #viewLibrary .dash-new-workspace {
+    background:var(--sidebar-bg)!important;
+    border:1px dashed color-mix(in srgb,var(--accent) 52%,var(--border))!important;
+    color:var(--ink);
+  }
+  :root[data-scheme="dark"] #viewLibrary .dash-new-workspace:hover { background:var(--selected)!important }
+  :root[data-scheme="dark"] #viewLibrary .explorer-folder-card:not(.dash-new-workspace) {
+    background:color-mix(in srgb,var(--folder-tint) 27%,var(--app-bg));
+    border-color:color-mix(in srgb,var(--folder-tint) 44%,var(--app-bg));
+    color:white;
+  }
+  :root[data-scheme="dark"] #viewLibrary.active .explorer-folder-card:not(.dash-new-workspace):after {
+    background:linear-gradient(#ffffff09,transparent);border-color:#ffffff30;
+  }
+  :root[data-scheme="dark"] .explorer-folder-count { color:#f6f1ec }
+
+  /* Keep original paper and imported documents in their own colours. */
+  :root[data-scheme="dark"] body:has(.ink-editor.active) {
+    --ink-line:1px solid var(--border);
+    --ink-card:var(--toolbar-bg);
+    --ink-shadow:var(--shadow-sm);
+    background:var(--app-bg);color:var(--ink);
+  }
+  :root[data-scheme="dark"] body:has(.ink-editor.active) .app-header { color:var(--ink) }
+  :root[data-scheme="dark"] :is(.ink-rail,.ink-tab,.ink-pill,.ink-clock,.ink-options,.ink-doc-options,.app-header>button,.ink-nav button.ink-pill,#toolbar:not(.is-hidden)) {
+    background:var(--toolbar-bg);color:var(--ink);border-color:var(--border);
+  }
+  :root[data-scheme="dark"] :is(.ink-rail-heading button,.ink-nav button,.ink-side button,.ink-tab button,.app-header .app-bar-actions .app-icon-btn,.app-header .app-menu-btn,.ink-editor .page-thumb .thumb-label,#toolbar #toolButtons button:last-child,#toolbar .mini-button) { color:var(--ink) }
+  :root[data-scheme="dark"] :is(.ink-tab,.ink-palette button:first-child,.ink-editor .ink-rail .page-thumb.selected,#toolbar .mini-button.picked,#toolbar .mini-button:hover,.ink-nav button:hover,.ink-side button:hover,.ink-rail-heading button:hover) { background:var(--selected); color:var(--accent) }
+  :root[data-scheme="dark"] .ink-palette button[data-color]:before { border:1px solid #fff5 }
+  :root[data-scheme="dark"] .ink-palette button[aria-pressed=true]:before { outline-color:var(--ink) }
+  :root[data-scheme="dark"] #toolbar [data-tool=pen] .ico { color:var(--ink) }
+  :root[data-scheme="dark"] :is(.ink-options .mini-button,.ink-doc-options button,.ink-editor .page-thumb .thumb-plus) { background:var(--lift);color:var(--ink);border-color:var(--border) }
+  :root[data-scheme="dark"] #viewOffice :is(.fw-office,.fw-office-bar h2,.fw-office-bar #officeBack,.fw-office-paper,.fw-office-block,.fw-office-btn,.fw-office-overflow summary,.office-actions summary) { color:var(--ink) }
+  :root[data-scheme="dark"] #viewOffice :is(.fw-office-toolbar,.office-actions-menu,.office-email-share,.fw-office-overflow-menu,.fw-office-status:not(:empty),.fw-office-type) { background:var(--toolbar-bg);border-color:var(--border);color:var(--ink) }
+  :root[data-scheme="dark"] #viewOffice .office-actions-menu button { color:var(--ink) }
+  :root[data-scheme="dark"] #viewOffice :is(.office-actions-menu button:hover,.fw-office-btn:hover,.fw-office-btn.picked,.fw-office-overflow summary:hover) { background:var(--selected);color:var(--accent) }
+  :root[data-scheme="dark"] :is(.settings-actions .mini-button.picked, .folder-badge) { color:var(--on-accent) }
+  :root[data-scheme="dark"] .ink-editor .status-line { background:var(--sidebar-bg); color:var(--muted) }
+  :root[data-scheme="dark"] .fw-home-chat {
+    --chat-ink:var(--ink);
+    --chat-muted:var(--muted);
+    --chat-line:var(--border);
+    --chat-soft:var(--lift);
+    --chat-accent:var(--accent);
+    --chat-accent-dark:var(--accent-hover);
+  }
+  :root[data-scheme="dark"] .fw-home-chat__main { background:var(--app-bg) }
+  :root[data-scheme="dark"] :is(.fw-home-chat__panel,.fw-home-chat__rail,.fw-home-chat__suggestions button,.fw-home-chat__input-wrap,.fw-home-chat__availability) {
+    background:var(--toolbar-bg);border-color:var(--border);color:var(--ink);
+  }
+  :root[data-scheme="dark"] .fw-home-chat__composer { background:var(--app-bg) }
+  :root[data-scheme="dark"] .fw-home-chat__input-wrap:focus-within { border-color:var(--accent);box-shadow:0 0 0 3px var(--selected) }
+  :root[data-scheme="dark"] :is(.fw-home-chat__welcome h2,.fw-home-chat__message-body p,.fw-home-chat__input-wrap textarea,.fw-home-chat__availability strong) { color:var(--ink) }
+  :root[data-scheme="dark"] :is(.fw-home-chat__icon-btn,.fw-home-chat__rail-label,.fw-home-chat__history-item,.fw-home-chat__empty-history,.fw-home-chat__local-note,.fw-home-chat__welcome-copy,.fw-home-chat__message-author,.fw-home-chat__composer-foot,.fw-home-chat__draft-state) { color:var(--muted) }
+  :root[data-scheme="dark"] :is(.fw-home-chat__history-item:is(.is-active,:hover),.fw-home-chat__brand>svg,.fw-home-chat__suggestions button:hover,.fw-home-chat__message-avatar,.fw-home-chat__orb) {
+    background:var(--selected);color:var(--accent);
+  }
+  :root[data-scheme="dark"] :is(.fw-home-chat__new,.fw-home-chat__input-wrap>button) { color:var(--on-accent) }
+  :root[data-scheme="dark"] .editor-modal { background:var(--sidebar-bg);color:var(--ink) }
+  :root[data-scheme="dark"] .editor-overlay { background:#090807a8 }
+  :root[data-scheme="dark"] .aw-auth-tab.active { color:var(--on-accent) }
+  :root[data-scheme="dark"] .fw-home-chat .fw-home-chat__scrim { background:#09080780 }
+  :root[data-scheme="dark"] .fw-home-chat__icon-btn:hover { background:var(--lift);color:var(--ink) }
+}
