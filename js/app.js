@@ -4993,20 +4993,21 @@ const CRAFT_APPS = Object.freeze([
   { name: 'WordCraft', role: 'Textverarbeitung', formats: ['.docx'], kind: 'doc', engine: 'office-wasm' },
   { name: 'GridCraft', role: 'Tabellen', formats: ['.xlsx'], kind: 'sheet', engine: 'office-wasm' },
   { name: 'DeckCraft', role: 'Präsentationen', formats: ['.pptx'], kind: 'slides', engine: 'office-wasm' },
-  { name: 'PhotoCraft', role: 'Bildbearbeitung', formats: ['.psd'], engine: 'craft-wasm' },
-  { name: 'VectorCraft', role: 'Vektorillustration', formats: ['.svg'], engine: 'craft-wasm' },
-  { name: 'DesignCraft', role: 'Satz & Layout', formats: ['.idml'], engine: 'craft-wasm' },
-  { name: 'LightCraft', role: 'Fotobearbeitung' },
-  { name: 'PdfCraft', role: 'PDF-Notizen', formats: ['.pdf'], pdfWorkspace: true },
-  { name: 'EffectCraft', role: 'Effekte' },
+  { name: 'PhotoCraft', role: 'Bildbearbeitung', formats: ['.psd'], webId: 'photocraft' },
+  { name: 'VectorCraft', role: 'Vektorillustration', formats: ['.svg'], webId: 'vectorcraft' },
+  { name: 'DesignCraft', role: 'Satz & Layout', formats: ['.idml'], webId: 'designcraft' },
+  { name: 'LightCraft', role: 'Fotobearbeitung', webId: 'lightcraft' },
+  { name: 'PdfCraft', role: 'PDF-Bearbeitung', formats: ['.pdf'], pdfWorkspace: true, webId: 'pdfcraft' },
+  { name: 'EffectCraft', role: 'Effekte', webId: 'effectcraft' },
   { name: 'AniCraft', role: 'Animation' },
-  { name: 'FigCraft', role: 'Interface-Design' },
-  { name: 'TextureCraft', role: 'Texturen' },
-  { name: 'MaterialCraft', role: 'Materialien' },
-  { name: 'SoundCraft', role: 'Audio' },
-  { name: 'CADCraft', role: 'CAD' },
-  { name: 'FilmCraft', role: 'Video' },
+  { name: 'FigCraft', role: 'Interface-Design', webId: 'figcraft' },
+  { name: 'TextureCraft', role: 'Texturen', webId: 'texturecraft' },
+  { name: 'MaterialCraft', role: 'Materialien', webId: 'materialcraft' },
+  { name: 'SoundCraft', role: 'Audio', webId: 'soundcraft' },
+  { name: 'CADCraft', role: 'CAD', webId: 'cadcraft' },
+  { name: 'FilmCraft', role: 'Video', webId: 'filmcraft' },
   { name: 'StencilCraft', role: 'Schablonen' },
+  { name: 'Craft Anything', role: 'Software erkunden und erstellen', webId: 'craft-anything' },
 ]);
 
 // This is a view of the existing project store, not a second document store.
@@ -5023,20 +5024,22 @@ function renderCraftApps() {
     const editor = app.kind && typeof FederwerkOfficeWriter !== 'undefined' &&
       typeof FederwerkOfficeDoc !== 'undefined';
     const formats = (app.formats || []).map(f => '<code class="craft-app__fmt">' + esc(f) + '</code>').join(' ');
-    const badge = editor ? 'Editor integriert' : app.pdfWorkspace ? 'PDF-Notizbuch – Raster' : app.engine ? 'Notizbuch-Import – kein Editor' : 'Noch nicht integriert';
-    const docs = editor || app.pdfWorkspace ? craftProjectDocs(app.pdfWorkspace ? 'pdf' : app.kind, state.books, folderId) : [];
-    const actions = (editor || app.pdfWorkspace) ? (app.pdfWorkspace ? '<button type="button" class="mini-button" data-craft-pdf="true">PDF-Notizbuch importieren</button><p>Seiten annotieren und als neues Raster-PDF exportieren; Originaltext, Formulare und Signaturen bleiben nicht erhalten.</p>' : '<button type="button" class="mini-button" data-craft-create="' +
-      esc(app.kind) + '">Neues Dokument</button>') +
+    const standalone = !!app.webId;
+    const hasWorkspace = editor || app.pdfWorkspace;
+    const badge = editor ? 'Editor integriert' : app.pdfWorkspace ? 'PDF-Notizbuch – Raster' : standalone ? 'Original-App integriert' : 'Kein Web-Release verfügbar';
+    const docs = hasWorkspace ? craftProjectDocs(app.pdfWorkspace ? 'pdf' : app.kind, state.books, folderId) : [];
+    const actions = (editor || app.pdfWorkspace) ? (app.pdfWorkspace
+      ? '<button type="button" class="mini-button" data-craft-pdf="true">PDF-Notizbuch importieren</button><p>Seiten annotieren und als neues Raster-PDF exportieren; Originaltext, Formulare und Signaturen bleiben nicht erhalten.</p>'
+      : '<button type="button" class="mini-button" data-craft-create="' + esc(app.kind) + '">Neues Dokument</button>') +
       (docs.length ? '<div class="craft-app__docs">' + docs.map(book =>
-        '<button type="button" class="mini-button" data-craft-open="' + esc(book.id) +
-        '">' + esc(book.title || 'Ohne Titel') + '</button>').join('') + '</div>' : '') :
-      '<p class="craft-app__note">' + (app.engine
-        ? (app.name === 'DesignCraft' ? 'IDML-Text über Notizbuch → Seite hinzufügen importieren; Layout wird nicht übernommen.' : 'Über Notizbuch → Seite hinzufügen als Bild importieren; keine Ebenen oder Vektorbearbeitung.')
-        : 'Diese App benötigt eine eigene Web-Portierung.') + '</p>';
+        '<button type="button" class="mini-button" data-craft-open="' + esc(book.id) + '">' + esc(book.title || 'Ohne Titel') + '</button>').join('') + '</div>' : '') : '';
+    const launch = standalone ? '<button type="button" class="mini-button" data-craft-launch="' + esc(app.webId) + '">Original-App starten</button>' : '';
+    const note = !hasWorkspace && !standalone ? '<p class="craft-app__note">Für diese App ist derzeit kein offizielles ArtCraft-Web-Release verfügbar.</p>' : '';
+    const appActions = actions + launch + note;
     return '<section class="craft-app" role="listitem"><h3>' + esc(app.name) +
       ' <span class="craft-app__badge">' + esc(badge) + '</span></h3>' +
       '<p class="craft-app__role">' + esc(app.role) + '</p><p>' + formats +
-      '</p>' + actions + '</section>';
+      '</p>' + appActions + '</section>';
   }).join('');
 }
 function openCraftOverlay() {
@@ -5056,9 +5059,14 @@ function closeCraftOverlay() {
   }
 }
 document.addEventListener('click', e => {
-  const button = e.target.closest('#craftAppGrid button[data-craft-create], #craftAppGrid button[data-craft-open], #craftAppGrid button[data-craft-pdf]');
+  const button = e.target.closest('#craftAppGrid button[data-craft-create], #craftAppGrid button[data-craft-open], #craftAppGrid button[data-craft-launch], #craftAppGrid button[data-craft-pdf]');
   if (!button) return;
-  if(button.dataset.craftPdf) { closeCraftOverlay(); choosePdfWorkspace(); return; }
+  if (button.dataset.craftLaunch) {
+    const app = CRAFT_APPS.find(item => item.webId === button.dataset.craftLaunch);
+    if (app) { closeCraftOverlay(); openCraftStandalone(app.webId, app.name); }
+    return;
+  }
+  if (button.dataset.craftPdf) { closeCraftOverlay(); choosePdfWorkspace(); return; }
   const kind = button.dataset.craftCreate;
   if (kind && CRAFT_APPS.some(app => app.kind === kind)) {
     closeCraftOverlay(); createOfficeDoc(kind);

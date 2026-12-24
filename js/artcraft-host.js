@@ -102,3 +102,25 @@ window.openArtCraft = async function (book) {
     status.textContent = 'Öffnen fehlgeschlagen · ' + error.message;
   }
 };
+
+// Apps without Federwerk document bridges still run as their untouched
+// first-party web apps inside the same full-screen shell.
+window.openCraftStandalone = function (app, title) {
+  if (!/^(photo|vector|pdf|film|light|design|effect|fig|texture|material|sound|cad)craft$/.test(app) && app !== 'craft-anything') return;
+  const host = document.createElement('dialog');
+  host.className = 'craft-host';
+  host.innerHTML = '<header><button type="button">‹ Bibliothek</button><span></span></header><iframe allow="clipboard-read; clipboard-write; fullscreen; microphone; camera"></iframe>';
+  const frame = host.querySelector('iframe');
+  frame.title = title;
+  host.querySelector('span').textContent = title;
+  const close = event => {
+    event.preventDefault();
+    host.close();
+    host.remove();
+    showLibrary();
+  };
+  document.body.append(host);
+  host.showModal();
+  host.oncancel = host.querySelector('button').onclick = close;
+  frame.src = 'artcraft/' + app + '/index.html';
+};
