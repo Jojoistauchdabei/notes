@@ -4867,76 +4867,89 @@ document.addEventListener('keydown', e => {
 });
 
 /* ===== ARTCRAFT-APPS =====
- *
- * Die Engine-Herkunft der Formate, fuer die im Repo eine WASM-Bridge liegt.
- *
- * `engine` nennt die Datei, die geladen wird. Zu `builtin` siehe
- * CRAFT_ENGINES_BUILTIN unten - das Overlay behauptet nicht mehr, dass sich
- * die Dateien direkt oeffnen, solange das nicht nachweislich stimmt.
- *
- * Die sechs Desktop-Apps ueber dem Video, Audio, CAD und PDF stehen
- * bewusst NICHT hier: sie sind native Rust-Programme, eine Web-Seite kann
- * sie nicht einbetten, und ein Link dorthin wuerde nur auf eine
- * Produktseite fuehren - also kein Weg, den man hier versprechen kann.
- *
- * Bewusst als Daten im Code, damit ein Update an der Seite nur diese
- * Liste anfasst und `esc()` die Beschreibung absichert.
+ * Catalog follows the public ArtCraft suite at getartcraft.com/apps.
+ * Only real Federwerk editors are launchable. Format bridges are not editors.
  */
-const CRAFT_APPS = [
-  { name: 'PhotoCraft',   role: 'Bildbearbeitung',     formats: ['.psd'],  engine: 'craft-wasm' },
-  { name: 'VectorCraft',  role: 'Vektorillustration', formats: ['.svg'],  engine: 'craft-wasm' },
-  { name: 'DesignCraft',  role: 'Satz & Layout',       formats: ['.idml'], engine: 'craft-wasm' },
-  { name: 'WordCraft',    role: 'Textverarbeitung',    formats: ['.docx'], engine: 'office-wasm' },
-  { name: 'GridCraft',    role: 'Tabellen',            formats: ['.xlsx'], engine: 'office-wasm' },
-  { name: 'DeckCraft',    role: 'Präsentationen',      formats: ['.pptx'], engine: 'office-wasm' },
-];
-const CRAFT_APPS_URL = 'https://getartcraft.com/apps';
+const CRAFT_APPS = Object.freeze([
+  { name: 'WordCraft', role: 'Textverarbeitung', formats: ['.docx'], kind: 'doc', engine: 'office-wasm' },
+  { name: 'GridCraft', role: 'Tabellen', formats: ['.xlsx'], kind: 'sheet', engine: 'office-wasm' },
+  { name: 'DeckCraft', role: 'Präsentationen', formats: ['.pptx'], kind: 'slides', engine: 'office-wasm' },
+  { name: 'PhotoCraft', role: 'Bildbearbeitung', formats: ['.psd'], engine: 'craft-wasm' },
+  { name: 'VectorCraft', role: 'Vektorillustration', formats: ['.svg'], engine: 'craft-wasm' },
+  { name: 'DesignCraft', role: 'Satz & Layout', formats: ['.idml'], engine: 'craft-wasm' },
+  { name: 'LightCraft', role: 'Fotobearbeitung' },
+  { name: 'PdfCraft', role: 'PDF-Bearbeitung' },
+  { name: 'EffectCraft', role: 'Effekte' },
+  { name: 'AniCraft', role: 'Animation' },
+  { name: 'FigCraft', role: 'Interface-Design' },
+  { name: 'TextureCraft', role: 'Texturen' },
+  { name: 'MaterialCraft', role: 'Materialien' },
+  { name: 'SoundCraft', role: 'Audio' },
+  { name: 'CADCraft', role: 'CAD' },
+  { name: 'FilmCraft', role: 'Video' },
+  { name: 'StencilCraft', role: 'Schablonen' },
+]);
 
-/* Ob die Engine wirklich benutzt wird, steht hier und nicht als Harttext in
- * den Kacheln. Grund: craft_wasm_bg.wasm laedt zwar, liefert bei jedem Aufruf
- * aber `undefined` (alle sieben Exporte vorhanden, Init laeuft, kein Fehler -
- * am 13.10.2026 gegen dist/ aus Release v1.9.45 nachgemessen). Solange das so
- * ist, wuerde ein "eingebaut" etwas versprechen, das nicht stattfindet.
- * Sobald ein Craft-Import im Browser nachgewiesen laeuft, hier auf true
- * drehen - dann zeigen die Kacheln wieder "eingebaut".
- *
- * office-wasm ist nicht betroffen: dafuer gibt es 775 gruene Tests und
- * tests/build-wasm.test.js. */
-const CRAFT_ENGINES_BUILTIN = true;
+// This is a view of the existing project store, not a second document store.
+function craftProjectDocs(kind, books, folderId) {
+  return (books || []).filter(book => book && book.office && book.office.kind === kind &&
+    (folderId === 'all' || (folderId === 'unsorted' ? !book.folderId : book.folderId === folderId)));
+}
 
 function renderCraftApps() {
   const grid = $('craftAppGrid');
   if (!grid) return;
+  const folderId = activeFolderId || 'all';
   grid.innerHTML = CRAFT_APPS.map(app => {
-    const fmts = app.formats
-      .map(f => '<code class="craft-app__fmt">' + esc(f) + '</code>').join('');
-    const badge = CRAFT_ENGINES_BUILTIN
-      ? '<span class="craft-app__badge">eingebaut</span>'
-      : '';
-    const hinweis = CRAFT_ENGINES_BUILTIN ? ''
-      : '<div class="craft-app__note craft-app__note--warn">Import noch nicht freigegeben</div>';
-    return '<div class="craft-app" role="listitem" aria-label="' + esc(app.name) + ', '
-      + esc(app.role) + ', Formate ' + esc(app.formats.join(', ')) + ', Engine '
-      + esc(app.engine) + '">'
-      + '<div class="craft-app__name">' + esc(app.name) + badge + '</div>'
-      + '<div class="craft-app__role">' + esc(app.role) + '</div>'
-      + '<div class="craft-app__note">' + fmts + '</div>'
-      + hinweis
-      + '<div class="craft-app__note">Engine: ' + esc(app.engine) + '</div>'
-      + '</div>';
+    const editor = app.kind && typeof FederwerkOfficeWriter !== 'undefined' &&
+      typeof FederwerkOfficeDoc !== 'undefined';
+    const formats = (app.formats || []).map(f => '<code class="craft-app__fmt">' + esc(f) + '</code>').join(' ');
+    const badge = editor ? 'Editor integriert' : app.engine ? 'Format-Bridge – kein Editor' : 'Noch nicht integriert';
+    const docs = editor ? craftProjectDocs(app.kind, state.books, folderId) : [];
+    const actions = editor ? '<button type="button" class="mini-button" data-craft-create="' +
+      esc(app.kind) + '">Neues Dokument</button>' +
+      (docs.length ? '<div class="craft-app__docs">' + docs.map(book =>
+        '<button type="button" class="mini-button" data-craft-open="' + esc(book.id) +
+        '">' + esc(book.title || 'Ohne Titel') + '</button>').join('') + '</div>' : '') :
+      '<p class="craft-app__note">' + (app.engine
+        ? 'Format-Code vorhanden, jedoch kein verwendbarer Dokument-Editor.'
+        : 'Diese App benötigt eine eigene Web-Portierung.') + '</p>';
+    return '<section class="craft-app" role="listitem"><h3>' + esc(app.name) +
+      ' <span class="craft-app__badge">' + esc(badge) + '</span></h3>' +
+      '<p class="craft-app__role">' + esc(app.role) + '</p><p>' + formats +
+      '</p>' + actions + '</section>';
   }).join('');
 }
-
 function openCraftOverlay() {
   const o = $('craftOverlay');
   if (!o) return;
   renderCraftApps();
   o.classList.add('active');
+  $('libraryPlusCraft')?.setAttribute('aria-expanded', 'true');
+  o.querySelector('button')?.focus();
 }
 function closeCraftOverlay() {
   const o = $('craftOverlay');
-  if (o) o.classList.remove('active');
+  if (o && o.classList.contains('active')) {
+    o.classList.remove('active');
+    $('libraryPlusCraft')?.setAttribute('aria-expanded', 'false');
+    $('libraryPlusCraft')?.focus();
+  }
 }
+document.addEventListener('click', e => {
+  const button = e.target.closest('#craftAppGrid button[data-craft-create], #craftAppGrid button[data-craft-open]');
+  if (!button) return;
+  const kind = button.dataset.craftCreate;
+  if (kind && CRAFT_APPS.some(app => app.kind === kind)) {
+    closeCraftOverlay(); createOfficeDoc(kind);
+  } else if (button.dataset.craftOpen) {
+    const book = (state.books || []).find(b => b.id === button.dataset.craftOpen);
+    if (book && CRAFT_APPS.some(app => app.kind && book.office?.kind === app.kind &&
+       craftProjectDocs(app.kind, [book], activeFolderId || 'all').length)) {
+      closeCraftOverlay(); openBookView(book.id);
+    }
+  }
+});
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   const o = $('craftOverlay');

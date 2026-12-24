@@ -231,6 +231,7 @@
                     <button onclick="createOfficeDoc('slides')">Präsentation · DeckCraft</button>
                     <button onclick="createOfficeDoc('web')">HTML-Webseite</button>
                     <button onclick="createFlashDeck()">Karteikarten</button>
+                    <button onclick="openCraftOverlay()">ArtCraft-Apps</button>
                     <button onclick="document.getElementById('importFile').click()">JSON importieren</button>
                   </div>
                 </details>
@@ -257,7 +258,7 @@
             <button type="button" class="library-fab" id="libraryPlusDeck" onclick="createFlashDeck()" aria-label="Neues Karteikarten-Deck erstellen" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-image-plus"/></svg></button>
             <button type="button" class="library-fab" id="newOfficeBtn" onclick="createOfficeDoc('doc')" aria-label="Neues Office-Dokument erstellen" title="Office (SPEC-40): Textdokument mit Überschriften, Listen, Formatierung und DOCX-Import/Export" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-text"/></svg></button>
             <button type="button" class="library-fab" id="libraryPlusGraph" onclick="openGraphOverlay()" aria-label="Graph-Ansicht öffnen" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-grip"/></svg></button>
-            <button type="button" class="library-fab" id="libraryPlusCraft" onclick="openCraftOverlay()" aria-label="ArtCraft-Apps öffnen" title="Zwölf quelloffene Rust-Apps von ArtCraft" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-pen"/></svg></button>
+            <button type="button" class="library-fab" id="libraryPlusCraft" onclick="openCraftOverlay()" aria-label="ArtCraft-Apps öffnen" title="ArtCraft-Apps und integrierte Dokumente" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-pen"/></svg></button>
             <button type="button" class="library-fab" id="libraryPlusLearn" onclick="federwerkLearnOpen()" aria-label="Lernen-Missionsmodus öffnen" title="Lernen: Quiz-Missionen mit Videos/Webseiten, XP, Streak und Level" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg></button>
             <button type="button" class="library-fab" id="libraryPlusFolder" onclick="createFolderUI()" aria-label="Neuen Ordner erstellen" title="Neuen Ordner erstellen"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg></button>
           </div>
@@ -748,19 +749,18 @@
     </div>
   </div>
 
-  <!-- ARTCRAFT-OVERLAY: Verweis auf die zwölf Crafting Apps -->
-  <div id="craftOverlay" class="editor-overlay" onclick="if (event.target === this) closeCraftOverlay()">
+  <!-- ARTCRAFT-OVERLAY: Projekt-Editoren und App-Katalog -->
+  <div id="craftOverlay" role="dialog" aria-modal="true" aria-label="ArtCraft-Apps" class="editor-overlay" onclick="if (event.target === this) closeCraftOverlay()">
     <div class="editor-modal" style="max-width:720px">
       <div class="editor-header">
         <div class="editor-header-title">◆ ARTCRAFT APPS</div>
         <button type="button" class="mini-button" onclick="closeCraftOverlay()" style="font-size: 14px; padding: 2px 8px; line-height: 1;" aria-label="ArtCraft-Apps schließen">✕</button>
       </div>
       <div style="padding:12px 14px;font-size:13px">
-        Diese Engines stecken hinter den Formaten unten. Der Grafik-Import
-        Der Grafik-Import (PSD/SVG/IDML) ist jetzt eingebaut und kann
-        genutzt werden. Die übrigen ArtCraft-Apps (Video, Audio, CAD, PDF)
-        sind native Desktop-Programme und lassen sich in eine Web-Seite
-        nicht einbetten.
+        Integrierte Editoren öffnen und erstellen Dokumente im aktuellen
+        Arbeitsbereich. Sie nutzen dieselbe Bibliothek und Synchronisierung
+        wie andere Federwerk-Dokumente. Weitere Apps sind mit ihrem tatsächlichen
+        Integrationsstand aufgeführt.
       </div>
       <div id="craftAppGrid" class="craft-app-grid" role="list"></div>
       <div class="editor-footer" style="justify-content:space-between">

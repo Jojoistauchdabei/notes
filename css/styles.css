@@ -2497,3 +2497,14 @@ a.mini-button { text-decoration: none; }
 .fw-account summary { font-size:14px; color:var(--muted); cursor:pointer }
 .fw-options { display:grid; gap:14px; margin-top:18px; overflow-wrap:anywhere }
 .fw-options .editor-footer { padding:12px 0 0; background:transparent }
+
+
+/* ArtCraft project catalogue: usable from desktop and phone. */
+#craftOverlay .editor-modal { max-height: 85dvh; overflow: auto; }
+.craft-app-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 220px),1fr)); gap: 12px; padding: 14px; }
+.craft-app { border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--surface-strong); min-width: 0; overflow-wrap: anywhere; }
+.craft-app h3 { margin: 0 0 8px; font-size: 15px; }
+.craft-app p { margin: 5px 0; font-size: 13px; }
+.craft-app__badge { display: block; font-size: 11px; opacity: .8; font-weight: normal; }
+.craft-app__docs { display: grid; gap: 6px; margin-top: 8px; }
+.craft-app__docs button { white-space: normal; text-align: left; }
