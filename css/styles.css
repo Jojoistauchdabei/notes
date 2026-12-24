@@ -2458,3 +2458,42 @@ a.mini-button { text-decoration: none; }
 }
 .aw-workos-login{display:inline-flex;align-items:center;justify-content:center;margin-top:12px;padding:10px 16px;border:1px solid var(--line,#dbcbb8);border-radius:12px;color:inherit;text-decoration:none;font-weight:600;background:var(--surface,#fffaf3)}
 .aw-workos-login:hover{background:var(--lift,#f8ead8)}
+
+#awOverlay { background:rgba(38,26,17,.42); backdrop-filter:blur(8px) }
+#awOverlay .fw-account {
+  --card:#fffbf5; --edge:#eadbc9; --soft:#f7ecde; --tone:#604532; --contrast:#fffaf3;
+  display:block; position:relative; max-width:440px; overflow:auto; overscroll-behavior:contain;
+  max-height:calc(100dvh - 48px - var(--sat,0px) - var(--sab,0px));
+  padding:clamp(20px,5vw,34px); border:1px solid var(--edge); border-radius:26px;
+  background:var(--card); color:var(--ink); box-shadow:0 20px 70px #27160730;
+}
+:root[data-scheme=dark] #awOverlay .fw-account {
+  --card:#292624; --edge:#514942; --soft:#392f29; --tone:#f3b582; --contrast:#281d16; --aw-err:#ffb6a4;
+}
+.fw-account .fw-brand,.fw-account .fw-divider { display:flex; align-items:center; justify-content:center; gap:9px }
+.fw-account .fw-brand { font-size:19px; letter-spacing:-.4px }
+.fw-account .dash-feather { width:38px; height:38px }
+.fw-account h2 { font-size:26px; letter-spacing:-.8px; text-align:center; margin:14px 0 22px }
+#awOverlay .fw-dismiss { position:absolute; right:12px; top:12px; width:40px; height:40px; background:transparent; color:inherit; border:0; font-size:24px; padding:0; box-shadow:none }
+#awOverlay .aw-workos-login,#awOverlay #awBtnLogin,#awOverlay #awBtnRegister,#fwSignedIn button {
+  display:flex; width:100%; min-height:46px; justify-content:center; align-items:center; margin:0;
+  background:var(--tone); color:var(--contrast); border:0; border-radius:14px; font-family:inherit;
+  font-size:15px; font-weight:600; box-shadow:none; opacity:1;
+}
+#awOverlay #awBtnLogin,#awOverlay #awBtnRegister { background:var(--soft); color:var(--tone); margin-top:16px }
+.fw-account .fw-divider { font-size:13px; margin:20px 0; color:var(--muted) }
+.fw-divider::before,.fw-divider::after { content:""; height:1px; background:var(--edge); flex:1 }
+#awOverlay .aw-auth-tabs { background:var(--soft); border-radius:14px; padding:4px; display:flex; margin-bottom:16px; border:0 }
+#awOverlay .aw-auth-tab { flex:1; border:none; border-radius:11px; background:transparent; color:var(--muted); box-shadow:none; padding:10px 4px }
+#awOverlay .aw-auth-tab.active { background:var(--card); color:var(--tone); box-shadow:0 2px 6px #35200d14 }
+#awLoginPane>div>div { flex-basis:100% !important }
+#awOverlay .aw-auth-pane label { display:block; font-size:13px; font-weight:600; margin:4px 0 6px; color:inherit }
+#awOverlay .aw-auth-pane input { width:100%; min-height:44px; padding:10px 12px; font-size:16px; background:var(--field-bg,var(--card)); color:inherit; border:1px solid var(--edge); border-radius:12px }
+.fw-account :focus-visible { outline:2px solid var(--tone); outline-offset:2px }
+.fw-account :is(button,a):hover { filter:brightness(.94); cursor:pointer }
+.fw-account #awMsg:empty { display:none }
+.fw-account #awMsg,.fw-account #fwIdentity { font-size:14px; margin:12px 0; text-align:center; overflow-wrap:anywhere }
+.fw-account details { margin-top:20px; border-top:1px solid var(--edge); padding-top:16px }
+.fw-account summary { font-size:14px; color:var(--muted); cursor:pointer }
+.fw-options { display:grid; gap:14px; margin-top:18px; overflow-wrap:anywhere }
+.fw-options .editor-footer { padding:12px 0 0; background:transparent }

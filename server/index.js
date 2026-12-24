@@ -269,10 +269,10 @@ async function handleApi(req, res, u) {
       log('WorkOS-Codeaustausch fehlgeschlagen', error && error.code || 'SDK error');
       throw Object.assign(new Error('WorkOS-Anmeldung konnte nicht abgeschlossen werden.'), { status: 502 });
     }
-    if (!result.user || !result.user.email || result.user.email_verified !== true)
+    if (!result.user || !result.user.email || result.user.emailVerified !== true)
       throw Object.assign(new Error('WorkOS hat kein bestätigtes Nutzerkonto geliefert.'), { status: 403 });
     const user = auth.createFederatedUser(result.user.email,
-      [result.user.first_name, result.user.last_name].filter(Boolean).join(' ') || result.user.email);
+      [result.user.firstName, result.user.lastName].filter(Boolean).join(' ') || result.user.email);
     const session = auth.issue(user.id, req.headers['user-agent']);
     res.writeHead(302, { Location: '/', 'Set-Cookie': [auth.cookieHeader(session.token, 90 * 86400), clearState],
       'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });

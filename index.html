@@ -587,33 +587,24 @@
   </div>
 
   <div id="awOverlay" class="editor-overlay" onclick="if (event.target === this && window.FederwerkFilesUI) FederwerkFilesUI.closeSettings()">
-    <div class="editor-modal" style="max-width:560px">
-      <div class="editor-header">
-        <div class="editor-header-title">☁ SERVER</div>
-        <button type="button" class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.closeSettings()" style="font-size: 14px; padding: 2px 8px; line-height: 1;" aria-label="Server-Einstellungen schließen">✕</button>
-      </div>
-      <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px">
-        <div style="font-size:13px">Bilder/PDFs werden per <b>SHA-256-Dedupe</b> abgelegt (Dateiname = Content-Hash). Vor dem Upload: <b>Recompress</b> auf max. 1600px, JPEG/WebP. Verwaiste Dateien können aufgeräumt werden. Offline-Fehlversuche landen in einer Queue.</div>
-        <div style="font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <span id="awSaved" aria-live="polite">Ersparnis: –</span>
-          <button type="button" class="mini-button" onclick="window.FederwerkOptimizeUI && window.FederwerkOptimizeUI.optimizeLibrary()" aria-label="Bibliothek optimieren (Strokes + Bilder komprimieren)">🧹 Bibliothek optimieren</button>
-        </div>
-        <div><label for="awEndpoint">Server (leer = gleicher Origin)</label><input type="text" id="awEndpoint" autocomplete="off" placeholder="http://192.168.1.97:8080"></div>
-        <div style="font-size:12px;opacity:.8">Eigene SQLite-Datenbank pro Konto, Dateien liegen auf dem NAS. Prüft der Server beim Lesen, ob eine Datei noch zum Hash in ihrem Namen passt – eine beschädigte Datei wird nicht ausgeliefert, sondern als Fehler gemeldet.</div>
-        <div style="font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;border:1px dashed rgba(120,85,45,.4);border-radius:8px;background:rgba(139,90,43,.06)">
-          <span style="flex:1;min-width:180px">🤖 <b>KI-Agent:</b> Notizen, Ordner &amp; Karteikarten per MCP steuern lassen.</span>
-          <a class="mini-button" href="agent.html" target="_blank" rel="noopener" style="text-decoration:none" aria-label="Seite für KI-Agent und MCP öffnen">Anleitung öffnen</a>
-        </div>
+    <div class="editor-modal fw-account" role="dialog" aria-modal="true" aria-labelledby="fwAccountTitle">
+      <button type="button" class="fw-dismiss" onclick="FederwerkFilesUI.closeSettings()" aria-label="Konto schließen">×</button>
+      <div class="fw-brand"><svg class="dash-feather" viewBox="0 0 64 64" aria-hidden="true"><path d="M8 56C13 34 27 14 53 6c4 21-6 40-31 47 4-7 10-14 17-20-10 5-20 12-31 23Z" fill="#e8bea0"/><path d="M7 58C18 41 31 27 48 14" fill="none" stroke="#8c5b3e" stroke-width="2.4" stroke-linecap="round"/></svg><b>Federwerk</b></div>
+      <h2 id="fwAccountTitle">Dein Konto</h2>
+      <div id="fwSignedIn" hidden><p id="fwIdentity"></p><button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.logout()" aria-label="Ausloggen">Abmelden</button></div>
+      <div id="fwSignIn">
+        <a class="aw-workos-login" href="/api/auth/workos/login">Mit WorkOS anmelden</a>
+        <div class="fw-divider">oder mit E-Mail</div>
         <div class="aw-auth-tabs" role="tablist" aria-label="Anmeldung oder Registrierung">
-          <button type="button" id="awTabLogin" class="aw-auth-tab active" role="tab" aria-selected="true" aria-controls="awLoginPane" onclick="window.FederwerkFilesUI && FederwerkFilesUI.switchAuthTab('login')">Login</button>
+          <button type="button" id="awTabLogin" class="aw-auth-tab active" role="tab" aria-selected="true" aria-controls="awLoginPane" onclick="window.FederwerkFilesUI && FederwerkFilesUI.switchAuthTab('login')">Anmelden</button>
           <button type="button" id="awTabRegister" class="aw-auth-tab" role="tab" aria-selected="false" aria-controls="awRegisterPane" onclick="window.FederwerkFilesUI && FederwerkFilesUI.switchAuthTab('register')">Registrieren</button>
         </div>
         <div id="awLoginPane" class="aw-auth-pane" role="tabpanel" aria-labelledby="awTabLogin">
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <div style="flex:1;min-width:140px"><label for="awEmail">E-Mail (Login)</label><input type="text" id="awEmail" autocomplete="username"></div>
+            <div style="flex:1;min-width:140px"><label for="awEmail">E-Mail</label><input type="email" placeholder="name@beispiel.de" id="awEmail" autocomplete="username"></div>
             <div style="flex:1;min-width:140px"><label for="awPass">Passwort</label><input type="password" id="awPass" autocomplete="current-password"></div>
           </div>
-          <a class="aw-workos-login" href="/api/auth/workos/login">Mit WorkOS anmelden</a>
+
         </div>
         <div id="awRegisterPane" class="aw-auth-pane" role="tabpanel" aria-labelledby="awTabRegister" hidden>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -627,25 +618,41 @@
           <div id="awPwHint" class="aw-pw-hint" aria-live="polite">Mind. 8 Zeichen, am besten lang + gemischt.</div>
           <div class="aw-privacy-note">Dein Konto wird auf dem ausgewählten Federwerk-Server angelegt.</div>
         </div>
+
+        <button type="button" id="awBtnLogin" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.login()" aria-label="Einloggen">Mit Passwort anmelden</button>
+          <button type="button" id="awBtnRegister" class="inactive" style="display:none" onclick="window.FederwerkFilesUI && FederwerkFilesUI.register()" aria-label="Konto registrieren">Registrieren</button>
+
+      </div>
+      <div id="awMsg" role="status" aria-live="polite"></div>
+      <details><summary>Server und Synchronisierung</summary>
+        <div class="fw-options"><div style="font-size:13px">Bilder/PDFs werden per <b>SHA-256-Dedupe</b> abgelegt (Dateiname = Content-Hash). Vor dem Upload: <b>Recompress</b> auf max. 1600px, JPEG/WebP. Verwaiste Dateien können aufgeräumt werden. Offline-Fehlversuche landen in einer Queue.</div>
+        <div style="font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span id="awSaved" aria-live="polite">Ersparnis: –</span>
+          <button type="button" class="mini-button" onclick="window.FederwerkOptimizeUI && window.FederwerkOptimizeUI.optimizeLibrary()" aria-label="Bibliothek optimieren (Strokes + Bilder komprimieren)">🧹 Bibliothek optimieren</button>
+        </div>
+        <div><label for="awEndpoint">Server (leer = gleicher Origin)</label><input type="text" id="awEndpoint" autocomplete="off" placeholder="http://192.168.1.97:8080"></div>
+        <div style="font-size:12px;opacity:.8">Eigene SQLite-Datenbank pro Konto, Dateien liegen auf dem NAS. Prüft der Server beim Lesen, ob eine Datei noch zum Hash in ihrem Namen passt – eine beschädigte Datei wird nicht ausgeliefert, sondern als Fehler gemeldet.</div>
+        <div style="font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;border:1px dashed rgba(120,85,45,.4);border-radius:8px;background:rgba(139,90,43,.06)">
+          <span style="flex:1;min-width:180px">🤖 <b>KI-Agent:</b> Notizen, Ordner &amp; Karteikarten per MCP steuern lassen.</span>
+          <a class="mini-button" href="agent.html" target="_blank" rel="noopener" style="text-decoration:none" aria-label="Seite für KI-Agent und MCP öffnen">Anleitung öffnen</a>
+        </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="awRealtime" style="width:auto" onchange="window.FederwerkSyncUI && FederwerkSyncUI.toggleRealtime(this.checked)" aria-label="Realtime-Sync aktivieren"> Realtime-Sync (Auto bei Cloud-Änderung)</label>
           <button type="button" class="mini-button" onclick="window.FederwerkSyncUI && FederwerkSyncUI.syncNow()" aria-label="Notizen synchronisieren">🗂 Notizen syncen</button>
         </div>
-        <div id="awMsg" style="font-size:13px;min-height:18px" aria-live="polite"></div>
-      </div>
-      <div class="editor-footer" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <div class="editor-footer" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
         <span style="display:flex;gap:8px;flex-wrap:wrap">
-          <button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.dryRun()" aria-label="Verwaiste Dateien prüfen">Orphans prüfen</button>
-          <button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.cleanup()" aria-label="Verwaiste Dateien löschen">Orphans löschen</button>
+          <button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.dryRun()" aria-label="Verwaiste Dateien prüfen">Verwaiste Dateien prüfen</button>
+          <button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.cleanup()" aria-label="Verwaiste Dateien löschen">Verwaiste Dateien löschen</button>
         </span>
         <span style="display:flex;gap:8px;flex-wrap:wrap">
-          <button type="button" id="awBtnLogin" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.login()" aria-label="Einloggen">Login</button>
-          <button type="button" id="awBtnRegister" class="inactive" style="display:none" onclick="window.FederwerkFilesUI && FederwerkFilesUI.register()" aria-label="Konto registrieren">Registrieren</button>
-          <button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.logout()" aria-label="Ausloggen">Logout</button>
+
           <button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.syncNow()" aria-label="Dateien synchronisieren">⬆⬇ Sync</button>
           <button type="button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.save()" aria-label="Einstellungen speichern">💾 Speichern</button>
         </span>
       </div>
+    </div>
+      </details>
     </div>
   </div>
 

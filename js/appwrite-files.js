@@ -623,7 +623,14 @@
           UI._say(`Server: ${base}`);
           if (showLogin) {
             Files.session().then(
-              me => UI._say(me ? `Angemeldet als ${me.email || me.name || me.id}` : 'Nicht angemeldet – bitte in ⚙ einloggen.'),
+              me => {
+                const signed = UI._el('fwSignedIn');
+                if (signed) {
+                  signed.hidden = !me;
+                  UI._el('fwSignIn').hidden = !!me;
+                  UI._el('fwIdentity').textContent = me ? me.email || me.name || me.id : '';
+                }
+                return UI._say(me ? `Angemeldet als ${me.email || me.name || me.id}` : 'Nicht angemeldet – bitte in ⚙ einloggen.'); },
               () => UI._say('Server offline oder nicht erreichbar.')
             );
           }
