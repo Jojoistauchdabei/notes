@@ -407,9 +407,11 @@
 
   /* ---------- Sync-Fluss ---------- */
 
-  function getBooks() {
+  function getBooks(includeGuests = false) {
     try {
-      if (typeof window !== 'undefined' && window.state && Array.isArray(window.state.books)) return window.state.books.filter(b => !b?._guestSession);
+      if (typeof window !== 'undefined' && window.state && Array.isArray(window.state.books)) {
+        return includeGuests ? window.state.books : window.state.books.filter(b => !b?._guestSession);
+      }
     } catch { /* ignore */ }
     return [];
   }
@@ -560,7 +562,10 @@
       }
       lsSet(OWNER_KEY, owner);
       const store = getStore();
-      const books = getBooks();
+      // Plan against a filtered view, but commit insertions/deletions to the
+      // actual library array as well. A guest copy is never a sync candidate.
+      const allBooks = getBooks(true);
+      const books = allBooks.filter(b => !b?._guestSession);
       const byId = {};
       for (const b of books) byId[b.id] = b;
       let map = loadRowMap();
@@ -656,7 +661,9 @@
           copy.id = 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
           delete copy.cloudRowId;
           copy.title = makeConflictTitle(b.title, Date.now());
+          allBooks.unshift(copy);
           books.unshift(copy);
+          byId[copy.id] = copy;
           // Registry fürs Konflikt-Badge (aktive Nutzerwarnung statt stiller Kopie).
           try { recordConflictCopies([{ id: copy.id, title: copy.title, at: Date.now(), sourceId: id }]); } catch { /* Anzeige-Only */ }
           plan.push.push({ id: copy.id, reason: 'conflict-copy' });
@@ -686,6 +693,7 @@
           };
           applyEnvelopeToBook(nb, env);
           if (store && store.extractBook) await store.extractBook(nb).catch(() => {});
+          allBooks.unshift(nb);
           books.unshift(nb);
           byId[nb.id] = nb;
           try {
@@ -748,7 +756,11 @@
       // --- Lokal löschen (remote gelöscht) ---
       for (const { id } of plan.localDelete) {
         const ix = books.findIndex(b => b.id === id);
-        if (ix >= 0) books.splice(ix, 1);
+        if (ix >= 0) {
+          const originalIx = allBooks.indexOf(books[ix]);
+          if (originalIx >= 0) allBooks.splice(originalIx, 1);
+          books.splice(ix, 1);
+        }
         delete map[id];
         summary.deleted++;
       }
