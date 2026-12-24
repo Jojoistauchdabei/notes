@@ -1156,17 +1156,18 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         const pane = el('liveHostPane');
         if (pane && !el('liveAllowGuest')) {
           const label = document.createElement('label');
+          label.className = 'live-guest-option';
           const checkbox = document.createElement('input');
           checkbox.type = 'checkbox'; checkbox.id = 'liveAllowGuest';
-          label.append(checkbox, document.createTextNode(' Gäste ohne Konto zulassen (Link-Besitzer erhalten gewählte Rechte; maximal 7 Tage)'));
+          label.append(checkbox, document.createTextNode(' Gäste ohne Konto zulassen (maximal 7 Tage)'));
           const linkRow = el('liveLink')?.parentElement;
           if (linkRow) pane.insertBefore(label, linkRow);
           else pane.append(label);
           const management = document.createElement('div');
           management.id = 'liveGuestShares'; management.className = 'live-hint';
           pane.append(management);
-          const hint = pane.querySelector(':scope > div');
-          if (hint) hint.textContent = 'Teilt nur die ausgewählte Notizbuchseite: Striche und Texte. Standardmäßig ist ein Konto nötig.';
+          const hint = pane.querySelector('.live-intro');
+          if (hint) hint.textContent = 'Teile die aktuelle Notizbuchseite. Gäste können zusehen oder mitschreiben.';
         }
 
         refreshGuestShares();

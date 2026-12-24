@@ -239,6 +239,9 @@ function bindInkPaletteDrag(palette, grip) {
   const docOptions = make('ink-doc-options no-print',view);
   docOptions.id = 'inkDocumentOptions';
   docOptions.hidden = true;
+  const docOptionsTitle = document.createElement('h3');
+  docOptionsTitle.textContent = 'Dokument & Seiten';
+  docOptions.append(docOptionsTitle);
   docOptions.append(view.querySelector('.book-nav'));
   const pageOptions = make('ink-doc-options ink-page-options no-print',view);
   pageOptions.id = 'inkPageOptions';

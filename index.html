@@ -557,6 +557,20 @@
           </div>
         </section>
 
+        <section class="settings-section" aria-labelledby="setAutocorrect">
+          <h3 class="settings-title" id="setAutocorrect">Autokorrektur</h3>
+          <div class="settings-actions">
+            <label class="settings-toggle"><input id="settingsAutocorrectEnabled" type="checkbox" checked onchange="window.FWAutoCorrect && FWAutoCorrect.setEnabled(this.checked)"> Vorschläge beim Schreiben anzeigen</label>
+            <label class="settings-group-label" for="settingsAutocorrectLanguage">Wörterbuch:</label>
+            <select id="settingsAutocorrectLanguage" class="mini-button" onchange="window.FWAutoCorrect && FWAutoCorrect.setLanguage(this.value)">
+              <option value="auto">Deutsch + Englisch</option><option value="de">Deutsch</option><option value="en">English</option>
+            </select>
+          </div>
+          <div id="settingsAutocorrectStatus" class="settings-status" aria-live="polite">Deutsche und englische Wörterbücher werden geladen …</div>
+          <label class="settings-group-label" for="settingsAutocorrectTest">Testfeld</label>
+          <textarea id="settingsAutocorrectTest" data-fw-autocorrect rows="2" placeholder="Tippe z. B. Tastertur und drücke die Leertaste."></textarea>
+        </section>
+
         <section class="settings-section" aria-labelledby="setCloud">
           <h3 class="settings-title" id="setCloud">Cloud &amp; Sync</h3>
           <div id="awDbStatus" class="settings-status" aria-live="polite">Noch kein Abgleich in dieser Sitzung.</div>
@@ -597,65 +611,20 @@
       <h2 id="fwAccountTitle">Dein Konto</h2>
       <div id="fwSignedIn" hidden><p id="fwIdentity"></p><button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.logout()" aria-label="Ausloggen">Abmelden</button></div>
       <div id="fwSignIn">
+        <p class="fw-login-copy">Melde dich mit deinem Organisationskonto an, um deine Notizbücher zu synchronisieren.</p>
         <a class="aw-workos-login" href="/api/auth/workos/login">Mit WorkOS anmelden</a>
-        <div class="fw-divider">oder mit E-Mail</div>
-        <div class="aw-auth-tabs" role="tablist" aria-label="Anmeldung oder Registrierung">
-          <button type="button" id="awTabLogin" class="aw-auth-tab active" role="tab" aria-selected="true" aria-controls="awLoginPane" onclick="window.FederwerkFilesUI && FederwerkFilesUI.switchAuthTab('login')">Anmelden</button>
-          <button type="button" id="awTabRegister" class="aw-auth-tab" role="tab" aria-selected="false" aria-controls="awRegisterPane" onclick="window.FederwerkFilesUI && FederwerkFilesUI.switchAuthTab('register')">Registrieren</button>
-        </div>
-        <div id="awLoginPane" class="aw-auth-pane" role="tabpanel" aria-labelledby="awTabLogin">
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <div style="flex:1;min-width:140px"><label for="awEmail">E-Mail</label><input type="email" placeholder="name@beispiel.de" id="awEmail" autocomplete="username"></div>
-            <div style="flex:1;min-width:140px"><label for="awPass">Passwort</label><input type="password" id="awPass" autocomplete="current-password"></div>
-          </div>
-
-        </div>
-        <div id="awRegisterPane" class="aw-auth-pane" role="tabpanel" aria-labelledby="awTabRegister" hidden>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <div style="flex:1;min-width:140px"><label for="awRegName">Name (optional)</label><input type="text" id="awRegName" autocomplete="nickname" maxlength="128" placeholder="Anzeigename"></div>
-            <div style="flex:1;min-width:140px"><label for="awRegEmail">E-Mail</label><input type="text" id="awRegEmail" autocomplete="email" inputmode="email" placeholder="name@beispiel.de"></div>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <div style="flex:1;min-width:140px"><label for="awRegPass">Passwort (min. 8 Zeichen)</label><input type="password" id="awRegPass" autocomplete="new-password" minlength="8" oninput="window.FederwerkFilesUI && FederwerkFilesUI.updatePwStrength()"></div>
-            <div style="flex:1;min-width:140px"><label for="awRegPass2">Passwort wiederholen</label><input type="password" id="awRegPass2" autocomplete="new-password"></div>
-          </div>
-          <div id="awPwHint" class="aw-pw-hint" aria-live="polite">Mind. 8 Zeichen, am besten lang + gemischt.</div>
-          <div class="aw-privacy-note">Dein Konto wird auf dem ausgewählten Federwerk-Server angelegt.</div>
-        </div>
-
-        <button type="button" id="awBtnLogin" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.login()" aria-label="Einloggen">Mit Passwort anmelden</button>
-          <button type="button" id="awBtnRegister" class="inactive" style="display:none" onclick="window.FederwerkFilesUI && FederwerkFilesUI.register()" aria-label="Konto registrieren">Registrieren</button>
-
       </div>
       <div id="awMsg" role="status" aria-live="polite"></div>
       <details><summary>Server und Synchronisierung</summary>
-        <div class="fw-options"><div style="font-size:13px">Bilder/PDFs werden per <b>SHA-256-Dedupe</b> abgelegt (Dateiname = Content-Hash). Vor dem Upload: <b>Recompress</b> auf max. 1600px, JPEG/WebP. Verwaiste Dateien können aufgeräumt werden. Offline-Fehlversuche landen in einer Queue.</div>
-        <div style="font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <span id="awSaved" aria-live="polite">Ersparnis: –</span>
-          <button type="button" class="mini-button" onclick="window.FederwerkOptimizeUI && window.FederwerkOptimizeUI.optimizeLibrary()" aria-label="Bibliothek optimieren (Strokes + Bilder komprimieren)">🧹 Bibliothek optimieren</button>
+        <div class="fw-options">
+          <label for="awEndpoint">Serveradresse <span>(leer = aktueller Server)</span></label>
+          <input type="url" id="awEndpoint" autocomplete="url" placeholder="https://federwerk.example">
+          <label class="fw-realtime"><input type="checkbox" id="awRealtime" onchange="window.FederwerkSyncUI && FederwerkSyncUI.toggleRealtime(this.checked)" aria-label="Automatische Synchronisierung aktivieren"> Änderungen automatisch synchronisieren</label>
+          <div class="fw-settings-actions">
+            <button type="button" class="inactive" onclick="window.FederwerkSyncUI && FederwerkSyncUI.syncNow()" aria-label="Jetzt synchronisieren">Jetzt synchronisieren</button>
+            <button type="button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.save()" aria-label="Einstellungen speichern">Speichern</button>
+          </div>
         </div>
-        <div><label for="awEndpoint">Server (leer = gleicher Origin)</label><input type="text" id="awEndpoint" autocomplete="off" placeholder="http://192.168.1.97:8080"></div>
-        <div style="font-size:12px;opacity:.8">Eigene SQLite-Datenbank pro Konto, Dateien liegen auf dem NAS. Prüft der Server beim Lesen, ob eine Datei noch zum Hash in ihrem Namen passt – eine beschädigte Datei wird nicht ausgeliefert, sondern als Fehler gemeldet.</div>
-        <div style="font-size:13px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;border:1px dashed rgba(120,85,45,.4);border-radius:8px;background:rgba(139,90,43,.06)">
-          <span style="flex:1;min-width:180px">🤖 <b>KI-Agent:</b> Notizen, Ordner &amp; Karteikarten per MCP steuern lassen.</span>
-          <a class="mini-button" href="agent.html" target="_blank" rel="noopener" style="text-decoration:none" aria-label="Seite für KI-Agent und MCP öffnen">Anleitung öffnen</a>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="awRealtime" style="width:auto" onchange="window.FederwerkSyncUI && FederwerkSyncUI.toggleRealtime(this.checked)" aria-label="Realtime-Sync aktivieren"> Realtime-Sync (Auto bei Cloud-Änderung)</label>
-          <button type="button" class="mini-button" onclick="window.FederwerkSyncUI && FederwerkSyncUI.syncNow()" aria-label="Notizen synchronisieren">🗂 Notizen syncen</button>
-        </div>
-        <div class="editor-footer" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-        <span style="display:flex;gap:8px;flex-wrap:wrap">
-          <button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.dryRun()" aria-label="Verwaiste Dateien prüfen">Verwaiste Dateien prüfen</button>
-          <button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.cleanup()" aria-label="Verwaiste Dateien löschen">Verwaiste Dateien löschen</button>
-        </span>
-        <span style="display:flex;gap:8px;flex-wrap:wrap">
-
-          <button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.syncNow()" aria-label="Dateien synchronisieren">⬆⬇ Sync</button>
-          <button type="button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.save()" aria-label="Einstellungen speichern">💾 Speichern</button>
-        </span>
-      </div>
-    </div>
       </details>
     </div>
   </div>
@@ -786,18 +755,18 @@
         <button type="button" id="liveTabJoin" class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('join')" aria-label="Session beitreten">➕ Beitreten</button>
       </div>
       <div id="liveHostPane" class="live-pane">
-        <div style="font-size:13px">Teilt die <b>aktuelle Seite</b> live: Striche + Texte syncen per LWW (kein Overwrite), Cursor farbig. Gäste brauchen denselben Appwrite-Login.</div>
-        <label>Buch
+        <p class="live-intro">Teile die aktuelle Notizbuchseite live. Gäste können zusehen oder mitschreiben.</p>
+        <label class="live-field">Notizbuch
           <select id="liveBookSel" aria-label="Zu teilendes Buch"></select>
         </label>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <label style="flex:1;min-width:140px">Rechte
+        <div class="live-settings-grid">
+          <label class="live-field">Zugriff
             <select id="liveMode" aria-label="Gastrechte" onchange="window.FederwerkLive && FederwerkLive.setMode(this.value)">
-              <option value="read">👁 Lesen (zuschauen)</option>
-              <option value="edit">✎ Edit (mitschreiben)</option>
+              <option value="read">Nur ansehen</option>
+              <option value="edit">Mitschreiben</option>
             </select>
           </label>
-          <label style="flex:1;min-width:140px">Ablauf
+          <label class="live-field">Link gültig für
             <select id="liveExpiry" aria-label="Ablauf der Freigabe">
               <option value="1">1 Stunde</option>
               <option value="24" selected>24 Stunden</option>
@@ -809,10 +778,10 @@
         </div>
         <div class="live-linkrow">
           <input type="text" id="liveLink" readonly placeholder="Link erscheint nach dem Hosten …" aria-label="Share-Link" onclick="this.select()">
-          <button type="button" class="mini-button" onclick="window.FederwerkLive && FederwerkLive.copyLink()" aria-label="Share-Link kopieren">📋</button>
+          <button type="button" class="mini-button" onclick="window.FederwerkLive && FederwerkLive.copyLink()" aria-label="Share-Link kopieren">Kopieren</button>
         </div>
         <div id="liveHostMeta" class="live-hint" aria-live="polite"></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div class="live-actions">
           <button type="button" onclick="window.FederwerkLive && FederwerkLive.host()" aria-label="Freigabe starten">🔴 Freigabe starten</button>
           <button type="button" class="inactive" onclick="window.FederwerkLive && FederwerkLive.revoke()" aria-label="Freigabe zurückziehen">Zurückziehen</button>
           <button type="button" class="inactive" onclick="window.FederwerkLive && FederwerkLive.leave()" aria-label="Live verlassen">Verlassen</button>

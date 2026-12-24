@@ -648,7 +648,6 @@
         UI._msg('');
         const ov = UI._el('awOverlay');
         if (ov) ov.classList.add('active');
-        UI.switchAuthTab(UI._authTab || 'login');
         UI.refresh(true);
       },
       closeSettings() { const ov = UI._el('awOverlay'); if (ov) ov.classList.remove('active'); },
