@@ -194,6 +194,7 @@ function bundlePage(htmlRel, prefix, required) {
 }
 
 const appPage = bundlePage('index.html', 'app.bundle', true);
+copy('js/dictionaries', { recursive: true });
 // Empfängerseite der Präsentation (SPEC-38). Eigenes, schlankes Bundle: sie
 // braucht weder app.js noch die Cloud-Sync-Skripte – nur Renderer, Bleistift,
 // Laser und die Präsentationslogik.

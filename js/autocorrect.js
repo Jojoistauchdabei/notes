@@ -1,0 +1,148 @@
+/* Local bilingual typing assistant for Federwerk text inputs. */
+(() => {
+  'use strict';
+  const KEY = 'fw-autocorrect-v1';
+  const COMMON = {
+    de: { 'tastertur': 'Tastatur', 'tastertureingaben': 'Tastatureingaben', 'verbesserrungen': 'Verbesserungen', 'wörterbuch': 'Wörterbuch', 'jeweiligen': 'jeweiligen', 'schnelles': 'schnelles', 'schreiben': 'Schreiben' },
+    en: { 'teh': 'the', 'adn': 'and', 'recieve': 'receive', 'becuase': 'because', 'dont': "don't", 'im': "I'm", 'wont': "won't", 'thier': 'their' }
+  };
+  const targets = '#editorContent, #editorSource, #aiChatInput, [data-chat-input], [data-fw-autocorrect], textarea:not([readonly]):not([disabled]), input[type="text"]:not([readonly]):not([disabled]), [contenteditable="true"]';
+  let state;
+  try { state = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { state = {}; }
+  state.learned ||= {}; state.rejected ||= {}; state.words ||= {};
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {} };
+  const fold = s => String(s).toLocaleLowerCase();
+  const isTarget = el => el && el.matches && el.matches(targets);
+  const tokenAtCaret = el => {
+    if (el.isContentEditable) {
+      const sel = getSelection(); if (!sel || !sel.rangeCount || !sel.isCollapsed) return null;
+      const n = sel.anchorNode; if (!n || n.nodeType !== 3 || !el.contains(n)) return null;
+      const before = n.textContent.slice(0, sel.anchorOffset), m = before.match(/[\p{L}'’-]+$/u);
+      return m ? { word: m[0], start: sel.anchorOffset - m[0].length, end: sel.anchorOffset, node: n, rich: true } : null;
+    }
+    const p = el.selectionStart; if (p == null) return null;
+    const before = el.value.slice(0, p), m = before.match(/[\p{L}'’-]+$/u);
+    return m ? { word: m[0], start: p - m[0].length, end: p, rich: false } : null;
+  };
+  const records = () => Object.entries(state.learned).map(([bad, row]) => ({ bad, good: row.good, count: row.count || 0, rejected: state.rejected[bad] || 0 })).sort((a,b) => b.count-a.count);
+  let spell = { de: null, en: null }, roots = { de: [], en: [] }, chatWords = new Map();
+  const typoDistance = (a,b) => {
+    let prev2=null,prev=Array.from({length:b.length+1},(_,i)=>i);
+    for(let i=1;i<=a.length;i++) { const row=[i]; for(let j=1;j<=b.length;j++) { let v=Math.min(row[j-1]+1,prev[j]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));if(prev2&&i>1&&j>1&&a[i-1]===b[j-2]&&a[i-2]===b[j-1])v=Math.min(v,prev2[j-2]+1);row[j]=v; }prev2=prev;prev=row; }
+    return prev[b.length];
+  };
+  const validWord = (model, word) => model.correct(word) || model.correct(word[0]?.toLocaleUpperCase()+word.slice(1));
+  const compoundWord = (model, word) => {
+    if(word.length<8)return false;
+    const possible=Array(word.length+1).fill(0);possible[0]=1;
+    for(let end=4;end<=word.length;end++) for(let start=0;start<=end-4;start++) {
+      if(possible[start] && validWord(model,word.slice(start,end))) { possible[end]=Math.max(possible[end],possible[start]+1); }
+    }
+    return possible[word.length]>=2;
+  };
+  const modelKnows = (model, word) => validWord(model,word) || compoundWord(model,word);
+  const dictionarySuggestions = (word, models) => {
+    const key=fold(word), candidates=new Map(), limit=key.length<5?1:2;
+    for(const model of models) if(model) for(const suggestion of model.suggest(word).slice(0,8)) {
+      const d=typoDistance(key,fold(suggestion));if(d>0&&d<=limit)candidates.set(fold(suggestion),{word:suggestion,distance:d});
+    }
+    for(const lang of (models.includes(spell.de)?['de']:[]).concat(models.includes(spell.en)?['en']:[])) for(const root of roots[lang]) {
+      if(Math.abs(root.length-key.length)>limit)continue;
+      const d=typoDistance(key,fold(root));if(d>0&&d<=limit) {
+        const prior=candidates.get(fold(root));if(!prior||d<prior.distance)candidates.set(fold(root),{word:root,distance:d});
+      }
+    }
+    for(const [candidate,count] of chatWords) {
+      if(Math.abs(candidate.length-key.length)>limit)continue;
+      const d=typoDistance(key,candidate);if(d>0&&d<=limit&&!candidates.has(candidate))candidates.set(candidate,{word:candidate,distance:d,chatCount:count});
+    }
+    return [...candidates.values()].sort((a,b)=>a.distance-b.distance||((b.chatCount||0)-(a.chatCount||0))).slice(0,3).map(row=>{
+      if(/^\p{Lu}/u.test(word))return row.word[0].toLocaleUpperCase()+row.word.slice(1);
+      return row.word;
+    });
+  };
+  const loadDictionaries = async () => {
+    try {
+      const read = async file => { const response = await fetch('js/dictionaries/' + file); if(!response.ok) throw new Error('Dictionaries unavailable'); return response.text(); };
+      const [deAff,deDic,enAff,enDic,chat] = await Promise.all(['de.aff','de.dic','en.aff','en.dic','chat-words.json'].map(read));
+      spell.de = new FWNSpell(deAff,deDic); spell.en = new FWNSpell(enAff,enDic);
+      roots.de=deDic.split(/\r?\n/).slice(1).map(line=>line.split(/[\s/]/,1)[0].trim()).filter(word=>word&&/^\p{L}[\p{L}'’-]*$/u.test(word));
+      roots.en=enDic.split(/\r?\n/).slice(1).map(line=>line.split(/[\s/]/,1)[0].trim()).filter(word=>word&&/^\p{L}[\p{L}'’-]*$/u.test(word));
+      for (const row of JSON.parse(chat)) if(row&&typeof row.word==='string')chatWords.set(fold(row.word),row.count||1);
+      for (const word of Object.keys(state.words)) { spell.de.personal(word); spell.en.personal(word); }
+      if(active) render(active.el,tokenAtCaret(active.el)||active.token);
+    } catch (error) { console.warn('Federwerk-Wörterbücher konnten nicht geladen werden.',error); }
+  };
+  loadDictionaries();
+  let bar;
+  function ensureBar() {
+    if (bar) return bar;
+    bar = document.createElement('section'); bar.id = 'fw-autocorrect-bar'; bar.setAttribute('aria-label','Autokorrektur');
+    bar.innerHTML = '<div class="fw-ac-head"><strong>Autokorrektur</strong><select aria-label="Sprache"><option value="auto">Deutsch + English</option><option value="de">Deutsch</option><option value="en">English</option></select><button type="button" class="fw-ac-close" aria-label="Leiste schließen">×</button></div><div class="fw-ac-suggestions"></div><div class="fw-ac-history"></div>';
+    document.body.appendChild(bar);
+    bar.querySelector('.fw-ac-close').onclick = () => { bar.classList.remove('visible'); };
+    bar.querySelector('select').onchange = e => { state.language = e.target.value; save(); };
+    bar.querySelector('select').value = state.language || 'auto';
+    return bar;
+  }
+  let active = null;
+  let lastApplied = null;
+  function render(el, token) {
+    active = { el, token };
+    const b = ensureBar(), suggestions = b.querySelector('.fw-ac-suggestions'), history = b.querySelector('.fw-ac-history');
+    const key = fold(token.word), lang = b.querySelector('select').value;
+    const dicts = lang === 'de' ? [COMMON.de] : lang === 'en' ? [COMMON.en] : [COMMON.de, COMMON.en];
+    let candidates = [];
+    for (const d of dicts) if (d[key]) candidates.push(d[key]);
+    if (state.learned[key] && !candidates.includes(state.learned[key].good)) candidates.unshift(state.learned[key].good);
+    const activeSpell = lang === 'de' ? [spell.de] : lang === 'en' ? [spell.en] : [spell.de,spell.en];
+    if (!candidates.length && activeSpell.some(model => model && !modelKnows(model,token.word))) {
+      candidates = dictionarySuggestions(token.word,activeSpell).filter(word=>fold(word)!==key);
+    }
+    const known = state.words;
+    const dist = (a,c) => { let r=Array.from({length:c.length+1},(_,i)=>i); for(let i=1;i<=a.length;i++){const q=[i];for(let j=1;j<=c.length;j++)q[j]=Math.min(q[j-1]+1,r[j]+1,r[j-1]+(a[i-1]===c[j-1]?0:1));r=q;}return r[c.length]; };
+    if (candidates.length === 0 && key.length >= 4) {
+      candidates = Object.keys(known).filter(w => Math.abs(w.length-key.length)<=1 && dist(key,w)<=1 && w!==key).sort((a,c)=>(known[c]||0)-(known[a]||0)).slice(0,3);
+    }
+    suggestions.innerHTML = '';
+    const show = candidates.slice(0,3);
+    if (show.length) show.forEach(word => { const btn=document.createElement('button');btn.type='button';btn.className='fw-ac-chip';btn.textContent=word;btn.title='Vorschlag übernehmen';btn.onclick=()=>apply(word);suggestions.appendChild(btn); });
+    else { const info=document.createElement('span');info.className='fw-ac-muted';info.textContent='Kein Vorschlag · Leertaste übernimmt das Wort';suggestions.appendChild(info); }
+    const rows = records().slice(0,3); history.innerHTML = rows.length ? '<span class="fw-ac-history-title">Lernverlauf</span>'+rows.map(r=>{const total=r.count+r.rejected, pct=total?Math.round(r.rejected/total*100):0;return '<div class="fw-ac-row"><span>'+escapeHtml(r.bad)+' → '+escapeHtml(r.good)+'</span><span class="fw-ac-meter"><i style="width:'+pct+'%"></i></span><small>'+r.rejected+'× zurück</small></div>';}).join('') : '<span class="fw-ac-muted">Deine Korrekturen trainieren die Vorschläge.</span>';
+    b.classList.add('visible');
+  }
+  function escapeHtml(s) { return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function markWord(word) { const k=fold(word); if(k.length>1) state.words[k]=(state.words[k]||0)+1; }
+  function apply(word) {
+    if (!active) return;
+    const {el,token}=active, old=token.word;
+    if (token.rich) { const r=document.createRange();r.setStart(token.node,token.start);r.setEnd(token.node,token.end);r.deleteContents();const n=document.createTextNode(word);r.insertNode(n);r.setStartAfter(n);r.collapse(true);const s=getSelection();s.removeAllRanges();s.addRange(r); }
+    else { el.setRangeText(word,token.start,token.end,'end'); }
+    const k=fold(old), previous=state.learned[k]; state.learned[k]={good:word,count:(previous?.count||0)+1}; markWord(word);save();
+    lastApplied = { el, key:k, word:fold(word), at:Date.now() };
+    const next=tokenAtCaret(el); if(next)render(el,next);
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  document.addEventListener('focusin', e => { if(isTarget(e.target)){const t=tokenAtCaret(e.target);if(t)render(e.target,t);} });
+  document.addEventListener('input', e => { if(!isTarget(e.target))return;const t=tokenAtCaret(e.target);if(t)render(e.target,t);else if(bar)bar.classList.remove('visible'); });
+  document.addEventListener('keydown', e => {
+    const el=e.target;if(!isTarget(el))return;
+    const t=tokenAtCaret(el);
+    if (e.key===' ' && t) {
+      const k=fold(t.word), learned=state.learned[k], lang=state.language||'auto';
+      const d=lang==='de'?COMMON.de:lang==='en'?COMMON.en:{...COMMON.de,...COMMON.en};
+      const candidate=learned?.good||d[k];
+      if(candidate){e.preventDefault();apply(candidate);if(el.isContentEditable){document.execCommand('insertText',false,' ');}else el.setRangeText(' ',el.selectionStart,el.selectionEnd,'end');return;}
+      markWord(t.word);
+      if(spell.de && spell.en && !modelKnows(spell.de,t.word) && !modelKnows(spell.en,t.word)) {
+        const guesses=dictionarySuggestions(t.word,[spell.de,spell.en]);
+        if(!guesses.length){spell.de.personal(t.word);spell.en.personal(t.word);}
+      }
+      save();
+    }
+    if (e.key==='Backspace' && t) {
+      const applied=lastApplied, row=applied && state.learned[applied.key];
+      if(applied && applied.el===el && applied.word===fold(t.word) && Date.now()-applied.at<10000 && row){state.rejected[applied.key]=(state.rejected[applied.key]||0)+1;save();lastApplied=null;if(active)render(el,t);}
+    } else lastApplied = null;
+  });
+})();
