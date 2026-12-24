@@ -4,19 +4,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
-test('dashboard timer has its own card, not the hideable toolbox', () => {
+test('home has only header AI and initially hidden movable timer, no toolbox', () => {
   const html = read('index.html');
-  const toolbox = html.match(/<aside class="dashboard-tools"[\s\S]*?<\/aside>/)[0];
-  const timer = html.match(/<aside class="dashboard-timer"[\s\S]*?<\/aside>/)[0];
-  assert.doesNotMatch(toolbox, /focusTime|focusToggle|focusReset/);
+  assert.doesNotMatch(html,/<aside class="dashboard-tools"/);
+  assert.doesNotMatch(html,/id="showTools"/);
+  const timer = html.match(/<aside class="dashboard-timer"[^>]*hidden[\s\S]*?<\/aside>/)[0];
   for (const id of ['focusTime','focusToggle','focusReset']) {
     assert.match(timer,new RegExp('id="'+id+'"'));
     assert.equal(html.split('id="'+id+'"').length,2);
   }
-  for(const name of ['Neues Notizbuch','Textdokument','KI-Chat']) {
-    assert.match(toolbox,new RegExp('aria-label="'+name+'"'));
-  }
-  assert.match(read('css/dashboard.css'), /@media\(min-width:1101px\) and \(min-height:530px\)/);
+  assert.match(html,/class="dash-ai" aria-label="KI-Chat öffnen"/);
+  assert.match(read('css/dashboard.css'), /dashboard-timer \{position:fixed/);
+  assert.match(read('js/app.js'), /panel\.hidden = !state\.running/);
 });
 test('editor uses one share disclosure for original actions and supports Escape', () => {
   const js = read('js/ink-editor.js');

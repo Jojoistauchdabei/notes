@@ -31,6 +31,43 @@ function createInkPanelController(panels) {
   return {toggle, close, contains: element => !!open?.contains(element)};
 }
 
+function bindInkPaletteDrag(palette, grip) {
+  let drag = null;
+  const clamp = (n, max) => Math.min(Math.max(0,n),Math.max(0,max));
+  function place(x,y) {
+    const rect = palette.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    palette.style.position = 'fixed';
+    palette.style.left = clamp(x,innerWidth-rect.width)+'px';
+    palette.style.top = clamp(y,innerHeight-rect.height)+'px';
+  }
+  function reset() { palette.style.position=''; palette.style.left=''; palette.style.top=''; }
+  grip.addEventListener('pointerdown',e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const rect = palette.getBoundingClientRect();
+    drag = {id:e.pointerId,x:e.clientX-rect.left,y:e.clientY-rect.top};
+    try { grip.setPointerCapture(e.pointerId); } catch { /* optional */ }
+  });
+  grip.addEventListener('pointermove',e => {
+    if (drag?.id === e.pointerId) place(e.clientX-drag.x,e.clientY-drag.y);
+  });
+  for (const type of ['pointerup','pointercancel','lostpointercapture']) grip.addEventListener(type,()=>{drag=null;});
+  grip.addEventListener('dblclick',reset);
+  grip.addEventListener('keydown',e => {
+    if (e.key === 'Enter' || e.key === 'Home') { e.preventDefault(); reset(); return; }
+    const direction = {ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}[e.key];
+    if (!direction) return;
+    e.preventDefault();
+    const rect = palette.getBoundingClientRect();
+    place(rect.left+direction[0],rect.top+direction[1]);
+  });
+  window.addEventListener('resize',()=> {
+    if (!palette.style.left) return;
+    const rect = palette.getBoundingClientRect();
+    if (rect.width && rect.height) place(rect.left,rect.top);
+  });
+}
+
 (() => {
   const view = document.getElementById('viewBook');
   if (!view?.classList.contains('ink-editor')) return;
@@ -75,6 +112,8 @@ function createInkPanelController(panels) {
   shareBody.append(button('Seite per E-Mail teilen','✉ E-Mail',() => window.FederwerkOfficeWriter.emailShareCanvas(activePaneIdx())));
   share.append(shareToggle,shareBody);
   head.append(share);
+  const aiIcon = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6Z"/><path d="m19 15 1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></svg>';
+  head.append(button('KI-Chat öffnen',aiIcon,() => window.toggleHomeChat?.()));
   share.addEventListener('click',e => {
     if (e.target.closest('button')) { share.open = false; shareToggle.focus(); }
   });
@@ -118,25 +157,36 @@ function createInkPanelController(panels) {
   nav.append(pagesButton);
   const side = make('ink-side no-print', view);
   const timer = make('ink-clock',side);
-  timer.innerHTML = icon('solid-stopwatch') + '<strong>25:00</strong>';
+  timer.innerHTML = icon('solid-stopwatch');
+  const timerValue = button('Timer einstellen','<strong>25:00</strong>',e=>window.openFocusTimerSettings?.(e.currentTarget));
+  timerValue.className = 'focus-time-edit';
+  timer.append(timerValue);
   const play = button('Timer starten','▶',() => get('focusToggle').click());
   timer.append(play,button('Timer zurücksetzen',icon('solid-refresh'),() => get('focusReset').click()));
-  new MutationObserver(() => {
+  document.addEventListener('federwerk:timer-update',e => {
     timer.querySelector('strong').textContent = get('focusTime').textContent;
     play.textContent = get('focusToggle').textContent;
     play.title = get('focusToggle').getAttribute('aria-label');
     play.setAttribute('aria-label',play.title);
     mobileTimer.setAttribute('aria-label','Fokus-Timer, ' + timer.querySelector('strong').textContent);
-  }).observe(get('focusTime'), {childList:true});
+  });
   const palette = make('ink-palette ink-pill',side);
+  const paletteGrip = button('Farbwerkzeugleiste verschieben – Pfeiltasten, Enter zum Zurücksetzen',icon('grip'),()=>{});
+  paletteGrip.className = 'ink-palette-grip';
+  palette.append(paletteGrip);
+  bindInkPaletteDrag(palette, paletteGrip);
   const colors = [['Anthrazit','#292738'],['Violett','#a77aef'],['Blau','#478eed'],['Grün','#78b964'],['Gelb','#ffca49'],['Koralle','#ffac9f']];
   const options = make('ink-options no-print',view);
   options.id = 'inkToolOptions';
   options.hidden = true;
   let panels;
   function showOptions(e) { closeMobileTimer(); panels.toggle(options,e.currentTarget,e.detail === 0); }
+  const penOptions = make('ink-options ink-pen-options no-print',view);
+  penOptions.id = 'inkPenOptions';
+  penOptions.hidden = true;
+  function showPenOptions(e) { closeMobileTimer(); panels.toggle(penOptions,e.currentTarget,e.detail === 0); }
   const more = button('Weitere Werkzeuge und Import', '•••',showOptions);
-  const strokeOptions = button('Stiftstärke und Farben',icon('solid-pen'),showOptions);
+  const strokeOptions = button('Stiftstärke und Farben',icon('solid-pen'),showPenOptions);
   palette.append(strokeOptions);
   for (const [label,color] of colors) {
     const swatch = button(label,'',() => {
@@ -147,15 +197,41 @@ function createInkPanelController(panels) {
     swatch.dataset.color = color;
     palette.append(swatch);
   }
-  const colorOptions = button('Weitere Farben und Einstellungen','•••',showOptions);
+  const colorOptions = button('Weitere Stifteinstellungen','•••',showPenOptions);
   palette.append(colorOptions);
-  for (const trigger of [more, strokeOptions, colorOptions]) trigger.setAttribute('aria-controls',options.id);
+  more.setAttribute('aria-controls',options.id);
+  for (const trigger of [strokeOptions,colorOptions]) trigger.setAttribute('aria-controls',penOptions.id);
   const tools = get('toolButtons');
   const image = actions.querySelector('[onclick*="imgFile"]');
   tools.insertBefore(image,tools.querySelector('[data-tool=text]'));
   tools.prepend(get('fingerDrawToggle'));
   tools.append(more);
-  options.append(dock.querySelector('.tool-group--colors'), get('eraserMode').closest('.tool-group'));
+  const penBtn = tools.querySelector('[data-tool=pen]');
+  penBtn.setAttribute('aria-controls',penOptions.id);
+  // Keep the original pen action, adding the contextual settings disclosure.
+  penBtn.addEventListener('click',showPenOptions);
+  const penLabel = document.createElement('h3');
+  penLabel.textContent = 'Stift';
+  penOptions.append(penLabel,dock.querySelector('.tool-group--colors'));
+  const preciseLabel = document.createElement('label');
+  preciseLabel.textContent = 'Stiftstärke (px)';
+  const precise = document.createElement('input');
+  precise.type = 'number';
+  precise.min = get('penSize').min;
+  precise.max = get('penSize').max;
+  precise.step = '1';
+  precise.value = String(penSize);
+  precise.setAttribute('aria-label','Exakte Stiftstärke');
+  precise.oninput = () => {
+    if (!precise.checkValidity() || precise.value === '') return;
+    get('penSize').value = precise.value;
+    setSize(precise.value);
+  };
+  precise.onblur = () => { precise.value = String(penSize); };
+  get('penSize').addEventListener('input',()=>{ precise.value = get('penSize').value; });
+  preciseLabel.append(precise);
+  penOptions.append(preciseLabel);
+  options.append(get('eraserMode').closest('.tool-group'));
   options.append(tools.querySelector('[onclick="openCanvasFlow()"]'),actions);
   dock.querySelectorAll('.sep,.tool-group--nav,.tool-group:empty').forEach(el => el.remove());
   dock.querySelectorAll('.tool-group').forEach(el => { if (!el.children.length) el.remove(); });
@@ -163,6 +239,36 @@ function createInkPanelController(panels) {
   docOptions.id = 'inkDocumentOptions';
   docOptions.hidden = true;
   docOptions.append(view.querySelector('.book-nav'));
+  const pageOptions = make('ink-doc-options ink-page-options no-print',view);
+  pageOptions.id = 'inkPageOptions';
+  pageOptions.hidden = true;
+  const pageTitle = document.createElement('h3');
+  pageTitle.textContent = 'Seite hinzufügen';
+  let pageTarget = 0;
+  const pagePicker = get('inkPageFiles');
+  pagePicker.addEventListener('click',()=> { pagePicker.dataset.pane = String(pageTarget); });
+  pageOptions.append(pageTitle,
+    button('Leere Seite hinzufügen','＋ Leere Seite',e => { panels.close(true); addPageInPane(pageTarget,e); }),
+    button('Dateien als Seiten importieren','Dateien importieren',() => {
+      panels.close(true);
+      setActivePane(pageTarget,true);
+      pagePicker.click();
+    }),
+    button('Seiten aus anderem Dokument importieren','Aus Notizbuch importieren',e => { panels.close(true); openDocImportDialog(pageTarget,e); }));
+  const importHint = document.createElement('p');
+  importHint.textContent = 'GoodNotes, ZIP, Word, Excel, PowerPoint, PDF, Bilder, HTML und Text';
+  pageOptions.append(importHint);
+  const pageTriggers = [];
+  function showPageOptions(e,idx) {
+    closeMobileTimer();
+    pageTarget = idx;
+    panels.toggle(pageOptions,e.currentTarget,e.detail === 0);
+  }
+  const navAddPage = button('Seite hinzufügen','+',e => showPageOptions(e,activePaneIdx()));
+  navAddPage.className = 'ink-page-add';
+  navAddPage.setAttribute('aria-controls',pageOptions.id);
+  pageTriggers.push(navAddPage);
+  pager.after(navAddPage);
   for (const pane of view.querySelectorAll('.split-pane')) {
     const idx = Number(pane.dataset.pane);
     const bar = pane.querySelector('.pane-bar');
@@ -174,8 +280,11 @@ function createInkPanelController(panels) {
     rail.replaceWith(wrapper);
     const heading = make('ink-rail-heading',wrapper);
     heading.innerHTML = icon('pages') + '<b>Seiten</b>';
-    heading.append(button('Neue Seite','+',e => addPageInPane(idx,e)));
-    wrapper.append(rail);
+    const add = button('Seite hinzufügen','+ Seite hinzufügen',e => showPageOptions(e,idx));
+    add.className = 'ink-rail-add';
+    add.setAttribute('aria-controls',pageOptions.id);
+    pageTriggers.push(add);
+    wrapper.append(add,rail);
   }
   const config = button('Papier, Seiten und geteilte Ansicht',icon('settings'),e=>{
     closeMobileTimer();
@@ -206,14 +315,14 @@ function createInkPanelController(panels) {
     if (restoreFocus && narrow.matches) mobileTimer.focus();
     return true;
   }
-  panels = createInkPanelController([[options,[more,strokeOptions,colorOptions]],[docOptions,[config]]]);
+  panels = createInkPanelController([[options,[more]],[penOptions,[penBtn,strokeOptions,colorOptions]],[docOptions,[config]],[pageOptions,pageTriggers]]);
   const cleanup = () => { panels.close(); closeMobileTimer(); };
   document.addEventListener('pointerdown', e => {
     if (!e.target.closest('.ink-options,.ink-doc-options,.ink-nav,.ink-palette,#toolbar')) panels.close();
-    if (!e.target.closest('.ink-clock,.ink-mobile-timer')) closeMobileTimer();
+    if (!e.target.closest('.ink-clock,.ink-mobile-timer,.focus-timer-dialog')) closeMobileTimer();
   });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && (panels.close(true) || closeMobileTimer(true))) e.preventDefault();
+    if (e.key === 'Escape' && !document.querySelector('.focus-timer-dialog[open]') && (panels.close(true) || closeMobileTimer(true))) e.preventDefault();
   });
   view.addEventListener('click',e=>{
     if (e.target.closest('.ink-options button,.ink-doc-options button')) panels.close(panels.contains(document.activeElement));
@@ -237,6 +346,7 @@ function createInkPanelController(panels) {
     docOptions.querySelectorAll('.pane-bar').forEach((el,j)=>{el.hidden = i !== j;});
     for (const el of palette.querySelectorAll('[data-color]')) el.setAttribute('aria-pressed',String(el.dataset.color===penColor));
     get('penColor').value = penColor;
+    if (document.activeElement !== precise) precise.value = String(penSize);
     for (const el of tools.querySelectorAll('[data-tool]')) el.setAttribute('aria-pressed',String(el.dataset.tool===tool));
   }
   window.refreshInkEditor = refresh;

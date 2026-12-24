@@ -5114,28 +5114,78 @@ document.addEventListener('click', (e) => {
   }
 });
 
-/* Dashboard-Werkzeugpanel: per Kopfzeile verschiebbar, ohne Persistenz. */
-(function bindDashboardToolsDrag() {
-  const panel = document.querySelector('.dashboard-tools');
-  const handle = panel && panel.querySelector('header');
+/* Shared session timer; its floating home card is visible only while running. */
+(function bindFocusTimer() {
+  const panel = document.querySelector('.dashboard-timer');
+  const handle = panel && panel.querySelector('.dashboard-timer-grip');
   if (!panel || !handle) return;
 
   const toggle = $('focusToggle');
   const clock = $('focusTime');
-  let remaining = 1500, deadline = 0, interval;
+  const timer = FederwerkFocusTimer.create();
+  let interval;
   function updateTimer() {
-    if (deadline) remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-    if (!remaining) { clearInterval(interval); deadline = 0; }
-    clock.textContent = [Math.floor(remaining / 60), remaining % 60].map(n => String(n).padStart(2, '0')).join(':');
-    toggle.textContent = deadline ? 'Ⅱ' : '▶';
-    toggle.setAttribute('aria-label', deadline ? 'Timer pausieren' : 'Timer starten');
+    const state = timer.snapshot();
+    const focusedInside = panel.contains(document.activeElement);
+    panel.hidden = !state.running;
+    if (state.running && panel.style.left) {
+      const rect=panel.getBoundingClientRect();
+      if (rect.width && rect.height) {
+        panel.style.left = clamp(rect.left,0,Math.max(0,innerWidth-rect.width))+'px';
+        panel.style.top = clamp(rect.top,0,Math.max(0,innerHeight-rect.height))+'px';
+      }
+    }
+    if (panel.hidden && focusedInside && document.getElementById('viewLibrary').classList.contains('active')) $('librarySearch').focus();
+    clock.textContent = FederwerkFocusTimer.format(state.value);
+    toggle.textContent = state.running ? 'Ⅱ' : '▶';
+    toggle.setAttribute('aria-label', state.running ? 'Timer pausieren' : 'Timer starten');
+    if (!state.running && interval) { clearInterval(interval); interval = null; }
+    document.dispatchEvent(new CustomEvent('federwerk:timer-update',{detail:state}));
+    return state;
   }
   toggle.onclick = () => {
-    if (deadline) { updateTimer(); clearInterval(interval); deadline = 0; }
-    else { deadline = Date.now() + (remaining || 1500) * 1000; interval = setInterval(updateTimer, 500); }
-    updateTimer();
+    timer.toggle();
+    const state = updateTimer();
+    if (state.running && !interval) interval = setInterval(updateTimer,200);
   };
-  $('focusReset').onclick = () => { clearInterval(interval); deadline = 0; remaining = 1500; updateTimer(); };
+  $('focusReset').onclick = () => { timer.reset(); updateTimer(); };
+  const dialog = document.createElement('dialog');
+  dialog.className = 'focus-timer-dialog';
+  dialog.setAttribute('aria-labelledby','focusTimerTitle');
+  dialog.innerHTML = '<form method="dialog"><h2 id="focusTimerTitle">Timer einstellen</h2><label>Modus <select name="mode"><option value="countdown">Countdown</option><option value="stopwatch">Stoppuhr</option></select></label><div class="focus-duration"><label>Minuten <input name="minutes" type="number" min="0" max="1440" step="1" value="25" required></label><label>Sekunden <input name="seconds" type="number" min="0" max="59" step="1" value="0" required></label></div><p role="status"></p><footer><button type="button" data-cancel>Abbrechen</button><button type="submit">Übernehmen</button></footer></form>';
+  document.body.append(dialog);
+  const form = dialog.querySelector('form');
+  const mode = form.elements.mode, minutes = form.elements.minutes, seconds = form.elements.seconds;
+  const durationGroup = dialog.querySelector('.focus-duration');
+  const message = dialog.querySelector('[role=status]');
+  let opener = null;
+  function syncMode() {
+    durationGroup.hidden = mode.value === 'stopwatch';
+    minutes.disabled = seconds.disabled = durationGroup.hidden;
+  }
+  mode.onchange = syncMode;
+  form.onsubmit = e => {
+    e.preventDefault();
+    try {
+      timer.configure(mode.value,Number(minutes.value)*60+Number(seconds.value));
+      updateTimer();
+      dialog.close();
+    } catch (error) { message.textContent = error.message; }
+  };
+  dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+  dialog.addEventListener('close',()=> { if(opener?.isConnected && opener.getClientRects().length) opener.focus(); opener = null; });
+  window.openFocusTimerSettings = trigger => {
+    if (dialog.open) return;
+    opener = trigger || document.activeElement;
+    const state = timer.snapshot();
+    mode.value = state.mode;
+    minutes.value = Math.floor(state.duration/60);
+    seconds.value = state.duration%60;
+    message.textContent = '';
+    syncMode();
+    dialog.showModal();
+  };
+  clock.closest('button').onclick = e => window.openFocusTimerSettings(e.currentTarget);
   document.addEventListener('click', event => {
     if (!event.target.closest('#createMenu')) $('createMenu').open = false;
   });
@@ -5144,7 +5194,6 @@ document.addEventListener('click', (e) => {
 
   handle.addEventListener('pointerdown', (event) => {
     if (event.button !== undefined && event.button !== 0) return;
-    if (event.target.closest('button, a, input, select, textarea')) return;
     const rect = panel.getBoundingClientRect();
     drag = {
       id: event.pointerId,
@@ -5169,6 +5218,7 @@ document.addEventListener('click', (e) => {
     panel.style.left = `${left}px`;
     panel.style.top = `${top}px`;
     panel.style.right = 'auto';
+    panel.style.bottom = 'auto';
   });
 
   const finish = (event) => {
@@ -5177,9 +5227,20 @@ document.addEventListener('click', (e) => {
   };
   handle.addEventListener('pointerup', finish);
   handle.addEventListener('pointercancel', finish);
-
+  const resetPosition = () => { panel.style.left=''; panel.style.top=''; panel.style.right=''; panel.style.bottom=''; };
+  handle.addEventListener('dblclick', resetPosition);
+  handle.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === 'Home') { e.preventDefault(); resetPosition(); return; }
+    const offset = {ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}[e.key];
+    if (!offset) return;
+    e.preventDefault();
+    const rect = panel.getBoundingClientRect();
+    panel.style.left = clamp(rect.left+offset[0],0,window.innerWidth-rect.width)+'px';
+    panel.style.top = clamp(rect.top+offset[1],0,window.innerHeight-rect.height)+'px';
+    panel.style.right = panel.style.bottom = 'auto';
+  });
   window.addEventListener('resize', () => {
-    if (!panel.style.left && !panel.style.top) return;
+    if (panel.hidden || (!panel.style.left && !panel.style.top)) return;
     const rect = panel.getBoundingClientRect();
     panel.style.left = `${clamp(rect.left, 0, Math.max(0, window.innerWidth - rect.width))}px`;
     panel.style.top = `${clamp(rect.top, 0, Math.max(0, window.innerHeight - rect.height))}px`;

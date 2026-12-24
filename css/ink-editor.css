@@ -147,3 +147,33 @@ body.split-on .ink-editor .split-pane.active {outline:2px solid #deba95}
 .ink-share .app-menu-body button {width:100%;display:flex;gap:8px;align-items:center;justify-content:flex-start;white-space:normal;text-align:left}
 .ink-share .app-menu-body .btn-label {display:inline}
 .ink-share .app-menu-btn .ico {width:22px;height:22px}
+
+/* Page and pen commands are independent, titled disclosure panels. */
+.ink-rail .ink-rail-add {display:block;width:100%;height:auto;min-height:44px;padding:8px 4px;margin:0 0 8px;font-size:13px;font-weight:600;background:#f7e5d1;border:var(--ink-line);border-radius:12px}
+.ink-nav .ink-page-add {display:grid;place-items:center;background:var(--ink-card);border:var(--ink-line);box-shadow:var(--ink-shadow);flex:none}
+.ink-pen-options h3,.ink-page-options h3 {margin:0;font-size:16px}
+.ink-pen-options label {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.ink-pen-options input[type=number] {width:5.5em}
+.ink-page-options p {color:var(--muted);font-size:13px;line-height:1.45;margin:0;overflow-wrap:anywhere}
+.ink-page-options button {min-height:44px}
+.ink-palette .ink-palette-grip {cursor:grab;touch-action:none;flex-basis:28px;min-height:28px}
+.ink-palette .ink-palette-grip:active {cursor:grabbing}
+.ink-palette .ink-palette-grip .ico {width:18px;height:18px}
+.ink-palette[style*="position: fixed"] {z-index:110;max-height:calc(100dvh - 8px)}
+@media(max-width:1100px) {
+  body:has(.ink-editor.active){--ink-nav:112px}
+  .ink-nav {height:56px;margin-bottom:56px}
+  #toolbar:not(.is-hidden){max-width:calc(100vw - 12px);top:calc(var(--ink-head) + env(safe-area-inset-top) + 57px)}
+}
+@media(max-width:400px) {
+  .ink-nav button {width:27px}
+  .ink-nav .ink-history {padding-inline:1px}
+  .ink-nav .ink-pages span {font-size:13px}
+  .ink-nav button:last-child.ink-mobile-timer {width:30px}
+  .ink-nav button.ink-pill {width:32px}
+}
+
+.ink-clock .focus-time-edit {grid-column:1/-1;width:auto;height:auto;min-height:44px;padding:2px 6px;background:transparent;color:inherit;border:0}
+.ink-clock button.focus-time-edit:first-of-type {background:transparent;color:inherit}
+.ink-clock button:nth-of-type(2) {background:#674833;color:white}
+@media (max-width:480px) {.app-header .ink-tab {padding-left:4px}.app-header>button {width:30px}}

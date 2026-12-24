@@ -58,9 +58,7 @@
 #viewOffice .fw-office-io {flex-shrink:0}
 #viewOffice .office-email-share {color:#674d37;background:#fff9f0}
 @media(min-width:1101px){
-  #viewLibrary.active .library-main {padding-right:242px}
-  #viewLibrary.active .dashboard-tools {right:20px;max-height:calc(100dvh - 150px);overflow:auto}
-  #viewLibrary.active .dash-lower {width:calc(100% + 242px);margin-top:48px}
+  #viewLibrary.active .dash-lower {width:100%;margin-top:48px}
   #viewLibrary.active[data-page="home"] #libraryGrid {min-height:180px}
 }
 @media(max-width:1100px){
@@ -114,11 +112,9 @@
 .dash-document-preview span {font-size:13px;overflow-wrap:anywhere;max-height:100%;overflow:hidden}
 
 
-/* Separate timer from the hideable desktop toolbox. A narrow screen keeps
-   the timer in normal document flow instead of losing it with the toolbox. */
-.dashboard-tool-buttons {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
-.dashboard-tool-buttons button {display:grid;place-items:center;min-width:0;min-height:44px;padding:8px;color:inherit;background:transparent;border:0;box-shadow:none}
-.dashboard-tool-buttons button .ico {width:27px;height:27px}
+/* Active timer is a floating, movable card; the home dashboard has no toolbox. */
+.dash-ai {display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;padding:0;border:1px solid var(--border,#efdfcc);background:var(--surface,#fffbf5);border-radius:50%;box-shadow:none;color:var(--ink,#503d2d)}
+.dash-ai .ico {width:24px;height:24px}
 .dashboard-timer {box-sizing:border-box;display:grid;justify-items:center;gap:7px;padding:14px;background:var(--surface,#fffdf9);border:1px solid var(--border,#f0e6d2);border-radius:22px;box-shadow:0 8px 24px #60472a12;color:var(--ink,#503d2d);margin:18px 0}
 .dashboard-timer h3 {display:flex;align-items:center;gap:8px;margin:0;font-size:15px}
 .dashboard-timer h3 .ico {width:24px;height:24px}
@@ -126,6 +122,21 @@
 .dashboard-timer footer {display:flex;gap:10px}
 .dashboard-timer footer button {border-radius:50%;width:45px;height:45px;padding:0;display:grid;place-items:center}
 .dashboard-timer footer .ico {width:20px;height:20px}
-@media(min-width:1101px) and (min-height:530px) {
-  #viewLibrary.active .dashboard-timer {position:fixed;right:20px;top:281px;width:200px;margin:0;z-index:69}
-}
+#viewLibrary.active .dashboard-timer {position:fixed;right:14px;bottom:max(82px,env(safe-area-inset-bottom));width:min(180px,calc(100vw - 28px));margin:0;z-index:69}
+.dashboard-timer-grip {display:flex;align-items:center;gap:6px;min-height:32px;padding:4px 8px;cursor:grab;touch-action:none;border:0;box-shadow:none;background:transparent;color:inherit}
+.dashboard-timer-grip:active {cursor:grabbing}
+@media(max-width:640px) {.library-home .dash-topbar {padding-inline:10px;gap:7px}}
+
+.focus-time-edit {background:none;border:0;box-shadow:none;padding:4px 8px;color:inherit;min-height:44px;cursor:pointer}
+.focus-time-edit:hover {background:var(--mini-button-hover-bg,#f7e5d1)}
+.focus-timer-dialog {max-width:min(360px,calc(100vw - 32px));width:100%;border:1px solid var(--border,#dbcbb8);color:var(--ink,#503d2d);background:var(--surface,#fffaf3);border-radius:20px;padding:20px;box-shadow:0 12px 40px #50351b50}
+.focus-timer-dialog::backdrop {background:#30241866}
+.focus-timer-dialog form {display:grid;gap:14px}
+.focus-timer-dialog h2 {margin:0;font-size:20px}
+.focus-timer-dialog label {display:grid;gap:5px;min-width:0}
+.focus-timer-dialog input,.focus-timer-dialog select {min-width:0;width:100%;min-height:38px}
+.focus-timer-dialog .focus-duration {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.focus-timer-dialog .focus-duration[hidden] {display:none!important}
+.focus-timer-dialog p {margin:0;font-size:13px;color:var(--ink)}
+.focus-timer-dialog footer {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.focus-timer-dialog footer button {min-height:44px}

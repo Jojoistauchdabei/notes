@@ -126,7 +126,8 @@
     </header>
 
     <input id="importFile" type="file" accept=".json,application/json" multiple onchange="importAllJSON(event)" style="display:none" aria-hidden="true">
-    <input id="gnFile" type="file" accept=".goodnotes" multiple onchange="importGoodNotes(event)" style="display:none" aria-hidden="true">
+    <input id="inkPageFiles" type="file" accept=".goodnotes,.zip,.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.html,.htm,.txt,.csv,.md,image/*,application/pdf" multiple onchange="importDocumentsAsPages(event)" hidden aria-hidden="true">
+  <input id="gnFile" type="file" accept=".goodnotes" multiple onchange="importGoodNotes(event)" style="display:none" aria-hidden="true">
 
     <!-- ===== Werkzeugleiste ===== -->
     <!-- Kleine Icons statt Text (Label spannt .btn-label, CSS blendet es aus,
@@ -201,7 +202,7 @@
           <button data-nav="folders" aria-label="Arbeitsbereiche" title="Arbeitsbereiche" onclick="libraryPage('folders')"><svg class="ico" aria-hidden="true"><use href="#i-outline-folder"/></svg>Arbeitsbereiche</button>
           <button data-nav="files" aria-label="Dateien" title="Dateien" onclick="libraryPage('files')"><svg class="ico" aria-hidden="true"><use href="#i-outline-file"/></svg>Dateien</button>
           <button data-nav="activity" aria-label="Aktivität" title="Aktivität" onclick="libraryPage('activity')"><svg class="ico" aria-hidden="true"><use href="#i-chart"/></svg>Aktivität</button>
-          <button data-nav="chat" aria-label="KI-Chat" title="KI-Chat" onclick="toggleHomeChat()"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg>KI-Chat</button><hr>
+          <hr>
           <button data-nav="settings" aria-label="Einstellungen" title="Einstellungen" onclick="openSettingsPage()"><svg class="ico" aria-hidden="true"><use href="#i-outline-gear"/></svg>Einstellungen</button>
         </nav>
         <button class="dash-sync" onclick="openSettingsPage()" aria-label="Synchronisierung"><span></span><b>Synchronisierung</b><small></small></button>
@@ -209,6 +210,7 @@
         <header class="dash-topbar">
           <label class="dash-search"><svg class="ico"><use href="#i-solid-search"/></svg><input id="librarySearch" type="search" aria-label="Bibliothek durchsuchen" placeholder="Suchen in Federwerk …" oninput="renderLibrarySoon()"></label>
           <div class="dash-top-status" role="status"><span></span></div>
+          <button type="button" class="dash-ai" aria-label="KI-Chat öffnen" title="KI-Chat" onclick="toggleHomeChat()"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6Z"/><path d="m19 15 1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></svg></button>
           <button class="dash-user" aria-label="Konto verwalten" onclick="FederwerkFilesUI.openSettings()"><svg class="ico"><use href="#i-outline-people"/></svg>Konto</button>
         </header>
         <div class="library-layout">
@@ -234,8 +236,8 @@
             </div>
             <nav id="folderTrail" aria-label="Ordnerpfad"></nav>
             <div class="library-grid" id="libraryGrid"></div>
-            <aside class="dashboard-timer" aria-label="Fokus-Timer">
-              <h3><svg class="ico" aria-hidden="true"><use href="#i-solid-stopwatch"/></svg>Timer</h3><strong id="focusTime">25:00</strong>
+            <aside class="dashboard-timer" aria-label="Fokus-Timer" hidden>
+              <h3><button type="button" class="dashboard-timer-grip" aria-label="Timer verschieben – Pfeiltasten, Enter zum Zurücksetzen" title="Timer verschieben; Doppelklick zum Zurücksetzen"><svg class="ico" aria-hidden="true"><use href="#i-grip"/></svg>Timer</button></h3><button type="button" class="focus-time-edit" aria-label="Timer einstellen"><strong id="focusTime">25:00</strong></button>
               <footer><button id="focusToggle" aria-label="Timer starten">▶</button><button id="focusReset" aria-label="Timer zurücksetzen"><svg class="ico" aria-hidden="true"><use href="#i-solid-refresh"/></svg></button></footer>
             </aside>
             <div class="dash-lower"><section><div class="dash-section-head"><h2>Zuletzt geöffnet</h2><button onclick="libraryPage('files')">Alle Dateien →</button></div><div class="dash-recent" id="dashRecent"></div></section>
@@ -243,15 +245,6 @@
             </div>
           </section>
         </div>
-        <aside class="dashboard-tools" aria-label="Werkzeuge">
-          <header><svg class="ico" aria-hidden="true"><use href="#i-grip-tools"/></svg><b>Werkzeuge</b><button aria-label="Werkzeuge ausblenden" onclick="this.closest('aside').hidden=true;document.getElementById('showTools').hidden=false;document.getElementById('showTools').focus()">×</button></header>
-          <div class="dashboard-tool-buttons">
-            <button onclick="createNotebook()" aria-label="Neues Notizbuch" title="Neues Notizbuch"><svg class="ico" aria-hidden="true"><use href="#i-solid-pen"/></svg></button>
-            <button onclick="createOfficeDoc('doc')" aria-label="Textdokument" title="Textdokument"><svg class="ico" aria-hidden="true"><use href="#i-solid-note"/></svg></button>
-            <button onclick="toggleHomeChat()" aria-label="KI-Chat" title="KI-Chat"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg></button>
-          </div>
-        </aside>
-        <button id="showTools" hidden onclick="document.querySelector('.dashboard-tools').hidden=false;this.hidden=true;document.querySelector('.dashboard-tools header button').focus()">Werkzeuge</button>
         <!-- Schwebende Aktionen (Vorbild: Notiz-Apps): Suche unten links,
              "+" unten rechts. Das Suchfeld klappt erst auf Klick aus.
              Die Anlege-Aktionen sind eigene Kreise um den Plus-Button. -->
@@ -927,6 +920,7 @@
   <!-- Grafik-Engine (PSD/SVG/IDML aus craft-wasm). Wie das Office-WASM laedt sie
        die 13 MB erst bei Bedarf nach, deshalb nur der Adapter im Bundle. -->
   <script src="js/craft-engine.js"></script>
+  <script src="js/focus-timer.js"></script>
   <script src="js/app.js"></script>
   <script src="js/flash-ui.js"></script>
   <script src="js/presentflow.js"></script>
