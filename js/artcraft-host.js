@@ -1,0 +1,104 @@
+// The iframe owns the entire editor UI. Only file transport lives in Federwerk.
+window.openArtCraft = async function (book) {
+  const [app, ext, encode, convert] = {
+    doc: ['wordcraft','docx','jsonToDocx','toDocJson'],
+    sheet: ['gridcraft','xlsx','jsonToXlsx','toSheetJson'],
+    slides: ['deckcraft','pptx','jsonToPptx','toDeckJson']
+  }[book.office.kind];
+  const host = document.createElement('dialog');
+  host.className = 'craft-host';
+  host.innerHTML = '<header><button type="button">‹ Bibliothek</button><span role="status"></span></header><iframe allow="clipboard-read; clipboard-write; fullscreen"></iframe>';
+  const frame = host.querySelector('iframe');
+  frame.title = {wordcraft:'WordCraft',gridcraft:'GridCraft',deckcraft:'DeckCraft'}[app];
+  const status = host.querySelector('span');
+  let dirty = false, saving = 0, ready = false;
+  const prefix = app + ':';
+  function guard(e) {
+    if (dirty || saving) { e.preventDefault(); e.returnValue = ''; }
+  }
+  function close(e) {
+    e.preventDefault();
+    if (saving || (dirty && !confirm('Ungespeicherte Änderungen verwerfen?'))) return;
+    window.removeEventListener('message', receive);
+    window.removeEventListener('beforeunload', guard);
+    clearTimeout(timeout);
+    host.close();
+    host.remove();
+    showLibrary();
+  }
+  function download(name, bytes) {
+    const link = document.createElement('a');
+    link.download = name;
+    link.href = URL.createObjectURL(new Blob([bytes]));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+  async function receive(event) {
+    if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+    const data = event.data;
+    if (data?.type === prefix + 'failed') {
+      status.textContent = data.error || 'Editor konnte nicht starten.';
+    } else if (data?.type === prefix + 'ready' && !ready) {
+      ready = true;
+      clearTimeout(timeout);
+      frame.contentWindow.postMessage({type:prefix+'open',name,bytes}, location.origin);
+      status.textContent = book.title;
+      frame.focus();
+    } else if (data?.type === prefix + 'dirty') {
+      dirty = !!data.dirty;
+      if (dirty) status.textContent = 'Ungespeichert';
+    } else if (data?.type === prefix + 'save' && data.bytes instanceof ArrayBuffer) {
+      // Keep exports in their native format as downloads. A Save As in the
+      // editor's Office format becomes the Federwerk document itself.
+      if (!data.name?.toLowerCase().endsWith('.'+ext)) {
+        download(data.name || name, data.bytes);
+        return;
+      }
+      const current = state.books.find(b => b.id === book.id);
+      if (!current) return download(data.name, data.bytes);
+      const raw = new Uint8Array(data.bytes);
+      const parts = [];
+      for (let i=0; i<raw.length; i+=32768) parts.push(String.fromCharCode(...raw.subarray(i,i+32768)));
+      current.office.artcraftBytes = btoa(parts.join(''));
+      if (data.saveAs) {
+        current.title = data.name.replace(/[\\/]/g, '-').replace(new RegExp('\\.'+ext+'$','i'), '');
+        status.textContent = current.title;
+      }
+      current.updatedAt = Date.now();
+      saving++;
+      status.textContent = 'Speichert …';
+      try {
+        await GrimoireStore.saveNow(state);
+        persistNow();
+        status.textContent = 'Lokal gespeichert';
+      } catch {
+        dirty = true;
+        status.textContent = 'Speichern fehlgeschlagen · Kopie heruntergeladen';
+        download(data.name,data.bytes);
+      } finally { saving--; }
+    }
+  }
+  const name = book.title.replace(/[\\/]/g,'-') + '.' + ext;
+  let bytes;
+  document.body.append(host);
+  host.showModal();
+  host.oncancel = host.querySelector('button').onclick = close;
+  status.textContent = frame.title + ' lädt …';
+  const timeout = setTimeout(() => { if (!ready) status.textContent = 'Editor lädt noch. Bitte Verbindung prüfen.'; },45000);
+  try {
+    if (book.office.artcraftBytes) {
+      bytes = Uint8Array.from(atob(book.office.artcraftBytes), c => c.charCodeAt(0));
+    } else {
+      const result = await FederwerkOfficeEngine[encode](FederwerkOfficeBridge[convert](book));
+      if (!result.ok) throw new Error(result.error);
+      bytes = new Uint8Array(result.value);
+    }
+    if (!host.isConnected) return;
+    window.addEventListener('message',receive);
+    window.addEventListener('beforeunload',guard);
+    frame.src = 'artcraft/' + app + '/index.html?host=parent';
+  } catch (error) {
+    clearTimeout(timeout);
+    status.textContent = 'Öffnen fehlgeschlagen · ' + error.message;
+  }
+};

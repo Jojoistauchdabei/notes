@@ -2497,8 +2497,6 @@ a.mini-button { text-decoration: none; }
 .fw-account summary { font-size:14px; color:var(--muted); cursor:pointer }
 .fw-options { display:grid; gap:14px; margin-top:18px; overflow-wrap:anywhere }
 .fw-options .editor-footer { padding:12px 0 0; background:transparent }
-
-
 /* ArtCraft project catalogue: usable from desktop and phone. */
 #craftOverlay .editor-modal { max-height: 85dvh; overflow: auto; }
 .craft-app-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 220px),1fr)); gap: 12px; padding: 14px; }
@@ -2508,3 +2506,8 @@ a.mini-button { text-decoration: none; }
 .craft-app__badge { display: block; font-size: 11px; opacity: .8; font-weight: normal; }
 .craft-app__docs { display: grid; gap: 6px; margin-top: 8px; }
 .craft-app__docs button { white-space: normal; text-align: left; }
+dialog.craft-host[open] { position:fixed; inset:0; margin:0; padding:0; border:0; width:100%; max-width:none; height:100dvh; max-height:none; display:flex; flex-direction:column; background:var(--app-bg); color:var(--ink) }
+.craft-host header { display:flex; align-items:center; gap:18px; padding:env(safe-area-inset-top) 12px 0; min-height:36px; font-size:13px }
+.craft-host header button { font:inherit; font-weight:600; color:inherit; background:none; border:none; cursor:pointer; padding:9px; white-space:nowrap }
+.craft-host header span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.craft-host iframe { display:block; flex:1; min-height:0; width:100%; border:none }

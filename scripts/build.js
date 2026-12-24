@@ -215,6 +215,7 @@ async function copyWasm(kind, requiredOnly) {
 (async function main() {
   await copyWasm('office', false);
   await copyWasm('craft', process.env.REQUIRE_CRAFT_WASM === '1');
+  require('./artcraft-web')(dist);
   console.log('build: fertig.');
 })().catch((e) => {
   console.error('build: ' + (e && e.stack ? e.stack : String(e)));
