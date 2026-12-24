@@ -1,5 +1,36 @@
 /* One set of drawing controls for Pencil, touch and desktop. Keep the existing
    tool handlers, split panes, page previews and continuous scrolling. */
+// Shared non-modal disclosure state: at most one panel is open and every
+// visible trigger announces the same state. Keep keyboard focus usable when
+// the panel closes without stealing focus from a newly opened dialog.
+function createInkPanelController(panels) {
+  let open = null, opener = null;
+  function sync() {
+    for (const [panel, triggers] of panels) {
+      panel.hidden = panel !== open;
+      for (const trigger of triggers) trigger.setAttribute('aria-expanded', String(panel === open));
+    }
+  }
+  function close(restoreFocus = false) {
+    if (!open) return false;
+    const target = opener;
+    open = opener = null;
+    sync();
+    if (restoreFocus && target?.isConnected) target.focus();
+    return true;
+  }
+  function toggle(panel, trigger, keyboard = false) {
+    if (open === panel) return close(true);
+    open = panel;
+    opener = trigger;
+    sync();
+    if (keyboard) panel.querySelector('button:not([disabled]), input:not([disabled]), select:not([disabled])')?.focus();
+    return true;
+  }
+  sync();
+  return {toggle, close, contains: element => !!open?.contains(element)};
+}
+
 (() => {
   const view = document.getElementById('viewBook');
   if (!view?.classList.contains('ink-editor')) return;
@@ -95,17 +126,18 @@
     play.textContent = get('focusToggle').textContent;
     play.title = get('focusToggle').getAttribute('aria-label');
     play.setAttribute('aria-label',play.title);
+    mobileTimer.setAttribute('aria-label','Fokus-Timer, ' + timer.querySelector('strong').textContent);
   }).observe(get('focusTime'), {childList:true});
   const palette = make('ink-palette ink-pill',side);
   const colors = [['Anthrazit','#292738'],['Violett','#a77aef'],['Blau','#478eed'],['Grün','#78b964'],['Gelb','#ffca49'],['Koralle','#ffac9f']];
   const options = make('ink-options no-print',view);
+  options.id = 'inkToolOptions';
   options.hidden = true;
-  function showOptions() {
-    options.hidden = !options.hidden;
-    more.setAttribute('aria-expanded', String(!options.hidden));
-  }
+  let panels;
+  function showOptions(e) { closeMobileTimer(); panels.toggle(options,e.currentTarget,e.detail === 0); }
   const more = button('Weitere Werkzeuge und Import', '•••',showOptions);
-  palette.append(button('Stiftstärke und Farben',icon('solid-pen'),showOptions));
+  const strokeOptions = button('Stiftstärke und Farben',icon('solid-pen'),showOptions);
+  palette.append(strokeOptions);
   for (const [label,color] of colors) {
     const swatch = button(label,'',() => {
       if (!['pen','marker','text'].includes(tool)) setTool('pen');
@@ -115,7 +147,9 @@
     swatch.dataset.color = color;
     palette.append(swatch);
   }
-  palette.append(button('Weitere Farben und Einstellungen','•••',showOptions));
+  const colorOptions = button('Weitere Farben und Einstellungen','•••',showOptions);
+  palette.append(colorOptions);
+  for (const trigger of [more, strokeOptions, colorOptions]) trigger.setAttribute('aria-controls',options.id);
   const tools = get('toolButtons');
   const image = actions.querySelector('[onclick*="imgFile"]');
   tools.insertBefore(image,tools.querySelector('[data-tool=text]'));
@@ -126,6 +160,7 @@
   dock.querySelectorAll('.sep,.tool-group--nav,.tool-group:empty').forEach(el => el.remove());
   dock.querySelectorAll('.tool-group').forEach(el => { if (!el.children.length) el.remove(); });
   const docOptions = make('ink-doc-options no-print',view);
+  docOptions.id = 'inkDocumentOptions';
   docOptions.hidden = true;
   docOptions.append(view.querySelector('.book-nav'));
   for (const pane of view.querySelectorAll('.split-pane')) {
@@ -142,22 +177,50 @@
     heading.append(button('Neue Seite','+',e => addPageInPane(idx,e)));
     wrapper.append(rail);
   }
-  const config = button('Papier, Seiten und geteilte Ansicht',icon('settings'),()=>{
-    docOptions.hidden = !docOptions.hidden;
-    options.hidden = true;
+  const config = button('Papier, Seiten und geteilte Ansicht',icon('settings'),e=>{
+    closeMobileTimer();
+    panels.toggle(docOptions,e.currentTarget,e.detail === 0);
   });
+  config.setAttribute('aria-controls',docOptions.id);
   nav.firstElementChild.after(config);
-  const cleanup = () => {
-    options.hidden = docOptions.hidden = true;
-    more.setAttribute('aria-expanded','false');
-  };
-  document.addEventListener('pointerdown', e => {
-    if (!e.target.closest('.ink-options,.ink-doc-options,.ink-nav,.ink-palette,#toolbar')) cleanup();
+  // Mobile keeps the same timer instance; only its container visibility changes.
+  timer.id = 'inkFocusTimer';
+  const mobileTimer = button('Fokus-Timer', icon('solid-stopwatch'), e => {
+    if (!narrow.matches) return;
+    if (side.classList.contains('timer-open')) closeMobileTimer(true);
+    else {
+      panels.close();
+      side.classList.add('timer-open');
+      mobileTimer.setAttribute('aria-expanded','true');
+      if (e.detail === 0) play.focus();
+    }
   });
-  document.addEventListener('keydown', e => { if(e.key==='Escape') cleanup(); });
+  mobileTimer.className = 'ink-mobile-timer';
+  mobileTimer.setAttribute('aria-controls',timer.id);
+  mobileTimer.setAttribute('aria-expanded','false');
+  nav.append(mobileTimer);
+  function closeMobileTimer(restoreFocus = false) {
+    if (!side.classList.contains('timer-open')) return false;
+    side.classList.remove('timer-open');
+    mobileTimer.setAttribute('aria-expanded','false');
+    if (restoreFocus && narrow.matches) mobileTimer.focus();
+    return true;
+  }
+  panels = createInkPanelController([[options,[more,strokeOptions,colorOptions]],[docOptions,[config]]]);
+  const cleanup = () => { panels.close(); closeMobileTimer(); };
+  document.addEventListener('pointerdown', e => {
+    if (!e.target.closest('.ink-options,.ink-doc-options,.ink-nav,.ink-palette,#toolbar')) panels.close();
+    if (!e.target.closest('.ink-clock,.ink-mobile-timer')) closeMobileTimer();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && (panels.close(true) || closeMobileTimer(true))) e.preventDefault();
+  });
   view.addEventListener('click',e=>{
-    if (e.target.closest('.ink-options button,.ink-doc-options button')) cleanup();
-    if (narrow.matches && e.target.closest('.page-thumb')) e.target.closest('.page-rail')?.classList.add('is-collapsed');
+    if (e.target.closest('.ink-options button,.ink-doc-options button')) panels.close(panels.contains(document.activeElement));
+    if (narrow.matches && e.target.closest('.page-thumb')) {
+      e.target.closest('.page-rail')?.classList.add('is-collapsed');
+      pagesButton.focus();
+    }
   });
   function refresh() {
     const i = activePaneIdx();
@@ -179,6 +242,7 @@
   window.refreshInkEditor = refresh;
   const narrow = matchMedia('(max-width: 800px)');
   function adjustRail() {
+    closeMobileTimer();
     if (narrow.matches) {
       for (const id of ['pageRail','pageRailB']) get(id).classList.add('is-collapsed');
     } else applyRailState();
@@ -190,5 +254,5 @@
   for (const key of ['statusPage','statusPageB','pageRail','pageRailB','pane0','pane1']) {
     changes.observe(get(key),{attributes:true,attributeFilter:['class'],childList:true});
   }
-  new MutationObserver(()=>{ cleanup(); refresh(); }).observe(view,{attributes:true,attributeFilter:['class']});
+  new MutationObserver(()=>{ cleanup(); refresh(); if (narrow.matches && view.classList.contains('active')) adjustRail(); }).observe(view,{attributes:true,attributeFilter:['class']});
 })();

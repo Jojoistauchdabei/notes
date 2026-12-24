@@ -32,6 +32,7 @@ body:has(.ink-editor.active) .app-header {
 .ink-history {margin-left:calc(var(--ink-rail) - 72px);padding:2px 6px}
 .ink-pages {margin-left:auto;font-weight:600;white-space:nowrap;gap:3px;padding:2px 0}
 .ink-pages button {font-size:30px}
+.ink-nav .ink-mobile-timer {display:none}
 .ink-nav button:disabled {opacity:.33;cursor:default}
 .ink-nav button:last-child.ink-pill {margin:0 calc((var(--ink-side) - 54px)/2)}
 #toolbar:not(.is-hidden) {top:calc(var(--ink-head) + env(safe-area-inset-top) + 10px);bottom:auto;left:52%;padding:3px 9px;gap:3px;z-index:85;overflow:auto;max-height:90dvh}
@@ -115,18 +116,28 @@ body.split-on .ink-editor .split-pane.active {outline:2px solid #deba95}
   .ink-editor .split-container {padding-right:10px}
   .ink-editor .work-layout {gap:0}
   .ink-side {display:none}
+  .ink-nav .ink-mobile-timer {display:grid;border:var(--ink-line);background:var(--ink-card);flex:none}
+  .ink-side.timer-open {display:flex;z-index:121;width:auto;top:calc(var(--ink-nav) + 6px)}
+  .ink-side.timer-open .ink-palette {display:none}
   .ink-editor .work-layout>.ink-rail {position:absolute;z-index:45;top:var(--ink-nav);bottom:14px;height:auto;width:180px}
 }
-@media(max-width:739px){
+@media(max-width:800px){
   body:has(.ink-editor.active){--ink-nav:112px;--ink-head:56px}
   .app-header .dash-logo b,.app-header .app-bar-actions>.app-icon-btn {display:none}
   .app-header .dash-logo {padding:0}
   .app-header .dash-feather {width:30px;height:30px;flex-basis:30px}
-  .app-header .ink-tab {padding-left:8px;min-width:0;height:40px}
-  .app-header .ink-tab input {width:100%;font-size:14px}
+  .app-header .ink-tab {padding-left:8px;min-width:0;height:40px;flex:1 1 0}
+  .app-header .ink-tab input {width:0;min-width:0;flex:1 1 0;font-size:14px}
+  .app-header .ink-share,.app-header .app-bar-actions {flex:0 0 auto}
+  .app-header>button:last-of-type {margin-left:0}
   .app-header>button,.app-header .ink-tab button {width:32px;height:36px;flex-shrink:0}
   body:has(.ink-editor.active) .app-header {gap:5px}
-  .ink-nav {height:56px;margin-bottom:56px}
+  .ink-nav {height:56px;margin-bottom:56px;gap:3px}
+  .ink-nav button {width:32px;flex-shrink:0}
+  .ink-nav .ink-history {padding-inline:3px}
+  .ink-nav .ink-pages {gap:0;min-width:0}
+  .ink-nav .ink-pages span {font-size:14px}
+  .ink-nav button:last-child.ink-mobile-timer {width:36px;margin:0}
   .ink-nav>button:nth-child(2) {position:static}
   #toolbar:not(.is-hidden) {max-width:calc(100vw - 12px);top:calc(113px + env(safe-area-inset-top))}
   .ink-options .tool-group--actions {grid-template-columns:1fr}
