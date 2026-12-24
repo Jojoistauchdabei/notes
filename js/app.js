@@ -4999,7 +4999,7 @@ const CRAFT_APPS = Object.freeze([
   { name: 'LightCraft', role: 'Fotobearbeitung', webId: 'lightcraft' },
   { name: 'PdfCraft', role: 'PDF-Bearbeitung', formats: ['.pdf'], pdfWorkspace: true, webId: 'pdfcraft' },
   { name: 'EffectCraft', role: 'Effekte', webId: 'effectcraft' },
-  { name: 'AniCraft', role: 'Animation' },
+  { name: 'AniCraft', role: 'Animation', webId: 'anicraft' },
   { name: 'FigCraft', role: 'Interface-Design', webId: 'figcraft' },
   { name: 'TextureCraft', role: 'Texturen', webId: 'texturecraft' },
   { name: 'MaterialCraft', role: 'Materialien', webId: 'materialcraft' },
