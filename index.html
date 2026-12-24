@@ -113,12 +113,12 @@
         <button type="button" class="app-icon-btn" onclick="openSettingsPage()" aria-label="Einstellungen und Konto" title="Einstellungen & Konto"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg></button>
         <details class="app-menu" id="appMenu">
           <summary class="app-menu-btn" title="Menü" aria-label="Menü">⋯</summary>
-          <div class="app-menu-body" role="menu">
-            <button type="button" class="app-menu-item btn-export" role="menuitem" onclick="exportAllJSON()">⬇ Export JSON</button>
-            <button type="button" class="app-menu-item btn-import" role="menuitem" onclick="document.getElementById('importFile').click()">⬆ Import JSON</button>
-            <button type="button" class="app-menu-item btn-import" role="menuitem" onclick="document.getElementById('gnFile').click()">📥 GoodNotes</button>
-            <button type="button" class="app-menu-item btn-import" role="menuitem" onclick="location.href='md.html'" title="Markdown-Editor: Live-Vorschau mit markdown-wasm">✎ Markdown</button>
-            <button type="button" class="app-menu-item btn-print" role="menuitem" onclick="window.print()">🖨 Druck / PDF</button>
+          <div class="app-menu-body">
+            <button type="button" class="app-menu-item btn-export" onclick="exportAllJSON()">⬇ Export JSON</button>
+            <button type="button" class="app-menu-item btn-import" onclick="document.getElementById('importFile').click()">⬆ Import JSON</button>
+            <button type="button" class="app-menu-item btn-import" onclick="document.getElementById('gnFile').click()">📥 GoodNotes</button>
+            <button type="button" class="app-menu-item btn-import" onclick="location.href='md.html'" title="Markdown-Editor: Live-Vorschau mit markdown-wasm">✎ Markdown</button>
+            <button type="button" class="app-menu-item btn-print" onclick="window.print()">🖨 Druck / PDF</button>
             <span class="version-tag" aria-hidden="true">v1.9.0 · BUILD 20.09.2026-1</span>
           </div>
         </details>
@@ -234,20 +234,24 @@
             </div>
             <nav id="folderTrail" aria-label="Ordnerpfad"></nav>
             <div class="library-grid" id="libraryGrid"></div>
+            <aside class="dashboard-timer" aria-label="Fokus-Timer">
+              <h3><svg class="ico" aria-hidden="true"><use href="#i-solid-stopwatch"/></svg>Timer</h3><strong id="focusTime">25:00</strong>
+              <footer><button id="focusToggle" aria-label="Timer starten">▶</button><button id="focusReset" aria-label="Timer zurücksetzen"><svg class="ico" aria-hidden="true"><use href="#i-solid-refresh"/></svg></button></footer>
+            </aside>
             <div class="dash-lower"><section><div class="dash-section-head"><h2>Zuletzt geöffnet</h2><button onclick="libraryPage('files')">Alle Dateien →</button></div><div class="dash-recent" id="dashRecent"></div></section>
               <aside class="dash-activity"><h2><svg class="ico"><use href="#i-solid-bolt"/></svg>Aktivität</h2><div id="activityItems"></div><button onclick="libraryPage('activity')">Alle Aktivitäten →</button></aside>
             </div>
           </section>
         </div>
-        <aside class="dashboard-tools" aria-label="Werkzeuge und Timer">
-          <header><svg class="ico"><use href="#i-grip-tools"/></svg><b>Werkzeuge</b><button aria-label="Werkzeuge ausblenden" onclick="this.closest('aside').hidden=true;document.getElementById('showTools').hidden=false">×</button></header>
-          <button onclick="createNotebook()"><svg class="ico"><use href="#i-solid-pen"/></svg>Neues Notizbuch</button>
-          <button onclick="createOfficeDoc('doc')"><svg class="ico"><use href="#i-solid-note"/></svg>Textdokument</button>
-          <button onclick="toggleHomeChat()"><svg class="ico"><use href="#i-chat"/></svg>KI-Chat</button>
-          <hr><h3><svg class="ico"><use href="#i-solid-stopwatch"/></svg>Timer</h3><strong id="focusTime">25:00</strong>
-          <footer><button id="focusToggle" aria-label="Timer starten">▶</button><button id="focusReset" aria-label="Timer zurücksetzen"><svg class="ico"><use href="#i-solid-refresh"/></svg></button></footer>
+        <aside class="dashboard-tools" aria-label="Werkzeuge">
+          <header><svg class="ico" aria-hidden="true"><use href="#i-grip-tools"/></svg><b>Werkzeuge</b><button aria-label="Werkzeuge ausblenden" onclick="this.closest('aside').hidden=true;document.getElementById('showTools').hidden=false;document.getElementById('showTools').focus()">×</button></header>
+          <div class="dashboard-tool-buttons">
+            <button onclick="createNotebook()" aria-label="Neues Notizbuch" title="Neues Notizbuch"><svg class="ico" aria-hidden="true"><use href="#i-solid-pen"/></svg></button>
+            <button onclick="createOfficeDoc('doc')" aria-label="Textdokument" title="Textdokument"><svg class="ico" aria-hidden="true"><use href="#i-solid-note"/></svg></button>
+            <button onclick="toggleHomeChat()" aria-label="KI-Chat" title="KI-Chat"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg></button>
+          </div>
         </aside>
-        <button id="showTools" hidden onclick="document.querySelector('.dashboard-tools').hidden=false;this.hidden=true">Werkzeuge</button>
+        <button id="showTools" hidden onclick="document.querySelector('.dashboard-tools').hidden=false;this.hidden=true;document.querySelector('.dashboard-tools header button').focus()">Werkzeuge</button>
         <!-- Schwebende Aktionen (Vorbild: Notiz-Apps): Suche unten links,
              "+" unten rechts. Das Suchfeld klappt erst auf Klick aus.
              Die Anlege-Aktionen sind eigene Kreise um den Plus-Button. -->

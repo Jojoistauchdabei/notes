@@ -132,3 +132,7 @@ body.split-on .ink-editor .split-pane.active {outline:2px solid #deba95}
   .ink-options .tool-group--actions {grid-template-columns:1fr}
 }
 }
+
+.ink-share .app-menu-body button {width:100%;display:flex;gap:8px;align-items:center;justify-content:flex-start;white-space:normal;text-align:left}
+.ink-share .app-menu-body .btn-label {display:inline}
+.ink-share .app-menu-btn .ico {width:22px;height:22px}

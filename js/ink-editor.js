@@ -33,14 +33,37 @@
   tab.append(title, button('Zur Bibliothek', '×', showLibrary));
   head.append(button('Neues Notizbuch', '+', createNotebook));
   head.append(document.querySelector('.dash-top-status').cloneNode(true));
-  head.append(button('Seite per E-Mail teilen', '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>',
-    () => window.FederwerkOfficeWriter.emailShareCanvas(activePaneIdx())));
+  const share = document.createElement('details');
+  share.className = 'app-menu ink-share';
+  const shareToggle = document.createElement('summary');
+  shareToggle.className = 'app-menu-btn';
+  shareToggle.setAttribute('aria-label','Teilen und Präsentieren');
+  shareToggle.title = 'Teilen und Präsentieren';
+  shareToggle.innerHTML = icon('broadcast');
+  const shareBody = make('app-menu-body',share);
+  shareBody.append(button('Seite per E-Mail teilen','✉ E-Mail',() => window.FederwerkOfficeWriter.emailShareCanvas(activePaneIdx())));
+  share.append(shareToggle,shareBody);
+  head.append(share);
+  share.addEventListener('click',e => {
+    if (e.target.closest('button')) { share.open = false; shareToggle.focus(); }
+  });
+  document.addEventListener('pointerdown',e => {
+    if (share.open && !share.contains(e.target)) share.open = false;
+  });
+  document.addEventListener('keydown',e => {
+    if (e.key === 'Escape' && share.open) { share.open = false; shareToggle.focus(); }
+  });
   head.append(head.querySelector('.app-bar-actions'));
   const nav = document.createElement('div');
   nav.className = 'ink-nav no-print';
   view.prepend(nav);
   const history = make('ink-history ink-pill', nav);
   const actions = dock.querySelector('.tool-group--actions');
+  for (const action of [actions.querySelector('[onclick*="FederwerkLive.openDialog"]'),get('presentBtn')]) {
+    if (!action) continue;
+    action.classList.add('app-menu-item');
+    shareBody.append(action);
+  }
   history.append(...Array.from(actions.querySelectorAll('button')).slice(0,2));
   nav.prepend(button('Zur Bibliothek', icon('arrow-left'), showLibrary));
   const pager = make('ink-pages ink-pill', nav);

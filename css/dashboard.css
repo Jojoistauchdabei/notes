@@ -112,3 +112,20 @@
 #viewLibrary.active .dash-document-preview {display:flex;align-items:center;justify-content:center;gap:10px;overflow:hidden;padding:10px;height:104px;border-radius:9px}
 .dash-document-preview .ico {flex:0 0 32px;width:32px;height:32px}
 .dash-document-preview span {font-size:13px;overflow-wrap:anywhere;max-height:100%;overflow:hidden}
+
+
+/* Separate timer from the hideable desktop toolbox. A narrow screen keeps
+   the timer in normal document flow instead of losing it with the toolbox. */
+.dashboard-tool-buttons {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+.dashboard-tool-buttons button {display:grid;place-items:center;min-width:0;min-height:44px;padding:8px;color:inherit;background:transparent;border:0;box-shadow:none}
+.dashboard-tool-buttons button .ico {width:27px;height:27px}
+.dashboard-timer {box-sizing:border-box;display:grid;justify-items:center;gap:7px;padding:14px;background:var(--surface,#fffdf9);border:1px solid var(--border,#f0e6d2);border-radius:22px;box-shadow:0 8px 24px #60472a12;color:var(--ink,#503d2d);margin:18px 0}
+.dashboard-timer h3 {display:flex;align-items:center;gap:8px;margin:0;font-size:15px}
+.dashboard-timer h3 .ico {width:24px;height:24px}
+.dashboard-timer strong {font-size:30px;font-variant-numeric:tabular-nums}
+.dashboard-timer footer {display:flex;gap:10px}
+.dashboard-timer footer button {border-radius:50%;width:45px;height:45px;padding:0;display:grid;place-items:center}
+.dashboard-timer footer .ico {width:20px;height:20px}
+@media(min-width:1101px) and (min-height:530px) {
+  #viewLibrary.active .dashboard-timer {position:fixed;right:20px;top:281px;width:200px;margin:0;z-index:69}
+}

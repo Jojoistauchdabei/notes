@@ -4998,10 +4998,20 @@ if ('serviceWorker' in navigator) {
     const menu = document.getElementById('appMenu');
     if (menu) {
       menu.addEventListener('click', (e) => {
-        if (e.target.closest && e.target.closest('.app-menu-item')) menu.open = false;
+        if (e.target.closest && e.target.closest('.app-menu-item')) {
+          menu.open = false;
+          menu.querySelector('summary').focus();
+        }
       });
       document.addEventListener('click', (e) => {
         if (menu.open && !menu.contains(e.target)) menu.open = false;
+      });
+      menu.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && menu.open) {
+          e.preventDefault();
+          menu.open = false;
+          menu.querySelector('summary').focus();
+        }
       });
     }
   } catch { /* Dock optional */ }
