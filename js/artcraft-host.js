@@ -106,7 +106,7 @@ window.openArtCraft = async function (book) {
 // Apps without Federwerk document bridges still run as their untouched
 // first-party web apps inside the same full-screen shell.
 window.openCraftStandalone = function (app, title) {
-  if (!/^(ani|photo|vector|pdf|film|light|design|effect|fig|texture|material|sound|cad)craft$/.test(app) && app !== 'craft-anything') return;
+  if (!/^(ani|photo|vector|pdf|film|light|design|effect|fig|texture|material|sound|cad|stencil)craft$/.test(app) && app !== 'craft-anything') return;
   const host = document.createElement('dialog');
   host.className = 'craft-host';
   host.innerHTML = '<header><button type="button">‹ Bibliothek</button><span></span></header><iframe allow="clipboard-read; clipboard-write; fullscreen; microphone; camera"></iframe>';

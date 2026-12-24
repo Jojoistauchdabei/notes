@@ -5006,7 +5006,7 @@ const CRAFT_APPS = Object.freeze([
   { name: 'SoundCraft', role: 'Audio', webId: 'soundcraft' },
   { name: 'CADCraft', role: 'CAD', webId: 'cadcraft' },
   { name: 'FilmCraft', role: 'Video', webId: 'filmcraft' },
-  { name: 'StencilCraft', role: 'Schablonen' },
+  { name: 'StencilCraft', role: 'Schablonen', webId: 'stencilcraft' },
   { name: 'Craft Anything', role: 'Software erkunden und erstellen', webId: 'craft-anything' },
 ]);
 
@@ -5282,6 +5282,7 @@ function syncSettingsPage() {
   ov.querySelectorAll('[data-settings-scheme]').forEach((b) => {
     b.classList.toggle('picked', b.getAttribute('data-settings-scheme') === sch);
   });
+  try { if (window.FWAutoCorrect) window.FWAutoCorrect.syncSettings(); } catch { /* optional */ }
 }
 function setSettingsScheme(s) {
   try { if (window.FederwerkThemes) window.FederwerkThemes.setScheme(s); } catch { /* optional */ }
