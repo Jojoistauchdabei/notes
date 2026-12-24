@@ -184,3 +184,13 @@ entfernt die Tokens auf dem Server und behält die Registrierungskennung für
 die erneute Anmeldung. Die Zugangsdaten liegen als Dateien mit Modus 0600
 unter FW_DATA_DIR/chatgpt. Dieses Verzeichnis vor Zugriff schützen und aus
 unverschlüsselten Backups ausschließen.
+
+### WorkOS-Anmeldung
+
+Der Federwerk-Login unterstützt WorkOS AuthKit. Der Server benötigt
+`WORKOS_API_KEY` und `WORKOS_CLIENT_ID` als Umgebungsvariablen sowie eine
+bei WorkOS registrierte Redirect URI auf
+`https://<Federwerk-Domain>/api/auth/workos/callback`. Auf LXC 105 liegen
+diese Werte in `/etc/federwerk/workos.env` mit Dateimodus 0600. Die WorkOS-
+Identität wird einer Federwerk-Anmeldung per bestätigter E-Mail zugeordnet.
+Die Federwerk-Sitzung bleibt ein HttpOnly-Cookie.

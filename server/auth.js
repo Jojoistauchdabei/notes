@@ -151,6 +151,28 @@ function createUser(email, password, name, clientIp) {
   }
 }
 
+function getUserByEmail(email) {
+  const row = db.auth().prepare('SELECT id, email, name FROM users WHERE email = ?').get(normMail(email));
+  return row ? { id: row.id, email: row.email, name: row.name } : null;
+}
+
+function createFederatedUser(email, name) {
+  const normalized = normMail(email);
+  if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) throw httpError(400, 'Ungültige E-Mail-Adresse.');
+  const existing = getUserByEmail(normalized);
+  if (existing) return existing;
+  const salt = crypto.randomBytes(16).toString('hex');
+  const { hash } = hashPassword(crypto.randomBytes(48).toString('hex'), salt);
+  const id = 'u_' + crypto.randomBytes(12).toString('hex');
+  try {
+    db.auth().prepare('INSERT INTO users (id, email, name, pass_hash, pass_salt, created_at) VALUES (?,?,?,?,?,?)')
+      .run(id, normalized, String(name || '').slice(0, 128), hash, salt, Date.now());
+  } catch (error) {
+    if (!String(error.message).includes('UNIQUE')) throw error;
+  }
+  return getUserByEmail(normalized);
+}
+
 function getUser(id) {
   const row = db.auth().prepare('SELECT id, email, name, created_at FROM users WHERE id = ?').get(id);
   return row ? { id: row.id, email: row.email, name: row.name } : null;
@@ -260,7 +282,7 @@ function cookieHeader(token, maxAgeSeconds) {
 const clearCookie = () => cookieHeader('', 0);
 
 module.exports = {
-  COOKIE, createUser, getUser, login, logout, resolve,
+  COOKIE, createUser, createFederatedUser, getUser, getUserByEmail, login, logout, resolve,
   issue, parseCookies, cookieHeader, clearCookie, httpError, validateCredentials,
   purgeSessions,
   /* Nur fuer Tests und Diagnose: die Limiter selbst und ein Zuruecksetzen.

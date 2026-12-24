@@ -16,6 +16,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { WorkOS } = require('@workos-inc/node');
 const { Readable } = require('stream');
 
 const db = require('./db.js');
@@ -41,6 +42,7 @@ const STATIC_DIR = path.join(APP_DIR, 'dist');
 const SESSION_SECRET = process.env.FW_SESSION_SECRET || '';
 
 const MAX_BODY = 12 * 1024 * 1024;
+const workosStates = new Map();
 const log = (...a) => console.log('[federwerk]', ...a);
 
 /* ------------------------------------------------------------------ */
@@ -229,6 +231,52 @@ async function handleApi(req, res, u) {
     const body = await readJson(req);
     const s = auth.login(body.email, body.password, req.headers['user-agent']);
     return sendJson(res, 200, { user: s.user }, { 'Set-Cookie': auth.cookieHeader(s.token, 90 * 86400) });
+  }
+
+  if (p === '/api/auth/workos/login' && m === 'GET') {
+    const clientId = process.env.WORKOS_CLIENT_ID;
+    if (!clientId || !process.env.WORKOS_API_KEY) throw Object.assign(new Error('WorkOS ist nicht konfiguriert.'), { status: 503 });
+    const origin = process.env.FW_PUBLIC_URL || ('https://' + req.headers.host);
+    const redirectUri = origin.replace(/\/$/, '') + '/api/auth/workos/callback';
+    const state = crypto.randomBytes(32).toString('base64url');
+    for (const [key, value] of workosStates) if (value.until < Date.now()) workosStates.delete(key);
+    workosStates.set(state, { until: Date.now() + 5 * 60 * 1000, redirectUri });
+    const workos = new WorkOS(process.env.WORKOS_API_KEY, { clientId });
+    const url = workos.userManagement.getAuthorizationUrl({ provider: 'authkit', clientId, redirectUri, state });
+    res.writeHead(302, { Location: url,
+      'Set-Cookie': 'fw_workos_state=' + state + '; Path=/api/auth/workos; HttpOnly; Secure; SameSite=Lax; Max-Age=300',
+      'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    return res.end();
+  }
+
+  if (p === '/api/auth/workos/callback' && m === 'GET') {
+    const cookies = auth.parseCookies(req.headers.cookie);
+    const state = u.searchParams.get('state');
+    const pending = workosStates.get(state);
+    workosStates.delete(state);
+    const clearState = 'fw_workos_state=; Path=/api/auth/workos; HttpOnly; Secure; SameSite=Lax; Max-Age=0';
+    if (!state || cookies.fw_workos_state !== state || !pending || pending.until < Date.now())
+      throw Object.assign(new Error('WorkOS-Anmeldung abgelaufen. Bitte erneut anmelden.'), { status: 400 });
+    if (u.searchParams.get('error')) throw Object.assign(new Error('WorkOS-Anmeldung wurde abgebrochen.'), { status: 401 });
+    const code = u.searchParams.get('code');
+    if (!code) throw Object.assign(new Error('WorkOS hat keinen Anmeldecode geliefert.'), { status: 400 });
+    let result;
+    try {
+      const workos = new WorkOS(process.env.WORKOS_API_KEY, { clientId: process.env.WORKOS_CLIENT_ID });
+      result = await workos.userManagement.authenticateWithCode({ code, clientId: process.env.WORKOS_CLIENT_ID,
+        userAgent: req.headers['user-agent'], ipAddress: req.socket.remoteAddress });
+    } catch (error) {
+      log('WorkOS-Codeaustausch fehlgeschlagen', error && error.code || 'SDK error');
+      throw Object.assign(new Error('WorkOS-Anmeldung konnte nicht abgeschlossen werden.'), { status: 502 });
+    }
+    if (!result.user || !result.user.email || result.user.email_verified !== true)
+      throw Object.assign(new Error('WorkOS hat kein bestätigtes Nutzerkonto geliefert.'), { status: 403 });
+    const user = auth.createFederatedUser(result.user.email,
+      [result.user.first_name, result.user.last_name].filter(Boolean).join(' ') || result.user.email);
+    const session = auth.issue(user.id, req.headers['user-agent']);
+    res.writeHead(302, { Location: '/', 'Set-Cookie': [auth.cookieHeader(session.token, 90 * 86400), clearState],
+      'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    return res.end();
   }
 
   if (p === '/api/auth/logout' && m === 'POST') {

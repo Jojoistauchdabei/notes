@@ -36,6 +36,13 @@ install -m 644 "$SRC/server/schema.sql" "$APP_ROOT/app/server/"
 # gc.js und schema.sql liegen zusaetzlich flach - so rufen es die Timer auf.
 install -m 644 "$SRC/server/gc.js"      "$APP_ROOT/app/gc.js"
 install -m 644 "$SRC/server/schema.sql" "$APP_ROOT/app/schema.sql"
+if [ -f "$SRC/package-lock.json" ] && [ -f "$SRC/package.json" ]; then
+  log "Installiere gesperrte Server-Abhaengigkeiten"
+  install -m 644 "$SRC/package.json" "$SRC/package-lock.json" "$APP_ROOT/app/"
+  chown "$APP_USER:$APP_USER" "$APP_ROOT/app/package.json" "$APP_ROOT/app/package-lock.json"
+  if [ -d "$APP_ROOT/app/node_modules" ]; then chown -R "$APP_USER:$APP_USER" "$APP_ROOT/app/node_modules"; fi
+  runuser -u "$APP_USER" -- npm ci --omit=dev --prefix "$APP_ROOT/app"
+fi
 
 # Der MCP-Kern. server/mcp.js laedt ihn ueber "../mcpserver/content" -
 # ohne dieses Verzeichnis startet der Dienst nicht, und das faellt erst

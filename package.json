@@ -18,5 +18,8 @@
     "sync-version": "node scripts/sync-version.js",
     "setup:liveshare": "node scripts/setup-liveshare.js",
     "tauri:ios": "tauri ios build --no-sign"
+  },
+  "dependencies": {
+    "@workos-inc/node": "^12.6.0"
   }
 }
