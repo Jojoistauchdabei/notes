@@ -16,6 +16,8 @@ Im Notizbuch über „Seite hinzufügen“ Dateien auswählen (Mehrfachauswahl):
 
 Import erfolgt im Browser ohne Hochladen an fremde Konverter. Bestehende Seiten werden nicht ersetzt.
 
+PDF-Import und GoodNotes-PDF-Hintergründe verwenden PDF.js 4.10.38 lokal (inklusive Worker, Fonts, CMaps). Nach App-Shell-Cache kein CDN oder Internet für PDF-Import nötig.
+
 ## Releases: Web, Desktop & Android (mit Autoupdate)
 
 `dist/` ist nur ein lokales Build-Artefakt (`npm run build`) und wird nicht

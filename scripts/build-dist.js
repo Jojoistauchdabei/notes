@@ -233,7 +233,7 @@ for (const rel of ['js/gnpdf-worker.js', 'js/mcp.js', 'js/storage-usage.js', 'js
     const dst = path.join(dist, 'js', 'vendor');
     fs.mkdirSync(dst, { recursive: true });
     for (const name of fs.readdirSync(vendor)) {
-      fs.cpSync(path.join(vendor, name), path.join(dst, name));
+      fs.cpSync(path.join(vendor, name), path.join(dst, name), { recursive: true });
     }
   } else {
     console.warn('build: js/vendor/ fehlt – der Markdown-Editor laeuft ohne Parser.');

@@ -3457,9 +3457,12 @@ function importImageAsPage(ev) {
 // PDF-Seitenzahl via pdf.js (nur Zählen, kein Rendern).
 async function gnGetPdfPageCount(pdfBytes) {
   const pdfjs = await gnPdfJs();
-  const pdf = await pdfjs.getDocument({ data: pdfBytes.slice() }).promise;
-  try { return pdf.numPages || 0; }
-  finally { try { await pdf.destroy(); } catch { /* ignore */ } }
+  const task = pdfjs.getDocument(gnPdfOptions(pdfBytes.slice()));
+  let timer;
+  try {
+    const pdf = await Promise.race([task.promise, new Promise((_, reject) => {timer = setTimeout(() => reject(new Error('PDF-Zeitlimit')), 30000);})]);
+    return pdf.numPages || 0;
+  } finally { clearTimeout(timer); try { await task.destroy(); } catch { /* ignore */ } }
 }
 // PDF -> pro PDF-Seite eine neue Federwerk-Seite mit bg (sequentiell, lazy-freundlich).
 // pageRangeStr z. B. „1-3,5", leer = alle. Offline -> Hinweis-Textbox statt bg.
@@ -3498,11 +3501,12 @@ async function importPdfAsNewPages(file, pageRangeStr, opts) {
     touchBook(); persistSoon(); renderAll();
     return createdIds;
   }
+  if (!String(pageRangeStr || '').trim() && total > 200) throw new Error('PDF enthält mehr als 200 Seiten; bitte Seitenbereich auswählen');
   const wanted = (typeof PagesImport !== 'undefined' && PagesImport.parsePageRange)
     ? PagesImport.parsePageRange(pageRangeStr, total)
     : (() => { const a = []; for (let i = 1; i <= total; i++) a.push(i); return a; })();
   if (!wanted.length) return [];
-  if (opts.strict && wanted.length > 200) throw new Error('PDF enthält mehr als 200 Seiten');
+  if (wanted.length > 200) throw new Error('PDF enthält mehr als 200 Seiten');
   const staged = [];
   const status = (typeof PagesImport !== 'undefined' && PagesImport.pdfImportStatus)
     ? PagesImport.pdfImportStatus : ((d, t) => 'Importiere PDF – Seite ' + d + '/' + t + ' …');
@@ -4023,24 +4027,23 @@ function importAllJSON(ev) {
   });
 }
 /* ---------- GoodNotes-Import (.goodnotes, mehrere Dateien) ---------- */
-const GN_PDFJS = [
-  { lib: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs', worker: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs' },
-  { lib: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs', worker: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs' }
-];
+// Same-origin pinned renderer. Asset URLs are absolute so module imports work
+// from source, hashed app bundle and the dedicated render worker alike.
+function gnPdfBase() { return new URL('js/vendor/pdfjs-4.10.38/', document.baseURI).href; }
+function gnPdfModules() { const base = gnPdfBase(); return { lib: base + 'pdf.min.mjs', worker: base + 'pdf.worker.min.mjs' }; }
+function gnPdfOptions(data) {
+  return { data, isEvalSupported: false, enableXfa: false, cMapUrl: gnPdfBase() + 'cmaps/',
+    cMapPacked: true, standardFontDataUrl: gnPdfBase() + 'standard_fonts/',
+    maxImageSize: 16000000, canvasMaxAreaInBytes: 64000000 };
+}
 let gnPdfJsPromise = null;
 function gnPdfJs() {
   if (!gnPdfJsPromise) {
-    gnPdfJsPromise = (async () => {
-      let lastErr = null;
-      for (const cdn of GN_PDFJS) {
-        try {
-          const lib = await import(cdn.lib);
-          lib.GlobalWorkerOptions.workerSrc = cdn.worker;
-          return lib;
-        } catch (e) { lastErr = e; }
-      }
-      throw lastErr || new Error('pdf.js nicht ladbar');
-    })();
+    const modules = gnPdfModules();
+    gnPdfJsPromise = import(modules.lib).then(lib => {
+      lib.GlobalWorkerOptions.workerSrc = modules.worker;
+      return lib;
+    }).catch(err => { gnPdfJsPromise = null; throw err; });
   }
   return gnPdfJsPromise;
 }
@@ -4073,36 +4076,42 @@ async function gnRenderPdfWorker(pdfBytes, pageNo, targetW, cdn, timeoutMs) {
       reject(new Error((ev && ev.message) || 'worker-fehler'));
     };
     try {
-      worker.postMessage({ libUrl: cdn.lib, workerUrl: cdn.worker, pdf: pdfBytes, pageNo, targetW });
-    } catch (e) { clearTimeout(timer); reject(e); }
+      worker.postMessage({ libUrl: cdn.lib, workerUrl: cdn.worker, baseUrl: gnPdfBase(), pdf: pdfBytes, pageNo, targetW });
+    } catch (e) { clearTimeout(timer); try { worker.terminate(); } catch { /* ignore */ } reject(e); }
   });
 }
 async function gnRenderPdfPageMain(pdfBytes, pageNo, targetW, timeoutMs) {
   // Fallback nur für Browser ohne Worker/OffscreenCanvas (kann hängen -> kurzes Timeout)
   const pdfjs = await gnPdfJs();
-  const pdf = await pdfjs.getDocument({ data: pdfBytes }).promise;
+  const task = pdfjs.getDocument(gnPdfOptions(pdfBytes));
+  let timer;
+  const deadline = new Promise((_, reject) => {timer = setTimeout(() => reject(new Error('pdf-timeout')), timeoutMs || 20000);});
   try {
-    const page = await pdf.getPage(Math.max(1, Math.min(pageNo, pdf.numPages)));
+    const pdf = await Promise.race([task.promise, deadline]);
+    const page = await Promise.race([pdf.getPage(Math.max(1, Math.min(pageNo, pdf.numPages))), deadline]);
     const v1 = page.getViewport({ scale: 1 });
-    const vp = page.getViewport({ scale: targetW / v1.width });
+    if (!(v1.width > 0) || !(v1.height > 0) || !Number.isFinite(v1.width) || !Number.isFinite(v1.height)) throw new Error('Ungültige PDF-Seitengröße');
+    const vp = page.getViewport({ scale: Math.min(targetW / v1.width, 2400 / Math.max(v1.width,v1.height)) });
     const c = document.createElement('canvas');
-    c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    c.width = Math.max(1, Math.round(vp.width)); c.height = Math.max(1, Math.round(vp.height));
     const render = page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
-    await Promise.race([render, new Promise((_, rej) => setTimeout(() => rej(new Error('pdf-timeout')), timeoutMs || 20000))]);
+    await Promise.race([render, deadline]);
     return c.toDataURL('image/jpeg', 0.85);
   } finally {
-    try { await pdf.destroy(); } catch { /* ignore */ }
+    clearTimeout(timer);
+    try { await task.destroy(); } catch { /* ignore */ }
   }
 }
 async function gnRenderPdfPage(pdfBytes, pageNo, targetW, timeoutMs) {
   const canWorker = (typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined');
   if (canWorker) {
-    let lastErr = null;
-    for (const cdn of GN_PDFJS) {
-      try { return await gnRenderPdfWorker(pdfBytes.slice(), pageNo, targetW, cdn, timeoutMs || 30000); }
-      catch (e) { lastErr = e; console.warn('PDF-Worker', cdn.lib, e); }
+    try { return await gnRenderPdfWorker(pdfBytes.slice(), pageNo, targetW, gnPdfModules(), timeoutMs || 30000); }
+    catch (err) {
+      // PDF.js display-layer can require document for font/canvas factories,
+      // even with OffscreenCanvas. Retry only this capability failure;
+      // malicious/malformed PDFs and timeouts must not be retried on UI.
+      if (!/document is not defined|no-offscreen-canvas|kein 2d-kontext/.test(String(err.message))) throw err;
     }
-    throw lastErr || new Error('pdf-worker');
   }
   return gnRenderPdfPageMain(pdfBytes, pageNo, targetW, timeoutMs);
 }

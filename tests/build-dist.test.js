@@ -75,6 +75,8 @@ function makeFixture(eol, withPresent) {
   write('css/styles.css', ':root{--bg-image:url(\'../altes_Papier.jpg\')}' + eol + 'body{background-image:var(--bg-image)}');
   for (const s of scripts) write(s, '/* ' + s + ' */' + eol + 'window.X_' + path.basename(s, '.js') + ' = 1;');
   write('js/gnpdf-worker.js', 'self.onmessage = () => {};');
+  write('js/vendor/pdfjs-test/pdf.min.mjs', 'export const version = 1;');
+  write('js/vendor/pdfjs-test/standard_fonts/test.pfb', 'font');
   write('icons/logo.svg', '<svg></svg>');
   write('icons/icon-192.png', Buffer.from([0x89, 0x50]));
   write('icons/icon-512.png', Buffer.from([0x89, 0x50]));
@@ -99,6 +101,8 @@ function runBuild() {
 }
 
 function assertBuilt(dist, eol) {
+  assert.equal(fs.readFileSync(path.join(dist, 'js/vendor/pdfjs-test/standard_fonts/test.pfb'), 'utf8'), 'font');
+  assert.equal(fs.readFileSync(path.join(dist, 'js/vendor/pdfjs-test/pdf.min.mjs'), 'utf8'), 'export const version = 1;');
   const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(scripts.length, 1, 'genau ein Script-Tag');

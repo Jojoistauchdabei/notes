@@ -237,9 +237,8 @@
         let b = parseInt(mRange[2], 10);
         if (!isFinite(a) || !isFinite(b)) continue;
         if (a > b) { const t = a; a = b; b = t; }
-        for (let n = a; n <= b; n++) {
-          if (n >= 1 && n <= totalPages) out.add(n);
-        }
+        // Clamp before looping to avoid huge out-of-bounds ranges.
+        for (let n = Math.max(a, 1); n <= Math.min(b, totalPages); n++) out.add(n);
         continue;
       }
       const mSingle = /^(\d+)$/.exec(raw);
