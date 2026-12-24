@@ -323,7 +323,103 @@
     return page;
   }
 
+  // Unified local document import. Office and HTML are deliberately text-only:
+  // no XML external entities, no live HTML DOM, macros, formula execution or remote loads.
+  const DOCUMENT_LIMIT = 32 * 1024 * 1024;
+  const MAX_DOCUMENT_CHARS = 1000000;
+  const MAX_DOCUMENT_PAGES = 400;
+  const textDecoder = new TextDecoder('utf-8', { fatal: true });
+  const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  function decodeEntities(s) {
+    return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, entity) => {
+      if (entity[0] !== '#') return Object.hasOwn(XML_ENTITIES, entity) ? XML_ENTITIES[entity] : whole;
+      const n = entity[1].toLowerCase() === 'x' ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+      return Number.isInteger(n) && n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '\ufffd';
+    });
+  }
+  function escapeText(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+  }
+  function documentKind(name, type) {
+    const ext = String(name || '').split('.').pop().toLowerCase();
+    if (['goodnotes','zip','docx','xlsx','pptx','pdf','html','htm','txt','csv','md'].includes(ext)) return ext;
+    if (['png','jpg','jpeg','gif','bmp','webp','avif'].includes(ext)) return 'image';
+    if (type === 'application/pdf') return 'pdf';
+    if (/^image\/(png|jpeg|gif|bmp|webp|avif)$/.test(type || '')) return 'image';
+    return null;
+  }
+  function archiveKind(members) {
+    if (members['word/document.xml']) return 'docx';
+    if (members['xl/workbook.xml']) return 'xlsx';
+    if (members['ppt/presentation.xml']) return 'pptx';
+    if (members['index.notes.pb'] || Object.keys(members).some(k => /^notes\/(?:[0-9a-f-]{36}|.+\.pb)$/i.test(k))) return 'goodnotes';
+    return 'zip';
+  }
+  function xmlText(bytes) {
+    if (!bytes || bytes.byteLength > DOCUMENT_LIMIT) throw new Error('XML fehlt oder ist zu groß');
+    const s = textDecoder.decode(bytes);
+    if (/<!DOCTYPE|<!ENTITY/i.test(s)) throw new Error('XML-Entitäten werden nicht unterstützt');
+    return s;
+  }
+  function taggedText(s, prefix, tag) {
+    const re = new RegExp('<' + prefix + ':' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)<\\/' + prefix + ':' + tag + '>', 'g');
+    return Array.from(s.matchAll(re), m => decodeEntities(m[1].replace(/<[^>]*>/g, ''))).join('');
+  }
+  function paragraphText(s, prefix) {
+    const re = new RegExp('<' + prefix + ':p(?:\\s[^>]*)?>([\\s\\S]*?)<\\/' + prefix + ':p>', 'g');
+    return Array.from(s.matchAll(re), m => taggedText(m[1], prefix, 't')).join('\n');
+  }
+  function officeSections(kind, members) {
+    if (archiveKind(members) !== kind) throw new Error('Datei ist kein gültiges ' + kind.toUpperCase() + '-Dokument');
+    if (kind === 'docx') return [{ title:'Word', text:paragraphText(xmlText(members['word/document.xml']), 'w') }];
+    let slideChars = 0;
+    if (kind === 'pptx') return Object.keys(members).filter(k => /^ppt\/slides\/slide\d+\.xml$/.test(k))
+      .sort((a,b) => a.localeCompare(b, undefined, {numeric:true})).map((k,i) => { const text = paragraphText(xmlText(members[k]), 'a'); slideChars += text.length; if (slideChars > MAX_DOCUMENT_CHARS) throw new Error('Präsentation enthält zu viel Text'); return {title:'Folie ' + (i+1),text}; });
+    const shared = members['xl/sharedStrings.xml'] ? Array.from(xmlText(members['xl/sharedStrings.xml']).matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g), m => Array.from(m[1].matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g), x => decodeEntities(x[1])).join('')) : [];
+    let expandedChars = 0;
+    return Object.keys(members).filter(k => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort((a,b) => a.localeCompare(b, undefined, {numeric:true})).map((k,i) => {
+      const rows = Array.from(xmlText(members[k]).matchAll(/<row(?:\s[^>]*)?>([\s\S]*?)<\/row>/g), row => Array.from(row[1].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g), c => {
+        const ref = /\br="([A-Z]+\d+)"/.exec(c[1]);
+        const val = /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/.exec(c[2]);
+        let value = val ? decodeEntities(val[1]) : Array.from(c[2].matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g), m => decodeEntities(m[1])).join('');
+        if (/\bt="s"/.test(c[1])) value = shared[Number(value)] || '';
+        expandedChars += value.length + 20;
+        if (expandedChars > MAX_DOCUMENT_CHARS) throw new Error('Tabelle enthält zu viel Text');
+        return (ref ? ref[1] + ': ' : '') + value;
+      }).join(' | '));
+      return {title:'Tabelle ' + (i+1),text:rows.join('\n')};
+    });
+  }
+  function htmlToText(s) {
+    return decodeEntities(s.replace(/<!--[\s\S]*?-->/g,'').replace(/<(script|style|iframe|object|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,'')
+      .replace(/<\/?(?:p|div|h[1-6]|li|br|tr|section|article)\b[^>]*>/gi,'\n').replace(/<[^>]*>/g,''));
+  }
+  function documentTextPages(sections, filename) {
+    let count = 0;
+    const pages = [];
+    for (const section of sections) {
+      count += section.text.length;
+      if (count > MAX_DOCUMENT_CHARS) throw new Error('Dokument enthält zu viel Text');
+      const lines = section.text.replace(/\r\n?/g, '\n').replace(/\0/g,'').split('\n').flatMap(line => {
+        const units = Array.from(line);
+        const result = [];
+        for (let i=0;i<units.length;i+=75) result.push(units.slice(i,i+75).join(''));
+        return result.length ? result : [''];
+      });
+      if (!section.text.trim()) continue;
+      for (let i=0;i<lines.length;i+=32) {
+        if (pages.length >= MAX_DOCUMENT_PAGES) throw new Error('Dokument enthält zu viele Seiten');
+        const page = buildNewPageModel();
+        page.texts.push({ id:genId(), x:0.06, y:0.04, html:'<h3>' + escapeText(filename) + ' – ' + escapeText(section.title) + '</h3><p>' + lines.slice(i,i+32).map(escapeText).join('<br>') + '</p>' });
+        pages.push(page);
+      }
+    }
+    if (!pages.length) throw new Error('Kein importierbarer Text gefunden (als PDF exportieren für Layout und Bilder)');
+    return pages;
+  }
+
   const api = {
+    DOCUMENT_LIMIT, documentKind, archiveKind, officeSections, htmlToText, documentTextPages,
     MAX_IMAGE_LONG_EDGE,
     PDF_TARGET_W,
     OFFLINE_PHRASE,

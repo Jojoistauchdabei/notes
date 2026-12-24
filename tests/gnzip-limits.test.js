@@ -108,3 +108,11 @@ describe('gnzip/limits', () => {
     await assert.rejects(() => GNZip.readZip(new Uint8Array([1, 2, 3])), /ZIP: Datei zu klein|EOCD/);
   });
 });
+
+it('rejects forged declared ZIP lengths before accepting content', async () => {
+  const zip = makeZip([{ name: 'a.txt', data: 'hello', store: true }]);
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  const cd = view.getUint32(zip.length - 22 + 16, true);
+  view.setUint32(cd + 24, 1, true);
+  await assert.rejects(() => GNZip.readZip(zip), /Eintragsgröße/);
+});

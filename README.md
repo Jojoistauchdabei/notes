@@ -6,6 +6,16 @@ Handschrift-Notizbuch im Papier-Stil: Stift, Marker, Radierer, Textboxen mit Ric
 
 Einfach `index.html` öffnen oder hosten – kein Build, kein Server nötig.
 
+## Dateien als Notizbuchseiten importieren
+
+Im Notizbuch über „Seite hinzufügen“ Dateien auswählen (Mehrfachauswahl):
+- PDF und Rasterbilder werden als Seitenhintergründe übernommen.
+- GoodNotes-Dateien und entsprechende ZIP-Container übernehmen vorhandene Seiten.
+- DOCX, XLSX, PPTX, HTML, TXT, CSV und Markdown werden lokal als editierbarer Text auf mehrere Seiten verteilt. Bei Excel werden Zellreferenzen und gespeicherte Werte, bei PowerPoint Folientexte übernommen. Layout, Bilder, Formatierung, Formeln und Animationen werden nicht rekonstruiert. Für visuelle Layouttreue vorab als PDF exportieren.
+- ZIP mit bis zu 40 direkten unterstützten Dateien ist möglich; verschachtelte generische ZIPs, verschlüsselte Archive und alte binäre Office-Formate werden nicht unterstützt. Fehlgeschlagene Dateien werden gemeldet.
+
+Import erfolgt im Browser ohne Hochladen an fremde Konverter. Bestehende Seiten werden nicht ersetzt.
+
 ## Releases: Web, Desktop & Android (mit Autoupdate)
 
 `dist/` ist nur ein lokales Build-Artefakt (`npm run build`) und wird nicht

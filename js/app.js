@@ -3383,7 +3383,7 @@ function importImageAsNewPage(file, opts) {
         if (typeof GrimoireStore !== 'undefined' && GrimoireStore.putDataUrl && typeof src === 'string' && src.startsWith('data:')) {
           src = await GrimoireStore.putDataUrl(src);
         }
-        const book = openBook(); if (!book) { resolve(null); return; }
+        const book = openBook(); if (!book || (opts.target && opts.target !== book) || liveReadonly()) { resolve(null); return; }
         // Bild-Seite im nativen Seitenverhältnis (Breite 1000, Höhe proportional)
         let size = null;
         try {
@@ -3461,7 +3461,8 @@ async function gnGetPdfPageCount(pdfBytes) {
 }
 // PDF -> pro PDF-Seite eine neue Federwerk-Seite mit bg (sequentiell, lazy-freundlich).
 // pageRangeStr z. B. „1-3,5", leer = alle. Offline -> Hinweis-Textbox statt bg.
-async function importPdfAsNewPages(file, pageRangeStr) {
+async function importPdfAsNewPages(file, pageRangeStr, opts) {
+  opts = opts || {};
   const book = openBook(); if (!book || !file) return [];
   if (importTooBig(file, 'pdf')) { importReject(file.name, 'pdf'); return []; }
   let pdfBytes;
@@ -3484,6 +3485,7 @@ async function importPdfAsNewPages(file, pageRangeStr) {
   const insertAfterIdx = () => book.pages.findIndex(x => x.id === activePageId());
   // Offline-Fallback: pdf.js gar nicht ladbar -> eine Hinweis-Seite statt N Seiten.
   if (!total) {
+    if (opts.strict) throw new Error('PDF nicht lesbar oder PDF-Renderer nicht verfügbar');
     const page = (typeof PagesImport !== 'undefined' && PagesImport.buildNewPageModel)
       ? (() => { const m = PagesImport.buildNewPageModel({}); m.id = uid(); return { id: m.id, strokes: [], texts: [], images: [], bg: null }; })()
       : newPage();
@@ -3498,6 +3500,8 @@ async function importPdfAsNewPages(file, pageRangeStr) {
     ? PagesImport.parsePageRange(pageRangeStr, total)
     : (() => { const a = []; for (let i = 1; i <= total; i++) a.push(i); return a; })();
   if (!wanted.length) return [];
+  if (opts.strict && wanted.length > 200) throw new Error('PDF enthält mehr als 200 Seiten');
+  const staged = [];
   const status = (typeof PagesImport !== 'undefined' && PagesImport.pdfImportStatus)
     ? PagesImport.pdfImportStatus : ((d, t) => 'Importiere PDF – Seite ' + d + '/' + t + ' …');
   const firstNewId = { v: null };
@@ -3536,15 +3540,23 @@ async function importPdfAsNewPages(file, pageRangeStr) {
       ? (() => { const m = PagesImport.buildNewPageModel({ bg, size: pageSize }); m.id = uid(); return { id: m.id, strokes: [], texts: [], images: [], bg: m.bg, ...(m.size ? { size: m.size } : {}) }; })()
       : (() => { const p = newPage(); p.bg = bg; if (pageSize) p.size = pageSize; return p; })();
     if (!bg) {
+      if (opts.strict) throw new Error('PDF-Seite ' + pgNo + ' konnte nicht gerendert werden');
       page.texts.push({ id: uid(), x: 0.06, y: 0.015, html: fallbackHtml(pgNo) });
     }
-    const at = insertAfterIdx() + 1 + i;
-    book.pages.splice(at, 0, page);
+    if (opts.strict) staged.push(page);
+    else {
+      const at = insertAfterIdx() + 1 + i;
+      book.pages.splice(at, 0, page);
+    }
     createdIds.push(page.id);
     if (!firstNewId.v) firstNewId.v = page.id;
-    touchBook(); persistSoon();
+    if (!opts.strict) { touchBook(); persistSoon(); }
     // Kein renderRail() pro Seite: der Lauf am Ende (renderAll) baut die Rail
     // ohnehin einmal komplett neu auf. Bei 200 PDF-Seiten waeren das 200 Volldurchlaeufe.
+  }
+  if (opts.strict) {
+    if (openBook() !== book || liveReadonly()) throw new Error('Notizbuch während des Imports gewechselt');
+    book.pages.splice(insertAfterIdx() + 1, 0, ...staged);
   }
   if (firstNewId.v) setActivePageId(firstNewId.v);
   touchBook(); persistSoon(); renderAll();
@@ -4280,6 +4292,94 @@ async function importGoodNotesAsPages(ev) {
   if (failed.length) alert('Fehlgeschlagene Dateien:\n• ' + failed.join('\n• '));
   setSaveStatus(inserted.length ? '💾 gespeichert (' + inserted.length + ' GoodNotes-Seite(n))' : '💾 gespeichert');
 }
+// Gemeinsamer Seitenimport: Dateien bleiben lokal. Office/HTML werden als
+// editierbarer Text importiert; für visuelle Layouttreue vorher PDF exportieren.
+let documentImportRunning = false;
+async function importDocumentsAsPages(ev) {
+  const files = ev.target.files ? Array.from(ev.target.files) : [];
+  ev.target.value = '';
+  const book = openBook();
+  if (!book || !files.length || liveReadonly()) return;
+  if (documentImportRunning) { alert('Ein Import läuft bereits.'); return; }
+  documentImportRunning = true;
+  const failed = [], imported = [];
+  let textOnly = false;
+  const verifyTarget = () => {
+    if (openBook() !== book || liveReadonly()) throw new Error('Notizbuch während des Imports gewechselt');
+  };
+  const append = (pages) => {
+    verifyTarget();
+    if (!pages.length) throw new Error('Keine Seiten gefunden');
+    const at = Math.max(0, book.pages.findIndex(p => p.id === activePageId()) + 1);
+    book.pages.splice(at, 0, ...pages);
+    setActivePageId(pages[pages.length-1].id);
+    touchBook(); persistSoon(); renderAll();
+    return pages.map(p => p.id);
+  };
+  const importOne = async (file, nested) => {
+    verifyTarget();
+    const kind = PagesImport.documentKind(file.name, file.type);
+    if (!kind) throw new Error('Dateityp nicht unterstützt; bitte als PDF exportieren');
+    if (kind === 'image') {
+      const id = await importImageAsNewPage(file, {target:book});
+      if (!id) throw new Error('Bild konnte nicht geladen werden');
+      return [id];
+    }
+    if (kind === 'pdf') {
+      const ids = await importPdfAsNewPages(file, '', {strict:true});
+      if (!ids.length) throw new Error('PDF konnte nicht geladen werden');
+      setActivePageId(ids[ids.length-1]); return ids;
+    }
+    if (['goodnotes','zip','docx','xlsx','pptx'].includes(kind)) {
+      if (file.size > (kind === 'goodnotes' || kind === 'zip' ? IMPORT_LIMITS.goodnotes : PagesImport.DOCUMENT_LIMIT))
+        throw new Error('Datei ist zu groß');
+      const members = await GNZip.readZip(new Uint8Array(await file.arrayBuffer()));
+      const actual = PagesImport.archiveKind(members);
+      if (kind !== 'zip' && actual !== kind) throw new Error('Archivinhalt stimmt nicht mit Dateityp überein');
+      if (actual === 'goodnotes') {
+        const doc = GoodNotes.parseDocument(members,file.name.replace(/\.(goodnotes|zip)$/i,''));
+        if (!doc.pages.length || doc.pages.length > 400) throw new Error('Keine oder zu viele GoodNotes-Seiten');
+        const built = await buildBookFromGN(doc,file.name,members,{deferPdfBackground:true});
+        const ids = append(built.book.pages);
+        if (built.pdfBytes && doc.stats.pdfBg) built.book.pages.forEach((p,i) => gnRenderPdfPageLazy(built.pdfBytes,i+1,book.id,p.id));
+        return ids;
+      }
+      if (actual !== 'zip') {
+        const pages = PagesImport.documentTextPages(PagesImport.officeSections(actual,members),file.name);
+        textOnly = true; return append(pages);
+      }
+      if (nested) throw new Error('Verschachtelte ZIP-Archive werden nicht unterstützt');
+      const keys = Object.keys(members).filter(k => !k.startsWith('__MACOSX/') && PagesImport.documentKind(k,'') && PagesImport.documentKind(k,'') !== 'zip');
+      if (!keys.length || keys.length > 40) throw new Error('ZIP enthält keine oder zu viele unterstützte Dateien (max. 40)');
+      const ids = [];
+      for (const key of keys) {
+        try { ids.push(...await importOne(new File([members[key]],key.split('/').pop()),true)); }
+        catch (e) { failed.push(key + ': ' + (e.message || 'Importfehler')); }
+      }
+      return ids;
+    }
+    if (file.size > PagesImport.DOCUMENT_LIMIT) throw new Error('Datei ist zu groß (maximal 32 MB)');
+    let value = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+    if (kind === 'html' || kind === 'htm') value = PagesImport.htmlToText(value);
+    textOnly = true;
+    return append(PagesImport.documentTextPages([{title:'Text',text:value}],file.name));
+  };
+  try {
+    snapshot(true);
+    for (const f of files) {
+      setSaveStatus('Importiere ' + f.name + ' …');
+      try { imported.push(...await importOne(f,false)); }
+      catch (e) { failed.push(f.name + ': ' + (e.message || 'Importfehler')); }
+    }
+    if (openBook() === book && imported.length) { setActivePageId(imported[0]); renderAll(); }
+    persistSoon();
+    setSaveStatus('💾 ' + imported.length + ' Seite(n) importiert');
+    if (failed.length || textOnly) alert((imported.length + ' Seite(n) importiert.') +
+      (textOnly ? '\nOffice/HTML/Text: Text übernommen, Original-Layout, Formeln und eingebettete Bilder nicht. Für Layouttreue als PDF importieren.' : '') +
+      (failed.length ? '\nNicht importiert:\n• ' + failed.join('\n• ') : ''));
+  } finally { documentImportRunning = false; }
+}
+
 function exportPagePNG() {
   const p = currentPage(); if (!p) return;
   (async () => {

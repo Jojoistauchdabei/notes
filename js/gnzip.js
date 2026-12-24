@@ -84,6 +84,8 @@ var GNZip = (function () {
     let p = cdOff;
     for (let i = 0; i < count; i++) {
       if (u32(data, p) !== 0x02014b50) throw new Error('ZIP: Central Directory korrupt');
+      const flags = u16(data, p + 8);
+      if (flags & 1) throw new Error('ZIP: Verschlüsselte Einträge werden nicht unterstützt');
       const method = u16(data, p + 10);
       const cSize = u32(data, p + 20);
       const uSize = u32(data, p + 24);
@@ -104,6 +106,7 @@ var GNZip = (function () {
       if (start + cSize > data.length) throw new Error('ZIP: Datenbereich abgeschnitten (' + name + ')');
       if (name.endsWith('/')) { p += entryBytes; continue; }
       if (method !== 0 && method !== 8) throw new Error('ZIP: Kompressionsmethode ' + method + ' nicht unterstützt');
+      if (method === 0 && cSize !== uSize) throw new Error('ZIP: Eintragsgröße stimmt nicht');
       if (uSize > LIMITS.singleEntry) throw new Error('ZIP: Eintrag zu groß (' + name + ')');
       if (cSize > 0 && uSize / cSize > LIMITS.ratio && uSize > 4 * 1024 * 1024) {
         throw new Error('ZIP: Verdächtiges Kompressionsverhältnis (' + name + ')');
@@ -111,7 +114,8 @@ var GNZip = (function () {
       total += uSize;
       if (total > LIMITS.totalUncompressed) throw new Error('ZIP: Entpackte Gesamtgröße zu groß');
       const raw = data.subarray(start, start + cSize);
-      out[name] = method === 0 ? raw.slice() : await inflateRaw(raw, LIMITS.singleEntry - (total - uSize));
+      out[name] = method === 0 ? raw.slice() : await inflateRaw(raw, Math.max(1, uSize));
+      if (out[name].length !== uSize) throw new Error('ZIP: Eintragsgröße stimmt nicht');
       if (out[name].length > LIMITS.singleEntry) throw new Error('ZIP: Entpackter Eintrag zu groß (' + name + ')');
       p += entryBytes;
     }
