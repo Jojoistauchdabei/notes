@@ -256,7 +256,7 @@ function bindInkPaletteDrag(palette, grip) {
     }),
     button('Seiten aus anderem Dokument importieren','Aus Notizbuch importieren',e => { panels.close(true); openDocImportDialog(pageTarget,e); }));
   const importHint = document.createElement('p');
-  importHint.textContent = 'GoodNotes, ZIP, Word, Excel, PowerPoint, PDF, Bilder, HTML und Text';
+  importHint.textContent = 'GoodNotes, ZIP, Word, Excel, PowerPoint, PDF, Bilder, HTML, Text, PSD, SVG und IDML';
   pageOptions.append(importHint);
   const pageTriggers = [];
   function showPageOptions(e,idx) {

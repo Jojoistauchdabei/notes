@@ -96,6 +96,7 @@
 #viewOffice .fw-office-bar h2:before {background:#dce8f8;color:#3065a0;content:"W";font-size:0.88em;font-weight:700}
 #viewOffice[data-kind=sheet] .fw-office-bar h2:before {background:#deebd7;color:#46763c;content:"G"}
 #viewOffice[data-kind=slides] .fw-office-bar h2:before {background:#f7dfca;color:#a05422;content:"D"}
+#viewOffice[data-kind=web] .fw-office-bar h2:before {background:#e5e2f5;color:#65549a;content:"</>";font-size:0.72em}
 #viewOffice .fw-office-kind {display:none}
 #viewOffice .fw-office-bar #officeBack {left:64px}
 @media(min-width:641px) and (max-width:1100px){
