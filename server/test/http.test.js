@@ -157,6 +157,52 @@ async function call(method, p, body, opts = {}) {
   r = await call('GET', `/api/shares/${code}/events?after=0`);
   ok('Event abrufbar', r.data.items.length === 1 && r.data.items[0].kind === 'stroke-add');
 
+  // Real HTTP paths: different account, read/edit permissions and no leakage.
+  const ownerCookie = cookie;
+  r = await call('POST', '/api/shares', { bookId: 'b1', mode: 'read' });
+  const readCode = r.data.share.shareId;
+  const sync = require('../../js/appwrite-sync.js');
+  const officeDocs = [
+    {kind:'doc', blocks:[{type:'p', html:'Hallo'}]},
+    {kind:'sheet', sheets:[{name:'Tabelle1', cells:{A1:'42'}}]},
+    {kind:'slides', slides:[{items:[{text:'Folie'}]}]}
+  ];
+  for (const office of officeDocs) {
+    const id = 'craft-' + office.kind;
+    const book = {title: id, pages: [], office};
+    const content = JSON.stringify(sync.bookEnvelope(book));
+    r = await call('PUT', '/api/docs', { id, title: id, content, updatedAt: Date.now() });
+    ok(id + ' gespeichert', r.status === 200);
+  }
+  cookie = '';
+  r = await call('GET', '/api/shares/' + readCode);
+  ok('unangemeldeter Link bleibt geschützt', r.status === 401);
+  r = await call('POST', '/api/auth/register', { email: 'guest@example.org', password: 'passwort123', name: 'Gast' });
+  ok('separater Nutzer registriert', r.status === 201);
+  r = await call('GET', '/api/shares/' + readCode);
+  ok('angemeldeter Fremdnutzer hat Leserecht', r.status === 200);
+  r = await call('POST', '/api/shares/' + readCode + '/events', { kind: 'stroke-add' });
+  ok('Lesefreigabe lehnt Schreibversuch ab', r.status === 403);
+  r = await call('POST', '/api/shares/' + readCode + '/events', { kind: 'sync-request' });
+  ok('Gast darf Sync anfordern', r.status === 201);
+  r = await call('POST', '/api/shares/' + code + '/events', { kind: 'sync-state' });
+  ok('Edit-Gast darf keinen Owner-Snapshot fälschen', r.status === 403);
+  r = await call('POST', '/api/shares/' + code + '/events', { kind: 'stroke-add' });
+  ok('Edit-Gast darf schreiben', r.status === 201);
+  r = await call('GET', '/api/docs?since=0');
+  ok('Gast sieht keine privaten Office-Dokumente', r.status === 200 && r.data.items.length === 0);
+  cookie = '';
+  r = await call('POST', '/api/auth/login', { email: 'x@example.org', password: 'passwort123' });
+  ok('zweite Owner-Session', r.status === 200);
+  r = await call('GET', '/api/docs?since=0');
+  for (const office of officeDocs) {
+    const row = r.data.items.find(doc => doc.id === 'craft-' + office.kind);
+    const received = row && sync.parseEnvelope(row.content);
+    ok(office.kind + ' via zweiter Session vollständig synchronisiert',
+      JSON.stringify(received && received.office) === JSON.stringify(office));
+  }
+  cookie = ownerCookie;
+
   console.log('\n== Live-Kanal (SSE) ==');
   const ac = new AbortController();
   const sse = fetch(base + '/api/events?channels=docs', { headers: { cookie }, signal: ac.signal });

@@ -50,6 +50,10 @@ const KINDS = new Set([
   // Abgleich grosser Schnipsel
   'sync-request', 'sync-state', 'sync-chunk',
 ]);
+// Presence und Sync-Anfragen sind in allen Modi erlaubt. Dokumentmutationen
+// nur durch den Eigentümer oder Edit-Teilnehmer; Snapshots nur vom Eigentümer.
+const MUTATING_KINDS = new Set(['stroke-add', 'stroke-del', 'text-upsert', 'text-del']);
+const OWNER_ONLY_KINDS = new Set(['sync-state', 'sync-chunk']);
 const MAX_EVENTS = 20000; // Ringpuffer: haelt die Tabelle auch ohne Aufraeum-Job klein
 /* Freigabe-Codes: 11 Zeichen aus [a-z0-9], Praefix "s".
  *
@@ -186,6 +190,11 @@ function appendEvent(userId, shareId, input) {
   const share = readShare(userId, shareId);
   const kind = String((input && input.kind) || '');
   if (!KINDS.has(kind)) throw bad(`Unbekannte Ereignisart: ${kind}`);
+  const isOwner = userId === share.ownerId;
+  if (!isOwner && (OWNER_ONLY_KINDS.has(kind) ||
+      (MUTATING_KINDS.has(kind) && share.mode !== 'edit'))) {
+    throw forbidden('Keine Berechtigung fuer diese Ereignisart.');
+  }
   const payload = typeof (input && input.payload) === 'string'
     ? input.payload
     : JSON.stringify((input && input.payload) || {});
@@ -231,7 +240,8 @@ function events(userId, shareId, afterSeq, limit) {
 }
 
 const cursor = (userId, shareId) => {
-  const r = ensure().prepare('SELECT max(seq) AS m FROM share_events WHERE share_id = ?').get(String(shareId));
+  const share = readShare(userId, shareId);
+  const r = ensure().prepare('SELECT max(seq) AS m FROM share_events WHERE share_id = ?').get(share.shareId);
   return r && r.m ? r.m : 0;
 };
 

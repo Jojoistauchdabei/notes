@@ -321,6 +321,32 @@ test('shares: fremder Gast kann am Eventstrom hängen, aber nicht ueberschreiben
   assert.strictEqual(shares.events(b.id, s.shareId, seq0).length, 1, 'Leserecht gilt fuer jeden');
 });
 
+test('shares: Lese-Gaeste duerfen keine Dokumentmutationen und nur Eigentümer Snapshots senden', () => {
+  const owner = auth.createUser('guard-own@example.org', 'passwort123');
+  const guest = auth.createUser('guard-guest@example.org', 'passwort123');
+  const share = shares.create(owner.id, { bookId: 'b1', mode: 'read' });
+  const mutations = ['stroke-add', 'stroke-del', 'text-upsert', 'text-del'];
+  const snapshots = ['sync-state', 'sync-chunk'];
+  for (const kind of [...mutations, ...snapshots]) {
+    assert.throws(() => shares.appendEvent(guest.id, share.shareId, { kind }), { status: 403 });
+  }
+  assert.strictEqual(shares.cursor(owner.id, share.shareId), 0);
+  for (const kind of ['hello', 'heartbeat', 'bye', 'cursor', 'sync-request']) {
+    assert.doesNotThrow(() => shares.appendEvent(guest.id, share.shareId, { kind }));
+  }
+  shares.patch(owner.id, share.shareId, { mode: 'edit' });
+  for (const kind of mutations) assert.doesNotThrow(() => shares.appendEvent(guest.id, share.shareId, { kind }));
+  for (const kind of snapshots) {
+    assert.throws(() => shares.appendEvent(guest.id, share.shareId, { kind }), { status: 403 });
+    assert.doesNotThrow(() => shares.appendEvent(owner.id, share.shareId, { kind }));
+  }
+  shares.patch(owner.id, share.shareId, { mode: 'read' });
+  assert.throws(() => shares.appendEvent(guest.id, share.shareId, { kind: 'stroke-add' }), { status: 403 });
+  shares.revoke(owner.id, share.shareId);
+  assert.throws(() => shares.cursor(guest.id, share.shareId), { status: 403 });
+  assert.throws(() => shares.appendEvent(guest.id, share.shareId, { kind: 'cursor' }), { status: 403 });
+});
+
 test('shares: Ringpuffer haelt die Tabelle klein', () => {
   const owner = auth.createUser('ring@example.org', 'passwort123');
   const s = shares.create(owner.id, { bookId: 'b1' });
