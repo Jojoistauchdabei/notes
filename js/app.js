@@ -4313,7 +4313,7 @@ async function importDocumentsAsPages(ev) {
   if (!book || !files.length || liveReadonly()) return;
   if (documentImportRunning) { alert('Ein Import läuft bereits.'); return; }
   documentImportRunning = true;
-  const failed = [], imported = [];
+  const failed = [], imported = [], craftNotes = [];
   let textOnly = false;
   const verifyTarget = () => {
     if (openBook() !== book || liveReadonly()) throw new Error('Notizbuch während des Imports gewechselt');
@@ -4329,6 +4329,17 @@ async function importDocumentsAsPages(ev) {
   };
   const importOne = async (file, nested) => {
     verifyTarget();
+    const craftKind = typeof CraftNotebookImport !== 'undefined' && CraftNotebookImport.kind(file.name);
+    if (craftKind) {
+      const converted = await CraftNotebookImport.convert(file);
+      verifyTarget();
+      const pageIds = converted.image
+        ? [await importImageAsNewPage(converted.image, {target:book})].filter(Boolean)
+        : append(PagesImport.documentTextPages(converted.sections, file.name));
+      if (!pageIds.length) throw new Error('Grafik konnte nicht eingefügt werden');
+      craftNotes.push(file.name + ': ' + converted.note);
+      return pageIds;
+    }
     const kind = PagesImport.documentKind(file.name, file.type);
     if (!kind) throw new Error('Dateityp nicht unterstützt; bitte als PDF exportieren');
     if (kind === 'image') {
@@ -4360,7 +4371,7 @@ async function importDocumentsAsPages(ev) {
         textOnly = true; return append(pages);
       }
       if (nested) throw new Error('Verschachtelte ZIP-Archive werden nicht unterstützt');
-      const keys = Object.keys(members).filter(k => !k.startsWith('__MACOSX/') && PagesImport.documentKind(k,'') && PagesImport.documentKind(k,'') !== 'zip');
+      const keys = Object.keys(members).filter(k => !k.startsWith('__MACOSX/') && (PagesImport.documentKind(k,'') || (typeof CraftNotebookImport !== 'undefined' && CraftNotebookImport.kind(k))) && PagesImport.documentKind(k,'') !== 'zip');
       if (!keys.length || keys.length > 40) throw new Error('ZIP enthält keine oder zu viele unterstützte Dateien (max. 40)');
       const ids = [];
       for (const key of keys) {
@@ -4385,7 +4396,8 @@ async function importDocumentsAsPages(ev) {
     if (openBook() === book && imported.length) { setActivePageId(imported[0]); renderAll(); }
     persistSoon();
     setSaveStatus('💾 ' + imported.length + ' Seite(n) importiert');
-    if (failed.length || textOnly) alert((imported.length + ' Seite(n) importiert.') +
+    if (failed.length || textOnly || craftNotes.length) alert((imported.length + ' Seite(n) importiert.') +
+      (craftNotes.length ? '\nGrafik/IDML:\n• ' + craftNotes.join('\n• ') : '') +
       (textOnly ? '\nOffice/HTML/Text: Text übernommen, Original-Layout, Formeln und eingebettete Bilder nicht. Für Layouttreue als PDF importieren.' : '') +
       (failed.length ? '\nNicht importiert:\n• ' + failed.join('\n• ') : ''));
   } finally { documentImportRunning = false; }
@@ -4913,7 +4925,7 @@ function renderCraftApps() {
     const editor = app.kind && typeof FederwerkOfficeWriter !== 'undefined' &&
       typeof FederwerkOfficeDoc !== 'undefined';
     const formats = (app.formats || []).map(f => '<code class="craft-app__fmt">' + esc(f) + '</code>').join(' ');
-    const badge = editor ? 'Editor integriert' : app.engine ? 'Format-Bridge – kein Editor' : 'Noch nicht integriert';
+    const badge = editor ? 'Editor integriert' : app.engine ? 'Notizbuch-Import – kein Editor' : 'Noch nicht integriert';
     const docs = editor ? craftProjectDocs(app.kind, state.books, folderId) : [];
     const actions = editor ? '<button type="button" class="mini-button" data-craft-create="' +
       esc(app.kind) + '">Neues Dokument</button>' +
@@ -4921,7 +4933,7 @@ function renderCraftApps() {
         '<button type="button" class="mini-button" data-craft-open="' + esc(book.id) +
         '">' + esc(book.title || 'Ohne Titel') + '</button>').join('') + '</div>' : '') :
       '<p class="craft-app__note">' + (app.engine
-        ? 'Format-Code vorhanden, jedoch kein verwendbarer Dokument-Editor.'
+        ? (app.name === 'DesignCraft' ? 'IDML-Text über Notizbuch → Seite hinzufügen importieren; Layout wird nicht übernommen.' : 'Über Notizbuch → Seite hinzufügen als Bild importieren; keine Ebenen oder Vektorbearbeitung.')
         : 'Diese App benötigt eine eigene Web-Portierung.') + '</p>';
     return '<section class="craft-app" role="listitem"><h3>' + esc(app.name) +
       ' <span class="craft-app__badge">' + esc(badge) + '</span></h3>' +
