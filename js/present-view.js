@@ -287,7 +287,7 @@
       }
     }
 
-    // Textfelder: das HTML kommt bereits vom Steuergerät sanitized.
+    // Textfelder: auch auf dem Empfänger erneut sanitizen.
     if (el.text) {
       el.text.innerHTML = '';
       if (Array.isArray(s.texts)) {
@@ -301,7 +301,14 @@
           if (t.fontSize) d2.style.fontSize = t.fontSize + 'px';
           if (t.color) d2.style.color = t.color;
           if (t.align) d2.style.textAlign = t.align;
-          d2.innerHTML = typeof t.html === 'string' ? t.html : '';
+          const html = typeof t.html === 'string' ? t.html : '';
+          // Treat every received slide as untrusted, even if the controller
+          // normally sanitizes it. Never fall back to inserting raw HTML.
+          try {
+            if (typeof GrimoireSanitize !== 'undefined' && GrimoireSanitize.sanitizeHtml) {
+              d2.innerHTML = GrimoireSanitize.sanitizeHtml(html);
+            } else d2.textContent = html;
+          } catch { d2.textContent = html; }
           el.text.appendChild(d2);
         });
       }

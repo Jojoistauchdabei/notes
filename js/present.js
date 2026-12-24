@@ -154,7 +154,7 @@
     try {
       if (typeof GrimoireSanitize !== 'undefined' && GrimoireSanitize.sanitizeHtml) return GrimoireSanitize.sanitizeHtml(html);
     } catch { /* Fallback unten */ }
-    return String(html == null ? '' : html);
+    return String(html == null ? '' : html).replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
   /* Eine Seite in ein Folien-Paket. Alles, was der Empfänger zum Zeichnen

@@ -263,9 +263,22 @@
 
   /* ---------- Texte: LWW (rein) ---------- */
 
+  // Every inbound text (single edit or snapshot) is stored sanitized, not
+  // just sanitized when the main editor happens to render it. Fail closed if
+  // the sanitizer was not loaded or fails: markup becomes literal text.
+  function safeLiveTextHtml(html) {
+    const raw = typeof html === 'string' ? html.slice(0, 20000) : '';
+    try {
+      if (typeof GrimoireSanitize !== 'undefined' && GrimoireSanitize.sanitizeHtml) {
+        return GrimoireSanitize.sanitizeHtml(raw);
+      }
+    } catch { /* literal text below */ }
+    return raw.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
   function mergeText(texts, remote) {
     const list = Array.isArray(texts) ? texts : [];
     if (!remote || !remote.id) return { texts: list, changed: false, applied: 'ignored' };
+    remote = { ...remote, html: safeLiveTextHtml(remote.html) };
     const ix = list.findIndex(t => t && t.id === remote.id);
     if (ix < 0) {
       list.push(remote);
@@ -299,7 +312,7 @@
   function stripText(t) {
     const c = Object.assign({}, t);
     if (typeof c.html === 'string') {
-      c.html = (typeof GrimoireSanitize !== 'undefined' ? GrimoireSanitize.sanitizeHtml(c.html) : c.html).slice(0, 20000);
+      c.html = safeLiveTextHtml(c.html).slice(0, 20000);
     }
     if (!(c.updatedAt > 0)) c.updatedAt = nowMs();
     return c;

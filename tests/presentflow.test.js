@@ -196,6 +196,9 @@ describe('SPEC-38 Einbau', () => {
     for (const s of ['js/sanitize.js', 'js/pencil.js', 'js/inkdraw.js', 'js/laser.js', 'js/presentflow.js', 'js/present-view.js']) {
       assert.match(h, new RegExp(`<script src="${s.replace(/\//g, '\\/')}"><\\/script>`), s);
     }
+    assert.ok(h.indexOf('js/sanitize.js') < h.indexOf('js/present-view.js'), 'Sanitizer vor Empfaenger');
+    assert.match(read('js/present-view.js'), /d2\.innerHTML = GrimoireSanitize\.sanitizeHtml\(html\)/);
+    assert.match(read('js/present-view.js'), /else d2\.textContent = html/, 'kein unsicherer Fallback');
     // Kein app.js: die Empfängerseite kennt das Dokument nicht.
     assert.ok(!/<script src="js\/app\.js">/.test(h), 'kein app.js auf dem Schirm');
     assert.match(h, /<link rel="stylesheet" href="css\/styles\.css">/, 'ein Stylesheet, das der Build umhängen kann');

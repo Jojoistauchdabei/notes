@@ -130,6 +130,18 @@ describe('liveshare/snapshot-und-chunks', () => {
     strokes: [{ id: 'a', tool: 'pen', color: '#000', size: 3, points: [{ x: 1, y: 2 }] }],
     texts: [{ id: 't1', x: 0.1, y: 0.2, html: '<p>hi</p>' }],
   };
+  it('ungueltiges Gast-HTML wird bereits beim Einzel-Edit und Snapshot sicher gespeichert (auch ohne Sanitizer)', () => {
+    const malicious = {id:'guest', html:'<img src=x onerror=alert(1)><script>alert(2)</script>', updatedAt:1};
+    const list = [];
+    L.mergeText(list, malicious);
+    assert.ok(!list[0].html.includes('<'));
+    assert.ok(malicious.html.includes('<img'), 'Eingangsobjekt unveraendert');
+    const page = {strokes:[], texts:[]};
+    L.applyPageSnapshot(page, {texts:[malicious]});
+    assert.equal(page.texts[0].html, list[0].html);
+    const snapshot = L.buildPageSnapshot(page);
+    assert.equal(snapshot.texts[0].html, list[0].html);
+  });
   it('Snapshot baut + passt + mergt', () => {
     const snap = L.buildPageSnapshot(page);
     assert.equal(snap.pageId, 'p1');
