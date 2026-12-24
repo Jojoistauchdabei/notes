@@ -139,6 +139,25 @@
   const listFiles = () => call('GET', '/api/files').then((j) => j.items);
 
   /* ---- Freigaben (Liveshare) ---- */
+  // Anonymous guest credentials stay in memory, are never cookies and always
+  // go to the current HTTPS origin (not a configurable API host or a query).
+  async function guestCall(method, path, body, token) {
+    const headers = {};
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store' });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(data.error || 'Gastfreigabe fehlgeschlagen'), { status: r.status });
+    return data;
+  }
+  const guestShareList = () => call('GET', '/api/guest-shares').then(j => j.items);
+  const guestShareCreate = (input) => call('POST', '/api/guest-shares', input);
+  const guestJoin = (invitationToken) => guestCall('POST', '/api/guest/join', { invitationToken });
+  const guestEvents = (token, after, limit) => guestCall('GET', '/api/guest/events?after=' +
+    encodeURIComponent(Number(after) || 0) + '&limit=' + encodeURIComponent(limit || 200), undefined, token);
+  const guestAppend = (token, ev) => guestCall('POST', '/api/guest/events', ev, token);
+
   const shareCreate = (input) => call('POST', '/api/shares', input).then((j) => j.share);
   const shareGet = (code) => call('GET', '/api/shares/' + encodeURIComponent(code)).then((j) => j.share);
   const sharePatch = (code, input) => call('PATCH', '/api/shares/' + encodeURIComponent(code), input).then((j) => j.share);
@@ -185,6 +204,7 @@
     listFolders, putFolder, deleteFolder,
     putFile, getFile, listFiles,
     shareCreate, shareGet, sharePatch, shareRevoke, shareList, shareEvents, shareAppend,
+    guestShareCreate, guestShareList, guestJoin, guestEvents, guestAppend,
     subscribe, health,
     saveLearnProgress, listLearnProgress,
   };

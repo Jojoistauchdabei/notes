@@ -31,6 +31,14 @@ describe('liveshare/code-und-link', () => {
     assert.equal(L.parseShareCode(link), code);
     assert.equal(L.parseShareCode('tritt bei: ' + code + ' !'), code);
   });
+  it('Gasttoken nur aus eindeutigem URL-Fragment lesen, niemals Query', () => {
+    const t = 'A'.repeat(43);
+    assert.equal(L.parseGuestInvitation('https://notes.ponnet.org/#guest='+t), t);
+    assert.equal(L.parseGuestInvitation('#guest='+t), t);
+    assert.equal(L.parseGuestInvitation('?guest='+t), null);
+    assert.equal(L.parseGuestInvitation('#guest='+t+'#share=s12345678901'), null);
+    assert.equal(L.parseGuestInvitation('#guest=short'), null);
+  });
   it('encode wirft bei Müll', () => {
     assert.throws(() => L.encodeShareLink('https://x', '/', 'nonsense'));
   });

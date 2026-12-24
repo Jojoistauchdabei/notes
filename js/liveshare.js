@@ -91,6 +91,11 @@
     const m = s.match(/s[a-z0-9]{11}/);
     return m && isValidShareCode(m[0]) ? m[0] : null;
   }
+  function parseGuestInvitation(input) {
+    const m = /(?:^|#)guest=([A-Za-z0-9_-]{43})$/.exec(String(input || '').trim());
+    return m ? m[1] : null;
+  }
+
   function parseShareCodeFromHash(hash) {
     if (!hash) return null;
     const s = String(hash).replace(/^#/, '');
@@ -481,7 +486,7 @@
     PRESENCE_TIMEOUT_MS, HEARTBEAT_MS, CURSOR_MIN_MS,
     SNAPSHOT_MAX_BYTES, CHUNK_SIZE, CHUNK_MAX, POLL_MS,
     makeShareCode, isValidShareCode, normalizeCode,
-    encodeShareLink, parseShareCode, parseShareCodeFromHash,
+    encodeShareLink, parseShareCode, parseShareCodeFromHash, parseGuestInvitation,
     msToIso, isoToMs, expiryIso, isExpired, isRevoked, shareUsable,
     canWrite, normalizeMode, pickColor, shortName,
     uid, MUTATING_KINDS, OWNER_ONLY_KINDS, isMutatingKind, canSendKind, isEventAllowed,
@@ -501,6 +506,8 @@
   if (isBrowser) {
     const S = {
       share: null,       // Share-Row (remote)
+      guestToken: null, // scoped session, memory only
+      guestInvitation: null, // owner copy link, memory only
       isOwner: false,
       joined: false,
       peers: presenceNew(),
@@ -617,12 +624,14 @@
      * nimmt. Ein zusaetzlicher Proxy koennte diese Pruefung nur umgehen.
      */
     async function postEvent(ev) {
-      return api().shareAppend(ev.shareId || S.share && S.share.shareId, {
+      const payload = {
         kind: ev.kind,
         payload: ev.payload,
         userName: ev.userName,
         userColor: ev.userColor,
-      });
+      };
+      return S.guestToken ? api().guestAppend(S.guestToken, payload)
+        : api().shareAppend(ev.shareId || S.share && S.share.shareId, payload);
     }
     /* payload bleibt ein STRING.
        validateEvent() prueft ausdruecklich auf typeof payload === 'string',
@@ -638,7 +647,13 @@
     }
 
     async function listEvents(code, sinceSeq) {
-      const j = await api().shareEvents(code, sinceSeq, 200);
+      const j = S.guestToken ? await api().guestEvents(S.guestToken, sinceSeq, 200)
+        : await api().shareEvents(code, sinceSeq, 200);
+      if (S.guestToken && j.share && S.share && S.share.shareId === j.share.shareId) {
+        S.share.mode = j.share.mode;
+        const b = liveBook();
+        if (b) b._liveReadonly = S.share.mode !== 'edit';
+      }
       return (j.items || []).map((e) => ({
         $id: String(e.seq),
         seq: e.seq,
@@ -693,7 +708,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         try {
           const b = (A.state.books || []).find(x => x && x.id === S.share.bookId);
           if (b) {
-            const p = (b.pages || []).find(p => p && p.id === S.share.pageId) || b.pages[0];
+            const p = S.share.pageId ? (b.pages || []).find(p => p && p.id === S.share.pageId) : b.pages[0];
             if (p) return p;
           }
         } catch { /* Fallback Live-Kopie */ }
@@ -752,7 +767,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       S.peers = presenceSee(S.peers, {
         userId: ev.userId, userName: ev.userName, userColor: ev.userColor,
         pageId: payload.pageId, cursor: ev.kind === 'cursor' ? payload : undefined,
-        isOwner: !!payload.isOwner,
+        isOwner: !!(S.share && ev.userId === S.share.ownerId),
       });
       renderLiveBar();
       renderCursors();
@@ -763,7 +778,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       // Fremdschreibversuche raus (z. B. stroke-add im read-Modus von
       // Nicht-Ownern). Echte Sicherheit liefert nur die Guard-Function
       // (functions/share-events-guard/), die die Identität serverseitig prüft.
-      const senderOwner = (S.share && ev.userId === S.share.ownerId) || !!payload.isOwner;
+      const senderOwner = !!(S.share && ev.userId === S.share.ownerId);
       const senderAllowed = S.share
         ? isEventAllowed(S.share, senderOwner, ev.kind, nowMs())
         : false;
@@ -847,7 +862,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       const ev = buildEvent({
         shareId: S.share.shareId || S.share.$id,
         userId: S.me.userId, userName: S.me.userName, userColor: S.me.userColor,
-        kind, payload: Object.assign({ pageId: currentPageId(), isOwner: S.isOwner }, payload || {}),
+        kind, payload: Object.assign({ pageId: S.share.pageId, isOwner: S.isOwner }, payload || {}),
       });
       await postEvent(ev).catch((err) => {
         // Vorher: .catch(() => null). Das hat jeden Fehler ungenannt
@@ -872,7 +887,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         let page = null;
         if (S.isOwner) {
           const b = (A.state.books || []).find(x => x && x.id === S.share.bookId);
-          page = b ? ((b.pages || []).find(p => p && p.id === S.share.pageId) || b.pages[0]) : null;
+          page = b ? (S.share.pageId ? (b.pages || []).find(p => p && p.id === S.share.pageId) : b.pages[0]) : null;
         } else page = livePage();
         if (!page) return;
         const snap = buildPageSnapshot(page);
@@ -902,6 +917,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
     function startRealtime() {
       stopRealtime();
       try {
+        if (S.guestToken) return; // authenticated polling only, no guest SSE
         const code = S.share && (S.share.shareId || S.share.$id);
         if (!code) return; // noch keine Freigabe - nichts zu abonnieren
         const handle = api().subscribe(rtChannels(), code, () => { pollOnce(); });
@@ -928,7 +944,19 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       try {
         const rows = await listEvents(S.share.shareId || S.share.$id, S.lastEventAt);
         for (const r of rows) handleRemoteRow(r);
-      } catch { /* offline -> still */ }
+      } catch (e) {
+        if (S.guestToken && (e.status === 403 || e.status === 401 || e.status === 404)) {
+          // No reconnect or stale writes after expiry/revocation. Previously
+          // delivered page data is a temporary view, removed upon leaving.
+          S.guestToken = null;
+          stopLoops(); stopRealtime(); removeLiveBook();
+          S.share = null; S.isOwner = false; S.joined = false;
+          renderLiveBar(); renderCursors(); updateStatus();
+          const msg = el('liveMsg');
+          openDialog('join');
+          if (msg) msg.textContent = 'Gastfreigabe beendet oder abgelaufen.';
+        }
+      }
     }
     function startLoops() {
       stopLoops(false);
@@ -962,11 +990,13 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
           kind: 'notebook', paper: 'grid-a4', updatedAt: Date.now(),
           folderId: null, pages: [{ id: (shareRow.pageId || 'p1'), strokes: [], texts: [], images: [], bg: null }],
           _liveShareId: (shareRow.shareId || shareRow.$id),
+          _guestSession: !!S.guestToken,
           _liveReadonly: normalizeMode(shareRow.mode) === 'read',
         };
         A.state.books.unshift(b);
       }
       b.title = '🔴 ' + (shareRow.title || 'Live');
+      if (S.guestToken) b._guestSession = true;
       b._liveReadonly = normalizeMode(shareRow.mode) === 'read' && !S.isOwner;
       const page = b.pages[0];
       if (shareRow.pageId) page.id = shareRow.pageId;
@@ -1073,8 +1103,60 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       const ov = el('liveOverlay');
       if (ov) ov.classList.remove('active');
     }
+    function linkForShare() {
+      if (!S.share) return '';
+      return S.guestInvitation ? location.origin + location.pathname + '#guest=' + S.guestInvitation
+        : encodeShareLink(location.origin, location.pathname, S.share.shareId || S.share.$id);
+    }
+    async function refreshGuestShares() {
+      const area = el('liveGuestShares');
+      if (!area) return;
+      try {
+        const rows = await api().guestShareList();
+        area.replaceChildren();
+        const active = rows.filter(r => !r.revoked && r.expiresAt > Date.now());
+        if (!active.length) return;
+        const heading = document.createElement('div');
+        heading.textContent = 'Aktive Gastlinks (auch nach Neuladen widerrufbar):';
+        area.append(heading);
+        for (const row of active) {
+          const line = document.createElement('div');
+          const button = document.createElement('button');
+          button.type = 'button'; button.className = 'mini-button';
+          button.textContent = 'Widerrufen';
+          line.append(document.createTextNode((row.title || 'Notizbuch') + ' · ' +
+            (row.mode === 'edit' ? 'Bearbeiten' : 'Lesen') + ' · ' +
+            new Date(row.expiresAt).toLocaleString('de-DE') + ' '), button);
+          button.addEventListener('click', async () => {
+            try {
+              await api().shareRevoke(row.shareId);
+              if (S.share?.shareId === row.shareId && S.isOwner) await leave(true);
+              await refreshGuestShares();
+            } catch (e) { const msg = el('liveMsg'); if (msg) msg.textContent = 'Fehler: ' + e.message; }
+          });
+          area.append(line);
+        }
+      } catch { area.replaceChildren(); }
+    }
     function fillHostPane() {
       try {
+        const pane = el('liveHostPane');
+        if (pane && !el('liveAllowGuest')) {
+          const label = document.createElement('label');
+          const checkbox = document.createElement('input');
+          checkbox.type = 'checkbox'; checkbox.id = 'liveAllowGuest';
+          label.append(checkbox, document.createTextNode(' Gäste ohne Konto zulassen (Link-Besitzer erhalten gewählte Rechte; maximal 7 Tage)'));
+          const linkRow = el('liveLink')?.parentElement;
+          if (linkRow) pane.insertBefore(label, linkRow);
+          else pane.append(label);
+          const management = document.createElement('div');
+          management.id = 'liveGuestShares'; management.className = 'live-hint';
+          pane.append(management);
+          const hint = pane.querySelector(':scope > div');
+          if (hint) hint.textContent = 'Teilt nur die ausgewählte Notizbuchseite: Striche und Texte. Standardmäßig ist ein Konto nötig.';
+        }
+
+        refreshGuestShares();
         const A = appGlobals();
         const sel = el('liveBookSel');
         if (sel && A.state) {
@@ -1085,7 +1167,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
           if (cur) sel.value = cur.id;
         }
         const link = el('liveLink');
-        if (link) link.value = S.share ? encodeShareLink(location.origin, location.pathname, S.share.shareId || S.share.$id) : '';
+        if (link) link.value = linkForShare();
         const meta = el('liveHostMeta');
         if (meta) {
           meta.textContent = S.share
@@ -1096,6 +1178,8 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       } catch { /* ignore */ }
     }
     function fillJoinPane(code) {
+      const hint = el('liveJoinPane')?.querySelector(':scope > div');
+      if (hint) hint.textContent = 'Share-Link oder Code einfügen. Speziell freigegebene Gastlinks benötigen kein Konto.';
       const inp = el('liveCode');
       if (inp && code !== undefined) inp.value = code || '';
     }
@@ -1111,9 +1195,13 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         const bookId = (el('liveBookSel') || {}).value || (A.openBook ? (A.openBook() || {}).id : null);
         if (!bookId) throw new Error('Kein Buch gewählt.');
         const book = (A.state.books || []).find(b => b && b.id === bookId);
-        if (!book) throw new Error('Buch nicht gefunden.');
+        if (!book || book.office || book.kind === 'flashcards') throw new Error('Bitte ein Notizbuch wählen.');
+        const anonymous = !!el('liveAllowGuest')?.checked;
+        if (S.joined) throw new Error('Bitte zuerst die aktuelle Live-Sitzung verlassen oder freigeben.');
+
         const mode = normalizeMode((el('liveMode') || {}).value);
         const ttl = parseFloat((el('liveExpiry') || {}).value);
+        if (anonymous && (!Number.isFinite(ttl) || ttl <= 0 || ttl > 168)) throw new Error('Gastfreigaben benötigen eine Ablaufzeit bis 7 Tage.');
         const page = (A.currentPage && A.openBook && A.openBook() && A.openBook().id === bookId)
           ? A.currentPage()
           : (book.pages || [])[0];
@@ -1134,11 +1222,14 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         // Antwort ohne Code kommt - dann ist die Freigabe unter dem
         // selbst gewaehlten Code erreichbar statt gar nicht.
         let row;
-        try {
-          row = await createShareRow(body);
-        } catch (e) {
-          row = await createShareRow(Object.assign({}, body, { shareId: code }));
-        }
+        S.guestToken = null; S.guestInvitation = null;
+        if (anonymous) {
+          const result = await api().guestShareCreate({ bookId: body.bookId, pageId: body.pageId,
+            title: body.title, ownerName: body.ownerName, mode: body.mode,
+            expiresAt: Date.parse(body.expiresAt), snapshot: body.snapshot });
+          row = { ...body, $id: result.share.shareId, shareId: result.share.shareId };
+          S.guestInvitation = result.invitationToken;
+        } else row = await createShareRow(body);
         S.share = Object.assign({}, body, row, {
           shareId: (row && row.shareId) || code,
         });
@@ -1148,7 +1239,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         S.chunkStore = {};
         S.lastEventAt = null;
         startRealtime(); startLoops();
-        const link = encodeShareLink(location.origin, location.pathname, code);
+        const link = linkForShare();
         const linkEl = el('liveLink');
         if (linkEl) linkEl.value = link;
         try { await navigator.clipboard.writeText(link); say('Link kopiert – teile ihn mit deinen Leuten.'); }
@@ -1169,16 +1260,29 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       const msg = el('liveMsg');
       const say = t => { if (msg) msg.textContent = t; };
       try {
-        const code = normalizeCode(codeIn != null ? codeIn : ((el('liveCode') || {}).value || ''));
-        if (!code) throw new Error('Bitte einen gültigen Share-Code einfügen (z. B. aus dem Link).');
-        S.me = await currentUser();
-        say('Trete bei ' + code + ' …');
-        const row = await getShareRow(code);
+        if (S.joined) throw new Error('Bitte zuerst die aktuelle Live-Sitzung verlassen.');
+        const input = codeIn != null ? codeIn : ((el('liveCode') || {}).value || '');
+        const invitation = parseGuestInvitation(input);
+        let code, row;
+        if (invitation) {
+          const result = await api().guestJoin(invitation);
+          S.guestToken = result.token;
+          const g = result.guest;
+          S.me = { userId: g.id, userName: g.name, userColor: pickColor(g.id) };
+          row = shareToRow(result.share); code = row.shareId;
+          if (el('liveCode')) el('liveCode').value = '';
+        } else {
+          code = normalizeCode(input) || parseShareCode(input);
+          if (!code) throw new Error('Bitte einen gültigen Share-Code einfügen (z. B. aus dem Link).');
+          S.guestToken = null; S.me = await currentUser();
+          row = await getShareRow(code);
+        }
+        say('Trete bei …');
         const share = Object.assign({}, row, { shareId: code });
         const use = shareUsable(share, nowMs());
         if (!use.ok) throw new Error('Freigabe nicht nutzbar: ' + use.reason + '.');
         let snap = null;
-        try { snap = JSON.parse(share.snapshot || '{}'); } catch { snap = null; }
+        try { snap = typeof share.snapshot === 'object' ? share.snapshot : JSON.parse(share.snapshot || '{}'); } catch { snap = null; }
         S.share = share;
         S.isOwner = share.ownerId === S.me.userId;
         S.joined = true;
@@ -1228,7 +1332,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       // Live-Kopie (live-<code>) ist reine Wegwerf-Sicht: auf jedem Gerät
       // entfernen – auf dem Owner-Hauptgerät existiert sie eh nicht (No-op).
       if (removeGuestBook !== false) removeLiveBook();
-      S.share = null; S.isOwner = false; S.joined = false;
+      S.share = null; S.guestToken = null; S.guestInvitation = null; S.isOwner = false; S.joined = false;
       S.peers = presenceNew(); S.chunkStore = {};
       renderLiveBar(); renderCursors(); updateStatus();
       fillHostPane();
@@ -1238,10 +1342,11 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       const msg = el('liveMsg');
       try {
         const code = S.share.shareId || S.share.$id;
-        await patchShareRow(code, { revoked: true, updatedAt: msToIso(nowMs()) });
+        await deleteShareRow(code);
         S.share.revoked = true;
         if (msg) msg.textContent = 'Freigabe zurückgezogen.';
         await leave(true).catch(() => null);
+        refreshGuestShares();
       } catch (e) { if (msg) msg.textContent = 'Fehler: ' + e.message; }
     }
     async function setMode(mode) {
@@ -1259,7 +1364,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
     async function copyLink() {
       try {
         if (!S.share) return;
-        const link = encodeShareLink(location.origin, location.pathname, S.share.shareId || S.share.$id);
+        const link = linkForShare();
         await navigator.clipboard.writeText(link);
         const msg = el('liveMsg');
         if (msg) msg.textContent = 'Link kopiert.';
@@ -1268,23 +1373,31 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
 
     /* ----- Lokale Hooks (ruft app.js auf) ----- */
 
+    function onSharedPage() {
+      if (!S.share) return false;
+      const A = appGlobals();
+      const book = A.openBook && A.openBook();
+      const page = A.currentPage && A.currentPage();
+      const expectedBook = S.isOwner && book?.id === S.share.bookId ? S.share.bookId : 'live-' + S.share.shareId;
+      return !!(book?.id === expectedBook && page?.id === S.share.pageId);
+    }
     function emitLocalStroke(stroke) {
-      if (!S.joined || !stroke) return;
+      if (!S.joined || !stroke || !onSharedPage()) return;
       if (!canWrite((S.share && S.share.mode) || 'read', S.isOwner)) return;
       send('stroke-add', { stroke }).catch(() => null);
     }
     function emitLocalStrokeDeletes(ids) {
-      if (!S.joined || !ids || !ids.length) return;
+      if (!S.joined || !ids || !ids.length || !onSharedPage()) return;
       if (!canWrite((S.share && S.share.mode) || 'read', S.isOwner)) return;
       send('stroke-del', { ids }).catch(() => null);
     }
     function emitLocalText(text) {
-      if (!S.joined || !text) return;
+      if (!S.joined || !text || !onSharedPage()) return;
       if (!canWrite((S.share && S.share.mode) || 'read', S.isOwner)) return;
       send('text-upsert', { text }).catch(() => null);
     }
     function isReadonlyGuest() {
-      return S.joined && !S.isOwner && normalizeMode((S.share && S.share.mode) || 'read') === 'read';
+      return S.joined && !S.isOwner && onSharedPage() && normalizeMode((S.share && S.share.mode) || 'read') === 'read';
     }
     function activeShare() { return S.joined ? S.share : null; }
 
@@ -1304,7 +1417,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
           sc._liveBound = true;
           sc.addEventListener('pointermove', (ev) => {
             try {
-              if (!S.joined || !S.me) return;
+              if (!S.joined || !S.me || !onSharedPage()) return;
               const now = Date.now();
               if (!shouldSendCursor(S.lastCursorSent, now)) return;
               const slot = ev.target && ev.target.closest ? ev.target.closest('.page-slot') : null;
@@ -1317,6 +1430,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
               const nx = (ev.clientX - r.left) / r.width;
               const ny = (ev.clientY - r.top) / r.height;
               const pid = slot.getAttribute('data-page-id') || currentPageId();
+              if (pid !== S.share.pageId) return;
               send('cursor', { nx, ny, pageId: pid }).catch(() => null);
             } catch { /* ignore */ }
           }, { passive: true });
@@ -1328,6 +1442,12 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
 
     function checkHash() {
       try {
+        const guest = parseGuestInvitation(location.hash || '');
+        if (guest && !S.joined) {
+          // Erase the capability from the address bar; leave explicit join action.
+          history.replaceState(null, '', location.pathname + location.search);
+          openDialog('join'); fillJoinPane('#guest=' + guest); return;
+        }
         const code = parseShareCodeFromHash(location.hash || '');
         if (code && !S.joined) {
           openDialog('join');
@@ -1353,7 +1473,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
     window.addEventListener('hashchange', checkHash);
     window.addEventListener('beforeunload', () => {
       try {
-        if (S.joined && S.share && S.me) {
+        if (S.joined && S.share && S.me && !S.guestToken) {
           const code = S.share.shareId || S.share.$id;
           const ev = buildEvent({
             shareId: code,

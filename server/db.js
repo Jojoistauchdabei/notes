@@ -98,6 +98,22 @@ CREATE TABLE IF NOT EXISTS shares (
   updated_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_shares_owner ON shares (owner_id);
+CREATE TABLE IF NOT EXISTS guest_invites (
+  token_hash TEXT PRIMARY KEY,
+  share_id TEXT NOT NULL UNIQUE,
+  mode TEXT NOT NULL CHECK (mode IN ('read','edit')),
+  expires_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS guest_sessions (
+  token_hash TEXT PRIMARY KEY,
+  invite_hash TEXT NOT NULL,
+  guest_id TEXT NOT NULL UNIQUE,
+  guest_name TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_guest_sessions_invite ON guest_sessions (invite_hash);
+CREATE INDEX IF NOT EXISTS idx_guest_sessions_expiry ON guest_sessions (expires_at);
+
 
 CREATE TABLE IF NOT EXISTS share_events (
   seq        INTEGER PRIMARY KEY AUTOINCREMENT,

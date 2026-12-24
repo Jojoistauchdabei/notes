@@ -130,7 +130,10 @@
     return refs;
   }
   // Laufzeit-Keys (beginnend mit _) aus Persistenz-JSON entfernen.
-  function runtimeReplacer(k, v) { return (k && k[0] === '_') ? undefined : v; }
+  function runtimeReplacer(k, v) {
+    if (k === 'books' && Array.isArray(v)) return v.filter(b => !b?._guestSession);
+    return (k && k[0] === '_') ? undefined : v;
+  }
   /* Das Persistenz-JSON in EINEM Durchlauf erzeugen. Vorher lief der Zustand
    * dreimal durch die Serialisierung: stringify(mit Replacer) -> parse ->
    * stringify. Das bedeutet zwei komplette Serialisierungen plus einen frischen

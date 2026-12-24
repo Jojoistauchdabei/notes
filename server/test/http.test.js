@@ -203,6 +203,101 @@ async function call(method, p, body, opts = {}) {
   }
   cookie = ownerCookie;
 
+  console.log('\n== Kontolose, eng begrenzte Gastfreigaben ==');
+  const joinGuest = async (invite) => {
+    cookie = '';
+    return call('POST', '/api/guest/join', { invitationToken: invite });
+  };
+  const makeGuest = async (mode, extra={}) => {
+    cookie = ownerCookie;
+    return call('POST', '/api/guest-shares', { bookId:'b1', pageId:'p1', mode,
+      expiresAt:Date.now()+3600000, snapshot:'{"pageId":"p1","strokes":[],"texts":[]}', ...extra });
+  };
+  const gRead = await makeGuest('read');
+  const gEdit = await makeGuest('edit');
+  ok('zwei getrennte eindeutige Einladungen', gRead.status === 201 && gEdit.status === 201 &&
+     gRead.data.invitationToken !== gEdit.data.invitationToken &&
+     gRead.data.share.shareId !== gEdit.data.share.shareId && gRead.data.invitationToken.length === 43);
+  r = await call('GET','/api/guest-shares');
+  ok('Eigentümer kann aktive Gastlinks ohne Geheimnis auflisten',r.status===200 &&
+     r.data.items.some(x=>x.shareId===gRead.data.share.shareId) &&
+     !JSON.stringify(r.data).includes(gRead.data.invitationToken));
+  const noExpiry = await makeGuest('edit', { expiresAt:null });
+  ok('Gastlink ohne Ablauf abgelehnt', noExpiry.status===400);
+  const tooLong = await makeGuest('edit', { expiresAt:Date.now()+8*86400000 });
+  ok('Gastlink länger als sieben Tage abgelehnt', tooLong.status===400);
+  const invalid = await joinGuest('A'.repeat(43));
+  ok('erratener Token abgelehnt', invalid.status===403);
+  const gr = await joinGuest(gRead.data.invitationToken);
+  const ge = await joinGuest(gEdit.data.invitationToken);
+  ok('Gast tritt ohne Account oder Cookie bei', gr.status===200 && ge.status===200 && !cookie && !gr.headers.get('set-cookie'));
+  const rHead = {headers:{Authorization:'Bearer '+gr.data.token}};
+  const eHead = {headers:{Authorization:'Bearer '+ge.data.token}};
+  r = await call('GET','/api/guest/share',undefined,rHead);
+  ok('Gast sieht nur eigene Freigabe und Leserechte', r.status===200 && r.data.share.shareId===gRead.data.share.shareId && r.data.share.mode==='read');
+  const mutation = {kind:'stroke-add',payload:{pageId:'p1',stroke:{id:'s1',tool:'pen',points:[{x:1,y:2}]},isOwner:true}};
+  r = await call('POST','/api/guest/events',mutation,rHead);
+  ok('Lesegast kann keine Striche schreiben',r.status===403);
+  r = await call('POST','/api/guest/events',mutation,eHead);
+  ok('Edit-Gast darf auf freigegebener Seite schreiben',r.status===201);
+  r = await call('POST','/api/guest/events',{...mutation,payload:{...mutation.payload,pageId:'fremd'}},eHead);
+  ok('Edit-Gast kann keine andere Seite adressieren',r.status===400);
+  r = await call('POST','/api/guest/events',{kind:'sync-state',payload:{isOwner:true}},eHead);
+  ok('Edit-Gast kann keinen Eigentümer-Snapshot schreiben',r.status===403);
+  r = await call('GET','/api/guest/events?share='+gEdit.data.share.shareId,undefined,rHead);
+  ok('Gastbearer beschränkt auf eine Freigabe, auch mit fremder ID',r.status===200 && r.data.items.length===0 &&
+    r.data.share.shareId===gRead.data.share.shareId);
+  for(const path of ['/api/docs','/api/files','/api/shares','/api/events','/api/auth/me']) {
+    r = await call('GET',path,undefined,eHead);
+    ok('Gastbearer kein Accountzugriff: '+path,r.status===401);
+  }
+  r = await call('GET','/api/guest-shares',undefined,eHead);
+  ok('Gastbearer darf Gastlink-Liste nicht sehen',r.status===401);
+  r = await call('POST','/api/guest-shares',{bookId:'x'},eHead);
+  ok('Gast darf keine eigenen Gastlinks ausstellen',r.status===401);
+  cookie=ownerCookie;
+  r=await call('GET','/api/shares/'+gEdit.data.share.shareId+'/events');
+  const ev=r.data.items[0];
+  ok('Eigentümer sieht authentischen Gaststrich',r.status===200 && ev.userId===ge.data.guest.id &&
+    JSON.parse(ev.payload).isOwner===false && ev.userName===ge.data.guest.name);
+  // A read invitation cannot be upgraded by later changing the account-share role.
+  await call('PATCH','/api/shares/'+gRead.data.share.shareId,{mode:'edit'});
+  cookie='';
+  r=await call('POST','/api/guest/events',mutation,rHead);
+  ok('Leselink darf auch nach Moduswechsel nicht schreiben',r.status===403);
+  cookie=ownerCookie;
+  await call('PATCH','/api/shares/'+gEdit.data.share.shareId,{mode:'read'});
+  cookie='';
+  r=await call('POST','/api/guest/events',mutation,eHead);
+  ok('Herabstufung sperrt vorhandene Sitzung sofort',r.status===403);
+  cookie=ownerCookie;
+  await call('DELETE','/api/shares/'+gEdit.data.share.shareId);
+  cookie='';
+  r=await call('GET','/api/guest/events',undefined,eHead);
+  ok('Widerruf sperrt bereits beigetretenen Gast',r.status===403);
+  r=await joinGuest(gEdit.data.invitationToken);
+  ok('Widerruf sperrt erneuten Beitritt',r.status===403);
+  const social=require('../db.js').social();
+  social.prepare('UPDATE guest_invites SET expires_at=? WHERE share_id=?').run(Date.now()-1,gRead.data.share.shareId);
+  r=await call('GET','/api/guest/share',undefined,rHead);
+  ok('Ablauf sperrt vorhandene Gastsitzung',r.status===403);
+  r=await joinGuest(gRead.data.invitationToken);
+  ok('Ablauf sperrt erneuten Beitritt',r.status===403);
+  const rawTokenRows=JSON.stringify(social.prepare('SELECT * FROM guest_invites').all());
+  ok('Einladung nur als SHA-256-Hash gespeichert',!rawTokenRows.includes(gRead.data.invitationToken));
+  const rawSessionRows=JSON.stringify(social.prepare('SELECT * FROM guest_sessions').all());
+  ok('Sitzung nur als SHA-256-Hash gespeichert',!rawSessionRows.includes(ge.data.token));
+  const expiringSession=await makeGuest('read');
+  const shortSession=await joinGuest(expiringSession.data.invitationToken);
+  social.prepare('UPDATE guest_sessions SET expires_at=? WHERE guest_id=?').run(Date.now()-1,shortSession.data.guest.id);
+  r=await call('GET','/api/guest/share',undefined,{headers:{Authorization:'Bearer '+shortSession.data.token}});
+  ok('Gastsitzungsablauf sperrt auch bei weiter gültiger Einladung',r.status===403);
+  const gLimited=await makeGuest('read');
+  for(let i=0;i<30;i++) await joinGuest(gLimited.data.invitationToken);
+  r=await joinGuest(gLimited.data.invitationToken);
+  ok('Einladungs-Austausch ist rate-limitiert',r.status===429);
+  cookie=ownerCookie;
+
   console.log('\n== Live-Kanal (SSE) ==');
   const ac = new AbortController();
   const sse = fetch(base + '/api/events?channels=docs', { headers: { cookie }, signal: ac.signal });

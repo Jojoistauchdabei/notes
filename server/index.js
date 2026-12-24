@@ -24,6 +24,7 @@ const auth = require('./auth.js');
 const docsApi = require('./docs.js');
 const filesApi = require('./files.js');
 const shares = require('./shares.js');
+const guestShares = require('./guest-shares.js');
 const events = require('./events.js');
 const createMcpDeps = require('./mcp.js');
 
@@ -291,6 +292,38 @@ async function handleApi(req, res, u) {
   }
 
   // ---- Alles ab hier braucht eine Session ----
+  // Guest routes deliberately precede the ordinary account authorization. They
+  // are scoped capabilities, never accepted by requireUser() or normal APIs.
+  if (p === '/api/guest/join' && m === 'POST') {
+    const raw = await readBody(req, 4096);
+    let body;
+    try { body = JSON.parse(raw.toString('utf8')); }
+    catch { throw Object.assign(new Error('Ungültiges JSON.'), { status: 400 }); }
+    return sendJson(res, 200, guestShares.join(body?.invitationToken, req.socket.remoteAddress || 'unknown'));
+  }
+  if (p === '/api/guest/share' || p === '/api/guest/events') {
+    const authHeader = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || '');
+    const g = guestShares.resolve(authHeader && authHeader[1]);
+    if (p === '/api/guest/share' && m === 'GET') return sendJson(res, 200, { share: g.share, guest: { id: g.id, name: g.name } });
+    if (p === '/api/guest/events' && m === 'GET') return sendJson(res, 200, {
+      share: g.share,
+      items: shares.events(g.id, g.share.shareId, u.searchParams.get('after'), u.searchParams.get('limit')),
+      cursor: shares.cursor(g.id, g.share.shareId),
+    });
+    if (p === '/api/guest/events' && m === 'POST') {
+      const raw = await readBody(req, 300 * 1024);
+      let body;
+      try { body = JSON.parse(raw.toString('utf8')); }
+      catch { throw Object.assign(new Error('Ungültiges JSON.'), { status: 400 }); }
+      // A slow request body must not survive expiry/revocation during upload.
+      const current = guestShares.resolve(authHeader && authHeader[1]);
+      const r = guestShares.append(current, body);
+      events.notifyShare(r.shareId, current.id);
+      return sendJson(res, 201, r);
+    }
+    throw Object.assign(new Error('Ungültiger Gastpfad.'), { status: 404 });
+  }
+
   const user = requireUser(req);
 
   const chatAction = /^\/api\/ai\/chatgpt\/(status|start|finish|disconnect|send)$/.exec(p);
@@ -371,6 +404,12 @@ async function handleApi(req, res, u) {
   }
 
   // ---- Freigaben (Liveshare) ----
+  if (p === '/api/guest-shares' && m === 'GET') return sendJson(res, 200, { items: guestShares.listOwned(user.id) });
+  if (p === '/api/guest-shares' && m === 'POST') {
+    const result = guestShares.create(user.id, await readJson(req));
+    events.notify(user.id, ['shares']);
+    return sendJson(res, 201, result);
+  }
   if (p === '/api/shares' && m === 'POST') {
     const body = await readJson(req);
     const share = shares.create(user.id, body);

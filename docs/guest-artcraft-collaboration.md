@@ -8,7 +8,15 @@
 - Liveshare erlaubt Nutzern mit einem Account und Freigabe-Code die Teilnahme an einer Notizbuchseite. Die Ereignisarten sind Cursor, Anwesenheit, Stifte, Text und Seitensnapshots. Office-/ArtCraft-Zellen, Folien und Objekte sind keine unterstützten Live-Operationen. Keine anonyme Gastberechtigung vorhanden.
 - Server muss Leserechte verbindlich durchsetzen; die Client-Filter allein reichen nicht. Der Share-Guard lehnt unberechtigte Mutationen und gefälschte Eigentümer-Snapshots jetzt ab.
 
-## Phase 1 – Kontolose Gäste mit enger Autorisierung
+## Implementierter Stand: kontolose Gastlinks (Notizbuchseiten)
+
+- Opt-in im Liveshare-Hosten, wählbare Lese-/Bearbeitungsrechte und zwingender Ablauf innerhalb von sieben Tagen. Zwei 256-Bit-Geheimnisse (Einladung und separate vierstündige Sitzung), ausschließlich SHA-256-Hashes in SQLite. Einladung ist wiederverwendbar für mehrere ausdrücklich eingeladene Gäste; der Link-Besitz gewährt die gewählte Berechtigung. Maximal 100 aktive Sitzungen je Einladung sowie begrenzte Austausch- und Session-Anfrageraten.
+- Link im URL-Fragment; beim Öffnen entfernt der Client ihn aus der Adresszeile, Beitreten tauscht ihn per POST aus. Session-Bearer ausschließlich im Speicher und nur an die gleichartige Origin gesendet, keine Konto-Anmeldung, kein Cookie, kein localStorage-Token.
+- `/api/guest/share` und `/api/guest/events` sind auf exakt eine Seite/Freigabe beschränkt. Keine Gastberechtigung an Dokumente, Dateien, MCP, KI, Konto oder SSE. Polling alle vier Sekunden (keine unbefristet offene SSE-Sitzung). Jeder Gastaufruf prüft Ablauf, Widerruf, Rolle und Freigabe. Ein Leselink wird niemals durch den späteren Moduswechsel auf Edit hochgestuft; Downgrade greift sofort. Eigentümer kann aktive Gastlinks auch nach Neuladen widerrufen.
+- Private Seiten/Projektinhalte werden nicht automatisch freigegeben. Gastbuch bleibt flüchtig (vom Store und Cloudsync ausgeschlossen), endet/verschwindet nach Ablauf oder Widerruf beim nächsten Poll. Bereits übertragene Inhalte kann kein Server beim Gast nachträglich „zurückholen“. Eingeladene dürfen nicht mit anderen privaten Dokumenten interagieren.
+- Aktuell nur Stifte und Texte in einer freigegebenen Notizbuchseite; nicht Bilder/Anhänge, nicht ganze Notizbücher, keine Office-/ArtCraft-Live-Bearbeitung. Für diese Funktionen gelten die folgenden nächsten Phasen.
+
+## Architektur für weitere Gast-Capabilities (Anforderungen)
 
 1. Besitzer lädt explizit über einen einzelnen Link ein und wählt Lesen oder Bearbeiten sowie Ablaufzeit (begrenzt; keine unbegrenzte Gastfreigabe). Link enthält ein separates kryptografisch zufälliges 256-Bit-Secret; nicht den vorhandenen kurzen Share-Code als Gast-Token verwenden.
 2. Server speichert ausschließlich Token-Hash, Freigabe-ID, Besitzer, Dokument-/Seiten-ID, Rolle, Ablauf und Widerruf. Exchange tauscht Secret einmalig gegen kurzlebige, isolierte Gast-Sitzung aus. Secret nicht in Logs oder Referrer; URL-Fragment plus POST-Exchange. Rate-Limits, Origin/CSRF-Prüfung, sichere Cookies und feste Größenlimits.

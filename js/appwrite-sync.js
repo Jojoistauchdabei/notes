@@ -409,7 +409,7 @@
 
   function getBooks() {
     try {
-      if (typeof window !== 'undefined' && window.state && Array.isArray(window.state.books)) return window.state.books;
+      if (typeof window !== 'undefined' && window.state && Array.isArray(window.state.books)) return window.state.books.filter(b => !b?._guestSession);
     } catch { /* ignore */ }
     return [];
   }

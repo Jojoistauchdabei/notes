@@ -42,6 +42,11 @@ describe('store/helpers', () => {
     const out = stripRuntime({ a: 1, _x: 2, nested: { _y: 3, z: 4 } });
     assert.deepEqual(out, { a: 1, nested: { z: 4 } });
   });
+  it('temporäre kontolose Gastbücher werden nicht gespeichert', () => {
+    const out = stripRuntime({books:[{id:'owner'},{id:'live-guest',_guestSession:true,pages:[{texts:[{html:'privat'}]}]}]});
+    assert.deepEqual(out.books, [{id:'owner'}]);
+    assert.ok(!JSON.stringify(out).includes('privat'));
+  });
   it('parseLegacy validiert State-Form', () => {
     assert.ok(parseLegacy(JSON.stringify({ books: [] })));
     assert.equal(parseLegacy('kaputt'), null);
