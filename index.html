@@ -20,6 +20,9 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css">
   <link rel="stylesheet" href="css/canvas.css">
+  <link rel="stylesheet" href="css/dashboard.css">
+  <link rel="stylesheet" href="css/home-chat.css">
+  <link rel="stylesheet" href="css/ink-editor.css">
   <!-- Theme-System: laeuft synchron VOR dem ersten Paint und setzt
        data-theme/data-scheme, damit die Seite nicht kurz im Standard-Theme
        aufblitzt. Das data-boot-Attribut ist wichtig: build-dist.js bündelt
@@ -64,6 +67,37 @@
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 13h6M9 17h4"/></symbol>
     <symbol id="i-people" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <!-- Gefuellte Icons fuer die Demo-/Dashboard-Oberflaeche -->
+    <symbol id="i-solid-home" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M11.3 2.4a1 1 0 0 1 1.4 0l9 8.2a1 1 0 0 1 .3.7V21a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-9.7a1 1 0 0 1 .3-.7l8-8.2Z"/><path fill="#f9e2cb" stroke="none" d="M9 22v-6a3 3 0 0 1 6 0v6H9Z"/></symbol>
+    <symbol id="i-solid-folder" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 6a2 2 0 0 1 2-2h5.2c.5 0 1 .2 1.4.6L12 6h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6Z"/></symbol>
+    <symbol id="i-solid-file" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 2h7.6L20 8.4V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm7 1.6v4.8h4.8L13 3.6Z"/></symbol>
+    <symbol id="i-solid-people" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="9" cy="8" r="3.6"/><path d="M2.6 20a6.4 6.4 0 0 1 12.8 0v1H2.6v-1Z"/><circle cx="17" cy="9" r="2.8"/><path d="M15.6 14.2A5.4 5.4 0 0 1 21.4 19v2h-3.2v-2a6 6 0 0 0-1.4-3.8 5.4 5.4 0 0 1-1.2-1Z"/></g></symbol>
+    <symbol id="i-solid-chart" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><rect x="3" y="12" width="4.5" height="9" rx="1.5"/><rect x="9.75" y="7" width="4.5" height="14" rx="1.5"/><rect x="16.5" y="3" width="4.5" height="18" rx="1.5"/></g></symbol>
+    <symbol id="i-solid-gear" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><path d="M10.3 2h3.4l.5 2.3a7.8 7.8 0 0 1 1.9.8l2.1-1 2.4 2.4-1 2.1c.3.6.6 1.2.8 1.9l2.3.5v3.4l-2.3.5a7.8 7.8 0 0 1-.8 1.9l1 2.1-2.4 2.4-2.1-1a7.8 7.8 0 0 1-1.9.8l-.5 2.3h-3.4l-.5-2.3a7.8 7.8 0 0 1-1.9-.8l-2.1 1-2.4-2.4 1-2.1a7.8 7.8 0 0 1-.8-1.9L2 13.7v-3.4l2.3-.5c.2-.7.5-1.3.8-1.9l-1-2.1L6.5 3.8l2.1 1c.6-.3 1.2-.6 1.9-.8L10.3 2Z"/><circle cx="12" cy="12" r="3" fill="#fdf5ea"/></g></symbol>
+    <symbol id="i-solid-help" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm.1 15.5a1.3 1.3 0 1 1 0-2.6 1.3 1.3 0 0 1 0 2.6Zm1.6-5.1c-.7.5-.8.8-.8 1.5v.4h-2v-.6c0-1.4.5-2.2 1.5-2.9.8-.5 1.1-.9 1.1-1.5 0-.8-.6-1.3-1.5-1.3s-1.6.5-1.7 1.5l-2-.2c.2-2 1.7-3.3 3.7-3.3 2.1 0 3.5 1.3 3.5 3.2 0 1.5-.7 2.4-1.8 3.2Z"/></g></symbol>
+    <symbol id="i-solid-search" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></g></symbol>
+    <symbol id="i-solid-pen" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><path d="M3 17.6 15.9 4.7a2.6 2.6 0 0 1 3.7 3.7L6.7 21.3 2 22l1-4.4Z"/><path d="M14.5 6.1 17.9 9.5l-2.1 2.1-3.4-3.4 2.1-2.1Z" fill="#fff6e8"/></g></symbol>
+    <symbol id="i-solid-marker" viewBox="0 0 24 24"><path fill="#f7c948" stroke="#8a6322" stroke-width="1.6" stroke-linejoin="round" d="M3 21h4.2l11.4-11.4a2.9 2.9 0 0 0-4.2-4.2L3 16.8V21Z"/><path fill="none" stroke="#8a6322" stroke-width="1.5" d="m14 6 4 4"/></symbol>
+    <symbol id="i-solid-note" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z"/><path d="M14 2v5h5M7 12h9M7 16h6"/></g></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 20V11M12 20V5M18 20v-6"/></g></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.3 9.2a2.8 2.8 0 1 1 4.5 2.2c-.9.7-1.8 1.2-1.8 2.6"/><circle cx="12" cy="17" r="1" fill="currentColor" stroke="none"/></g></symbol>
+    <symbol id="i-outline-folder" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h4.6c.5 0 1 .2 1.4.6L12 6h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z"/><path d="M13 11h7v8h-7z" transform="rotate(-12 16.5 15)"/></g></symbol>
+    <symbol id="i-outline-file" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z"/><path d="M14 2v5h5M8 13h8M8 17h5"/></g></symbol>
+    <symbol id="i-outline-people" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0v1h-13v-1Z"/><path d="M16 5.2a3.2 3.2 0 0 1 0 6M17.5 14.2A5.5 5.5 0 0 1 21.5 19v2"/></g></symbol>
+    <symbol id="i-outline-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.2 2.5h3.6l.5 2.2a7.6 7.6 0 0 1 1.8.8l2-1 2.5 2.5-1 2c.3.6.6 1.2.8 1.8l2.2.5v3.6l-2.2.5a7.6 7.6 0 0 1-.8 1.8l1 2-2.5 2.5-2-1a7.6 7.6 0 0 1-1.8.8l-.5 2.2h-3.6l-.5-2.2a7.6 7.6 0 0 1-1.8-.8l-2 1-2.5-2.5 1-2a7.6 7.6 0 0 1-.8-1.8L2 13.7v-3.6l2.2-.5c.2-.6.5-1.2.8-1.8l-1-2L6.5 3.5l2 1a7.6 7.6 0 0 1 1.8-.8l-.1-2.2Z"/><circle cx="12" cy="12" r="3"/></g></symbol>
+    <symbol id="i-grip-tools" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="6" cy="5" r="2"/><circle cx="12" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="6" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="18" cy="12" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="12" cy="19" r="2"/><circle cx="18" cy="19" r="2"/></g></symbol>
+    <symbol id="i-badge-doc" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z"/><path d="M14 2v5h5M7.5 12h9M7.5 15.5h9M7.5 19h6"/></g></symbol>
+    <symbol id="i-badge-image" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.6"/><path d="m4 18 5-5 3.2 3 2.2-2.2 5 4.2"/></g></symbol>
+    <symbol id="i-badge-slides" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M9 20h6M12 17v3"/></g></symbol>
+    <symbol id="i-solid-bolt" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M13.5 2 4 13.5h6.3L9.5 22 20 10.1h-6.4L13.5 2Z"/></symbol>
+    <symbol id="i-solid-monitor" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M9 19h6v2H9z"/></g></symbol>
+    <symbol id="i-solid-refresh" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6v5h-5"/><path d="M19.5 11A8 8 0 1 0 18 17.5"/></g></symbol>
+    <symbol id="i-solid-sun" viewBox="0 0 64 64"><g fill="currentColor" stroke="currentColor" stroke-linecap="round"><circle cx="32" cy="32" r="13" stroke="none"/><g stroke-width="4"><path d="M32 5v7M32 52v7M5 32h7M52 32h7M13 13l5 5M46 46l5 5M51 13l-5 5M18 46l-5 5"/></g></g></symbol>
+    <symbol id="i-solid-stopwatch" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="13.5" r="8"/><path d="M12 13.5V9M9 2h6M12 2v3.5M18.5 7l1.5-1.5"/></g></symbol>
+    <symbol id="i-solid-doc" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><path d="M6 2h7l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z"/><path fill="#fff6e8" d="M7 11h10v1.6H7zm0 4h7v1.6H7z"/></g></symbol>
+    <symbol id="i-solid-slides" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M9 19h6v2H9z"/><path fill="#fff6e8" d="M6 7h5v1.6H6zm0 4h11v1.6H6z"/></g></symbol>
+    <symbol id="i-solid-image" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M4 3h16a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm2.5 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm-1.5 11h14l-4.6-5.2-3 3.2-2.2-2.4L5 18Z"/></symbol>
+    <symbol id="i-solid-calc" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><rect x="4" y="2" width="16" height="20" rx="3"/><rect x="7" y="5" width="10" height="4" rx="1" fill="#fff6e8"/><circle cx="8.5" cy="13" r="1.3" fill="#fff6e8"/><circle cx="12" cy="13" r="1.3" fill="#fff6e8"/><circle cx="15.5" cy="13" r="1.3" fill="#fff6e8"/><circle cx="8.5" cy="17.5" r="1.3" fill="#fff6e8"/><circle cx="12" cy="17.5" r="1.3" fill="#fff6e8"/><circle cx="15.5" cy="17.5" r="1.3" fill="#fff6e8"/></g></symbol>
   </svg>
   <div class="container app-shell">
     <!-- ===== App-Leiste (kompakt): Marke, offene Dokumente, Aktionen =====
@@ -131,8 +165,8 @@
         </label>
       </div>
       <div class="sep" role="separator" aria-hidden="true"></div>
-      <div class="tool-group" title="Apple Pencil schreibt immer; Finger und Maus scrollen standardmäßig" role="group" aria-label="Finger- und Maus-Schreiben">
-        <button class="mini-button" id="fingerDrawToggle" onclick="setFingerDraw(!inputPrefs.fingerDraw)" aria-label="Finger- und Maus-Schreiben umschalten" title="Finger und Maus scrollen; zum Schreiben einschalten"><svg class="ico" aria-hidden="true"><use href="#i-hand"/></svg><span class="btn-label">Schreiben: aus</span></button>
+      <div class="tool-group" title="Apple Pencil schreibt immer; Finger scrollen standardmäßig" role="group" aria-label="Finger-Schreiben">
+        <button class="mini-button" id="fingerDrawToggle" onclick="setFingerDraw(!inputPrefs.fingerDraw)" aria-label="Finger-Schreiben umschalten" title="Finger scrollen; zum Schreiben einschalten"><svg class="ico" aria-hidden="true"><use href="#i-hand"/></svg><span class="btn-label">Schreiben: aus</span></button>
       </div>
       <div class="sep" role="separator" aria-hidden="true"></div>
       <div class="tool-group tool-group--actions" role="group" aria-label="Aktionen">
@@ -151,7 +185,7 @@
         <button class="mini-button" onclick="openTextEditorForSelected()" aria-label="Texteditor öffnen" title="Texteditor öffnen"><svg class="ico" aria-hidden="true"><use href="#i-pen-square"/></svg><span class="btn-label">Texteditor</span></button>
         <button class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('host')" aria-label="Seite live mit anderen teilen" title="Seite live teilen (Share-Link + Live-Cursor)"><svg class="ico" aria-hidden="true"><use href="#i-broadcast"/></svg><span class="btn-label">Live</span></button>
         <button class="mini-button" id="presentBtn" onclick="presentToggle()" aria-label="Auf zweiten Bildschirm präsentieren" aria-pressed="false" title="Dokument auf zweiten Monitor / Apple TV spiegeln. Die Hauptansicht bleibt unverändert und steuert die Show."><svg class="ico" aria-hidden="true"><use href="#i-present"/></svg><span class="btn-label">Präsentieren</span></button>
-        <button class="mini-button" onclick="window.FederwerkChat && FederwerkChat.open()" aria-label="KI-Chat öffnen" title="KI-Chat: das selbst gehostete Sprachmodell fragen, optional mit der aktuellen Seite als Kontext"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span class="btn-label">KI-Chat</span></button>
+        <button class="mini-button" onclick="toggleHomeChat()" aria-label="KI-Chat öffnen" title="KI-Chat · lokale Entwürfe"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span class="btn-label">KI-Chat</span></button>
         <button class="mini-button" onclick="clearPage()" aria-label="Seite leeren" title="Seite leeren"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span class="btn-label">Seite leeren</span></button>
       </div>
     </div>
@@ -160,46 +194,63 @@
     <div class="view active" id="viewLibrary">
       <div class="library-home">
         <aside class="dash-sidebar" aria-label="Hauptnavigation">
-          <div class="dash-logo"><svg class="dash-feather" viewBox="0 0 64 64" aria-hidden="true"><path d="M9 55c7-21 17-38 39-48 5 19-4 38-27 46 3-7 8-14 15-21-9 5-18 13-27 23Z" fill="#d5a171"/><path d="M8 57c10-15 20-26 34-38M19 48l-1-12m10 4-1-12m11 1 7-2" fill="none" stroke="#9a6948" stroke-width="2.2" stroke-linecap="round"/></svg><b>Federwerk</b></div>
+          <div class="dash-logo"><svg class="dash-feather" viewBox="0 0 64 64" aria-hidden="true"><path d="M8 56C13 34 27 14 53 6c4 21-6 40-31 47 4-7 10-14 17-20-10 5-20 12-31 23Z" fill="#e8bea0"/><path d="M7 58C18 41 31 27 48 14" fill="none" stroke="#8c5b3e" stroke-width="2.4" stroke-linecap="round"/></svg><b>Federwerk</b></div>
           <nav>
-            <button class="active" onclick="showLibrary()"><span>⌂</span>Startseite</button>
-            <button onclick="setActiveFolder('all')"><svg class="ico"><use href="#i-folder"/></svg>Arbeitsbereiche</button>
-            <button onclick="document.getElementById('importFile').click()"><svg class="ico"><use href="#i-file-down"/></svg>Dateien</button>
-            <button onclick="window.FederwerkLive && FederwerkLive.openDialog('host')"><svg class="ico"><use href="#i-people"/></svg>Geteilte Inhalte</button>
-            <hr>
-            <button onclick="openGraphOverlay()">▥ Aktivität</button>
-            <button onclick="openSettingsPage()"><svg class="ico"><use href="#i-settings"/></svg>Einstellungen</button>
-            <button onclick="openCraftOverlay()">ⓘ Hilfe</button>
-          </nav>
-          <button class="dash-sync" onclick="openSettingsPage()"><span>●</span><b>Live synchronisiert</b><small>Zuletzt: Gerade eben</small><i>⟳</i></button>
-        </aside>
+          <button data-nav="home" aria-label="Startseite" title="Startseite" onclick="libraryPage('home')"><svg class="ico" aria-hidden="true"><use href="#i-solid-home"/></svg>Startseite</button>
+          <button data-nav="folders" aria-label="Arbeitsbereiche" title="Arbeitsbereiche" onclick="libraryPage('folders')"><svg class="ico" aria-hidden="true"><use href="#i-outline-folder"/></svg>Arbeitsbereiche</button>
+          <button data-nav="files" aria-label="Dateien" title="Dateien" onclick="libraryPage('files')"><svg class="ico" aria-hidden="true"><use href="#i-outline-file"/></svg>Dateien</button>
+          <button data-nav="activity" aria-label="Aktivität" title="Aktivität" onclick="libraryPage('activity')"><svg class="ico" aria-hidden="true"><use href="#i-chart"/></svg>Aktivität</button>
+          <button data-nav="chat" aria-label="KI-Chat" title="KI-Chat" onclick="toggleHomeChat()"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg>KI-Chat</button><hr>
+          <button data-nav="settings" aria-label="Einstellungen" title="Einstellungen" onclick="openSettingsPage()"><svg class="ico" aria-hidden="true"><use href="#i-outline-gear"/></svg>Einstellungen</button>
+        </nav>
+        <button class="dash-sync" onclick="openSettingsPage()" aria-label="Synchronisierung"><span></span><b>Synchronisierung</b><small></small></button>
+      </aside>
         <header class="dash-topbar">
-          <label class="dash-search"><svg class="ico"><use href="#i-search"/></svg><input id="librarySearch" placeholder="Suchen in Federwerk …" oninput="renderLibrarySoon()"></label>
-          <div class="dash-top-status"><span>●</span> Live synchronisiert <b>⟳</b></div>
-          <div class="dash-avatars"><span>👩🏻</span><span>👨🏻</span><b>+2</b></div>
-          <button class="dash-user" onclick="openSettingsPage()"><span>J</span><i aria-hidden="true">⌄</i></button>
+          <label class="dash-search"><svg class="ico"><use href="#i-solid-search"/></svg><input id="librarySearch" type="search" aria-label="Bibliothek durchsuchen" placeholder="Suchen in Federwerk …" oninput="renderLibrarySoon()"></label>
+          <div class="dash-top-status" role="status"><span></span></div>
+          <button class="dash-user" aria-label="Konto verwalten" onclick="FederwerkFilesUI.openSettings()"><svg class="ico"><use href="#i-outline-people"/></svg>Konto</button>
         </header>
         <div class="library-layout">
           <section class="library-main" aria-live="polite">
             <div id="conflictBanner" class="conflict-banner no-print" style="display:none" role="alert"></div>
-            <div class="dash-welcome"><span>☀</span><div><h1>Guten Morgen, Jonas!</h1><p>Deine Projekte, immer griffbereit.</p></div></div>
-            <div class="dash-section-head"><h2>Deine Arbeitsbereiche</h2><button onclick="createFolderUI()">Alle anzeigen →</button></div>
+            <div class="dash-welcome"><svg class="dash-sun" viewBox="0 0 64 64" aria-hidden="true"><use href="#i-solid-sun"/></svg><div><h1>Willkommen!</h1><p>Deine Projekte, immer griffbereit.</p></div></div>
+            <div class="dash-section-head"><h2 id="libraryHeading">Deine Arbeitsbereiche</h2>
+              <div class="library-actions">
+                <button id="folderRename" hidden>Umbenennen</button>
+                <button id="folderDelete" hidden>Löschen</button>
+                <button onclick="createFolderUI()" id="newFolderAction">+ Ordner</button>
+                <details id="createMenu"><summary>+ Neu</summary>
+                  <div onclick="this.parentNode.open=false">
+                    <button onclick="createNotebook()">Notizbuch</button>
+                    <button onclick="createOfficeDoc('doc')">Textdokument · WordCraft</button>
+                    <button onclick="createOfficeDoc('sheet')">Tabelle · GridCraft</button>
+                    <button onclick="createOfficeDoc('slides')">Präsentation · DeckCraft</button>
+                    <button onclick="createFlashDeck()">Karteikarten</button>
+                    <button onclick="document.getElementById('importFile').click()">JSON importieren</button>
+                  </div>
+                </details>
+              </div>
+            </div>
+            <nav id="folderTrail" aria-label="Ordnerpfad"></nav>
             <div class="library-grid" id="libraryGrid"></div>
-            <div class="dash-lower"><section><div class="dash-section-head"><h2>Zuletzt geöffnet</h2><button>Alle ansehen →</button></div><div class="dash-recent" id="dashRecent"></div><button class="dash-present" onclick="presentToggle()">▣ Beamer-Modus <span>Perfekt für deine Präsentation　→</span></button></section><aside class="dash-activity"><h2>⚡ Aktivität</h2><p><b>M</b> Marie hat „Kunst – Präsentation“ bearbeitet <small>vor 12 Min.</small></p><p><b>L</b> Lukas hat einen Kommentar hinterlassen <small>vor 38 Min.</small></p><p><b>J</b> Du hast „Mathe – Funktionen“ bearbeitet <small>vor 1 Std.</small></p><footer>Alle Aktivitäten anzeigen　→</footer></aside></div>
+            <div class="dash-lower"><section><div class="dash-section-head"><h2>Zuletzt geöffnet</h2><button onclick="libraryPage('files')">Alle Dateien →</button></div><div class="dash-recent" id="dashRecent"></div></section>
+              <aside class="dash-activity"><h2><svg class="ico"><use href="#i-solid-bolt"/></svg>Aktivität</h2><div id="activityItems"></div><button onclick="libraryPage('activity')">Alle Aktivitäten →</button></aside>
+            </div>
           </section>
         </div>
-        <aside class="dashboard-tools" aria-label="Werkzeuge und Timer"><header><svg class="ico"><use href="#i-grip"/></svg><b>Werkzeuge</b><button aria-label="Werkzeugpanel schließen">×</button></header><button><svg class="ico"><use href="#i-pen"/></svg>Stift <i>●</i></button><button><svg class="ico"><use href="#i-marker"/></svg>Markieren <i>●</i></button><button><svg class="ico"><use href="#i-text"/></svg>Notiz⌄</button><hr><h3>◴ Timer</h3><strong>25:00</strong><footer><button>▶</button><button>◴</button></footer></aside>
-
+        <aside class="dashboard-tools" aria-label="Werkzeuge und Timer">
+          <header><svg class="ico"><use href="#i-grip-tools"/></svg><b>Werkzeuge</b><button aria-label="Werkzeuge ausblenden" onclick="this.closest('aside').hidden=true;document.getElementById('showTools').hidden=false">×</button></header>
+          <button onclick="createNotebook()"><svg class="ico"><use href="#i-solid-pen"/></svg>Neues Notizbuch</button>
+          <button onclick="createOfficeDoc('doc')"><svg class="ico"><use href="#i-solid-note"/></svg>Textdokument</button>
+          <button onclick="toggleHomeChat()"><svg class="ico"><use href="#i-chat"/></svg>KI-Chat</button>
+          <hr><h3><svg class="ico"><use href="#i-solid-stopwatch"/></svg>Timer</h3><strong id="focusTime">25:00</strong>
+          <footer><button id="focusToggle" aria-label="Timer starten">▶</button><button id="focusReset" aria-label="Timer zurücksetzen"><svg class="ico"><use href="#i-solid-refresh"/></svg></button></footer>
+        </aside>
+        <button id="showTools" hidden onclick="document.querySelector('.dashboard-tools').hidden=false;this.hidden=true">Werkzeuge</button>
         <!-- Schwebende Aktionen (Vorbild: Notiz-Apps): Suche unten links,
              "+" unten rechts. Das Suchfeld klappt erst auf Klick aus.
              Die Anlege-Aktionen sind eigene Kreise um den Plus-Button. -->
         <div class="library-fabs no-print">
-          <div class="library-search-dock" id="librarySearchDock">
-            <button type="button" class="library-fab" id="librarySearchToggle" onclick="toggleLibrarySearch()" aria-label="Suche öffnen" aria-expanded="false" aria-controls="librarySearch" title="Suchen">
-              <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
-            </button>
-            <input type="text" id="librarySearch" placeholder="Suchen: Text, tag:#x, file:Titel, &quot;Phrase&quot;, -aus, A OR B ..." oninput="renderLibrarySoon()" aria-label="Federwerk durchsuchen" title="Syntax: Text | tag:#name | file:Titel | &quot;exakte Phrase&quot; | -ausschluss | A OR B">
-          </div>
           <div id="libraryPlusWrap" class="library-plus-wrap">
             <button type="button" class="library-fab library-fab--plus" id="libraryPlusToggle" aria-label="Neu erstellen" aria-expanded="false">+</button>
             <button type="button" class="library-fab" id="libraryPlusNew" onclick="createNotebook()" aria-label="Neues Buch erstellen" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-file-plus"/></svg></button>
@@ -215,7 +266,7 @@
     </div>
 
     <!-- ===== ARBEITSBEREICH (Split-Screen: 2 Dokumente in einem Fenster) ===== -->
-    <div class="view" id="viewBook">
+    <div class="view ink-editor" id="viewBook">
       <div class="book-nav box no-print">
         <button class="inactive" onclick="showLibrary()" aria-label="Zurück zur Bibliothek">← Bibliothek</button>
         <span style="flex:1"></span>
@@ -234,6 +285,7 @@
             <div class="pane-bar-doc">
               <select id="bookSelect" onchange="openBookInPane(this.value, 0)" aria-label="Dokument im linken Bereich wählen"></select>
               <input type="text" id="bookTitle" onchange="renameBook(this.value)" placeholder="Buchtitel" aria-label="Buchtitel">
+              <button type="button" class="mini-button" onclick="window.FederwerkOfficeWriter && FederwerkOfficeWriter.emailShareCanvas(0)" aria-label="Aktuelle Seite per E-Mail teilen" title="Aktuelle Seite als PNG exportieren und E-Mail vorbereiten">✉ E-Mail</button>
             </div>
             <div class="pane-bar-page">
               <select id="paperSelect" onchange="setPaper(this.value)" aria-label="Papiervorlage wählen" title="Papiervorlage">
@@ -305,7 +357,8 @@
           <div class="box no-print pane-bar">
             <div class="pane-bar-doc">
               <select id="bookSelectB" onchange="openBookInPane(this.value, 1)" aria-label="Dokument im rechten Bereich wählen"></select>
-              <input type="text" id="bookTitleB" onchange="renameBookInPane(this.value, 1)" placeholder="Buchtitel" aria-label="Buchtitel rechter Bereich">
+              <input type="text" id="bookTitleB" onchange="renameBookInPane(this.value, 1)" placeholder="Buchtitel rechter Bereich" aria-label="Buchtitel rechter Bereich">
+              <button type="button" class="mini-button" onclick="window.FederwerkOfficeWriter && FederwerkOfficeWriter.emailShareCanvas(1)" aria-label="Aktuelle Seite per E-Mail teilen" title="Aktuelle Seite als PNG exportieren und E-Mail vorbereiten">✉ E-Mail</button>
             </div>
             <div class="pane-bar-page">
               <select id="paperSelectB" onchange="setPaperInPane(this.value, 1)" aria-label="Papiervorlage wählen rechter Bereich" title="Papiervorlage">
@@ -378,21 +431,20 @@
        Der Writer hängt die Toolbar zur Laufzeit an #officeToolbar. -->
   <div class="view" id="viewOffice">
     <aside class="office-sidebar" aria-label="Hauptnavigation">
-      <div class="dash-logo"><svg class="dash-feather" viewBox="0 0 64 64" aria-hidden="true"><path d="M9 55c7-21 17-38 39-48 5 19-4 38-27 46 3-7 8-14 15-21-9 5-18 13-27 23Z" fill="#d5a171"/><path d="M8 57c10-15 20-26 34-38M19 48l-1-12m10 4-1-12m11 1 7-2" fill="none" stroke="#9a6948" stroke-width="2.2" stroke-linecap="round"/></svg><b>Federwerk</b></div>
+      <div class="dash-logo"><svg class="dash-feather" viewBox="0 0 64 64" aria-hidden="true"><path d="M8 56C13 34 27 14 53 6c4 21-6 40-31 47 4-7 10-14 17-20-10 5-20 12-31 23Z" fill="#e8bea0"/><path d="M7 58C18 41 31 27 48 14" fill="none" stroke="#8c5b3e" stroke-width="2.4" stroke-linecap="round"/></svg><b>Federwerk</b></div>
       <nav>
-        <button onclick="showLibrary()"><span>⌂</span>Startseite</button>
-        <button onclick="showLibrary()"><svg class="ico"><use href="#i-folder"/></svg>Arbeitsbereiche</button>
-        <button onclick="showLibrary()"><svg class="ico"><use href="#i-file-down"/></svg>Dateien</button>
-        <button onclick="window.FederwerkLive && FederwerkLive.openDialog('host')"><svg class="ico"><use href="#i-people"/></svg>Geteilte Inhalte</button>
-        <hr><button onclick="openGraphOverlay()">▥ Aktivität</button><button onclick="openSettingsPage()"><svg class="ico"><use href="#i-settings"/></svg>Einstellungen</button><button onclick="openCraftOverlay()">ⓘ Hilfe</button>
-      </nav>
-      <button class="dash-sync" onclick="openSettingsPage()"><span>●</span><b>Live synchronisiert</b><small>Zuletzt: Gerade eben</small><i>⟳</i></button>
-    </aside>
+          <button data-nav="home" aria-label="Startseite" title="Startseite" onclick="libraryPage('home')"><svg class="ico" aria-hidden="true"><use href="#i-solid-home"/></svg>Startseite</button>
+          <button data-nav="folders" aria-label="Arbeitsbereiche" title="Arbeitsbereiche" onclick="libraryPage('folders')"><svg class="ico" aria-hidden="true"><use href="#i-outline-folder"/></svg>Arbeitsbereiche</button>
+          <button data-nav="files" aria-label="Dateien" title="Dateien" onclick="libraryPage('files')"><svg class="ico" aria-hidden="true"><use href="#i-outline-file"/></svg>Dateien</button>
+          <button data-nav="activity" aria-label="Aktivität" title="Aktivität" onclick="libraryPage('activity')"><svg class="ico" aria-hidden="true"><use href="#i-chart"/></svg>Aktivität</button><hr>
+          <button data-nav="settings" aria-label="Einstellungen" title="Einstellungen" onclick="openSettingsPage()"><svg class="ico" aria-hidden="true"><use href="#i-outline-gear"/></svg>Einstellungen</button>
+        </nav>
+        <button class="dash-sync" onclick="openSettingsPage()" aria-label="Synchronisierung"><span></span><b>Synchronisierung</b><small></small></button>
+      </aside>
     <header class="office-topbar">
-      <label class="dash-search"><svg class="ico"><use href="#i-search"/></svg><input id="officeSearch" placeholder="Suchen in Federwerk …"></label>
-      <div class="dash-top-status"><span>●</span> Live synchronisiert <b>⟳</b></div>
-      <div class="dash-avatars"><span>👩🏻</span><span>👨🏻</span><b>+2</b></div>
-      <button class="dash-user" onclick="openSettingsPage()"><span>J</span><i aria-hidden="true">⌄</i></button>
+      <label class="dash-search"><svg class="ico"><use href="#i-solid-search"/></svg><input id="officeSearch" type="search" aria-label="Bibliothek durchsuchen" onkeydown="if(event.key==='Enter')libraryPage('files',this.value)" placeholder="Suchen in Federwerk …"></label>
+      <div class="dash-top-status" role="status"><span></span></div>
+      <button class="dash-user" aria-label="Konto verwalten" onclick="FederwerkFilesUI.openSettings()"><svg class="ico"><use href="#i-outline-people"/></svg>Konto</button>
     </header>
     <div class="fw-office">
       <div class="fw-office-bar">
@@ -402,9 +454,10 @@
         <!-- DOCX über das Office-WASM. Der Import ersetzt den Inhalt des
              geöffneten Dokuments, deshalb steht das im Titel und aria-label. -->
         <span class="fw-office-io">
-          <button type="button" class="office-favorite" aria-label="Als Favorit markieren" aria-pressed="false" onclick="this.classList.toggle('is-favorite');this.setAttribute('aria-pressed',this.classList.contains('is-favorite'))">☆</button>
+          <button type="button" class="mini-button office-email-share" id="officeEmailShare" aria-label="Dokument per E-Mail teilen" title="Text in eine E-Mail übernehmen">✉ E-Mail</button>
           <details class="office-actions"><summary aria-label="Weitere Dokumentaktionen">•••</summary><div class="office-actions-menu">
-            <button type="button" class="mini-button" id="officeNew" title="Weiteres Dokument anlegen und direkt öffnen" aria-label="Neues Dokument anlegen">+ Neu</button>
+            <button type="button" class="mini-button" id="officeNew" title="Weiteres Dokument anlegen und direkt öffnen" aria-label="Neues Dokument anlegen">+ Textdokument</button>
+            <button type="button" class="mini-button" id="officeRename">Umbenennen</button>
             <button type="button" class="mini-button" id="officeImport" title="DOCX importieren – ersetzt den Inhalt dieses Dokuments" aria-label="DOCX importieren">📥 Import</button>
             <button type="button" class="mini-button" id="officeExport" title="Als DOCX speichern" aria-label="Als DOCX exportieren">📤 Export</button>
           </div></details>
@@ -419,8 +472,6 @@
       </div>
       <div class="fw-office-status" id="officeStatus" aria-live="polite"></div>
     </div>
-    <aside class="office-timer" aria-label="Timer"><span>◴</span><strong>25:00</strong><footer><button aria-label="Timer starten">▶</button><button aria-label="Timer zurücksetzen">◴</button></footer></aside>
-    <div class="office-history" aria-label="Bearbeitung"><button onclick="document.execCommand('undo')" aria-label="Rückgängig">↶</button><button onclick="document.execCommand('redo')" aria-label="Wiederholen">↷</button></div>
   </div>
 
   <!-- TEXTEDITOR-OVERLAY -->
@@ -482,7 +533,7 @@
       <div class="settings-body">
         <section class="settings-section" aria-labelledby="setKonto">
           <h3 class="settings-title" id="setKonto">Konto</h3>
-          <div id="awStatus" class="settings-status" aria-live="polite">Appwrite-Dateien: Sync über ⚙ einrichten.</div>
+          <div id="awStatus" class="settings-status" aria-live="polite">Konto und Server verwalten.</div>
           <div class="settings-actions">
             <button type="button" class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.openSettings()">Anmelden / Konto verwalten</button>
             <button type="button" class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.logout()">Abmelden</button>
@@ -503,7 +554,7 @@
 
         <section class="settings-section" aria-labelledby="setCloud">
           <h3 class="settings-title" id="setCloud">Cloud &amp; Sync</h3>
-          <div id="awDbStatus" class="settings-status" aria-live="polite">Notizen-Sync bereit.</div>
+          <div id="awDbStatus" class="settings-status" aria-live="polite">Noch kein Abgleich in dieser Sitzung.</div>
           <div class="settings-actions">
             <button type="button" class="mini-button" onclick="window.FederwerkSyncUI && FederwerkSyncUI.syncNow()">Notizen syncen</button>
             <button type="button" class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.syncNow()">Dateien syncen</button>
@@ -572,7 +623,7 @@
             <div style="flex:1;min-width:140px"><label for="awRegPass2">Passwort wiederholen</label><input type="password" id="awRegPass2" autocomplete="new-password"></div>
           </div>
           <div id="awPwHint" class="aw-pw-hint" aria-live="polite">Mind. 8 Zeichen, am besten lang + gemischt.</div>
-          <div class="aw-privacy-note">Mit Registrieren stimmst du der Speicherung deines Kontos bei Appwrite zu. Es gibt kein Tracking ohne Opt-in – Sync nur auf Knopfdruck bzw. Realtime-Opt-in.</div>
+          <div class="aw-privacy-note">Dein Konto wird auf dem ausgewählten Federwerk-Server angelegt.</div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" id="awRealtime" style="width:auto" onchange="window.FederwerkSyncUI && FederwerkSyncUI.toggleRealtime(this.checked)" aria-label="Realtime-Sync aktivieren"> Realtime-Sync (Auto bei Cloud-Änderung)</label>
@@ -874,6 +925,9 @@
   <script src="js/liveshare.js"></script>
   <script src="js/updater.js"></script>
   <script src="js/ai-chat.js"></script>
+  <script src="js/ink-editor.js"></script>
   <script src="js/ipad.js"></script>
+  <script src="js/sync-status.js"></script>
+  <script src="js/home-chat.js"></script>
 </body>
 </html>

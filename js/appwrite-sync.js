@@ -26,6 +26,8 @@
 (function () {
   'use strict';
 
+  const DELETIONS_KEY = 'federwerkDeletedBooksV1';
+  const OWNER_KEY = 'federwerkSyncOwnerV1';
   const ROWMAP_KEY = 'federwerkRowMapV1';   // bookId -> {rowId, hash, remoteUpdatedAtMs, createdAtMs}
   const LASTPULL_KEY = 'federwerkLastPullV1'; // {notes: iso|null, folders: iso|null}
   const FOLDERS_KEY = 'federwerkFoldersV1';   // id -> {name, parentId, updatedAtMs, deleted?}
@@ -38,6 +40,11 @@
   // und Aufrufer sie lesen.
   const OFFLOAD_BYTES = Infinity;
   const AWFILE = 'awfile:';
+
+  function emitStatus(detail) {
+    try { if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('federwerk:sync-status', { detail })); }
+    catch { /* Statusanzeige darf den Sync nicht stoeren. */ }
+  }
 
   let lsBackend = null;
   function ls() {
@@ -165,6 +172,7 @@
   function bookEnvelope(b, pages) {
     const pg = pages !== undefined ? pages : ((b && b.pages) || []);
     const bb = b || {};
+    if (bb.office) return { v: 3, pages: pg, office: bb.office };
     const hasDeckData = (Array.isArray(bb.cards) && bb.cards.length > 0)
       || (bb.deckOptions && typeof bb.deckOptions === 'object')
       || (Array.isArray(bb.reviewLog) && bb.reviewLog.length > 0);
@@ -184,6 +192,7 @@
     if (!p || typeof p !== 'object') return out;
     if (Array.isArray(p.pages)) out.pages = p.pages;
     else return out;
+    if (p.office && ['doc','sheet','slides'].includes(p.office.kind)) out.office = p.office;
     if (p.kind === 'flashcards' || p.kind === 'deck') out.kind = 'flashcards';
     if (Array.isArray(p.cards)) out.cards = p.cards;
     if (p.deckOptions && typeof p.deckOptions === 'object') out.deckOptions = p.deckOptions;
@@ -193,6 +202,7 @@
   // Übernimmt Remote-Envelope ins lokale Buch (kind immer, Deckfelder nur bei
   // Decks – ein Notebook-Envelope löscht lokale Karten nie stillschweigend).
   function applyEnvelopeToBook(b, env) {
+    if (env?.office) b.office = env.office;
     b.kind = env && env.kind === 'flashcards' ? 'flashcards' : 'notebook';
     if (b.kind === 'flashcards' && env) {
       b.cards = normDeckCards(env.cards);
@@ -206,6 +216,7 @@
     const deck = isDeckBook(b);
     return {
       v: 2, title: b.title || '', folderId: b.folderId || null, pages: b.pages || [],
+      office: b.office,
       kind: deck ? 'flashcards' : 'notebook',
       cards: deck ? normDeckCards(b.cards) : [],
       deckOptions: deck ? normDeckOptions(b.deckOptions) : null,
@@ -344,7 +355,7 @@
   }
   function toRow(d) {
     return {
-      $id: d.id,
+      $id: d.id, name: d.name, parentId: d.parentId || null,
       title: d.title || '',
       folderId: d.folderId || null,
       content: d.content || '',
@@ -414,7 +425,7 @@
       // serialisiert das ganze Dokument und renderAll() baut Rail, Layers und
       // Thumbnails neu auf. Das passierte bei jedem 5-Sekunden-Poll.
       if (changed === false) return;
-      if (typeof window.persistNow === 'function') window.persistNow();
+      if (typeof window.persistNow === 'function') window.persistNow('sync');
       if (typeof window.renderAll === 'function') window.renderAll();
       else if (typeof window.renderLibrary === 'function') window.renderLibrary();
     } catch { /* ignore */ }
@@ -508,6 +519,7 @@
     }
     const refByHash = await materializeRefs(F, cfg, store, [...need]);
     const { pages: out } = rewriteRefs(env.pages, refByHash, 'pull');
+    if ([...need].some(hash => !refByHash[hash])) throw new Error('Mindestens ein Bild konnte nicht geladen werden.');
     env.pages = out;
     return env;
   }
@@ -529,13 +541,24 @@
     loadConflicts, saveConflicts, recordConflictCopies,
     resolveConflictCopy, clearConflictCopies, listLiveConflictCopies,
 
+    markDeleted(id) {
+      const deleted = lsGet(DELETIONS_KEY, {});
+      deleted[id] = Date.now();
+      lsSet(DELETIONS_KEY, deleted);
+    },
     async syncNow(progress) {
+      if (typeof window !== 'undefined') await window.federwerkReady;
       const F = filesApi();
       const cfg = F.loadConfig();
       const say = typeof progress === 'function' ? progress : () => {};
       const me = await F.session();
       if (!me) throw new Error('Bitte zuerst in den Server-Einstellungen einloggen.');
       const userId = me.id;
+      const owner = JSON.stringify([cfg.base || window.location.origin, userId]);
+      if (lsGet(OWNER_KEY, owner) !== owner) {
+        throw new Error('Diese lokale Bibliothek ist mit einem anderen Konto oder Server verknüpft. Bitte das ursprüngliche Konto oder ein separates Browserprofil verwenden.');
+      }
+      lsSet(OWNER_KEY, owner);
       const store = getStore();
       const books = getBooks();
       const byId = {};
@@ -550,6 +573,7 @@
       // ist nötig, damit Löschungen als Tombstones synchronisiert werden.
       say('Frage Cloud-Stand ab …');
       const rows = await listRows(cfg, 'notes', null);
+      if (rows.length >= 1000) throw new Error('Unvollständige Dokumentliste. Abgleich abgebrochen.');
       const remote = {};
       let maxSeen = lastPull.notes || null;
       for (const r of rows) {
@@ -561,19 +585,6 @@
       const local = {};
       for (const b of books) {
         local[b.id] = { hash: '', updatedAtMs: b.updatedAt || 0 };
-      }
-      // A fresh browser has no local row map. Reconnect same-title documents
-      // so the same document is reused instead of creating a duplicate.
-      for (const rid of Object.keys(remote)) {
-        if (local[rid]) continue;
-        const title = remote[rid].title;
-        const matches = books.filter(b => b && b.title === title && !map[b.id]);
-        if (matches.length === 1) {
-          const bid = matches[0].id;
-          remote[bid] = remote[rid];
-          delete remote[rid];
-          map[bid] = { rowId: remote[bid].row.$id, remoteUpdatedAtMs: remote[bid].updatedAtMs };
-        }
       }
       const F2 = F;
       const contentHashOf = async (b) => {
@@ -591,21 +602,12 @@
       const localClean = {};
       for (const k of Object.keys(local)) if (local[k]) localClean[k] = local[k];
       const plan = planRows(localClean, remote, map);
-      // Collaboration mode: the newest complete document wins. The old
-      // conflict-copy behavior remains available through the pure planner.
-      const lastWritePull = [];
-      const lastWritePush = [];
-      const unresolved = [];
-      for (const item of plan.conflict) {
-        const localTime = localClean[item.id] ? localClean[item.id].updatedAtMs : 0;
-        const remoteTime = remote[item.id] ? remote[item.id].updatedAtMs : 0;
-        if (localTime > remoteTime) lastWritePush.push({ id: item.id, reason: 'last-write-local' });
-        else lastWritePull.push(item);
-      }
-      plan.push.push(...lastWritePush);
-      plan.pull.push(...lastWritePull);
-      plan.conflict = unresolved;
-
+      const deleted = lsGet(DELETIONS_KEY, {});
+      // A missing IndexedDB entry is not evidence that the user deleted it.
+      for (const item of plan.pushDelete) if (!deleted[item.id]) plan.download.push(item);
+      plan.pushDelete = plan.pushDelete.filter(item => deleted[item.id]);
+      // The server retains deletion markers. Absence alone is never a delete.
+      plan.localDelete = plan.localDelete.filter(({id}) => remote[id]?.deletedAtMs);
       const touchMeta = (id, patch) => { map[id] = Object.assign({}, map[id], patch); };
 
       // --- Adopt: beidseitig ohne Meta -> Inhalt vergleichen ---
@@ -615,7 +617,7 @@
           const env = await payloadToEnvelope(F, cfg, store, r);
           const rh = env ? await F.sha256Hex(new TextEncoder().encode(JSON.stringify(hashableBook({
             title: remote[id].title || '', folderId: remote[id].row.folderId || null,
-            pages: env.pages, kind: env.kind, cards: env.cards,
+            pages: env.pages, office: env.office, kind: env.kind, cards: env.cards,
             deckOptions: env.deckOptions, reviewLog: env.reviewLog,
           })))) : 'unlesbar';
           if (rh === localClean[id].hash) {
@@ -632,6 +634,7 @@
           const env = await payloadToEnvelope(F, cfg, store, r);
           if (!env) throw new Error('Inhalt unlesbar');
           const b = byId[id];
+          if ((b.updatedAt || 0) !== localClean[id].updatedAtMs) throw new Error('Während des Abgleichs geändert.');
           b.title = r.title || b.title;
           b.folderId = r.folderId || null;
           b.pages = env.pages;
@@ -651,11 +654,12 @@
           const b = byId[id];
           const copy = JSON.parse(JSON.stringify(b));
           copy.id = 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+          delete copy.cloudRowId;
           copy.title = makeConflictTitle(b.title, Date.now());
           books.unshift(copy);
           // Registry fürs Konflikt-Badge (aktive Nutzerwarnung statt stiller Kopie).
           try { recordConflictCopies([{ id: copy.id, title: copy.title, at: Date.now(), sourceId: id }]); } catch { /* Anzeige-Only */ }
-          map[copy.id] = { rowId: rowIdForBook(copy.id), hash: undefined, remoteUpdatedAtMs: 0 };
+          plan.push.push({ id: copy.id, reason: 'conflict-copy' });
           b.title = r.title || b.title;
           b.folderId = r.folderId || null;
           b.pages = env.pages;
@@ -712,11 +716,15 @@
             updatedAt: nowIso,
             deletedAt: null,
           };
-          await upsertRow(cfg, 'notes', rowId, data, userId);
+          const sentHash = localClean[id]?.hash || await contentHashOf(b);
+          const saved = await upsertRow(cfg, 'notes', rowId, data, userId);
+          if (saved.content !== data.content || saved.deletedAt || saved.title !== data.title) {
+            throw new Error('Der Server hat bereits eine neuere Version.');
+          }
           b.cloudRowId = rowId;
           touchMeta(id, {
-            rowId, hash: await contentHashOf(b),
-            remoteUpdatedAtMs: isoToMs(nowIso),
+            rowId, hash: sentHash,
+            remoteUpdatedAtMs: saved.updatedAt,
             createdAtMs: m.createdAtMs || Date.now(),
           });
           summary.pushed++;
@@ -752,6 +760,11 @@
 
       if (maxSeen) { lastPull.notes = maxSeen; saveLastPull(lastPull); }
       saveRowMap(map);
+      const pendingDeletes = lsGet(DELETIONS_KEY, {});
+      for (const id of Object.keys(deleted)) {
+        if (deleted[id] === pendingDeletes[id] && (!remote[id] || remote[id].deletedAtMs || local[id])) delete pendingDeletes[id];
+      }
+      lsSet(DELETIONS_KEY, pendingDeletes);
       // Leerer Plan = Remote ist identisch zu lokal. Nichts zu uebernehmen,
       // nichts neu zu rendern. (Feldnamen aus planRows(), s. Return oben.)
       const idle = plan.push.length === 0 && plan.pull.length === 0
@@ -759,22 +772,29 @@
         && plan.pushDelete.length === 0 && plan.localDelete.length === 0
         && plan.download.length === 0 && summary.downloaded === 0;
       afterChange(!idle);
+      const active = window.state?.openOfficeId;
+      if (active && document.getElementById('viewOffice')?.classList.contains('active')) {
+        if (!books.some(b => b.id === active)) window.FederwerkOfficeWriter.closeOffice();
+        else if ([...plan.pull, ...plan.conflict].some(item => item.id === active)
+          && !summary.errors.length) window.FederwerkOfficeWriter.openBook(active);
+      }
       return summary;
     },
 
     async syncFolders(cfg, userId, say) {
       say = typeof say === 'function' ? say : () => {};
       const mirror = loadFolders();
+      const initialMirror = JSON.stringify(mirror);
       const fmeta = loadFolderMeta();
       const localChanged = new Set();
-      const localFolderIds = new Set();
+
       // Lokale Ordner aus state.folders (neue Bibliotheks-UI) in den Mirror übernehmen,
       // damit sie hochgesynct werden – state ist führend für Namen.
       try {
         if (typeof window !== 'undefined' && window.state && Array.isArray(window.state.folders)) {
           for (const f of window.state.folders) {
             if (!f || !f.id || !f.name) continue;
-            localFolderIds.add(String(f.id));
+
             const cur = mirror[f.id];
             const nu = { name: f.name, parentId: f.parentId || null, updatedAtMs: Number(f.updatedAt) || Date.now() };
             const m = fmeta[f.id];
@@ -795,25 +815,21 @@
         const localId = Object.keys(mirror).find(fid =>
           (fmeta[fid] && fmeta[fid].rowId === r.$id) || rowIdForBook(fid) === r.$id
         ) || r.$id;
+        if (r.deletedAt) {
+          if (!localChanged.has(localId)) { delete mirror[localId]; delete fmeta[localId]; }
+          continue;
+        }
         remote[localId] = r;
       }
-      // A folder removed locally must not survive in the cloud mirror.
-      for (const fid of Object.keys(mirror)) {
-        if (localFolderIds.has(String(fid))) continue;
-        const rowId = (fmeta[fid] && fmeta[fid].rowId) || rowIdForBook(fid);
-        if (remote[fid] || rows.some(r => r.$id === rowId)) {
-          await api().deleteFolder(rowId);
-          delete remote[fid];
-        }
-        delete mirror[fid];
-        delete fmeta[fid];
-      }
+      // Missing from state is ambiguous (for example during import/restore).
+      // Only an explicit tombstone may delete a remote folder.
       // Pull: remote neuer/ unbekannt
       for (const rid of Object.keys(remote)) {
         const r = remote[rid];
         const rms = isoToMs(r.$updatedAt || r.updatedAt);
         const m = fmeta[rid];
         const cur = mirror[rid];
+        if (cur && cur.deleted) continue;
         const curHash = cur ? folderHash(cur) : undefined;
         if (localChanged.has(rid)) continue;
         if (!m || rms > (m.remoteUpdatedAtMs || 0)) {
@@ -829,17 +845,14 @@
         }
       }
       // Push: lokal neu/geändert (Bücher-Referenzen einsammeln)
-      const books = getBooks();
-      const referenced = new Set();
-      for (const b of books) if (b && b.folderId) referenced.add(b.folderId);
+
       for (const fid of Object.keys(mirror)) {
         const cur = mirror[fid];
         const m = fmeta[fid] || {};
         if (cur.deleted) {
-          if (!remote[fid]) { delete mirror[fid]; delete fmeta[fid]; continue; }
-          const nowIso = msToIso(Date.now());
           const rowId = m.rowId || rowIdForBook(fid);
-          await api().deleteFolder(rowId).catch(() => null);
+          if (remote[fid] || rows.some(r => r.$id === rowId)) await api().deleteFolder(rowId);
+          // Delete the tombstone only after the remote absence was confirmed.
           delete mirror[fid]; delete fmeta[fid];
           continue;
         }
@@ -852,7 +865,8 @@
           fmeta[fid] = { hash: h, remoteUpdatedAtMs: isoToMs(nowIso), rowId: rowIdForBook(fid) };
         }
       }
-      void referenced;
+
+      if (initialMirror !== JSON.stringify(loadFolders())) throw new Error('Ordner während der Übertragung geändert. Bitte erneut synchronisieren.');
       saveFolders(mirror); saveFolderMeta(fmeta);
       // Mirror zurück in state.folders spiegeln + UI aktualisieren
       try {
@@ -862,7 +876,7 @@
           if (F && F.fromMirror) {
             const next = F.fromMirror(mirror);
             window.state.folders = next;
-            if (typeof window.persistNow === 'function') { try { window.persistNow(); } catch { /* ignore */ } }
+            if (typeof window.persistNow === 'function') { try { window.persistNow('sync'); } catch { /* ignore */ } }
             else if (typeof window.renderLibrary === 'function') { try { window.renderLibrary(); } catch { /* ignore */ } }
             else if (typeof window.refreshFoldersFromMirror === 'function') { try { window.refreshFoldersFromMirror(); } catch { /* ignore */ } }
           }
@@ -871,7 +885,7 @@
     },
 
     /* ---------- Realtime: SSE statt WebSocket ---------- */
-    _rt: { es: null, onChange: null, poll: null, connected: false },
+    _rt: { es: null, onChange: null, connected: false },
     rtChannels() { return ['docs', 'folders']; },
     startRealtime(onChange) {
       Sync.stopRealtime();
@@ -882,51 +896,34 @@
       // hat, holt der regulaere Pull - damit ist eine Fehlmeldung im Kanal
       // harmlos und ein Datenleck ueber den Kanal ausgeschlossen.
       const fire = () => {
+        emitStatus({ state: 'changed' });
         clearTimeout(st.deb);
-        st.deb = setTimeout(() => { try { st.onChange && st.onChange(); } catch { /* manueller Sync bleibt moeglich */ } }, 2500);
+        st.deb = setTimeout(() => { try { st.onChange && st.onChange(); } catch { /* manueller Sync bleibt moeglich */ } }, 650);
       };
       st.fire = fire;
 
       const handle = api().subscribe(Sync.rtChannels(), null, fire);
       st.es = handle.es;
 
-      // Fallback-Poll laeuft nur, solange der Kanal NICHT steht. Sonst macht er
-      // exakt dieselbe Arbeit zweimal: kompletter Zeilenabruf plus SHA-256 ueber
-      // jedes Buch-JSON, gefolgt von persistNow() und renderAll().
-      clearInterval(st.poll);
-      st.poll = setInterval(() => {
-        if (st.connected) return;
-        if (st.onChange) { try { st.onChange(); } catch { /* ignore */ } }
-      }, 5000);
-
-      st.connected = true;
-      // SSE verbindet sich selbst und wird selbst wieder verbunden; wir
-      // beobachten nur den Zustand fuer die Statusanzeige und den Poll.
-      const pollStatus = setInterval(() => {
-        const rs = st.es && st.es.readyState;
-        const connected = rs === 1;
-        if (connected === st.connected) return;
+      function connection(connected) {
+        if (st.es !== handle.es) return;
         st.connected = connected;
-        if (connected) clearInterval(st.poll);
-        else {
-          clearInterval(st.poll);
-          st.poll = setInterval(() => {
-            if (st.onChange) { try { st.onChange(); } catch { /* ignore */ } }
-          }, 5000);
-        }
-      }, 2000);
-      st.pollStatus = pollStatus;
-
+        emitStatus({ state: 'realtime', connected, enabled: true });
+        if (connected) st.onChange?.();
+      }
+      st.es.addEventListener('open', () => connection(true));
+      st.es.addEventListener('error', () => connection(false));
       return true;
     },
     stopRealtime() {
       const st = Sync._rt;
       clearTimeout(st.deb);
-      clearInterval(st.poll);
-      clearInterval(st.pollStatus);
+
+      st.fire = null;
       st.onChange = null;
       try { if (st.es) st.es.close(); } catch { /* ignore */ }
       st.es = null; st.connected = false;
+      emitStatus({ state: 'realtime', connected: false, enabled: false });
     },
     rtStatus() { return Sync._rt.connected ? 'verbunden' : 'aus'; },
   };
@@ -943,37 +940,50 @@
         const el = UI._el('awDiagnosticsLog');
         if (el) el.textContent = UI._errors.join('\n');
       },
-      async syncNow() {
+      async syncNow(automatic = false) {
+        if (UI.running) { UI.queued = true; return; }
+        if (automatic && (!Sync._rt.connected || !navigator.onLine)) return;
+        UI.running = true;
+        const epoch = UI.epoch;
+        emitStatus({ state: 'pending' });
         UI._say('☁ Notizen werden synchronisiert …');
         try {
           const r = await Sync.syncNow(s => UI._say('☁ ' + s));
+          if (epoch !== UI.epoch) return;
           let s = `☁ Notizen fertig: ⬆${r.pushed} ⬇${r.pulled + r.downloaded}`;
           if (r.conflicts.length) s += ` | ⚠ Konflikt: ${r.conflicts.join(', ')} (als Kopie behalten – siehe Badge in der Bibliothek)`;
           if (r.deleted) s += ` | 🗑 ${r.deleted} gelöscht`;
           if (r.errors.length) s += ` | ⚠ ${r.errors.length} Fehler`;
           for (const e of r.errors) UI._log(e);
           UI._say(s);
+          emitStatus({ state: r.errors.length ? 'error' : 'success', error: r.errors[0], result: r, at: Date.now() });
           try { if (typeof window !== 'undefined' && typeof window.renderConflictBanner === 'function') window.renderConflictBanner(); } catch { /* Anzeige-Only */ }
           try { if (typeof window !== 'undefined' && typeof window.renderLibrary === 'function') window.renderLibrary(); } catch { /* Anzeige-Only */ }
           const fw = window.FederwerkFilesUI;
           if (fw && fw.refresh) fw.refresh(false);
         } catch (e) {
+          if (epoch !== UI.epoch) return;
+          emitStatus({ state: 'error', error: e && e.message ? e.message : String(e), at: Date.now() });
           UI._log('Sync: ' + (e && e.message ? e.message : e));
           UI._say('☁ Sync fehlgeschlagen: ' + e.message);
-          if (typeof alert !== 'undefined') alert('Notizen-Sync fehlgeschlagen:\n' + e.message);
+          if (!automatic && typeof alert !== 'undefined') alert('Notizen-Sync fehlgeschlagen:\n' + e.message);
+        } finally {
+          UI.running = false;
+          if (UI.queued) { UI.queued = false; UI.syncNow(true); }
         }
       },
       toggleRealtime(on) {
         try {
           const F = window.FederwerkFiles;
-          const cfg = F ? F.loadConfig() : {};
           if (F) F.saveConfig({ realtime: !!on });
           if (on) {
-            Sync.startRealtime(() => UI.syncNow());
-            UI._say('☁ Live-Sync an – Realtime + 5-Sekunden-Fallback aktiv.');
+            UI.boot();
+            UI._say('☁ Live-Kanal verbindet …');
+            emitStatus({ state: 'realtime', connected: false, enabled: true });
           } else {
-            Sync.stopRealtime();
+            UI.boot();
             UI._say('☁ Realtime aus – nur manueller Sync.');
+            emitStatus({ state: 'realtime', connected: false, enabled: false });
           }
         } catch (e) { UI._say('☁ Realtime-Fehler: ' + e.message); }
       },
@@ -1020,17 +1030,24 @@
         const log = UI._el('awDiagnosticsLog');
         if (log) log.textContent = UI._errors.join('\n');
       },
-      boot() {
+      epoch: 0,
+      async boot() {
+        const epoch = ++UI.epoch;
+        Sync.stopRealtime();
+        if (!navigator.onLine || !window.FederwerkFiles?.loadConfig().realtime) return;
         try {
-          const F = window.FederwerkFiles;
-          if (F && F.loadConfig().realtime) {
-            Sync.startRealtime(() => UI.syncNow());
-          }
-        } catch { /* stiller Start, kein Realtime */ }
+          const user = await api().session();
+          if (!user || epoch !== UI.epoch) return;
+          Sync.startRealtime(() => UI.syncNow(true));
+        } catch (e) { UI._log(e.message); }
       },
     };
+    window.addEventListener('federwerk:local-change', () => Sync._rt.fire?.());
+    window.addEventListener('federwerk:account-change', UI.boot);
+    window.addEventListener('online', UI.boot);
+    window.addEventListener('offline', UI.boot);
     window.FederwerkSyncUI = UI;
-    document.addEventListener('DOMContentLoaded', () => setTimeout(() => UI.boot(), 1500));
+    document.addEventListener('DOMContentLoaded', () => UI.boot());
   }
 
   if (typeof module !== 'undefined' && module.exports) module.exports = Sync;

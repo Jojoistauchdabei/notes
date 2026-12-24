@@ -1,0 +1,171 @@
+/* One set of drawing controls for Pencil, touch and desktop. Keep the existing
+   tool handlers, split panes, page previews and continuous scrolling. */
+(() => {
+  const view = document.getElementById('viewBook');
+  if (!view?.classList.contains('ink-editor')) return;
+  const get = id => document.getElementById(id);
+  const dock = get('toolbar');
+  const head = document.querySelector('.app-header');
+  const icon = name => '<svg class="ico" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+  const button = (label, content, action) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.innerHTML = content;
+    b.onclick = action;
+    return b;
+  };
+  const make = (cls, parent) => {
+    const div = document.createElement('div');
+    div.className = cls;
+    parent.append(div);
+    return div;
+  };
+
+  head.querySelector('.app-brand').replaceWith(document.querySelector('.dash-logo').cloneNode(true));
+  const tab = make('ink-tab', head);
+  const title = document.createElement('input');
+  title.setAttribute('aria-label', 'Notizbuch umbenennen');
+  title.maxLength = 180;
+  title.onchange = () => renameBookInPane(title.value, activePaneIdx());
+  title.onkeydown = e => { if (e.key === 'Enter') title.blur(); };
+  tab.append(title, button('Zur Bibliothek', '×', showLibrary));
+  head.append(button('Neues Notizbuch', '+', createNotebook));
+  head.append(document.querySelector('.dash-top-status').cloneNode(true));
+  head.append(button('Seite per E-Mail teilen', '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>',
+    () => window.FederwerkOfficeWriter.emailShareCanvas(activePaneIdx())));
+  head.append(head.querySelector('.app-bar-actions'));
+  const nav = document.createElement('div');
+  nav.className = 'ink-nav no-print';
+  view.prepend(nav);
+  const history = make('ink-history ink-pill', nav);
+  const actions = dock.querySelector('.tool-group--actions');
+  history.append(...Array.from(actions.querySelectorAll('button')).slice(0,2));
+  nav.prepend(button('Zur Bibliothek', icon('arrow-left'), showLibrary));
+  const pager = make('ink-pages ink-pill', nav);
+  function step(n) {
+    const idx = activePaneIdx();
+    const pages = paneBook(idx)?.pages || [];
+    const next = pages[pages.findIndex(p => p.id === panePageId(idx)) + n];
+    if (next) gotoPageInPane(next.id, idx);
+  }
+  const count = document.createElement('span');
+  const prev = button('Vorherige Seite', '‹', () => step(-1));
+  const next = button('Nächste Seite', '›', () => step(1));
+  pager.append(prev,count,next);
+  const pagesButton = button('Seitenübersicht umschalten',icon('pages'),e => {
+    const idx = activePaneIdx();
+    if (narrow.matches) {
+      get(idx ? 'pageRailB':'pageRail').classList.toggle('is-collapsed');
+    } else toggleRail(idx,e);
+  });
+  pagesButton.className = 'ink-pill';
+  nav.append(pagesButton);
+  const side = make('ink-side no-print', view);
+  const timer = make('ink-clock',side);
+  timer.innerHTML = icon('solid-stopwatch') + '<strong>25:00</strong>';
+  const play = button('Timer starten','▶',() => get('focusToggle').click());
+  timer.append(play,button('Timer zurücksetzen',icon('solid-refresh'),() => get('focusReset').click()));
+  new MutationObserver(() => {
+    timer.querySelector('strong').textContent = get('focusTime').textContent;
+    play.textContent = get('focusToggle').textContent;
+    play.title = get('focusToggle').getAttribute('aria-label');
+    play.setAttribute('aria-label',play.title);
+  }).observe(get('focusTime'), {childList:true});
+  const palette = make('ink-palette ink-pill',side);
+  const colors = [['Anthrazit','#292738'],['Violett','#a77aef'],['Blau','#478eed'],['Grün','#78b964'],['Gelb','#ffca49'],['Koralle','#ffac9f']];
+  const options = make('ink-options no-print',view);
+  options.hidden = true;
+  function showOptions() {
+    options.hidden = !options.hidden;
+    more.setAttribute('aria-expanded', String(!options.hidden));
+  }
+  const more = button('Weitere Werkzeuge und Import', '•••',showOptions);
+  palette.append(button('Stiftstärke und Farben',icon('solid-pen'),showOptions));
+  for (const [label,color] of colors) {
+    const swatch = button(label,'',() => {
+      if (!['pen','marker','text'].includes(tool)) setTool('pen');
+      setColor(color);
+    });
+    swatch.style.setProperty('--swatch',color);
+    swatch.dataset.color = color;
+    palette.append(swatch);
+  }
+  palette.append(button('Weitere Farben und Einstellungen','•••',showOptions));
+  const tools = get('toolButtons');
+  const image = actions.querySelector('[onclick*="imgFile"]');
+  tools.insertBefore(image,tools.querySelector('[data-tool=text]'));
+  tools.prepend(get('fingerDrawToggle'));
+  tools.append(more);
+  options.append(dock.querySelector('.tool-group--colors'), get('eraserMode').closest('.tool-group'));
+  options.append(tools.querySelector('[onclick="openCanvasFlow()"]'),actions);
+  dock.querySelectorAll('.sep,.tool-group--nav,.tool-group:empty').forEach(el => el.remove());
+  dock.querySelectorAll('.tool-group').forEach(el => { if (!el.children.length) el.remove(); });
+  const docOptions = make('ink-doc-options no-print',view);
+  docOptions.hidden = true;
+  docOptions.append(view.querySelector('.book-nav'));
+  for (const pane of view.querySelectorAll('.split-pane')) {
+    const idx = Number(pane.dataset.pane);
+    const bar = pane.querySelector('.pane-bar');
+    docOptions.append(bar);
+    bar.addEventListener('focusin',()=>setActivePane(idx));
+    const rail = pane.querySelector('.page-rail');
+    const wrapper = document.createElement('aside');
+    wrapper.className = 'ink-rail no-print';
+    rail.replaceWith(wrapper);
+    const heading = make('ink-rail-heading',wrapper);
+    heading.innerHTML = icon('pages') + '<b>Seiten</b>';
+    heading.append(button('Neue Seite','+',e => addPageInPane(idx,e)));
+    wrapper.append(rail);
+  }
+  const config = button('Papier, Seiten und geteilte Ansicht',icon('settings'),()=>{
+    docOptions.hidden = !docOptions.hidden;
+    options.hidden = true;
+  });
+  nav.firstElementChild.after(config);
+  const cleanup = () => {
+    options.hidden = docOptions.hidden = true;
+    more.setAttribute('aria-expanded','false');
+  };
+  document.addEventListener('pointerdown', e => {
+    if (!e.target.closest('.ink-options,.ink-doc-options,.ink-nav,.ink-palette,#toolbar')) cleanup();
+  });
+  document.addEventListener('keydown', e => { if(e.key==='Escape') cleanup(); });
+  view.addEventListener('click',e=>{
+    if (e.target.closest('.ink-options button,.ink-doc-options button')) cleanup();
+    if (narrow.matches && e.target.closest('.page-thumb')) e.target.closest('.page-rail')?.classList.add('is-collapsed');
+  });
+  function refresh() {
+    const i = activePaneIdx();
+    const book = paneBook(i);
+    if (!book) return;
+    history.firstElementChild.disabled = !undoStack.length;
+    history.lastElementChild.disabled = !redoStack.length;
+    if (document.activeElement !== title) title.value = book.title;
+    const pos = book.pages.findIndex(p => p.id === panePageId(i));
+    count.textContent = (pos+1) + ' / ' + book.pages.length;
+    prev.disabled = pos <= 0;
+    next.disabled = pos >= book.pages.length-1;
+    pagesButton.setAttribute('aria-expanded',String(!get(i ? 'pageRailB':'pageRail').classList.contains('is-collapsed')));
+    docOptions.querySelectorAll('.pane-bar').forEach((el,j)=>{el.hidden = i !== j;});
+    for (const el of palette.querySelectorAll('[data-color]')) el.setAttribute('aria-pressed',String(el.dataset.color===penColor));
+    get('penColor').value = penColor;
+    for (const el of tools.querySelectorAll('[data-tool]')) el.setAttribute('aria-pressed',String(el.dataset.tool===tool));
+  }
+  window.refreshInkEditor = refresh;
+  const narrow = matchMedia('(max-width: 800px)');
+  function adjustRail() {
+    if (narrow.matches) {
+      for (const id of ['pageRail','pageRailB']) get(id).classList.add('is-collapsed');
+    } else applyRailState();
+    refresh();
+  }
+  narrow.addEventListener('change',adjustRail);
+  if (narrow.matches) window.federwerkReady.then(adjustRail);
+  const changes = new MutationObserver(refresh);
+  for (const key of ['statusPage','statusPageB','pageRail','pageRailB','pane0','pane1']) {
+    changes.observe(get(key),{attributes:true,attributeFilter:['class'],childList:true});
+  }
+  new MutationObserver(()=>{ cleanup(); refresh(); }).observe(view,{attributes:true,attributeFilter:['class']});
+})();

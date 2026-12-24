@@ -45,6 +45,7 @@
   }
 
   function requestSave(book) {
+    book.updatedAt = Date.now();
     const ctx = (typeof state !== 'undefined' && state.office) ? state.office : null;
     if (ctx && typeof ctx.save === 'function') { ctx.save(book); return; }
     if (typeof persistNow === 'function') persistNow();
@@ -319,7 +320,8 @@
   }
 
   function flushSave(book) {
-    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (!saveTimer) return;
+    clearTimeout(saveTimer); saveTimer = null;
     if (book) requestSave(book);
   }
 
@@ -687,6 +689,7 @@
     a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
     sag('Exportiert: ' + name);
+    return name;
   }
 
   /* -- Aufbau ------------------------------------------------------------ */

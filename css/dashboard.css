@@ -1,0 +1,114 @@
+/* Bibliothek und Dokumentnavigation */
+.library-home [hidden], #viewOffice [hidden] {display:none!important}
+.library-home .dash-sidebar,.office-sidebar {overflow-y:auto}
+.library-home .dash-topbar,.office-topbar {gap:clamp(12px,3vw,48px)}
+.dash-search,.dash-search input {min-width:0}
+.dash-top-status {margin-left:auto}
+.dash-user {height:44px;width:auto;flex-basis:auto;padding-left:22px}
+.dash-user .ico {width:23px;height:23px}
+[data-sync-state] span {color:#8e765d}
+[data-sync-state="live"] span,[data-sync-state="success"] span {color:#398640}
+[data-sync-state="error"] span {color:#b4432c}
+.dash-sync small {overflow-wrap:anywhere}
+#viewLibrary.active .dash-welcome>div {transform:translateY(8px)}
+#viewLibrary.active .dash-welcome h1 {overflow-wrap:anywhere}
+#viewLibrary.active .library-main>.dash-section-head {width:auto;gap:14px;flex-wrap:wrap;margin-bottom:22px}
+#viewLibrary.active .dash-section-head h2 {font-size:23px;overflow-wrap:anywhere}
+.library-actions,#folderTrail {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.library-actions button,#folderTrail button,.dash-activity button {color:#844f2d;background:none;border:0;box-shadow:none;padding:6px}
+#folderTrail:not(:empty) {margin:0 0 22px}
+#folderTrail button {max-width:100%;overflow-wrap:anywhere}
+#folderTrail button:hover,.library-actions button:hover,.dash-activity button:hover {background:#f9ead9}
+#createMenu {position:relative;z-index:71}
+#createMenu summary,#showTools {background:#604532;color:#fff;cursor:pointer;border-radius:22px;padding:9px 20px;list-style:none}
+#createMenu summary::-webkit-details-marker {display:none}
+#createMenu div {position:absolute;right:0;top:calc(100% + 6px);display:grid;width:min(255px,70vw);background:#fffbf5;padding:8px;border:1px solid #ecddcd;border-radius:16px;box-shadow:0 8px 26px #50351b20}
+#createMenu button {text-align:left;padding:10px 12px}
+#viewLibrary:not([data-page="home"]) .dash-lower,#viewLibrary:not([data-page="home"]) .dash-welcome {display:none}
+#viewLibrary.active .library-home #libraryGrid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(224px,100%),1fr));gap:18px}
+#viewLibrary.active #libraryGrid>.notebook-cover {display:flex!important;position:relative;overflow:visible;min-width:0}
+#viewLibrary.active #libraryGrid>.library-empty,#viewLibrary.active #libraryGrid>.explorer-empty {display:block!important}
+#viewLibrary.active #libraryGrid .explorer-folder-grid {display:grid;width:100%;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),166px));gap:22px 18px}
+#viewLibrary.active .explorer-folder-card {width:100%;min-width:0;padding:24px 12px 10px;isolation:isolate}
+#viewLibrary.active .explorer-folder-card:before {top:0;z-index:-1}
+#viewLibrary.active .explorer-folder-card:not(.dash-new-workspace):after {content:"";position:absolute;inset:23px 0 0;z-index:-1;background:#ffffff35;border-top:1px solid #ffffff99;border-radius:16px}
+#viewLibrary.active .dash-new-workspace:before {display:none}
+.explorer-folder-name,.activity-row,.notebook-title {overflow-wrap:anywhere;max-width:100%}
+.library-home .notebook-cover:has(.notebook-menu:not([hidden])) {z-index:10}
+.library-home .notebook-body {position:relative;height:100%}
+.library-home .notebook-menu {top:36px;bottom:auto;max-height:45vh;overflow:auto;width:190px}
+.library-home .notebook-menu select {display:block;max-width:100%}
+.library-home .notebook-menu-anchor {top:6px;bottom:auto}
+.library-home .notebook-title {padding-right:34px}
+#viewLibrary.active .dash-lower {width:100%;gap:30px;grid-template-columns:minmax(0,1fr) min(34%,357px)}
+#viewLibrary.active .dash-activity {width:100%}
+#viewLibrary.active .dash-recent {width:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),224px))}
+#viewLibrary.active .dash-recent:not(:has(button)) {display:block;color:#816d5b}
+#viewLibrary.active .dash-recent-card {text-align:left;color:#493427;background:#fffbf4;min-width:0}
+.dash-document-preview {background:#eee7dc}
+#activityItems,#viewLibrary[data-page="activity"] #libraryGrid {display:flex;flex-direction:column}
+#viewLibrary.active[data-page="activity"] .library-home #libraryGrid {display:flex}
+#viewLibrary.active .activity-row {width:100%;text-align:left;padding:12px 4px;color:#473225;background:transparent;border:0;border-bottom:1px solid #efdfcc;box-shadow:none;border-radius:0}
+#viewLibrary.active .activity-row:hover {background:#faeddd}
+.activity-row small {display:block;margin-top:4px;color:#82664d}
+.dash-activity>button {margin-top:12px}
+#showTools {position:fixed;right:20px;top:142px}
+#viewOffice .office-sidebar nav button:first-child {background:transparent;color:inherit}
+#viewOffice .office-sidebar nav button:hover {background:#f7e3cf}
+#viewOffice .fw-office-io {flex-shrink:0}
+#viewOffice .office-email-share {color:#674d37;background:#fff9f0}
+@media(min-width:1101px){
+  #viewLibrary.active .library-main {padding-right:242px}
+  #viewLibrary.active .dashboard-tools {right:20px;max-height:calc(100dvh - 150px);overflow:auto}
+  #viewLibrary.active .dash-lower {width:calc(100% + 242px);margin-top:48px}
+  #viewLibrary.active[data-page="home"] #libraryGrid {min-height:180px}
+}
+@media(max-width:1100px){
+  #viewLibrary.active .dash-sidebar nav button,#viewOffice.active .office-sidebar nav button {font-size:0;gap:0;justify-content:center;padding:12px 0}
+  .dash-sidebar .dash-logo b,.office-sidebar .dash-logo b,#showTools {display:none}
+  .dash-sync b,.dash-sync small {display:none}
+  #viewLibrary.active .dash-lower {width:100%;grid-template-columns:1fr}
+  #viewLibrary.active .dash-welcome {margin:10px 0 36px}
+  #viewLibrary.active .dash-welcome>div {transform:none}
+  #viewOffice .fw-office-toolbar:not([hidden]) {display:flex;position:static;flex-direction:row;width:100%;height:52px;flex:0 0 52px;padding:4px;overflow:visible}
+  #viewOffice .fw-office-overflow-menu {top:100%;bottom:auto;right:0}
+}
+@media(max-width:640px){
+  .library-home {grid-template-columns:54px minmax(0,1fr)}
+  .dash-sidebar {padding:16px 4px}
+  .dash-sidebar .dash-logo {padding:0 0 16px}
+  .dash-sidebar .dash-logo .dash-feather {width:40px;height:40px;flex-basis:40px}
+  .dash-topbar .dash-user {display:none}
+  #viewLibrary.active .dash-welcome h1 {font-size:24px}
+  .dash-welcome p {font-size:16px}
+  #viewLibrary.active #libraryGrid .explorer-folder-grid {grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr));gap:12px}
+  #viewLibrary.active .dash-section-head {flex-wrap:wrap}
+  #viewLibrary.active .dash-section-head button {font-size:14px;padding:6px}
+  .library-actions {gap:4px}
+}
+
+/* Office */
+#viewOffice .fw-office-status:not(:empty) {display:block;background:#fff9f0;color:#694e38;padding:9px 18px;max-height:90px;overflow:auto;opacity:1}
+#viewOffice .fw-office-toolbar {overflow:visible}
+#viewOffice .office-actions {position:relative;z-index:95}
+#viewOffice .office-actions-menu {position:absolute;right:0;top:100%;display:grid;min-width:195px;max-height:55vh;overflow:auto;gap:3px;padding:8px;background:#fffbf5;border:1px solid #ecddcd;border-radius:16px;box-shadow:0 8px 26px #50351b20}
+#viewOffice .office-actions-menu button {white-space:nowrap;text-align:left;background:none;color:#604532;border:0;box-shadow:none;padding:10px}
+#viewOffice .office-actions-menu button:hover {background:#f9ead9}
+#viewOffice .fw-office-bar h2 {min-width:0;overflow-wrap:anywhere;max-height:2.5em;overflow:auto}
+#viewOffice .fw-office-bar h2:before {background:#dce8f8;color:#3065a0;content:"W";font-size:0.88em;font-weight:700}
+#viewOffice[data-kind=sheet] .fw-office-bar h2:before {background:#deebd7;color:#46763c;content:"G"}
+#viewOffice[data-kind=slides] .fw-office-bar h2:before {background:#f7dfca;color:#a05422;content:"D"}
+#viewOffice .fw-office-kind {display:none}
+#viewOffice .fw-office-bar #officeBack {left:64px}
+@media(min-width:641px) and (max-width:1100px){
+  #viewOffice .fw-office-bar #officeBack {top:0;left:24px;margin:0}
+  #viewOffice .fw-office-bar {padding-bottom:12px}
+}
+@media(max-width:640px){
+  #viewOffice .fw-office-bar #officeBack {left:14px}
+  #viewOffice .fw-office-overflow-menu {right:-12px}
+}
+#viewLibrary.active #libraryGrid>.library-empty,#viewLibrary.active #libraryGrid>.library-hints,#viewLibrary.active #libraryGrid>.explorer-folder-grid {grid-column:1/-1}
+#viewLibrary.active .dash-document-preview {display:flex;align-items:center;justify-content:center;gap:10px;overflow:hidden;padding:10px;height:104px;border-radius:9px}
+.dash-document-preview .ico {flex:0 0 32px;width:32px;height:32px}
+.dash-document-preview span {font-size:13px;overflow-wrap:anywhere;max-height:100%;overflow:hidden}

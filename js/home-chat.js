@@ -1,0 +1,148 @@
+(function () {
+  'use strict';
+
+  const STORAGE_KEY = 'federwerk.homeChat.v1';
+  let state = { chats: [], activeId: null, draft: '' };
+  let root;
+
+  const icon = (name) => {
+    const paths = {
+      plus: '<path d="M12 5v14M5 12h14"/>',
+      close: '<path d="m18 6-12 12M6 6l12 12"/>',
+      chat: '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z"/>',
+      send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+      more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+      spark: '<path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-2-5.8L4 11l6-2.2L12 3Z"/><path d="m19 14 1 2.5 2.5 1-2.5 1L19 21l-1-2.5-2.5-1 2.5-1L19 14Z"/>',
+      alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4m0 4h.01"/>'
+    };
+    return '<svg viewBox="0 0 24 24" aria-hidden="true">' + (paths[name] || '') + '</svg>';
+  };
+
+  function load() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      if (saved && Array.isArray(saved.chats)) state = saved;
+    } catch (_) { /* Ignore damaged local drafts. */ }
+  }
+
+  function save() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); return true; }
+    catch (_) { return false; }
+  }
+
+  function activeChat() { return state.chats.find(chat => chat.id === state.activeId) || null; }
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+  }
+
+  function mount() {
+    if (root) return;
+    root = document.createElement('section');
+    root.className = 'fw-home-chat';
+    root.id = 'fwHomeChat';
+    root.setAttribute('aria-label', 'Federwerk KI-Chat');
+    root.innerHTML = `
+      <button class="fw-home-chat__scrim" type="button" data-chat-close aria-label="Chat schließen"></button>
+      <aside class="fw-home-chat__panel" role="dialog" aria-modal="true" aria-labelledby="fwChatTitle">
+        <header class="fw-home-chat__header">
+          <div class="fw-home-chat__brand">${icon('spark')}<div><strong id="fwChatTitle">Federwerk KI</strong><span>Dein Lernbegleiter</span></div></div>
+          <button class="fw-home-chat__icon-btn" type="button" data-chat-close aria-label="Chat schließen">${icon('close')}</button>
+        </header>
+        <div class="fw-home-chat__layout">
+          <nav class="fw-home-chat__rail" aria-label="Chatverlauf">
+            <button type="button" class="fw-home-chat__new" data-chat-new>${icon('plus')}<span>Neuer Chat</span></button>
+            <div class="fw-home-chat__rail-label">Deine Chats</div>
+            <div class="fw-home-chat__history" data-chat-history></div>
+            <div class="fw-home-chat__local-note">${icon('alert')}<span>Chats werden nur auf diesem Gerät gespeichert.</span></div>
+          </nav>
+          <main class="fw-home-chat__main">
+            <div class="fw-home-chat__conversation" data-chat-conversation></div>
+            <form class="fw-home-chat__composer" data-chat-form>
+              <label class="fw-home-chat__input-wrap"><span class="fw-home-chat__sr-only">Nachricht schreiben</span><textarea rows="1" maxlength="4000" placeholder="Frag etwas oder notiere einen Gedanken …" data-chat-input></textarea><button type="submit" aria-label="Nachricht senden" title="Nachricht senden">${icon('send')}</button></label>
+              <div class="fw-home-chat__composer-foot"><span>Enter zum Senden · Shift + Enter für neue Zeile</span><span class="fw-home-chat__draft-state" data-chat-state>Entwurf lokal</span></div>
+            </form>
+          </main>
+        </div>
+      </aside>`;
+    document.body.appendChild(root);
+    root.addEventListener('click', onClick);
+    root.querySelector('[data-chat-form]').addEventListener('submit', onSubmit);
+    root.querySelector('[data-chat-input]').addEventListener('keydown', onKeydown);
+    root.querySelector('[data-chat-input]').addEventListener('input', event => {
+      state.draft = event.target.value;
+      root.querySelector('[data-chat-state]').textContent = save() ? 'Entwurf lokal' : 'Speichern fehlgeschlagen';
+    });
+    root.querySelector('[data-chat-input]').value = state.draft || '';
+    render();
+  }
+
+  function onClick(event) {
+    if (event.target.closest('[data-chat-close]')) close();
+    if (event.target.closest('[data-chat-new]')) newChat();
+    const item = event.target.closest('[data-chat-id]');
+    if (item) { state.activeId = item.dataset.chatId; save(); render(); }
+  }
+
+  function onKeydown(event) {
+    if (event.key === 'Escape') close();
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault(); root.querySelector('[data-chat-form]').requestSubmit();
+    }
+  }
+
+  function onSubmit(event) {
+    event.preventDefault();
+    const input = root.querySelector('[data-chat-input]');
+    const text = input.value.trim();
+    if (!text) return;
+    let chat = activeChat();
+    if (!chat) {
+      chat = { id: (window.crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now())), title: text.slice(0, 42), updated: Date.now(), messages: [] };
+      state.chats.unshift(chat); state.activeId = chat.id;
+    }
+    chat.messages.push({ role: 'user', text, at: Date.now() });
+    chat.title = chat.messages.length === 1 ? text.slice(0, 42) : chat.title;
+    chat.updated = Date.now();
+    input.value = '';
+    state.draft = '';
+    const stored = save(); render();
+    root.querySelector('[data-chat-state]').textContent = stored ? 'Lokal gespeichert' : 'Speichern fehlgeschlagen';
+  }
+
+  function newChat() {
+    state.activeId = null; state.draft = ''; root.querySelector('[data-chat-input]').value = ''; save(); render();
+    root.querySelector('[data-chat-input]').focus();
+  }
+
+  function render() {
+    if (!root) return;
+    const history = root.querySelector('[data-chat-history]');
+    const chat = activeChat();
+    history.innerHTML = state.chats.length ? state.chats.slice().sort((a, b) => b.updated - a.updated).map(item =>
+      `<button type="button" class="fw-home-chat__history-item${item.id === state.activeId ? ' is-active' : ''}" data-chat-id="${esc(item.id)}">${icon('chat')}<span>${esc(item.title || 'Neuer Chat')}</span></button>`
+    ).join('') : '<p class="fw-home-chat__empty-history">Noch keine Chats</p>';
+    const conversation = root.querySelector('[data-chat-conversation]');
+    if (!chat || !chat.messages.length) {
+      conversation.innerHTML = `<div class="fw-home-chat__welcome"><div class="fw-home-chat__orb">${icon('spark')}</div><p class="fw-home-chat__eyebrow">Lernen beginnt mit einer Frage</p><h2>Wobei kann ich dir helfen?</h2><p class="fw-home-chat__welcome-copy">Schreib deine Frage oder halte hier einen Gedanken fest. Deine Eingaben bleiben als lokaler Entwurf erhalten.</p><div class="fw-home-chat__suggestions"><button type="button" data-suggestion="Erkläre mir ein schwieriges Thema einfach">${icon('spark')}Ein Thema einfach erklären</button><button type="button" data-suggestion="Hilf mir, einen Lernplan zu erstellen">${icon('chat')}Lernplan erstellen</button></div><div class="fw-home-chat__availability">${icon('alert')}<span><strong>KI-Modell nicht verbunden</strong><br>Nachrichten werden gespeichert, aber derzeit nicht beantwortet.</span></div></div>`;
+      conversation.querySelectorAll('[data-suggestion]').forEach(button => button.addEventListener('click', () => {
+        const input = root.querySelector('[data-chat-input]'); input.value = button.dataset.suggestion; input.focus();
+      }));
+    } else {
+      conversation.innerHTML = `<div class="fw-home-chat__message-list">${chat.messages.map(message => `<article class="fw-home-chat__message fw-home-chat__message--${message.role}"><div class="fw-home-chat__message-avatar">${message.role === 'user' ? 'Du' : icon('spark')}</div><div class="fw-home-chat__message-body"><span class="fw-home-chat__message-author">${message.role === 'user' ? 'Du' : 'Federwerk KI'}</span><p>${esc(message.text).replace(/\n/g, '<br>')}</p></div></article>`).join('')}<div class="fw-home-chat__availability fw-home-chat__availability--inline">${icon('alert')}<span><strong>KI-Modell nicht verbunden</strong><br>Dieser Chat wird lokal als Entwurf gespeichert. Eine KI-Antwort ist aktuell nicht verfügbar.</span></div></div>`;
+    }
+  }
+
+  function open() {
+    mount(); root.inert = false; root.classList.add('is-open'); document.body.classList.add('fw-home-chat-open');
+    root.querySelector('[data-chat-input]').focus({ preventScroll: true });
+  }
+  function close() {
+    if (!root) return;
+    root.inert = true; root.classList.remove('is-open'); document.body.classList.remove('fw-home-chat-open');
+  }
+  window.toggleHomeChat = function () {
+    if (!root || !root.classList.contains('is-open')) open(); else close();
+  };
+  window.addEventListener('keydown', event => { if (event.key === 'Escape') close(); });
+  load();
+})();

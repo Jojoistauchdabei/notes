@@ -33,9 +33,17 @@
    * kopiert es nach dist/. Basis aus dem Script-Tag nehmen, damit es auch
    * unter einem Unterpfad (/foo/) sitzt. */
   function basisAusDocument() {
-    const s = document.querySelector('script[src*="office_wasm"], script[src*="office.bundle"]');
-    if (!s || !s.src) return location.origin + '/';
-    return s.src.replace(/[^/]*$/, '');
+    // build-dist bundles the Office adapter into js/app-<hash>.js and copies
+    // office_wasm.js beside index.html. Resolve the app root from that bundle
+    // URL so a deployment mounted at /some/path/ loads its sibling WASM files.
+    const scripts = Array.from(document.scripts || []);
+    const source = scripts.find(item => /\/js\/office-engine\.js(?:[?#].*)?$/.test(item.src));
+    if (source) return new URL('../office-wasm/dist/', source.src).href;
+    const s = scripts.find((item) => item.src && /\/js\/[^/]+\.js(?:[?#].*)?$/.test(item.src));
+    if (s && s.src) {
+      try { return new URL('../', new URL(s.src, document.baseURI)).href; } catch (e) { /* fallback below */ }
+    }
+    return new URL('.', document.baseURI).href;
   }
 
   /* Lädt das Modul genau einmal. Nach dem Aufruf ist `mod` das

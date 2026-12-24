@@ -57,6 +57,7 @@
   }
 
   function requestSave(book) {
+    book.updatedAt = Date.now();
     const ctx = officeContext();
     if (ctx && typeof ctx.save === 'function') { ctx.save(book); return; }
     if (typeof persistNow === 'function') persistNow();
@@ -80,7 +81,7 @@ function renderBlock(block) {
   el_.dataset.blockType = block.type;
   el_.contentEditable = block.type === 'hr' ? 'false' : 'true';
   el_.spellcheck = block.type === 'code' ? 'false' : 'true';
-  el_.innerHTML = block.type === 'hr' ? '<span class="fw-office-hr" contenteditable="false"></span>' : (block.html || '');
+  el_.innerHTML = block.type === 'hr' ? '<span class="fw-office-hr" contenteditable="false"></span>' : sanitize(block.html || '');
   return el_;
 }
 
@@ -289,7 +290,9 @@ function rememberSelection() {
     const vp = el('viewBook');
     if (vp) vp.classList.remove('active');
     const vo = el('viewOffice');
+    vo.querySelector('.office-actions').open = false;
     vo.classList.remove('reference-preview');
+    vo.dataset.kind = book.office.kind;
     vo.classList.add('active');
     const referenceSubtitle = el('referenceOfficeSubtitle');
     if (referenceSubtitle) referenceSubtitle.remove();
@@ -298,8 +301,23 @@ function rememberSelection() {
 
     el('officeTitle').textContent = book.title;
     el('officeKind').textContent = doc.kindLabel(book.office.kind);
+    const emailButton = el('officeEmailShare');
+    if (emailButton) emailButton.title = book.office.kind === 'doc' ? 'Text in eine E-Mail übernehmen' : 'Datei herunterladen und E-Mail vorbereiten';
     const dateiFeld2 = el('officeFile');
     if (dateiFeld2) dateiFeld2.accept = acceptFuerArt(book.office.kind);
+    const importButton = el('officeImport');
+    const exportButton = el('officeExport');
+    const label = book.office.kind === 'doc' ? 'DOCX' : book.office.kind === 'sheet' ? 'XLSX' : 'PPTX';
+    if (importButton) {
+      importButton.textContent = '📥 ' + label + ' importieren';
+      importButton.title = label + ' importieren und den Inhalt dieses Dokuments ersetzen';
+      importButton.setAttribute('aria-label', label + ' importieren');
+    }
+    if (exportButton) {
+      exportButton.textContent = '📤 ' + label + ' exportieren';
+      exportButton.title = 'Als ' + label + ' speichern';
+      exportButton.setAttribute('aria-label', label + ' exportieren');
+    }
 
     if (book.office.kind !== 'doc') {
       // Tabelle und Präsentation haben eigene Editoren. Der Writer-Block ist
@@ -347,13 +365,11 @@ function rememberSelection() {
   }
 
   function closeOffice() {
-    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    if (window.FederwerkOfficeSheet) window.FederwerkOfficeSheet.close();
-    if (window.FederwerkOfficeSlides) window.FederwerkOfficeSlides.close();
     const book = currentView();
     if (book) {
-      const host = el('officeBlocks');
-      if (host && host.querySelector('[data-block-id]')) readBack(book, host);
+      if (book.office.kind === 'sheet') window.FederwerkOfficeSheet?.close();
+      else if (book.office.kind === 'slides') window.FederwerkOfficeSlides?.close();
+      else if (saveTimer) flushSave();
       if (typeof state !== 'undefined') state.openOfficeId = null;
       if (typeof renderLibrary === 'function') renderLibrary();
     }
@@ -367,7 +383,7 @@ function rememberSelection() {
 
   function onKeydown(ev) {
     const book = currentView();
-    if (!book) return;
+    if (book?.office?.kind !== 'doc') return;
     const host = el('officeBlocks');
     const sel = window.getSelection();
     const block = host && sel && sel.anchorNode ? blockOf(sel.anchorNode, host) : null;
@@ -411,7 +427,6 @@ function rememberSelection() {
     const host = el('officeBlocks');
     if (!book || !host) return;
     if (host.querySelector('[data-block-id]')) readBack(book, host);
-    book.updatedAt = Date.now();
     requestSave(book);
     updateStatusBar();
   }
@@ -429,16 +444,14 @@ function rememberSelection() {
   /* Welche Dateiart zu welcher Art gehoert. Der Import laeuft ueber sniff(),
    * damit eine falsch benannte Datei nicht am Namen scheitert. */
   const ARTEN = {
-    doc: { endung: 'docx', mime: DOCX_MIME, editor: null },
-    sheet: { endung: 'xlsx', mime: XLSX_MIME, editor: 'FederwerkOfficeSheet' },
-    slides: { endung: 'pptx', mime: PPTX_MIME, editor: 'FederwerkOfficeSlides' },
+    doc: { endung: '.docx', mime: DOCX_MIME, editor: null },
+    sheet: { endung: '.xlsx', mime: XLSX_MIME, editor: 'FederwerkOfficeSheet' },
+    slides: { endung: '.pptx', mime: PPTX_MIME, editor: 'FederwerkOfficeSlides' },
   };
 
   function acceptFuerArt(kind) {
-    return '.docx,.xlsx,.pptx,'
-      + 'application/vnd.openxmlformats-officedocument.wordprocessingml.document,'
-      + 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,'
-      + 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    const art = ARTEN[kind] || ARTEN.doc;
+    return art.endung + ',' + art.mime;
   }
 
   function sag(text) {
@@ -461,11 +474,23 @@ function rememberSelection() {
     if (!book || !book.office) { sag('Kein Office-Dokument geöffnet.'); return; }
     const art = ARTEN[book.office.kind];
     if (!art) return;
+    const teile = engineUndBridge();
+    if (!teile) return;
+    let bytes;
+    try { bytes = new Uint8Array(await datei.arrayBuffer()); }
+    catch (e) { sag('Datei kann nicht gelesen werden: ' + (e && e.message ? e.message : String(e))); return; }
+    const erkannt = await teile.e.sniff(bytes);
+    if (!erkannt.ok) { sag('Dateityp konnte nicht erkannt werden: ' + erkannt.error); return; }
+    if ('.' + erkannt.value.kind !== art.endung) {
+      sag('Diese Datei ist ' + (erkannt.value.kind || 'kein unterstütztes Office-Format') + '. Geöffnet ist ein ' + art.endung.slice(1).toUpperCase() + '-Dokument.');
+      return;
+    }
     if (art.editor) {
       const e = window[art.editor];
-      if (e && e.importXlsx && e.importPptx) {
-        return book.office.kind === 'sheet' ? e.importXlsx(datei) : e.importPptx(datei);
-      }
+      const method = book.office.kind === 'sheet' ? 'importXlsx' : 'importPptx';
+      if (!e || typeof e[method] !== 'function') { sag(art.endung.slice(1).toUpperCase() + '-Editor fehlt – bitte Seite neu laden.'); return; }
+      try { return await e[method](datei); }
+      catch (err) { sag('Import fehlgeschlagen: ' + (err && err.message ? err.message : String(err))); return; }
     }
     return importDocx(datei);
   }
@@ -477,9 +502,10 @@ function rememberSelection() {
     if (!art) return;
     if (art.editor) {
       const e = window[art.editor];
-      if (e && e.importXlsx && e.importPptx) {
-        return book.office.kind === 'sheet' ? e.exportXlsx() : e.exportPptx();
-      }
+      const method = book.office.kind === 'sheet' ? 'exportXlsx' : 'exportPptx';
+      if (!e || typeof e[method] !== 'function') { sag(art.endung.slice(1).toUpperCase() + '-Editor fehlt – bitte Seite neu laden.'); return; }
+      try { return await e[method](); }
+      catch (err) { sag('Export fehlgeschlagen: ' + (err && err.message ? err.message : String(err))); return; }
     }
     return exportDocx();
   }
@@ -556,6 +582,37 @@ function rememberSelection() {
     sag('Exportiert: ' + name);
   }
 
+  function mailto(subject, body) {
+    const url = 'mailto:?subject=' + window.encodeURIComponent(subject) + '&body=' + window.encodeURIComponent(body);
+    window.location.href = url;
+  }
+
+  async function emailShareOffice() {
+    const book = currentView();
+    const host = el('officeBlocks');
+    if (!book || !host) return;
+    if (book.office.kind !== 'doc') {
+      const file = await exportDatei();
+      if (file) mailto(book.title, 'Bitte die heruntergeladene Datei „' + file + '“ anhängen.');
+      return;
+    }
+    readBack(book, host);
+    const text = book.office.blocks.map((b) => {
+      const box = document.createElement('div'); box.innerHTML = b.html || '';
+      return b.type === 'hr' ? '────────' : (box.textContent || '').trim();
+    }).filter(Boolean).join('\n\n');
+    mailto(book.title || 'Federwerk-Dokument', text || '(Leeres Dokument)');
+  }
+
+  function emailShareCanvas(pane) {
+    const i = pane === 1 ? 1 : 0;
+    const id = typeof paneBookId === 'function' ? window.paneBookId(i) : (typeof state !== 'undefined' ? state.openBookId : null);
+    const book = typeof state !== 'undefined' && (state.books || []).find((b) => b && b.id === id);
+    if (!book) return;
+    if (typeof exportPagePNGInPane === 'function') window.exportPagePNGInPane(i);
+    mailto((book.title || 'Federwerk-Notiz') + ' – Seite', 'Ich teile eine Seite aus „' + (book.title || 'Federwerk-Notiz') + '“.\n\nBitte hänge die soeben heruntergeladene PNG-Datei an diese E-Mail an.');
+  }
+
   /* -- Start ------------------------------------------------------------- */
 
   function boot() {
@@ -614,6 +671,18 @@ function rememberSelection() {
     toolbar.appendChild(more);
 
     el('officeBack').onclick = closeOffice;
+    el('officeRename').onclick = async () => {
+      const book = currentView();
+      if (!book) return;
+      const title = await window.FederwerkDialog.prompt('Dokumentname', book.title, {maxLength: 180});
+      if (!title?.trim() || title.trim() === book.title) return;
+      book.title = title.trim();
+      el('officeTitle').textContent = book.title;
+      requestSave(book);
+    };
+    document.addEventListener('click', event => {
+      if (!event.target.closest('.office-actions summary')) document.querySelector('.office-actions').open = false;
+    });
 
       const dateiFeld = el('officeFile');
       const importKnopf = el('officeImport');
@@ -634,6 +703,8 @@ function rememberSelection() {
         };
       }
       if (exportKnopf) exportKnopf.onclick = exportDatei;
+      const emailKnopf = el('officeEmailShare');
+      if (emailKnopf) emailKnopf.onclick = emailShareOffice;
 
       // Aus dem Writer heraus ein weiteres Dokument anlegen. Vorher gab es den
       // Knopf nur in der Bibliothek - wer im Editor war und ein zweites
@@ -641,11 +712,12 @@ function rememberSelection() {
       const neuKnopf = el('officeNew');
       if (neuKnopf) {
         neuKnopf.onclick = function () {
-          if (typeof createOfficeDoc === 'function') createOfficeDoc('doc');
+          closeOffice();
+          createOfficeDoc('doc');
         };
       }
 
-    el('officeBlocks').addEventListener('input', () => { rememberSelection(); updateToolbar(); scheduleSave(); });
+    el('officeBlocks').addEventListener('input', () => { if (currentView()?.office.kind !== 'doc') return; rememberSelection(); updateToolbar(); scheduleSave(); });
     el('officeBlocks').addEventListener('keyup', () => { rememberSelection(); updateToolbar(); });
     el('officeBlocks').addEventListener('mouseup', () => { rememberSelection(); updateToolbar(); });
     document.addEventListener('selectionchange', () => {
@@ -672,7 +744,7 @@ function rememberSelection() {
 
 if (typeof window !== 'undefined') window.FederwerkOfficeWriter = {
       openBook, closeOffice, readBack, sanitize, stripTags, updateToolbar,
-      importDocx, exportDocx, DOCX_MIME,
+      importDocx, exportDocx, emailShareCanvas, DOCX_MIME,
       BLOCK_TYPES, INLINE, SAVE_DEBOUNCE,
     };
   if (typeof module !== 'undefined' && module.exports) {

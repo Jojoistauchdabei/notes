@@ -8,8 +8,8 @@
 //   und damit auch kein Hell/Dunkel. Die Theme-Stylesheets unter css/themes/
 //   sind nicht im Precache, sondern werden nach dem Start bei Bedarf
 //   gecacht (Stale-While-Revalidate unten) – so bleibt die App-Shell schlank.
-const CACHE = 'federwerk-v1.9.0';
-const ASSETS = ['.', 'index.html', 'agent.html', 'present.html', 'md.html', 'css/styles.css', 'css/md-editor.css', 'js/themes.js', 'js/sanitize.js', 'js/pencil.js', 'js/inkdraw.js', 'js/folders.js', 'js/split.js', 'js/markdown.js', 'js/editor.js', 'js/md-render.js', 'js/md-store.js', 'js/md-editor.js', 'js/vendor/markdown.js', 'js/vendor/markdown.wasm', 'js/gnzip.js', 'js/goodnotes.js', 'js/gnpdf-worker.js', 'js/optimize.js', 'js/store.js', 'js/pages-import.js', 'js/paper-templates.js', 'js/erase.js', 'js/laser.js', 'js/ink-index.js', 'js/graph.js', 'js/search.js', 'js/format-doc.js', 'js/pageflow.js', 'js/presentflow.js', 'js/flashcards.js', 'js/dialog.js', 'js/app.js', 'js/flash-ui.js', 'js/present.js', 'js/present-view.js', 'js/appwrite-files.js', 'js/appwrite-sync.js', 'js/liveshare.js', 'js/updater.js', 'js/ai-chat.js', 'js/ipad.js', 'manifest.webmanifest', 'altes_Papier.webp', 'altes_Papier.jpg', 'icons/logo.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CACHE = 'federwerk-v1.9.1';
+const ASSETS = ['.', 'index.html', 'agent.html', 'present.html', 'md.html', 'css/styles.css', 'css/canvas.css', 'css/dashboard.css', 'css/home-chat.css', 'css/ink-editor.css', 'js/ink-editor.js', 'js/api.js', 'js/canvas.js', 'js/home-chat.js', 'js/sync-status.js', 'js/office-doc.js', 'js/office-engine.js', 'js/office-bridge.js', 'js/office-writer.js', 'js/office-sheet.js', 'js/office-slides.js', 'js/craft-engine.js', 'css/md-editor.css', 'js/themes.js', 'js/sanitize.js', 'js/pencil.js', 'js/inkdraw.js', 'js/folders.js', 'js/split.js', 'js/markdown.js', 'js/editor.js', 'js/md-render.js', 'js/md-store.js', 'js/md-editor.js', 'js/vendor/markdown.js', 'js/vendor/markdown.wasm', 'js/gnzip.js', 'js/goodnotes.js', 'js/gnpdf-worker.js', 'js/optimize.js', 'js/store.js', 'js/pages-import.js', 'js/paper-templates.js', 'js/erase.js', 'js/laser.js', 'js/ink-index.js', 'js/graph.js', 'js/search.js', 'js/format-doc.js', 'js/pageflow.js', 'js/presentflow.js', 'js/flashcards.js', 'js/dialog.js', 'js/app.js', 'js/flash-ui.js', 'js/present.js', 'js/present-view.js', 'js/appwrite-files.js', 'js/appwrite-sync.js', 'js/liveshare.js', 'js/updater.js', 'js/ai-chat.js', 'js/ipad.js', 'manifest.webmanifest', 'altes_Papier.webp', 'altes_Papier.jpg', 'icons/logo.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()).catch(() => {}));
 });
@@ -20,7 +20,7 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
   // Navigationen: Netzwerk zuerst, offline auf die angefragte Seite und
   // erst dann auf die App-Shell zurueckfallen. Ohne den Zwischenschritt
   // landet /md.html (Markdown-Editor) offline im Notizbuch.

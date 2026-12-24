@@ -13,6 +13,7 @@
  */
 (() => {
   const doc = document;
+  if (doc.querySelector('#viewBook.ink-editor')) return;
   const $ = (id) => doc.getElementById(id);
   const force = /[?&]ipad=1(?:&|$)/.test(location.search);
   const touch =

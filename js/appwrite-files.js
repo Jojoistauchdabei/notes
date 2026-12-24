@@ -472,7 +472,7 @@
       }
     },
     async logout() {
-      try { await api().logout(); } catch { /* Cookie ist danach ohnehin weg */ }
+      await api().logout();
       clearSession();
       clearFallback();
     },
@@ -648,13 +648,13 @@
       save() {
         const get = id => { const el = UI._el(id); return el ? el.value.trim() : ''; };
         const base = get('awEndpoint');
-        if (base) {
-          try {
-            localStorage.setItem('federwerkApiV1', JSON.stringify({ base }));
-          } catch { /* ignore */ }
-        }
+        try {
+          if (base && !/^https?:$/.test(new URL(base).protocol)) throw new Error();
+          localStorage.setItem('federwerkApiV1', JSON.stringify({ base }));
+        } catch { UI._msg('Bitte eine gültige Server-URL eingeben.', true); return; }
         Files.saveConfig({ realtime: !!(UI._el('awRealtime') || {}).checked });
         UI._msg(`Gespeichert: ${base || location.origin}`);
+        window.dispatchEvent(new Event('federwerk:account-change'));
         UI.refresh(true);
       },
       async login() {
@@ -664,6 +664,7 @@
           await Files.loginEmail(get('awEmail'), get('awPass'));
           const pw = UI._el('awPass'); if (pw) pw.value = '';
           UI._msg('Eingeloggt.');
+          window.dispatchEvent(new Event('federwerk:account-change'));
           UI.refresh(true);
         } catch (e) { UI._msg('Login fehlgeschlagen: ' + e.message, true); }
       },
@@ -688,13 +689,16 @@
           }
           UI.updatePwStrength();
           UI._msg('Konto erstellt – eingeloggt.');
+          window.dispatchEvent(new Event('federwerk:account-change'));
           UI.refresh(true);
           UI.closeSettings();
         } catch (e) { UI._msg('Registrierung fehlgeschlagen: ' + e.message, true); }
       },
       async logout() {
-        await Files.logout();
+        try { await Files.logout(); }
+        catch { UI._msg('Abmeldung fehlgeschlagen. Verbindung prüfen.', true); return; }
         UI._msg('Ausgeloggt.');
+        window.dispatchEvent(new Event('federwerk:account-change'));
         UI.refresh(true);
       },
       async syncNow() {

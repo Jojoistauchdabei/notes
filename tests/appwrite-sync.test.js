@@ -211,3 +211,21 @@ describe('appwrite-sync/realtime', () => {
     assert.equal(S.rtStatus(), 'aus');
   });
 });
+
+describe('ArtCraft-Dokumente im Server-Sync', () => {
+  const sync = require('../js/appwrite-sync.js');
+  for (const office of [
+    {kind:'doc', blocks:[{type:'p', html:'Hallo'}]},
+    {kind:'sheet', sheets:[{name:'Tabelle1', cells:{A1:'42'}}]},
+    {kind:'slides', slides:[{items:[{text:'Folie'}]}]}
+  ]) {
+    it(office.kind + ' bleibt bei leerer Seitenliste erhalten und ändert den Hash', () => {
+      const book = {title:'Test', pages:[], office};
+      const envelope = sync.parseEnvelope(JSON.stringify(sync.bookEnvelope(book)));
+      const received = sync.applyEnvelopeToBook({title:'Test', pages:envelope.pages}, envelope);
+      assert.deepEqual(received.office, office);
+      assert.deepEqual(sync.hashableBook(received), sync.hashableBook(book));
+      assert.notDeepEqual(sync.hashableBook(received), sync.hashableBook({...book, office:undefined}));
+    });
+  }
+});

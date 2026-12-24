@@ -3,16 +3,6 @@
  * page.size = { w, h } ein eigenes Format tragen (Quer/Quadrat/Bildformat). */
 const LS_KEY = 'grimoire-dnd-v1';
 const CANVAS_W = 1000, CANVAS_H = 1414;
-// Read-only screenshot fixture. It only renders when explicitly requested with
-// ?reference=1 and never enters LocalStorage, Appwrite, or the user's books.
-const REFERENCE_PREVIEW = (typeof URLSearchParams !== 'undefined' && typeof location !== 'undefined')
-  ? new URLSearchParams(location.search || '').get('reference') === '1' : false;
-if (REFERENCE_PREVIEW) {
-  const previewStyle = document.createElement('style');
-  previewStyle.textContent = '.view.active{animation:none!important;opacity:1!important;transform:none!important}';
-  document.head.appendChild(previewStyle);
-}
-
 /* Strich-Renderer: sitzt in js/inkdraw.js, weil die Praesentations-Seite
  * (present.html) dieselbe Tinte ohne die ganze App zeichnen soll – ein Renderer,
  * eine Wahrheit. Hier nur noch die Weiterleitung fuer die fuenf Aufrufer in
@@ -96,15 +86,18 @@ try {
     });
   }
 } catch { /* ignore */ }
-// Ordner-Filter (UI-only, in localStorage gemerkt)
 let activeFolderId = 'all';
-try {
-  const af = (typeof localStorage !== 'undefined') ? localStorage.getItem('federwerkActiveFolderV1') : null;
-  if (af) activeFolderId = af;
-} catch { /* ignore */ }
-function setActiveFolderId(v) {
-  activeFolderId = (!v) ? 'all' : v;
-  try { if (!REFERENCE_PREVIEW && typeof localStorage !== 'undefined') localStorage.setItem('federwerkActiveFolderV1', activeFolderId); } catch { /* ignore */ }
+let libraryMode = 'home';
+function setActiveFolderId(id) { activeFolderId = id || 'all'; }
+function libraryPage(mode, query = '') {
+  if ($('viewOffice').classList.contains('active')) FederwerkOfficeWriter.closeOffice();
+  libraryMode = mode;
+  setActiveFolderId('all');
+  conflictsOnly = false;
+  $('librarySearch').value = query;
+  $('officeSearch').value = '';
+  showLibrary();
+  $('viewLibrary').scrollTop = 0;
 }
 // Konflikt-Filter (UI-only): zeigt nur Konflikt-Kopien (Badge → „Anzeigen").
 let conflictsOnly = false;
@@ -160,7 +153,7 @@ function dismissConflictBanner(ev) {
   } catch { /* ignore */ }
   persistNow(); renderLibrary();
 }
-let tool = 'pen', penColor = '#2a1a0e', penSize = 3;
+let tool = 'pen', penColor = '#292738', penSize = 3;
 // SPEC-25: Radierer-Modi + "Nur Highlighter" (persistiert, localStorage grimoireEraserMode)
 let eraserMode = 'standard', eraserHighlighterOnly = false;
 try {
@@ -180,9 +173,9 @@ function saveEraserPrefs() {
 }
 function setEraserMode(v) { eraserMode = (v === 'precision' || v === 'stroke') ? v : 'standard'; saveEraserPrefs(); syncToolbar(); }
 function setEraserHighlighterOnly(v) { eraserHighlighterOnly = !!v; saveEraserPrefs(); syncToolbar(); }
-/* ---------- Eingabe: Apple Pencil vs. Finger/Maus ----------
+/* ---------- Eingabe: Apple Pencil vs. Finger ----------
  * Apple Pencil schreibt immer. Finger und Maus scrollen standardmäßig; der
- * eine Schreib-Button schaltet Finger/Maus-Eingabe zum Zeichnen frei.
+ * eine Schreib-Button schaltet Finger-Eingabe zum Zeichnen frei.
  * Palm-Rejection: Touch kurz nach Pen-Kontakt wird ignoriert. */
 let inputPrefs = { fingerDraw: false, penOnly: true };
 try {
@@ -445,7 +438,7 @@ function measureFlow(i) {
     // Scroller an die breiteste Seite heranholen: die Bildlaufleiste gehoert
     // neben das Papier, nicht an den Fensterrand 700px weiter aussen.
     if (sc && widest > 0 && avail > 0) {
-      sc.style.maxWidth = Math.min(avail, widest + 22) + 'px';
+      sc.style.maxWidth = sc.closest?.('.ink-editor') ? '100%' : Math.min(avail, widest + 22) + 'px';
     }
   }
   // Ein einziger Reflow-Lauf: die Slot-Hoehe folgt aus der Breite, geht also
@@ -918,7 +911,7 @@ function repaintPage(pageId, bookId) {
 const RAIL_LS_PREFIX = 'federwerkRailOpen';
 const paneRailOpen = { 0: null, 1: null }; // null = noch nicht entschieden
 function railStorageKey(i) { return RAIL_LS_PREFIX + (i === 1 ? '1' : '0'); }
-function railDefaultOpen() { return false; }
+function railDefaultOpen() { return window.innerWidth >= 740; }
 function railOpenState(i) {
   const key = i === 1 ? 1 : 0;
   let stored = null;
@@ -1080,7 +1073,7 @@ const $ = id => document.getElementById(id);
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // Wert fuer ein Inline-Attribut onclick="fn('…')": bricht aus single quotes aus
-const jsArg = s => esc(String(s ?? '')).replace(/[\r\n\\]/g, c => (c === '\n' || c === '\r' ? ' ' : '\\\\'));
+const jsArg = s => esc(JSON.stringify(String(s ?? '')).slice(1, -1).replaceAll("'", "\\'"));
 const sanitizeNoteHtml = h => (typeof GrimoireSanitize !== 'undefined' ? GrimoireSanitize.sanitizeHtml(h) : String(h == null ? '' : h));
 const safeAssetUrl = (u, allowData) => (typeof GrimoireSanitize !== 'undefined' ? GrimoireSanitize.safeUrl(u, allowData) : String(u == null ? '' : u));
 // Text-Extraktion ohne HTML-Senke: DOMParser lädt keine Ressourcen und feuert
@@ -1128,32 +1121,23 @@ function ensureFoldersLocal() {
       }
     }
   } catch { if (!Array.isArray(state.folders)) state.folders = []; }
-  // Cloud-Mirror (federwerkFoldersV1) mit lokalem Stand zusammenführen,
-  // damit alte Sync-Ordner nicht verloren gehen.
-  try {
-    if (typeof GrimoireFolders !== 'undefined' && typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem('federwerkFoldersV1');
-      if (raw) {
-        const mirror = JSON.parse(raw);
-        const merged = GrimoireFolders.mergeFolders(state.folders, mirror);
-        // Nur übernehmen, wenn Merge mehr weiß (kein Datenverlust bei leerem Mirror)
-        if (merged.length >= 0 && (merged.length !== state.folders.length || JSON.stringify(merged) !== JSON.stringify(state.folders))) {
-          // Wenn lokaler Stand leer, aber Mirror voll -> Mirror übernehmen
-          if (!state.folders.length && merged.length) state.folders = merged;
-        }
-      }
-    }
-  } catch { /* Mirror optional */ }
   if (activeFolderId !== 'all' && activeFolderId !== 'unsorted') {
     const ok = (state.folders || []).some(f => f.id === activeFolderId);
     if (!ok) setActiveFolderId('all');
   }
 }
+const removedFolders = new Set();
 function pushFoldersToMirror() {
   try {
     if (typeof GrimoireFolders === 'undefined' || typeof localStorage === 'undefined') return;
     const mirror = GrimoireFolders.toMirror(state.folders || []);
+    const previous = JSON.parse(localStorage.getItem('federwerkFoldersV1') || '{}');
+    for (const [id, value] of Object.entries(previous)) {
+      if (value?.deleted && !mirror[id]) mirror[id] = value;
+    }
+    for (const id of removedFolders) mirror[id] = { deleted: true, updatedAtMs: Date.now() };
     localStorage.setItem('federwerkFoldersV1', JSON.stringify(mirror));
+    removedFolders.clear();
   } catch { /* ignore */ }
 }
 function pullFoldersFromMirror() {
@@ -1176,22 +1160,23 @@ function load() {
     if (raw) { const p = JSON.parse(raw); if (p && Array.isArray(p.books)) state = p; }
   } catch { /* ignore */ }
   ensureFoldersLocal();
-  if (!state.books.length) {
-    if (REFERENCE_PREVIEW) return;
-    const b = newBook('Mein erstes Federwerk-Buch', true);
-    state.books.push(b);
-    state.openBookId = b.id; state.openPageId = b.pages[0].id;
-    persistNow();
-  }
 }
-function persistNow() {
+let libraryRevision;
+function contentRevision() {
+  return JSON.stringify([state.books.map(b => [b.id, b.updatedAt, b.title, b.folderId]), state.folders]);
+}
+function persistNow(origin) {
   try {
+    const next = contentRevision();
+    if (origin !== 'sync' && libraryRevision !== next && typeof window !== 'undefined') {
+      window.dispatchEvent?.(new CustomEvent('federwerk:local-change'));
+    }
+    libraryRevision = next;
     syncSplitToState();
     ensureFoldersLocal();
     pushFoldersToMirror();
     if (typeof GrimoireStore !== 'undefined') {
-      GrimoireStore.saveNow(state).catch(() => setSaveStatus('⚠ Speichern fehlgeschlagen'));
-      setSaveStatus('💾 gespeichert');
+      GrimoireStore.saveNow(state).then(() => setSaveStatus('Lokal gespeichert'), () => setSaveStatus('⚠ Speichern fehlgeschlagen'));
     } else {
       localStorage.setItem(LS_KEY, JSON.stringify(state));
       setSaveStatus('💾 gespeichert');
@@ -1210,7 +1195,7 @@ function setSaveStatus(t) { const el = $('statusSave'); if (el) el.textContent =
 /* ---------- Modell ---------- */
 function newPage() { return { id: uid(), strokes: [], texts: [], images: [], bg: null }; }
 function newBook(title, withStarter, kind) {
-  const b = { id: uid(), title: title || 'Neues Buch', kind: (kind === 'flashcards' ? 'flashcards' : 'notebook'), paper: 'grid-a4', updatedAt: Date.now(), folderId: null, pages: [newPage()] };
+  const b = { id: uid(), title: title || 'Neues Buch', kind: (kind === 'flashcards' ? 'flashcards' : 'notebook'), paper: 'dots-a4', updatedAt: Date.now(), folderId: null, pages: [newPage()] };
   // Neues Buch landet im aktiven Ordner (falls einer gewählt ist)
   try {
     if (activeFolderId && activeFolderId !== 'all' && activeFolderId !== 'unsorted') {
@@ -1243,10 +1228,10 @@ function newBook(title, withStarter, kind) {
 }
 /* Karteikarten-Deck anlegen: landet wie ein Notizbuch in Ordner/Bibliothek, öffnet die Deck-Ansicht. */
 function createFlashDeck() {
-  const b = newBook('Neues Deck ' + (state.books.filter(x => x && x.kind === 'flashcards').length + 1), true, 'flashcards');
+  const b = newBook('Neues Deck ' + (state.books.filter(x => x && x.kind === 'flashcards').length + 1), false, 'flashcards');
   state.books.unshift(b);
   persistNow(); renderLibrary();
-  if (typeof openDeckView === 'function') openDeckView(b.id);
+  openBookView(b.id);
 }
 /* Office (SPEC-40): eigenes Office in derselben Bibliothek. Ein Office-Dokument
    ist ein Buch mit office-Feld, kein eigener Bestand – Ordner, Suche und der
@@ -1290,7 +1275,7 @@ function createOfficeDoc(kind) {
   } catch { /* ignore */ }
   state.books.unshift(b);
   persistNow(); renderLibrary();
-  if (typeof FederwerkOfficeWriter !== 'undefined') FederwerkOfficeWriter.openBook(b.id);
+  openBookView(b.id);
 }
 function openOfficeDoc(id) {
   if (typeof FederwerkOfficeWriter === 'undefined') { showLibrary(); return; }
@@ -1339,6 +1324,7 @@ function showLibrary() {
 }
 function openBookView(id, pageId, paneIdx) {
   const b0 = state.books.find(x => x.id === id);
+  if (b0) rememberOpen(b0);
   // Office (SPEC-40): eigenes Fenster mit Editor, kein Zeichen-Canvas.
   if (b0 && isOfficeDoc(b0)) { openOfficeDoc(id); return; }
   // Karteikarten-Decks öffnen die Deck-Ansicht (Lernen + Kartenliste), kein Zeichen-Canvas.
@@ -1411,6 +1397,7 @@ async function deleteBook(id, ev) {
     ? await FederwerkDialog.confirm('„' + (b.title || 'Unbenannt') + '“ wirklich löschen?', { title: 'Buch löschen', danger: true }).catch(() => false)
     : (typeof confirm !== 'undefined' ? confirm('Buch wirklich löschen?') : true);
   if (!ok) return;
+  window.FederwerkSync?.markDeleted(id);
   state.books = state.books.filter(b => b.id !== id);
   // Gelöschte Konflikt-Kopie aus der Badge-Registry nehmen.
   try { if (typeof FederwerkSync !== 'undefined' && FederwerkSync.resolveConflictCopy) FederwerkSync.resolveConflictCopy(id); } catch { /* Anzeige-Only */ }
@@ -1431,6 +1418,7 @@ function duplicateBook(id, ev) {
   if (ev) ev.stopPropagation();
   const src = state.books.find(b => b.id === id); if (!src) return;
   const copy = JSON.parse(JSON.stringify(src));
+  delete copy.cloudRowId;
   copy.id = uid(); copy.title = src.title + ' (Kopie)';
   (copy.pages || []).forEach(p => { p.id = uid(); });
   // Deck-Kopie: frische Karten-IDs, Lernstand bleibt erhalten (bewusst kopiert)
@@ -1448,6 +1436,7 @@ function folderList() {
 }
 function setActiveFolder(id, ev) {
   if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } }
+  libraryMode = 'folders';
   setActiveFolderId(id || 'all');
   renderLibrary();
 }
@@ -1456,6 +1445,7 @@ function openFolderFromLibrary(id, ev) {
   setActiveFolder(id, null);
 }
 async function createFolderUI(parentId) {
+  if (parentId === undefined && activeFolderId !== 'unsorted' && activeFolderId !== 'all') parentId = activeFolderId;
   const pid = (typeof parentId === 'string' && parentId) ? parentId : null;
   let pname = '';
   if (pid) {
@@ -1477,6 +1467,8 @@ async function createFolderUI(parentId) {
       const f = GrimoireFolders.createFolder(state.folders, name, pid);
       if (!f) return;
       persistNow();
+      $('librarySearch').value = '';
+      libraryMode = 'folders';
       setActiveFolderId(f.id);
       renderLibrary();
     }
@@ -1528,11 +1520,15 @@ async function deleteFolderUI(id, ev) {
     : (typeof confirm !== 'undefined' ? confirm('Ordner „' + (f.name || '') + '“' + extra + ' löschen? Bücher bleiben erhalten (werden zu „Unsortiert“).') : true);
   if (!ok) return;
   try {
+    const before = state.folders.map(folder => folder.id);
+    const assigned = state.books.filter(book => book.folderId);
     if (typeof GrimoireFolders !== 'undefined') GrimoireFolders.deleteFolder(state, id);
     else {
       state.folders = (state.folders || []).filter(x => x && x.id !== id);
       for (const b of state.books) if (b && b.folderId === id) b.folderId = null;
     }
+    for (const fid of before) if (!state.folders.some(folder => folder.id === fid)) removedFolders.add(fid);
+    for (const book of assigned) if (!book.folderId) book.updatedAt = Date.now();
     if (activeFolderId === id) setActiveFolderId('all');
     else {
       // Falls aktiver Ordner ein gelöschter Nachfahre war -> Alle
@@ -1997,47 +1993,16 @@ function renderLibrary() {
   const q = rawQ.toLowerCase();
   const grid = $('libraryGrid');
   if (!grid) return;
-  if (REFERENCE_PREVIEW && !rawQ.trim()) {
-    const folderGlyphs = {
-      Mathe: '<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="3" width="22" height="26" rx="3"/><path d="M10 8h12v5H10zM10 18h3m4 0h3m-10 5h3m4 0h3"/></svg>',
-      Deutsch: '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 7c5-2 9-1 13 2 4-3 8-4 13-2v19c-5-2-9-1-13 2-4-3-8-4-13-2z"/><path d="M16 9v19"/></svg>',
-      Englisch: '<svg viewBox="0 0 32 32" aria-hidden="true"><ellipse cx="16" cy="16" rx="12" ry="5"/><ellipse cx="16" cy="16" rx="12" ry="5" transform="rotate(60 16 16)"/><ellipse cx="16" cy="16" rx="12" ry="5" transform="rotate(120 16 16)"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg>',
-      Erdkunde: '<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12"/><path d="M4 16h24M16 4c4 4 5 8 5 12s-1 8-5 12c-4-4-5-8-5-12s1-8 5-12z"/></svg>',
-      Informatik: '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="m11 8-7 8 7 8m10-16 7 8-7 8m-3-21-4 26"/></svg>'
-    };
-    const folders = [
-      ['Mathe', '12 Dateien', '#b9d1eb', '#3d6c9b'],
-      ['Deutsch', '8 Dateien', '#efc3c4', '#985d61'],
-      ['Englisch', '15 Dateien', '#d2c3e8', '#7b68a8'],
-      ['Erdkunde', '10 Dateien', '#b9d6ad', '#557b50'],
-      ['Informatik', '14 Dateien', '#efb894', '#98633e'],
-    ];
-    grid.innerHTML = '<div class="explorer-folder-grid reference-workspaces">' + folders.map(([name, count, tint, iconTint]) =>
-      '<div class="explorer-folder-card reference-folder" style="--folder-tint:' + tint + ';--folder-icon:' + iconTint + '" aria-label="' + name + ', ' + count + '">'
-      + '<span class="reference-folder-menu" aria-hidden="true">•••</span>'
-      + '<span class="reference-workspace-icon">' + folderGlyphs[name] + '</span><span class="explorer-folder-name">' + name + '</span>'
-      + '<span class="explorer-folder-count">' + count + '</span></div>'
-    ).join('') + '</div>';
-    renderDashboardRecent();
-    grid.querySelector('.reference-workspaces').insertAdjacentHTML('beforeend',
-      '<button id="dashNewWorkspace" class="explorer-folder-card dash-new-workspace" onclick="createFolderUI()"><span class="dash-plus">+</span><span>Neuer<br>Arbeitsbereich</span></button>');
-    return;
-  }
   // Ordner-Filter zuerst (dann Suche darüber) – inkl. Unterordner (OS-artig)
   let scoped = state.books || [];
-  // Konflikt-Filter (Badge → „Anzeigen"): nur lebende Konflikt-Kopien.
-  if (conflictsOnly) {
-    try {
-      const ids = new Set(liveConflictCopies().map(b => b && b.id));
-      scoped = scoped.filter(b => b && ids.has(b.id));
-    } catch { scoped = []; }
+  if (activeFolderId !== 'all') {
+    scoped = rawQ.trim() ? GrimoireFolders.filterBooksTree(scoped, activeFolderId, state.folders)
+      : GrimoireFolders.filterBooks(scoped, activeFolderId);
   }
-  try {
-    if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.filterBooksTree) scoped = GrimoireFolders.filterBooksTree(state.books, activeFolderId, state.folders);
-    else if (typeof GrimoireFolders !== 'undefined') scoped = GrimoireFolders.filterBooks(state.books, activeFolderId);
-    else if (activeFolderId === 'unsorted') scoped = scoped.filter(b => !b || !b.folderId);
-    else if (activeFolderId !== 'all') scoped = scoped.filter(b => b && b.folderId === activeFolderId);
-  } catch { scoped = state.books || []; }
+  if (conflictsOnly) {
+    const ids = new Set(liveConflictCopies().map(b => b.id));
+    scoped = scoped.filter(b => ids.has(b.id));
+  }
   const useIndex = (typeof GrimoireInkIndex !== 'undefined' && GrimoireInkIndex.searchBooks);
   const useQuery = (typeof GrimoireSearch !== 'undefined' && GrimoireSearch.parseQuery && GrimoireSearch.rankBooks);
   const searched = !!rawQ.trim();
@@ -2098,7 +2063,7 @@ function renderLibrary() {
     ? '<div class="library-hints">' + hintHtml + counterHtml + '</div>'
     : '';
   let childFolders = [];
-  if (!searched && activeFolderId !== 'unsorted') {
+  if (!searched && !conflictsOnly && libraryMode !== 'files' && activeFolderId !== 'unsorted') {
     try {
       childFolders = (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.childrenOf)
         ? GrimoireFolders.childrenOf(state.folders || [], activeFolderId === 'all' ? null : activeFolderId)
@@ -2116,12 +2081,13 @@ function renderLibrary() {
   } catch { /* Fallback-Zähler oben bleibt */ }
   const folderCards = childFolders.map(f => {
     const n = (counts.byId && counts.byId[f.id]) || 0;
-    return '<button type="button" class="explorer-folder-card" style="--folder-tint:' + folderTint(f.id) + '" ondblclick="openFolderFromLibrary(\'' + jsArg(f.id) + '\',event)" onclick="setActiveFolder(\'' + jsArg(f.id) + '\',event)" title="Doppelklick zum Öffnen">'
+    return '<button type="button" class="explorer-folder-card" style="--folder-tint:' + folderTint(f.id) + '" ondblclick="openFolderFromLibrary(\'' + jsArg(f.id) + '\',event)" onclick="setActiveFolder(\'' + jsArg(f.id) + '\',event)" title="Ordner öffnen">'
       + '<span class="explorer-folder-icon" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg></span>'
       + '<span class="explorer-folder-name">' + esc(f.name || 'Ordner') + '</span>'
       + '<span class="explorer-folder-count">' + n + ' Dokument' + (n === 1 ? '' : 'e') + '</span>'
       + '</button>';
   }).join('');
+  if (!searched && !conflictsOnly && activeFolderId === 'all' && libraryMode !== 'files') matches = [];
   if (!matches.length) {
     if (folderCards) {
       grid.innerHTML = hintsHtml + '<div class="explorer-section-label">Ordner</div><div class="explorer-folder-grid">' + folderCards + '</div>'
@@ -2130,8 +2096,8 @@ function renderLibrary() {
       return;
     }
     const folderHint = (activeFolderId !== 'all')
-      ? 'In diesem Ordner noch nichts. Lege oben ein neues Buch an (landet hier) oder verschiebe ein Buch hierher.'
-      : 'Keine Bücher gefunden. Lege oben ein neues Buch an.';
+      ? 'Dieser Ordner ist leer. Über „Neu“ erstellst du hier ein Dokument.'
+      : 'Noch keine Dateien. Über „Neu“ kannst du ein Dokument erstellen.';
     grid.innerHTML = hintsHtml + '<div class="library-empty">' + (searched ? 'Keine Treffer. Suche ändern oder leeren.' : esc(folderHint)) + '</div>';
     renderDashboardRecent();
     return;
@@ -2208,9 +2174,9 @@ function renderLibrary() {
       const fname = (typeof GrimoireFolders !== 'undefined')
         ? GrimoireFolders.folderName(state.folders, b.folderId)
         : (b.folderId || 'Unsortiert');
-      folderBadge = '<button type="button" class="folder-badge" onclick="event.stopPropagation();setActiveFolder(\'' + (b.folderId || 'unsorted') + '\',event)" title="Nach Ordner filtern"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ' + esc(fname || 'Unsortiert') + '</button>';
+      folderBadge = '<button type="button" class="folder-badge" onclick="event.stopPropagation();setActiveFolder(\'' + jsArg(b.folderId || 'unsorted') + '\',event)" title="Nach Ordner filtern"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ' + esc(fname || 'Unsortiert') + '</button>';
     } catch { /* ignore */ }
-    return '<div class="notebook-cover" onclick="openBookView(\'' + b.id + '\')">'
+    return '<div class="notebook-cover" onclick="openBookView(\'' + jsArg(b.id) + '\')">'
       + '<div class="notebook-spine"></div>'
       + '<div class="notebook-body">'
       + '<div class="notebook-title">' + esc(b.title) + badge + '</div>'
@@ -2221,11 +2187,12 @@ function renderLibrary() {
       + '<div class="notebook-menu-anchor">'
       + '<button type="button" class="notebook-menu-btn" onclick="event.stopPropagation(); toggleNotebookMenu(this)" aria-haspopup="menu" aria-expanded="false" aria-label="Aktionen für dieses Buch">⋯</button>'
       + '<div class="notebook-menu" role="menu" hidden>'
-      + (deck || office ? deckActions : '<button class="mini-button" onclick="openBookInSplit(\'' + b.id + '\',event)" title="Als zweites Dokument daneben öffnen (Split-Screen, ein Fenster)">Split</button>')
-      + '<button class="mini-button" onclick="exportBookJSON(\'' + b.id + '\',event)">Export</button>'
-      + (deck || office ? '' : '<button class="mini-button" onclick="exportGoodNotes(\'' + b.id + '\',event)" aria-label="Buch als GoodNotes-Datei exportieren">GoodNotes</button>')
-      + '<button class="mini-button" onclick="duplicateBook(\'' + b.id + '\',event)">Duplizieren</button>'
-      + '<button class="mini-button" onclick="deleteBook(\'' + b.id + '\',event)">Löschen</button>'
+      + '<label onclick="event.stopPropagation()">Verschieben<select onchange="moveBookToFolder(\'' + jsArg(b.id) + '\',this.value,event)">' + folderOptionsHtml(b.folderId) + '</select></label>'
+      + (deck || office ? deckActions : '<button class="mini-button" onclick="openBookInSplit(\'' + jsArg(b.id) + '\',event)" title="Als zweites Dokument daneben öffnen (Split-Screen, ein Fenster)">Split</button>')
+      + '<button class="mini-button" onclick="exportBookJSON(\'' + jsArg(b.id) + '\',event)">Export</button>'
+      + (deck || office ? '' : '<button class="mini-button" onclick="exportGoodNotes(\'' + jsArg(b.id) + '\',event)" aria-label="Buch als GoodNotes-Datei exportieren">GoodNotes</button>')
+      + '<button class="mini-button" onclick="duplicateBook(\'' + jsArg(b.id) + '\',event)">Duplizieren</button>'
+      + '<button class="mini-button" onclick="deleteBook(\'' + jsArg(b.id) + '\',event)">Löschen</button>'
       + '</div>'
       + '</div>'
       + '</div></div>';
@@ -2233,82 +2200,95 @@ function renderLibrary() {
   renderDashboardRecent();
 }
 
-function renderDashboardRecent() {
-  const recent = document.getElementById('dashRecent');
-  if (!recent) return;
-  if (REFERENCE_PREVIEW) {
-    const samples = [
-      ['Mathe – Funktionen', 'mathe.png', 'vor 5 Min.'],
-      ['Kunst – Präsentation', 'kunst.png', 'vor 12 Min.'],
-      ['Physik – Formeln', 'physik.png', 'vor 1 Std.'],
-      ['Erdkunde – Klima', 'klima.png', 'vor 2 Std.'],
-    ];
-    recent.innerHTML = samples.map(([title, image, time]) =>
-      '<article class="dash-recent-card reference-recent-card" onclick="openReferenceDoc()">'
-      + '<div class="dash-document-preview reference-thumb"><img src="assets/reference/' + image + '" alt=""></div>'
-      + '<b>' + title + '</b><small>' + time + '</small><button aria-label="Aktionen">•••</button></article>'
-    ).join('');
-    return;
-  }
-  const books = (state.books || []).slice().sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0,4);
-  recent.innerHTML = books.map((b, i) => {
-    const page = (b.pages || [])[0];
-    let text = '';
-    try { text = page && page.texts && page.texts[0] ? stripHtml(page.texts[0].html).slice(0,90) : ''; } catch { text = ''; }
-    const palettes = ['#dce8f4','#f2dede','#e9e3f3','#dce9d5'];
-    const icon = isOfficeDoc(b) ? 'i-file-down' : (isFlashDeck(b) ? 'i-copy' : 'i-pages');
-    return '<article class="dash-recent-card" onclick="openBookView(\'' + jsArg(b.id) + '\')">'
-      + '<div class="dash-document-preview" style="--preview-tint:' + palettes[i % palettes.length] + '"><svg class="ico"><use href="#' + icon + '"/></svg><span>' + esc(text || b.title || 'Federwerk') + '</span></div>'
-      + '<b>' + esc(b.title || 'Dokument') + '</b><small>vor ' + (i === 0 ? '5 Min.' : (i + 1) + ' Std.') + '</small><button aria-label="Aktionen">•••</button></article>';
-  }).join('');
-  if (activeFolderId === 'all' && !document.getElementById('dashNewWorkspace')) {
-    let folders = document.querySelector('#libraryGrid .explorer-folder-grid');
-    if (!folders) {
-      folders = document.createElement('div'); folders.className = 'explorer-folder-grid';
-      const title = document.createElement('div'); title.className = 'explorer-section-label'; title.textContent = 'Arbeitsbereiche';
-      document.getElementById('libraryGrid').prepend(folders, title);
-    }
-    folders.insertAdjacentHTML('beforeend', '<button id="dashNewWorkspace" class="explorer-folder-card dash-new-workspace" onclick="createFolderUI()"><span class="dash-plus">+</span><span>Neuer<br>Arbeitsbereich</span></button>');
-  }
+const openHistoryKey = 'federwerkRecentV1';
+function openHistory() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(openHistoryKey));
+    return Array.isArray(rows) ? rows.filter(row => row && Number.isFinite(row.at)) : [];
+  } catch { return []; }
 }
-
-function openReferenceDoc() {
-  if (!REFERENCE_PREVIEW) return;
-  const lib = $('viewLibrary'), book = $('viewBook'), office = $('viewOffice');
-  if (lib) lib.classList.remove('active');
-  if (book) book.classList.remove('active');
-  if (!office) return;
-  office.classList.add('active', 'reference-preview');
-  const back = $('officeBack');
-  if (back) {
-    back.textContent = '← Mathe ⌄';
-    back.setAttribute('aria-label', 'Zurück zur Arbeitsbereichsübersicht Mathe');
+function rememberOpen(book) {
+  try {
+    const rows = openHistory().filter(row => row.id !== book.id);
+    localStorage.setItem(openHistoryKey, JSON.stringify([{id:book.id, at:Date.now()}, ...rows].slice(0,40)));
+  } catch { /* History is optional. */ }
+}
+function displayDate(ms) {
+  return new Date(ms).toLocaleString('de-DE', {dateStyle:'short', timeStyle:'short'});
+}
+function renderDashboardRecent() {
+  const recent = $('dashRecent');
+  if (!recent || !document.querySelectorAll || !$('libraryHeading')) return;
+  const grid = $('libraryGrid');
+  const folder = state.folders.find(f => f.id === activeFolderId);
+  const searching = !!$('librarySearch').value.trim();
+  const mode = conflictsOnly || searching ? 'files' : folder || activeFolderId === 'unsorted' ? 'folder' : libraryMode;
+  const root = mode === 'home' || mode === 'folders';
+  $('viewLibrary').dataset.page = mode;
+  $('libraryHeading').textContent = searching ? 'Suchergebnisse' : conflictsOnly ? 'Konflikte' :
+    ({home:'Deine Arbeitsbereiche', folders:'Arbeitsbereiche', files:'Dateien', activity:'Aktivität', folder:folder?.name || 'Unsortiert'})[mode];
+  document.querySelectorAll('.dash-sidebar [data-nav]').forEach(button => {
+    const active = button.dataset.nav === (mode === 'folder' ? 'folders' : mode);
+    button.classList.toggle('active', active);
+    if (active) button.setAttribute('aria-current','page');
+    else button.removeAttribute('aria-current');
+  });
+  const trail = $('folderTrail');
+  trail.replaceChildren();
+  if (activeFolderId !== 'all') {
+    for (const item of [{id:'all',name:'Arbeitsbereiche'}, ...GrimoireFolders.getPath(state.folders, activeFolderId)]) {
+      const button = document.createElement('button');
+      button.textContent = item.name;
+      button.onclick = () => { $('librarySearch').value = ''; libraryMode = 'folders'; setActiveFolder(item.id); };
+      if (trail.childNodes.length) trail.append(' / ');
+      trail.append(button);
+    }
   }
-  const title = $('officeTitle');
-  if (title) title.textContent = 'Mathe – Funktionen';
-  const kind = $('officeKind');
-  if (kind) kind.textContent = 'Notizen';
-  let subtitle = $('referenceOfficeSubtitle');
-  if (!subtitle) {
-    subtitle = document.createElement('p');
-    subtitle.id = 'referenceOfficeSubtitle';
-    subtitle.className = 'reference-office-subtitle';
-    title && title.after(subtitle);
+  $('folderRename').hidden = $('folderDelete').hidden = !folder;
+  $('folderRename').onclick = () => promptRenameFolder(activeFolderId);
+  $('folderDelete').onclick = () => deleteFolderUI(activeFolderId);
+  $('newFolderAction').textContent = folder ? '+ Unterordner' : '+ Ordner';
+  if (root) {
+    let folders = grid.querySelector('.explorer-folder-grid');
+    if (!folders) {
+      folders = document.createElement('div');
+      folders.className = 'explorer-folder-grid';
+      grid.replaceChildren(folders);
+    }
+    folders.insertAdjacentHTML('beforeend','<button id="dashNewWorkspace" class="explorer-folder-card dash-new-workspace" onclick="createFolderUI()"><span class="dash-plus">+</span>Neuer Arbeitsbereich</button>');
   }
-  subtitle.textContent = 'Notizen, Formeln und Erklärungen …';
-  const host = $('officeBlocks');
-  if (!host) return;
-  host.innerHTML = '<div class="reference-note">'
-    + '<h2>1. Definition</h2>'
-    + '<div class="reference-callout"><span aria-hidden="true"><svg viewBox="0 0 32 40"><path d="M16 3a11 11 0 0 0-7 19c2 2 3 4 3 6h8c0-2 1-4 3-6A11 11 0 0 0 16 3Z"/><path d="M12 32h8m-7 4h6M16 0v-1M2 14H0m32 0h-2M5 4 3 2m24 2 2-2"/><path d="M13 28c0-4-1-6-4-9a9 9 0 1 1 14 0c-3 3-4 5-4 9"/></svg></span><p>Eine Funktion ist eine eindeutige Zuordnung, bei der jedem <i>x</i>-Wert genau ein <i>y</i>-Wert zugeordnet wird.</p></div>'
-    + '<h2>2. Arten von Funktionen</h2>'
-    + '<ul class="reference-function-list"><li>Lineare Funktion: <i>f(x) = mx + b</i></li><li>Quadratische Funktion: <i>f(x) = ax² + bx + c</i></li><li>Gebrochenrationale Funktion: <i>f(x) = </i><span class="reference-fraction"><i>a</i><b></b><i>x</i></span></li></ul>'
-    + '<div class="reference-example"><b><svg viewBox="0 0 28 24" aria-hidden="true"><path d="M2 21h24M5 18v-5h4v5m3 0V9h4v9m3 0V4h4v14M3 9l8-5 5 3 8-5"/></svg>Beispiel</b><p><i>f(x) = 2x + 3</i>　　→　　<i>f(1) = 2 · 1 + 3 = 5</i></p></div>'
-    + '<svg class="reference-graph" viewBox="0 0 220 170" role="img" aria-label="Koordinatensystem mit linearer Funktion"><path class="grid" d="M30 20V145M55 20V145M80 20V145M105 20V145M130 20V145M155 20V145M180 20V145M25 35H190M25 60H190M25 85H190M25 110H190M25 135H190"/><path class="axis" d="M18 120H200M80 150V14"/><path class="line" d="M30 135L174 24"/><circle cx="80" cy="82" r="4"/><text x="202" y="126">x</text><text x="73" y="12">y</text></svg>'
-    + '</div>';
-  host.setAttribute('contenteditable', 'false');
-  const toolbar = $('officeToolbar');
-  if (toolbar) toolbar.setAttribute('aria-label', 'Formatwerkzeuge der Referenzvorschau');
+  if (grid.querySelector('.explorer-folder-grid')) grid.querySelector('.explorer-empty')?.remove();
+  const books = new Map(state.books.map(b => [b.id,b]));
+  const opened = openHistory().filter(row => books.has(row.id));
+  const activity = $('activityItems');
+  activity.replaceChildren();
+  recent.replaceChildren();
+  const entries = state.books.filter(b => Number(b.updatedAt) > 0).map(b => ({id:b.id, at:Number(b.updatedAt), label:'Geändert'}))
+    .concat(opened.map(row => ({...row,label:'Hier geöffnet'}))).sort((a,b) => b.at-a.at);
+  const target = mode === 'activity' ? grid : activity;
+  if (mode === 'activity') grid.replaceChildren();
+  for (const row of entries.slice(0, mode === 'activity' ? entries.length : 3)) {
+    const button = document.createElement('button');
+    button.className = 'activity-row';
+    button.textContent = books.get(row.id).title || 'Ohne Titel';
+    const detail = document.createElement('small');
+    detail.textContent = row.label + ' · ' + displayDate(row.at);
+    button.append(detail);
+    button.onclick = () => openBookView(row.id);
+    target.append(button);
+  }
+  if (!entries.length) target.textContent = 'Noch keine Aktivität.';
+  for (const row of opened.slice(0,4)) {
+    const book = books.get(row.id);
+    const card = document.createElement('button');
+    card.className = 'dash-recent-card';
+    const preview = book.office?.blocks?.[0]?.html || book.pages?.[0]?.texts?.[0]?.html || '';
+    const icon = isFlashDeck(book) ? 'i-copy' : isOfficeDoc(book) ? 'i-outline-file' : 'i-solid-pen';
+    card.innerHTML = '<div class="dash-document-preview"><svg class="ico"><use href="#'+icon+'"/></svg><span>'+esc(stripHtml(preview).slice(0,80))+'</span></div><b>'+esc(book.title || 'Ohne Titel')+'</b><small>'+displayDate(row.at)+'</small>';
+    card.onclick = () => openBookView(row.id);
+    recent.append(card);
+  }
+  if (!opened.length) recent.textContent = 'Hier erscheinen die Dokumente, die du auf diesem Gerät öffnest.';
 }
 
 /* ---------- Notebook-Aktionen-Menue (Buchkarten) ----------
@@ -2379,6 +2359,7 @@ function snapshot(allPages = false) {
   undoStack.push(entry);
   trimHistory(undoStack);
   redoStack = [];
+  window.refreshInkEditor?.();
 }
 function restore(json) {
   const b = openBook(); if (!b) return;
@@ -2411,6 +2392,7 @@ function moveHistory(from, to) {
   trimHistory(to); // auch die Gegen-Aufzeichnung budgetieren
   from.pop();
   restore(entry);
+  window.refreshInkEditor?.();
 }
 function undo() { moveHistory(undoStack, redoStack); }
 function redo() { moveHistory(redoStack, undoStack); }
@@ -2603,9 +2585,10 @@ function setTool(t) {
   if (s0) s0.style.cursor = stageCursorFor(t);
   if (s1) s1.style.cursor = stageCursorFor(t);
 }
-function setColor(v) { penColor = v; }
+function setColor(v) { penColor = v; window.refreshInkEditor?.(); }
 function setSize(v) { penSize = +v; $('sizeLabel').textContent = v + 'px'; }
 function syncToolbar() {
+  window.refreshInkEditor?.();
   document.querySelectorAll('#toolButtons .mini-button').forEach(b => b.classList.toggle('picked', b.dataset.tool === tool));
   $('penColor').value = penColor;
   $('penSize').value = penSize;
@@ -2626,16 +2609,16 @@ function syncToolbar() {
     // gesperrt (touch-action: none). Wer dann auf der Seite wischen will,
     // muss den Grund hier finden und nicht in der App suchen.
     fd.title = inputPrefs.fingerDraw
-      ? 'Finger/Maus SCHREIBEN – zum Scrollen mit dem Finger ausschalten'
-      : 'Finger/Maus SCROLLEN – zum Schreiben mit dem Finger einschalten';
+      ? 'Finger SCHREIBEN – zum Scrollen mit dem Finger ausschalten'
+      : 'Finger SCROLLEN – zum Schreiben mit dem Finger einschalten';
     fd.setAttribute('aria-label', inputPrefs.fingerDraw
-      ? 'Finger- und Maus-Schreiben ist an – ausschalten, um mit dem Finger zu scrollen'
-      : 'Finger- und Maus-Schreiben ist aus – einschalten, um mit dem Finger zu schreiben');
+      ? 'Finger-Schreiben ist an – ausschalten, um mit dem Finger zu scrollen'
+      : 'Finger-Schreiben ist aus – einschalten, um mit dem Finger zu schreiben');
   }
   const st0 = $('statusTool');
   if (st0) {
     const names = { pen: 'Stift', marker: 'Marker', eraser: 'Radierer', text: 'Text', move: 'Auswahl', laser: 'Laser' };
-    st0.textContent = (names[tool] || tool) + (inputPrefs.fingerDraw ? ' · Finger/Maus schreiben' : ' · Finger/Maus scrollen');
+    st0.textContent = (names[tool] || tool) + (inputPrefs.fingerDraw ? ' · Finger schreiben' : ' · Finger scrollen');
   }
 }
 function openTextEditorForSelected() {
@@ -2863,8 +2846,8 @@ function bindStageFor(idx, el) {
       }
     } catch { /* Fallback unten */ }
     const t = (ev.pointerType || 'mouse');
-    if (t === 'pen') return true;
-    if (t === 'touch' || t === 'mouse') return !!inputPrefs.fingerDraw;
+    if (t === 'pen' || t === 'mouse') return ev.button !== 2;
+    if (t === 'touch') return !!inputPrefs.fingerDraw;
     return false;
   };
   const pushCoalesced = (ev, into) => {
@@ -3656,7 +3639,9 @@ function renderRailFor(idx) {
     paintThumbCanvas(c, p, b);
     const label = document.createElement('div');
     label.className = 'thumb-label';
-    label.textContent = 'Seite ' + (i + 1);
+    label.textContent = String(i + 1);
+    d.tabIndex = 0; d.setAttribute('role','button'); d.setAttribute('aria-label','Seite ' + (i+1));
+    d.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); d.click(); } };
     d.appendChild(c); d.appendChild(label);
     d.title = 'Zum Seiteninhalt scrollen (Doppelklick: direkt öffnen)';
     d.onclick = () => { setActivePane(idx, true); gotoPageInPane(p.id, idx); };
@@ -4540,7 +4525,7 @@ document.addEventListener('keydown', e => {
     }
   } catch { /* Shortcuts optional */ }
 });
-(async function boot() {
+window.federwerkReady = (async function boot() {
   let migrated = 0;
   try {
     if (typeof GrimoireStore !== 'undefined') {
@@ -4551,7 +4536,7 @@ document.addEventListener('keydown', e => {
         delete state._migratedImages;
         ensureFoldersLocal();
       } else {
-        load(); // kein gespeicherter Stand -> Legacy-Pfad (legt Starter-Buch an)
+        load();
       }
     } else {
       load();
@@ -4567,13 +4552,8 @@ document.addEventListener('keydown', e => {
   bindStage(); bindTapGestures(); bindFlow(); bindSplitDivider();
   try { bindRailToggle(); applyRailState(); } catch { /* Rail-Knopf optional */ }
   try { applyStageTouchAction(); } catch { /* Eingabe-Prefs optional */ }
-  if (REFERENCE_PREVIEW) {
-    showLibrary();
-    if (new URLSearchParams(location.search).get('document') === 'mathe') openReferenceDoc();
-  }
-  else if (state.openBookId && state.books.some(b => b.id === state.openBookId)) openBookView(state.openBookId, state.openPageId, 0);
-  else if (state.books.length) openBookView(state.books[0].id, state.books[0].pages[0] && state.books[0].pages[0].id, 0);
-  else showLibrary();
+  libraryRevision = contentRevision();
+  showLibrary();
   setTool('pen');
   if (migrated) setSaveStatus('💾 gespeichert (☁ ' + migrated + ' Bild(er) in Bildspeicher migriert)');
 })();
@@ -5130,6 +5110,25 @@ document.addEventListener('click', (e) => {
   const handle = panel && panel.querySelector('header');
   if (!panel || !handle) return;
 
+  const toggle = $('focusToggle');
+  const clock = $('focusTime');
+  let remaining = 1500, deadline = 0, interval;
+  function updateTimer() {
+    if (deadline) remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    if (!remaining) { clearInterval(interval); deadline = 0; }
+    clock.textContent = [Math.floor(remaining / 60), remaining % 60].map(n => String(n).padStart(2, '0')).join(':');
+    toggle.textContent = deadline ? 'Ⅱ' : '▶';
+    toggle.setAttribute('aria-label', deadline ? 'Timer pausieren' : 'Timer starten');
+  }
+  toggle.onclick = () => {
+    if (deadline) { updateTimer(); clearInterval(interval); deadline = 0; }
+    else { deadline = Date.now() + (remaining || 1500) * 1000; interval = setInterval(updateTimer, 500); }
+    updateTimer();
+  };
+  $('focusReset').onclick = () => { clearInterval(interval); deadline = 0; remaining = 1500; updateTimer(); };
+  document.addEventListener('click', event => {
+    if (!event.target.closest('#createMenu')) $('createMenu').open = false;
+  });
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   let drag = null;
 
