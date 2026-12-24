@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Federwerk – Geteilte Webseite</title>
+  <style>body{margin:0;background:#f8f6ee;color:#222;font:1rem system-ui;display:flex;flex-direction:column;min-height:100vh}header{padding:1rem;display:flex;flex-wrap:wrap;gap:.8rem;align-items:center}h1{font-size:1.15rem;margin:0}button{padding:.7rem;cursor:pointer}#guestWebPreview{flex:1;display:flex;min-height:0}iframe{width:100%;height:calc(100vh - 9rem);border:0;background:#fff}#guestWebStatus{padding:0 1rem 1rem}</style>
+</head>
+<body>
+  <header><h1 id="guestWebTitle">Geteiltes Federwerk-HTML-Dokument</h1><button id="guestWebJoin">Gastlink öffnen</button><button id="guestWebRun" hidden>Isolierte Vorschau starten</button></header>
+  <p id="guestWebStatus" role="status">Nur zum Lesen. Das Dokument kann lokale interaktive Skripte enthalten. Starten Sie die isolierte Vorschau bewusst.</p>
+  <main id="guestWebPreview"></main>
+  <script src="js/api.js"></script>
+  <script src="js/web-document.js"></script>
+  <script src="js/guest-web.js"></script>
+</body>
+</html>

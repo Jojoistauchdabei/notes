@@ -32,7 +32,7 @@ function limit(key, max, window = 60000) {
   if (++entry.n > max) throw limited();
 }
 
-function create(ownerId, input) {
+function create(ownerId, input, webSnapshot = null) {
   limit('create:' + ownerId, 20, DAY);
   const now = Date.now();
   const expiresAt = Number(input?.expiresAt);
@@ -50,8 +50,11 @@ function create(ownerId, input) {
     const share = shares.create(ownerId, input);
     d.prepare('INSERT INTO guest_invites VALUES (?,?,?,?)')
       .run(hash(secret), share.shareId, input.mode, expiresAt);
+    if (webSnapshot) d.prepare('INSERT INTO guest_web_snapshots VALUES (?,?,?)')
+      .run(share.shareId, webSnapshot.source, webSnapshot.revision);
+
     d.exec('COMMIT');
-    return { share, invitationToken: secret };
+    return { share, invitationToken: secret, kind: webSnapshot ? 'web' : 'notebook' };
   } catch (e) { d.exec('ROLLBACK'); throw e; }
 }
 
@@ -74,7 +77,7 @@ function join(invitationToken, peer) {
   const id = 'g_' + crypto.randomBytes(16).toString('hex');
   const name = 'Gast ' + id.slice(-6);
   d.prepare('INSERT INTO guest_sessions VALUES (?,?,?,?,?)').run(hash(session), invitationHash, id, name, expiry);
-  return { token: session, guest: { id, name }, share: view(share, invite.mode), expiresAt: expiry };
+  return { token: session, guest: { id, name }, share: view(share, invite.mode), expiresAt: expiry, kind: shareKind(share.shareId) };
 }
 
 function view(share, mode) {
@@ -93,10 +96,11 @@ function resolve(bearer) {
   if (!row || row.session_expires <= now || row.expires_at <= now) throw denied();
   limit('session:' + h, 1200);
   const share = shares.readShare(row.guest_id, row.share_id);
-  return { id: row.guest_id, name: row.guest_name, share: view(share, row.mode) };
+  return { id: row.guest_id, name: row.guest_name, share: view(share, row.mode), kind: shareKind(share.shareId) };
 }
 
 function append(g, body) {
+  if (g.kind !== 'notebook') throw denied();
   const kind = body?.kind;
   const mutations = ['stroke-add','stroke-del','text-upsert','text-del'];
   if (['sync-state','sync-chunk'].includes(kind) ||
@@ -125,13 +129,40 @@ function append(g, body) {
 }
 
 function listOwned(ownerId) {
-  return db.social().prepare(`SELECT s.share_id AS shareId, s.title, i.mode AS invitedMode, s.mode,
+  return db.social().prepare(`SELECT s.share_id AS shareId, s.book_id AS bookId, s.title, i.mode AS invitedMode, s.mode,
     i.expires_at AS inviteExpires, s.expires_at AS shareExpires, s.revoked
     FROM guest_invites i JOIN shares s ON s.share_id=i.share_id
     WHERE s.owner_id=? AND s.revoked=0 AND i.expires_at>? AND (s.expires_at IS NULL OR s.expires_at>?)
     ORDER BY s.created_at DESC LIMIT 1000`).all(ownerId,Date.now(),Date.now())
-      .map(row => ({ shareId: row.shareId, title:row.title, mode:row.mode==='edit' && row.invitedMode==='edit'?'edit':'read',
+      .map(row => ({ shareId: row.shareId, bookId:row.bookId, title:row.title, kind:shareKind(row.shareId), mode:row.mode==='edit' && row.invitedMode==='edit'?'edit':'read',
         expiresAt: Math.min(row.inviteExpires,row.shareExpires || row.inviteExpires), revoked:!!row.revoked }));
 }
 
-module.exports = { create, join, resolve, append, listOwned };
+function shareKind(shareId) {
+  return db.social().prepare('SELECT 1 FROM guest_web_snapshots WHERE share_id=?').get(shareId) ? 'web' : 'notebook';
+}
+
+function createWeb(ownerId, input) {
+  // Source is an explicit frozen revision, never the owner's full book, prior
+  // revisions, AI chat, assets, credentials, or other documents. No mutable
+  // book data is exposed to the guest API.
+  if (typeof input?.source !== 'string' || Buffer.byteLength(input.source,'utf8') > 512*1024)
+    throw bad('HTML-Quelltext maximal 512 KB.');
+  if (typeof input?.bookId !== 'string' || !input.bookId || input.bookId.length > 64 ||
+      !Number.isSafeInteger(input?.revision) || input.revision < 1)
+    throw bad('Dokument und Revision sind erforderlich.');
+  return create(ownerId, {bookId:input.bookId, title:input.title, ownerName:input.ownerName,
+    mode:'read', pageId:'web', expiresAt:input.expiresAt, snapshot:''},
+    {source:input.source,revision:input.revision});
+}
+
+function webContent(g, includeSource) {
+  if (g.kind !== 'web') throw denied();
+  const row = db.social().prepare('SELECT ' + (includeSource ? 'source,' : '') +
+    'revision FROM guest_web_snapshots WHERE share_id=?').get(g.share.shareId);
+  if (!row) throw denied();
+  return { title:g.share.title, revision:row.revision, expiresAt:g.share.expiresAt,
+    ...(includeSource ? {source:row.source} : {}) };
+}
+
+module.exports = { create, join, resolve, append, listOwned, createWeb, webContent };

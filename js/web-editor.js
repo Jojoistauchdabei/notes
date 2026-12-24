@@ -81,12 +81,63 @@
       if (update(s,s.ai.html,true)) { s.ai=null; proposal.hidden=true; apply.hidden=true; s.checkpoint=true; preview.replaceChildren(); }
     }); apply.hidden = true;
     actions.append(save,run,undo);
+    const sharing = document.createElement('details');
+    const shareSummary = document.createElement('summary'); shareSummary.textContent = 'Als Webseite teilen (Gastlink)';
+    const shareHint = document.createElement('p');
+    shareHint.textContent = 'Erstellt eine unveränderliche Kopie der aktuellen HTML-Revision. Jeder mit dem Link kann diese Kopie bis Ablauf oder Widerruf ohne Konto öffnen. Keine früheren Revisionen, KI-Chats oder anderen Dokumente werden geteilt. Bereits gelesene Inhalte können nicht zurückgerufen werden.';
+    const duration = document.createElement('select'); duration.setAttribute('aria-label','Ablauf des Webseiten-Gastlinks');
+    for (const [hours,label] of [[1,'1 Stunde'],[24,'24 Stunden'],[168,'7 Tage']]) {
+      const o=document.createElement('option'); o.value=String(hours); o.textContent=label; duration.append(o);
+    }
+    const linkInput=document.createElement('input'); linkInput.type='text'; linkInput.readOnly=true;
+    linkInput.setAttribute('aria-label','Webseiten-Gastlink'); linkInput.hidden=true;
+    const linkList=document.createElement('div');
+    async function refreshLinks() {
+      try {
+        const items=await FederwerkApi.guestShareList();
+        if (!still(s)) return;
+        linkList.replaceChildren();
+        for (const item of items.filter(x=>x.kind==='web' && x.bookId===book.id && !x.revoked)) {
+          const line=document.createElement('div');
+          line.append(document.createTextNode((item.title || 'Webseite')+' · '+new Date(item.expiresAt).toLocaleString('de-DE')+' '));
+          line.append(button('Gastlink widerrufen', async ()=>{
+            if (!still(s)) return;
+            try { await FederwerkApi.shareRevoke(item.shareId); linkInput.value=''; linkInput.hidden=true; await refreshLinks(); status('Gastlink widerrufen.'); }
+            catch(e) { status(e.message); }
+          }));
+          linkList.append(line);
+        }
+      } catch { if (still(s)) linkList.replaceChildren(); }
+    }
+    const shareButton=button('Leselink erzeugen', async()=>{
+      if (!still(s)) return;
+      shareButton.disabled=true;
+      try {
+        const source = validate(book.office.source);
+        const expiresAt = Date.now()+Number(duration.value)*3600000;
+        const result = await FederwerkApi.guestWebCreate({ bookId:book.id,title:book.title,
+          revision:book.office.revision||1,source,expiresAt });
+        if (!still(s)) return;
+        linkInput.value=location.origin+'/guest-web.html#guest='+result.invitationToken;
+        linkInput.hidden=false;
+        status('Leselink erstellt. Die geteilte Revision ist unveränderlich.');
+        await refreshLinks();
+      } catch(e) { if (still(s)) status(e.message); }
+      finally { if (still(s)) shareButton.disabled=false; }
+    });
+    const copyLink=button('Link kopieren',async()=>{
+      if (!linkInput.value || !still(s)) return;
+      try { await navigator.clipboard.writeText(linkInput.value); status('Leselink kopiert.'); }
+      catch { linkInput.select(); status('Link zum Kopieren ausgewählt.'); }
+    });
+    sharing.addEventListener('toggle',()=>{if(sharing.open)refreshLinks();});
+    sharing.append(shareSummary,shareHint,duration,shareButton,linkInput,copyLink,linkList);
     const aiSection = document.createElement('details');
     const summary = document.createElement('summary'); summary.textContent='Mit KI bearbeiten';
     const aiHint = document.createElement('p');
     aiHint.textContent='Erst der Senden-Knopf übermittelt den vollständigen Quelltext und die Aufgabe an das verbundene OpenAI-Konto (max. 12000 Zeichen Quelltext). Keine weiteren Notizen werden übermittelt. Ergebnisse werden nur als Vorschlag angezeigt.';
     aiSection.append(summary,aiHint,prompt,ai,proposal,apply);
-    root.append(hint,actions,input,preview,aiSection); host.append(root);
+    root.append(hint,actions,input,preview,aiSection,sharing); host.append(root);
     status('HTML · Revision ' + book.office.revision);
     return true;
   }

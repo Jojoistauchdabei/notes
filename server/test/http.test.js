@@ -298,6 +298,38 @@ async function call(method, p, body, opts = {}) {
   ok('Einladungs-Austausch ist rate-limitiert',r.status===429);
   cookie=ownerCookie;
 
+  console.log('\n== HTML-Gastlink: unveränderliche Lesekopie ==');
+  const html='<h1>Mathe-Übung</h1><script>document.body.dataset.ready="yes"</script>';
+  cookie=ownerCookie;
+  r=await call('POST','/api/guest-web-shares',{bookId:'web1',title:'Mathe',revision:4,source:html,expiresAt:Date.now()+3600000,mode:'edit',previous:'secret'});
+  ok('Website-Lesefreigabe erstellt',r.status===201 && r.data.kind==='web' && r.data.share.mode==='read');
+  const webInvitation=r.data.invitationToken, webShare=r.data.share.shareId;
+  r=await joinGuest(webInvitation);
+  ok('Kontoloser HTML-Beitritt ist getrennt',r.status===200 && r.data.kind==='web' && !r.data.share.snapshot);
+  const wHead={headers:{Authorization:'Bearer '+r.data.token}};
+  r=await call('GET','/api/guest-web/content',undefined,wHead);
+  ok('HTML-Gast sieht genau freigegebene Revision',r.status===200 && r.data.source===html && r.data.revision===4 && !JSON.stringify(r.data).includes('secret'));
+  r=await call('GET','/api/guest-web/status',undefined,wHead);
+  ok('Status-Poll enthält keinen Quelltext',r.status===200 && !('source' in r.data));
+  r=await call('POST','/api/guest-web/content',{source:'changed'},wHead);
+  ok('HTML-Gast kann Quelltext nicht bearbeiten',r.status===403);
+  r=await call('GET','/api/guest/events',undefined,wHead);
+  ok('HTML-Gast kein Notizbuch-Ereigniszugriff',r.status===403);
+  r=await call('GET','/api/docs',undefined,wHead);
+  ok('HTML-Gast kein Dokumentkonto',r.status===401);
+  const notebook=await makeGuest('read');
+  const ng=await joinGuest(notebook.data.invitationToken);
+  r=await call('GET','/api/guest-web/content',undefined,{headers:{Authorization:'Bearer '+ng.data.token}});
+  ok('Notizbuchgast erhält keine fremde HTML-Seite',r.status===403);
+  cookie=ownerCookie;
+  r=await call('GET','/api/guest-shares');
+  ok('HTML-Gastlink ist beim Eigentümer verwaltbar',r.status===200 && r.data.items.some(x=>x.shareId===webShare && x.kind==='web' && x.bookId==='web1'));
+  await call('DELETE','/api/shares/'+webShare);
+  cookie='';
+  r=await call('GET','/api/guest-web/content',undefined,wHead);
+  ok('HTML-Lesekopie nach Widerruf nicht mehr abrufbar',r.status===403);
+  cookie=ownerCookie;
+
   console.log('\n== Live-Kanal (SSE) ==');
   const ac = new AbortController();
   const sse = fetch(base + '/api/events?channels=docs', { headers: { cookie }, signal: ac.signal });

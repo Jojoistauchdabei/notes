@@ -301,9 +301,16 @@ async function handleApi(req, res, u) {
     catch { throw Object.assign(new Error('Ungültiges JSON.'), { status: 400 }); }
     return sendJson(res, 200, guestShares.join(body?.invitationToken, req.socket.remoteAddress || 'unknown'));
   }
+  if (p === '/api/guest-web/content' || p === '/api/guest-web/status') {
+    const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || '');
+    const g = guestShares.resolve(bearer && bearer[1]);
+    if (m !== 'GET') throw Object.assign(new Error('Nur Lesen erlaubt.'), { status: 403 });
+    return sendJson(res, 200, guestShares.webContent(g, p === '/api/guest-web/content'));
+  }
   if (p === '/api/guest/share' || p === '/api/guest/events') {
     const authHeader = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || '');
     const g = guestShares.resolve(authHeader && authHeader[1]);
+    if (g.kind !== 'notebook') throw Object.assign(new Error('Keine Notizbuchfreigabe.'), { status: 403 });
     if (p === '/api/guest/share' && m === 'GET') return sendJson(res, 200, { share: g.share, guest: { id: g.id, name: g.name } });
     if (p === '/api/guest/events' && m === 'GET') return sendJson(res, 200, {
       share: g.share,
@@ -404,6 +411,11 @@ async function handleApi(req, res, u) {
   }
 
   // ---- Freigaben (Liveshare) ----
+  if (p === '/api/guest-web-shares' && m === 'POST') {
+    const result = guestShares.createWeb(user.id, await readJson(req));
+    events.notify(user.id, ['shares']);
+    return sendJson(res, 201, result);
+  }
   if (p === '/api/guest-shares' && m === 'GET') return sendJson(res, 200, { items: guestShares.listOwned(user.id) });
   if (p === '/api/guest-shares' && m === 'POST') {
     const result = guestShares.create(user.id, await readJson(req));

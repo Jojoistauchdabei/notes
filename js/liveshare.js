@@ -1279,6 +1279,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         let code, row;
         if (invitation) {
           const result = await api().guestJoin(invitation);
+          if (result.kind !== 'notebook') throw new Error('Das ist ein HTML-Gastlink. Bitte den vollständigen Link öffnen.');
           S.guestToken = result.token;
           const g = result.guest;
           S.me = { userId: g.id, userName: g.name, userColor: pickColor(g.id) };

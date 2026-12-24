@@ -151,6 +151,9 @@
     if (!r.ok) throw Object.assign(new Error(data.error || 'Gastfreigabe fehlgeschlagen'), { status: r.status });
     return data;
   }
+  const guestWebCreate = input => call('POST', '/api/guest-web-shares', input);
+  const guestWebContent = token => guestCall('GET', '/api/guest-web/content', undefined, token);
+  const guestWebStatus = token => guestCall('GET', '/api/guest-web/status', undefined, token);
   const guestShareList = () => call('GET', '/api/guest-shares').then(j => j.items);
   const guestShareCreate = (input) => call('POST', '/api/guest-shares', input);
   const guestJoin = (invitationToken) => guestCall('POST', '/api/guest/join', { invitationToken });
@@ -204,7 +207,7 @@
     listFolders, putFolder, deleteFolder,
     putFile, getFile, listFiles,
     shareCreate, shareGet, sharePatch, shareRevoke, shareList, shareEvents, shareAppend,
-    guestShareCreate, guestShareList, guestJoin, guestEvents, guestAppend,
+    guestShareCreate, guestShareList, guestWebCreate, guestWebContent, guestWebStatus, guestJoin, guestEvents, guestAppend,
     subscribe, health,
     saveLearnProgress, listLearnProgress,
   };
