@@ -207,7 +207,7 @@ function encodeContent(opts) {
   var hasDeck = isDeck
     || (Array.isArray(o.cards) && o.cards.length > 0)
     || (Array.isArray(o.reviewLog) && o.reviewLog.length > 0);
-  if (!hasDeck) return JSON.stringify({ v: 1, pages: pages });
+  if (!hasDeck) return JSON.stringify(o.kind === 'pdf' ? { v: 1, pages: pages, kind: 'pdf' } : { v: 1, pages: pages });
   return JSON.stringify({
     v: 2,
     pages: pages,
@@ -227,6 +227,7 @@ function decodeContent(contentStr) {
   if (Array.isArray(p.pages)) out.pages = p.pages;
   else if (Array.isArray(p)) out.pages = p;
   if (p.kind === 'flashcards' || p.kind === 'deck') out.kind = 'flashcards';
+  else if (p.kind === 'pdf') out.kind = 'pdf';
   if (Array.isArray(p.cards)) out.cards = p.cards;
   if (p.deckOptions && typeof p.deckOptions === 'object') out.deckOptions = p.deckOptions;
   if (Array.isArray(p.reviewLog)) out.reviewLog = p.reviewLog;

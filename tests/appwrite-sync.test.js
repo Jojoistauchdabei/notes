@@ -229,3 +229,15 @@ describe('ArtCraft-Dokumente im Server-Sync', () => {
     });
   }
 });
+
+describe('PDF workspace sync marker', () => {
+  it('survives download and changes sync hash without changing notebook pages', () => {
+    const pages = [{id:'pdfpage',bg:'blob:test',strokes:[]}];
+    const book = {kind:'pdf',title:'PDF',folderId:'f',pages};
+    const env = S.parseEnvelope(JSON.stringify(S.bookEnvelope(book)));
+    assert.equal(env.kind,'pdf');
+    const remote = S.applyEnvelopeToBook({title:'PDF',folderId:'f',pages:env.pages},env);
+    assert.deepEqual(S.hashableBook(remote),S.hashableBook(book));
+    assert.notDeepEqual(S.hashableBook(book),S.hashableBook({...book,kind:'notebook'}));
+  });
+});

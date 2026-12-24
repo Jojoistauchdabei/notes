@@ -77,6 +77,21 @@ async function call(method, p, body, opts = {}) {
   r = await call('POST', '/api/auth/login', { email: 'x@example.org', password: 'falsch' });
   ok('falsches Passwort 401', r.status === 401, 'status=' + r.status);
 
+  console.log('\n== ChatGPT-Konfiguration ==');
+  process.env.FW_CHATGPT_MODE = 'disabled';
+  r = await call('POST', '/api/ai/chatgpt/status', {}, {headers:{origin:base}});
+  ok('Hosting ohne Freigabe deaktiviert', r.status === 200 && r.data.disabled && !r.data.connected);
+  r = await call('POST', '/api/ai/chatgpt/start', {port:4321}, {headers:{origin:base}});
+  ok('Keine dynamische Anmeldung im Hosting', r.status === 503);
+  process.env.FW_CHATGPT_MODE = 'local';
+  process.env.FW_CHATGPT_ORIGIN = base;
+  r = await call('POST', '/api/ai/chatgpt/start', {port:4321}, {headers:{origin:base}});
+  ok('Explizite lokale Anmeldung', r.status === 200 && new URL(r.data.url).searchParams.get('redirect_uri') === 'http://127.0.0.1:4321/auth/callback');
+  delete process.env.FW_CHATGPT_MODE;
+  delete process.env.FW_CHATGPT_ORIGIN;
+  r = await call('GET','/api/ai/chatgpt/callback?state=bad&code=synthetic-secret');
+  ok('Ungültiger Callback leitet ohne Zugangsdaten zurück', r.status === 303 && r.headers.get('location') === '/#chatgpt-result=failed');
+
   console.log('\n== Dokumente ==');
   const jetzt = Date.now();
   r = await call('PUT', '/api/docs', { id: 'b1', title: 'Heft', content: '{"v":1,"pages":[]}', updatedAt: jetzt });
@@ -328,6 +343,57 @@ async function call(method, p, body, opts = {}) {
   cookie='';
   r=await call('GET','/api/guest-web/content',undefined,wHead);
   ok('HTML-Lesekopie nach Widerruf nicht mehr abrufbar',r.status===403);
+  cookie=ownerCookie;
+
+  console.log('\n== WordCraft gemeinsame Textkopie mit Revisionen ==');
+  cookie=ownerCookie;
+  const sourceBefore=await call('GET','/api/docs/craft-doc');
+  const docCopy=await call('POST','/api/shared-office',{bookId:'craft-doc',title:'Klassenarbeit',text:'Ausgangstext',mode:'edit',expiresAt:Date.now()+3600000,hidden:'secret'});
+  ok('Owner erstellt separate gemeinsame Kopie und Edit-Link',docCopy.status===201&&docCopy.data.kind==='office'&&docCopy.data.copy.revision===1);
+  const sharedId=docCopy.data.copy.id, editShare=docCopy.data.share.shareId;
+  const readLink=await call('POST','/api/shared-office/'+sharedId+'/invite',{mode:'read',expiresAt:Date.now()+3600000});
+  ok('unabhängiger Leselink für dieselbe Textkopie',readLink.status===201&&readLink.data.share.shareId!==editShare);
+  r=await call('GET','/api/shared-office/'+sharedId+'/links');
+  ok('beide Links unabhängig verwaltbar, Geheimnisse fehlen',r.status===200&&r.data.items.length===2&&!JSON.stringify(r.data).includes('invitationToken'));
+  r=await call('GET','/api/shared-office?bookId=craft-doc');
+  ok('Eigentümer findet Kopie nach Neuladen',r.status===200&&r.data.items.some(x=>x.id===sharedId));
+  cookie='';
+  const editJoin=await joinGuest(docCopy.data.invitationToken), readJoin=await joinGuest(readLink.data.invitationToken);
+  const editHdr={headers:{Authorization:'Bearer '+editJoin.data.token}}, readHdr={headers:{Authorization:'Bearer '+readJoin.data.token}};
+  r=await call('GET','/api/guest-office/content',undefined,editHdr);
+  ok('kontoloser Edit-Gast bekommt exakt gemeinsame Textkopie',r.status===200&&r.data.copy.id===sharedId&&r.data.copy.text==='Ausgangstext'&&!JSON.stringify(r.data).includes('secret'));
+  const rcopy=await call('GET','/api/guest-office/content',undefined,readHdr);
+  ok('Lesegast sieht dieselbe Revision',rcopy.status===200&&rcopy.data.copy.revision===1&&rcopy.data.copy.mode==='read');
+  r=await call('PUT','/api/guest-office/content',{text:'Angriff',baseRevision:1},readHdr);
+  ok('Lesegast darf nicht schreiben',r.status===403);
+  const saves=await Promise.all([
+    call('PUT','/api/guest-office/content',{text:'Änderung A',baseRevision:1},editHdr),
+    call('PUT','/api/guest-office/content',{text:'Änderung B',baseRevision:1},editHdr)
+  ]);
+  ok('zwei parallele Saves: exakt einer erfolgreich, einer Konflikt',saves.map(s=>s.status).sort().join(',')==='200,409');
+  const winner=saves.find(s=>s.status===200).data.copy;
+  r=await call('GET','/api/guest-office/content',undefined,readHdr);
+  ok('Gewinnertext und Revision 2 sichtbar',r.data.copy.revision===2&&r.data.copy.text===winner.text);
+  r=await call('GET','/api/guest/events',undefined,editHdr);ok('Office-Gast hat keine Notebook-Pfade',r.status===403);
+  r=await call('GET','/api/guest-web/content',undefined,editHdr);ok('Office-Gast kann kein HTML lesen',r.status===403);
+  r=await call('GET','/api/shared-office/'+sharedId,undefined,editHdr);ok('Office-Gast kann Owner-API nicht nutzen',r.status===401);
+  r=await call('GET','/api/docs',undefined,editHdr);ok('Office-Gast erhält keine Kontodokumente',r.status===401);
+  cookie='';r=await call('POST','/api/auth/login',{email:'guest@example.org',password:'passwort123'});
+  ok('Fremdkonto angemeldet',r.status===200);
+  r=await call('GET','/api/shared-office/'+sharedId);ok('Fremdkonto kann Copy-ID nicht lesen',r.status===404);
+  r=await call('PUT','/api/shared-office/'+sharedId,{text:'Fremd',baseRevision:2});ok('Fremdkonto kann Kopie nicht schreiben',r.status===404);
+  r=await call('POST','/api/shared-office/'+sharedId+'/invite',{mode:'edit',expiresAt:Date.now()+3600000});ok('Fremdkonto kann keine Einladung ausstellen',r.status===404);
+  cookie=ownerCookie;r=await call('PUT','/api/shared-office/'+sharedId,{text:'Owner alt',baseRevision:1});
+  ok('Owner sieht Konflikt bei veralteter Revision',r.status===409);
+  r=await call('PUT','/api/shared-office/'+sharedId,{text:'Owner final',baseRevision:2});
+  ok('Owner kann bewusst auf aktueller Revision schreiben',r.status===200&&r.data.copy.revision===3);
+  const sourceAfter=await call('GET','/api/docs/craft-doc');
+  ok('Original WordCraft-Dokument unverändert',sourceAfter.status===200&&sourceBefore.data.doc.content===sourceAfter.data.doc.content);
+  await call('DELETE','/api/shares/'+editShare);cookie='';
+  r=await call('PUT','/api/guest-office/content',{text:'Zu spät',baseRevision:3},editHdr);ok('Widerruf sperrt Edit-Gast',r.status===403);
+  r=await call('GET','/api/guest-office/content',undefined,readHdr);ok('andere Einladung bleibt aktiv und sieht Owner-Text',r.status===200&&r.data.copy.text==='Owner final');
+  social.prepare('UPDATE guest_invites SET expires_at=? WHERE share_id=?').run(Date.now()-1,readLink.data.share.shareId);
+  r=await call('GET','/api/guest-office/content',undefined,readHdr);ok('Ablauf sperrt Lesegast sofort',r.status===403);
   cookie=ownerCookie;
 
   console.log('\n== Live-Kanal (SSE) ==');

@@ -279,12 +279,40 @@ function rememberSelection() {
 
   /* -- Öffnen / Schließen ----------------------------------------------- */
 
+  // The explicitly confirmed preview is visible plain text, never raw rich
+  // blocks, hidden metadata, old revisions or the entire document.
+  function openSharedText(book) {
+    if (currentView()?.id!==book.id||book.office.kind!=='doc')return;
+    flushSave();
+    const dialog=document.createElement('dialog');dialog.setAttribute('aria-label','Geteilte Textkopie (WordCraft)');
+    Object.assign(dialog.style,{maxWidth:'min(92vw,42rem)',width:'100%'});
+    const make=(tag,text)=>{const x=document.createElement(tag);if (text)x.textContent=text;return x;};
+    const button=(text,fn)=>{const b=make('button',text);b.type='button';b.addEventListener('click',fn);return b;};
+    const role=make('select');role.setAttribute('aria-label','Gastrolle');
+    for (const [v,t] of [['read','Nur lesen'],['edit','Bearbeiten']]){const o=make('option',t);o.value=v;role.append(o);}
+    const expiry=make('select');expiry.setAttribute('aria-label','Gültigkeit');
+    for (const [v,t] of [['1','1 Stunde'],['24','24 Stunden'],['168','7 Tage']]){const o=make('option',t);o.value=v;expiry.append(o);}
+    const preview=make('textarea');preview.value=el('officeBlocks').innerText||'';preview.setAttribute('aria-label','Vorschau der freizugebenden Textkopie');Object.assign(preview.style,{display:'block',width:'100%',minHeight:'10rem',boxSizing:'border-box'});
+    const msg=make('p');msg.setAttribute('role','status');const links=make('div'),invitation=make('input');invitation.type='text';invitation.readOnly=true;invitation.hidden=true;invitation.setAttribute('aria-label','Textkopie-Gastlink');invitation.style.width='100%';
+    const copy=button('Gastlink kopieren',async ()=>{if (!invitation.value)return;try{await navigator.clipboard.writeText(invitation.value);msg.textContent='Link kopiert.';}catch{invitation.select();}});copy.hidden=true;
+    async function refresh(){try{const items=await FederwerkApi.sharedOfficeList(book.id);if (!dialog.isConnected)return;links.replaceChildren(make('h3','Vorhandene gemeinsame Kopien'));for (const row of items){const a=make('a',row.title+' · Revision '+row.revision);a.href='/shared-office.html#owner='+window.encodeURIComponent(row.id);a.target='_blank';a.rel='noopener';const p=make('p');p.append(a);links.append(p);}}catch{if (dialog.isConnected)msg.textContent='Konto-Anmeldung erforderlich.';}}
+    const create=button('Textkopie und Gastlink erstellen',async ()=>{create.disabled=true;try{const r=await FederwerkApi.sharedOfficeCreate({bookId:book.id,title:book.title,text:preview.value,mode:role.value,expiresAt:Date.now()+Number(expiry.value)*3600000});if (!dialog.isConnected)return;invitation.value=location.origin+'/shared-office.html#guest='+r.invitationToken;invitation.hidden=copy.hidden=false;msg.textContent='Geteilte Textkopie erstellt; das Original wurde nicht geändert.';await refresh();}catch (e){if (dialog.isConnected)msg.textContent=e.message;}finally{create.disabled=false;}});
+    dialog.append(make('h2','Geteilte Textkopie (WordCraft)'),make('p','Nur der unten sichtbare Klartext wird in eine neue gemeinsame Kopie übertragen. Das Original mit Formatierung, Bildern und übrigen Inhalten bleibt unverändert. Änderungen werden per Revision gemeinsam gespeichert. Jeder mit dem Gastlink erhält die ausgewählten Rechte bis Ablauf/Widerruf.'),preview,make('span',' Gastrolle '),role,make('span',' Ablauf '),expiry,create,invitation,copy,msg,links,button('Schließen',()=>dialog.close()));
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});document.body.append(dialog);dialog.showModal();refresh();
+  }
+  function sharedTextAction(book){
+    const menu=el('viewOffice')?.querySelector('.office-actions-menu');el('officeSharedText')?.remove();
+    if (!menu||book.office.kind!=='doc')return;
+    const b=document.createElement('button');b.type='button';b.id='officeSharedText';b.textContent='Geteilte Textkopie (WordCraft)';b.addEventListener('click',()=>{menu.closest('details').open=false;openSharedText(book);});menu.append(b);
+  }
+
   function openBook(id) {
     const doc = D();
     const book = (state.books || []).find((b) => b && b.id === id);
     if (!book || !doc.isOfficeBook(book)) return;
     window.FederwerkWebEditor?.close();
     doc.normalize(book);
+    sharedTextAction(book);
 
     if (typeof state !== 'undefined') state.openOfficeId = id;
     el('viewLibrary').classList.remove('active');

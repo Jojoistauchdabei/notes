@@ -31,7 +31,7 @@ function fixture(hash, data = new Map(), opts = {}) {
     window:{ addEventListener:(name, fn)=>{handlers[name]=fn;} },
     fetch: async (url, init) => {
       calls.push({url, body:JSON.parse(init.body)});
-      return { status:200,ok:true,json:async()=>url.endsWith('/start') ? {url:'https://auth.openai.com/mock'} : {connected:false} };
+      return { status:200,ok:true,json:async()=>url.endsWith('/start') ? {url:'https://auth.openai.com/mock'} : (opts.provider || {connected:false}) };
     }
   };
   vm.runInNewContext(source, context);
@@ -69,5 +69,18 @@ test('expired or invalid loopback ports do not start an authorization', async ()
     await settle();
     assert.equal(f.calls.some(c=>c.url.endsWith('/start')),false);
     assert.equal(f.data.has(PORT_KEY),false);
+  }
+});
+
+test('approved HTTPS login requires no helper; disabled mode cannot start',async()=>{
+  for (const [provider,expected] of [[{connected:false,mode:'approved',canStart:true},true],[{connected:false,mode:'disabled',disabled:true,reason:'Freigabe erforderlich'},false]]) {
+    const f=fixture('',new Map(),{provider});
+    f.context.window.toggleHomeChat();
+    await settle();
+    f.listeners.click({target:{closest:q=>q==='[data-provider-action]'?{dataset:{providerAction:'start'}}:null}});
+    await settle();
+    const start=f.calls.find(c=>c.url.endsWith('/start'));
+    assert.equal(!!start,expected);
+    if(start) assert.deepEqual(start.body,{});
   }
 });

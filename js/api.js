@@ -154,6 +154,14 @@
   const guestWebCreate = input => call('POST', '/api/guest-web-shares', input);
   const guestWebContent = token => guestCall('GET', '/api/guest-web/content', undefined, token);
   const guestWebStatus = token => guestCall('GET', '/api/guest-web/status', undefined, token);
+  const sharedOfficeList = (bookId) => call('GET','/api/shared-office'+(bookId?'?bookId='+encodeURIComponent(bookId):'')).then(j=>j.items);
+  const sharedOfficeCreate = input => call('POST','/api/shared-office',input);
+  const sharedOfficeGet = id => call('GET','/api/shared-office/'+encodeURIComponent(id)).then(j=>j.copy);
+  const sharedOfficeSave = (id,input) => call('PUT','/api/shared-office/'+encodeURIComponent(id),input).then(j=>j.copy);
+  const sharedOfficeInvite = (id,input) => call('POST','/api/shared-office/'+encodeURIComponent(id)+'/invite',input);
+  const sharedOfficeLinks = id => call('GET','/api/shared-office/'+encodeURIComponent(id)+'/links').then(j=>j.items);
+  const guestOfficeGet = token => guestCall('GET','/api/guest-office/content',undefined,token).then(j=>j.copy);
+  const guestOfficeSave = (token,input) => guestCall('PUT','/api/guest-office/content',input,token).then(j=>j.copy);
   const guestShareList = () => call('GET', '/api/guest-shares').then(j => j.items);
   const guestShareCreate = (input) => call('POST', '/api/guest-shares', input);
   const guestJoin = (invitationToken) => guestCall('POST', '/api/guest/join', { invitationToken });
@@ -207,6 +215,7 @@
     listFolders, putFolder, deleteFolder,
     putFile, getFile, listFiles,
     shareCreate, shareGet, sharePatch, shareRevoke, shareList, shareEvents, shareAppend,
+    sharedOfficeList, sharedOfficeCreate, sharedOfficeGet, sharedOfficeSave, sharedOfficeInvite, sharedOfficeLinks, guestOfficeGet, guestOfficeSave,
     guestShareCreate, guestShareList, guestWebCreate, guestWebContent, guestWebStatus, guestJoin, guestEvents, guestAppend,
     subscribe, health,
     saveLearnProgress, listLearnProgress,

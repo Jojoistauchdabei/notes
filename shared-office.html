@@ -1,0 +1,17 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>Geteilte Textkopie – WordCraft</title>
+<style>body{background:#f8f6ee;color:#222;font:1rem system-ui;max-width:75rem;margin:auto;padding:1rem}main{display:grid;gap:.8rem}button,input,select{font:inherit;padding:.45rem}textarea{width:100%;min-height:44vh;box-sizing:border-box;padding:.75rem;font:1.05rem/1.5 system-ui}#sharedConflict textarea,#sharedDraft textarea{min-height:8rem;background:#fff}section,details{border:1px solid #ccc;padding:1rem;border-radius:.5rem}label{display:block}input{width:100%;box-sizing:border-box}[hidden]{display:none!important}</style></head>
+<body><header><h1 id="sharedTitle">Geteilte Textkopie (WordCraft)</h1><a href="/">Bibliothek</a></header>
+<p>Gemeinsamer Klartext; das ursprüngliche WordCraft-Dokument mit Formatierungen und Bildern bleibt unverändert. Speichern prüft die Revision, kein Zeichen-für-Zeichen-Editing.</p>
+<p id="sharedStatus" role="status">Bereit.</p><main>
+<button id="sharedJoin" hidden>Gastlink öffnen</button>
+<section id="sharedEditor" hidden><label>Geteilter Text<textarea id="sharedText" aria-label="Geteilter Text"></textarea></label>
+<button id="sharedSave">Revision speichern</button><button id="sharedExport">Text herunterladen</button>
+<div id="sharedConflict" hidden><p>Versionskonflikt: Ihr Entwurf wurde NICHT überschrieben. Vergleichen Sie beide Fassungen und übernehmen Sie Änderungen bewusst.</p>
+<label>Aktuelle Server-Fassung<textarea id="sharedRemote" readonly aria-label="Aktuelle Server-Fassung"></textarea></label>
+<button id="sharedReload">Aktuellen Stand übernehmen, Entwurf separat behalten</button></div>
+<div id="sharedDraft" hidden><label>Vorheriger eigener Entwurf (nicht geteilt)<textarea id="sharedOld" readonly aria-label="Vorheriger eigener Entwurf"></textarea></label></div></section>
+<details id="sharedManage" hidden><summary>Einladungen verwalten</summary><p>Jeder mit dem Link erhält nur die gewählten Rechte an dieser Kopie bis Ablauf/Widerruf.</p>
+<label>Gastrolle <select id="sharedRole" aria-label="Gastrolle"><option value="read">Nur lesen</option><option value="edit">Bearbeiten</option></select></label>
+<label>Ablauf <select id="sharedExpiry" aria-label="Gültigkeit"><option value="1">1 Stunde</option><option value="24">24 Stunden</option><option value="168">7 Tage</option></select></label>
+<button id="sharedInvite">Weiteren Gastlink erzeugen</button><input id="sharedLink" aria-label="Gastlink" readonly hidden><button id="sharedCopy" hidden>Link kopieren</button><div id="sharedLinks"></div></details>
+</main><script src="js/api.js"></script><script src="js/shared-office.js"></script></body></html>

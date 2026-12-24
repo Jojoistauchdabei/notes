@@ -110,6 +110,7 @@ function bindInkPaletteDrag(palette, grip) {
   shareToggle.innerHTML = icon('broadcast');
   const shareBody = make('app-menu-body',share);
   shareBody.append(button('Seite per E-Mail teilen','✉ E-Mail',() => window.FederwerkOfficeWriter.emailShareCanvas(activePaneIdx())));
+  shareBody.append(button('Notizbuch als Raster-PDF exportieren','PDF exportieren',() => exportPdfWorkspace()));
   share.append(shareToggle,shareBody);
   head.append(share);
   const aiIcon = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6Z"/><path d="m19 15 1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></svg>';

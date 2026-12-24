@@ -25,6 +25,7 @@ const docsApi = require('./docs.js');
 const filesApi = require('./files.js');
 const shares = require('./shares.js');
 const guestShares = require('./guest-shares.js');
+const sharedOffice = require('./shared-office.js');
 const events = require('./events.js');
 const createMcpDeps = require('./mcp.js');
 
@@ -301,6 +302,17 @@ async function handleApi(req, res, u) {
     catch { throw Object.assign(new Error('Ungültiges JSON.'), { status: 400 }); }
     return sendJson(res, 200, guestShares.join(body?.invitationToken, req.socket.remoteAddress || 'unknown'));
   }
+  if (p === '/api/guest-office/content') {
+    const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || '');
+    const g = guestShares.resolve(bearer && bearer[1]);
+    if (m === 'GET') return sendJson(res,200,{copy:sharedOffice.getGuest(g)});
+    if (m === 'PUT') {
+      const body=await readJson(req);
+      const current=guestShares.resolve(bearer && bearer[1]);
+      return sendJson(res,200,{copy:sharedOffice.saveGuest(current,body)});
+    }
+    throw Object.assign(new Error('Ungültiger Office-Gastpfad.'),{status:404});
+  }
   if (p === '/api/guest-web/content' || p === '/api/guest-web/status') {
     const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || '');
     const g = guestShares.resolve(bearer && bearer[1]);
@@ -331,15 +343,30 @@ async function handleApi(req, res, u) {
     throw Object.assign(new Error('Ungültiger Gastpfad.'), { status: 404 });
   }
 
+  // Registered HTTPS public-client callback for an explicitly approved
+  // hosted integration. Code and state are consumed server-side.
+  if (p === '/api/ai/chatgpt/callback' && m === 'GET') {
+    let result = 'failed';
+    try {
+      const user = requireUser(req);
+      const expected = new URL(process.env.FW_CHATGPT_ORIGIN || '');
+      if (req.headers.host !== expected.host) throw new Error('Unbekannter Callback-Host');
+      const fields = Object.fromEntries([...u.searchParams].filter(([key]) => ['state','code','client_id','error'].includes(key)));
+      const reply = await require('./chatgpt')('finish', user.id, auth.parseCookies(req.headers.cookie)[auth.COOKIE], fields,
+        { origin: expected.origin, webCallback: true });
+      result = reply.ok ? 'connected' : 'declined';
+    } catch { /* Do not log authorization codes or upstream error bodies. */ }
+    res.writeHead(303, { Location: '/#chatgpt-result=' + result, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    return res.end();
+  }
   const user = requireUser(req);
-
   const chatAction = /^\/api\/ai\/chatgpt\/(status|start|finish|disconnect|send)$/.exec(p);
   if (chatAction && m === 'POST') {
     if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
       return sendJson(res, 415, { error: 'JSON erforderlich.' });
     const body = await readJson(req);
     if (chatAction[1] === 'send') body.messages = aiMessages(body);
-    const result = await require('./chatgpt')(chatAction[1], user.id, auth.parseCookies(req.headers.cookie)[auth.COOKIE], body);
+    const result = await require('./chatgpt')(chatAction[1], user.id, auth.parseCookies(req.headers.cookie)[auth.COOKIE], body, { origin: req.headers.origin });
     return sendJson(res, 200, result, { 'Cache-Control': 'no-store' });
   }
 
@@ -411,6 +438,18 @@ async function handleApi(req, res, u) {
   }
 
   // ---- Freigaben (Liveshare) ----
+  // Owner-only routes; link participants use the guest capability above.
+  if (p === '/api/shared-office' && m === 'GET') return sendJson(res,200,{items:sharedOffice.list(user.id,u.searchParams.get('bookId'))});
+  if (p === '/api/shared-office' && m === 'POST') return sendJson(res,201,sharedOffice.create(user.id,await readJson(req)));
+  const officeCopy = /^\/api\/shared-office\/(ow_[0-9a-f]{32})(?:\/(invite|links))?$/.exec(p);
+  if (officeCopy) {
+    const id=officeCopy[1], action=officeCopy[2];
+    if (!action && m === 'GET') return sendJson(res,200,{copy:sharedOffice.getOwner(user.id,id)});
+    if (!action && m === 'PUT') return sendJson(res,200,{copy:sharedOffice.saveOwner(user.id,id,await readJson(req))});
+    if (action==='invite' && m==='POST') return sendJson(res,201,sharedOffice.invite(user.id,id,await readJson(req)));
+    if (action==='links' && m==='GET') return sendJson(res,200,{items:sharedOffice.links(user.id,id)});
+  }
+
   if (p === '/api/guest-web-shares' && m === 'POST') {
     const result = guestShares.createWeb(user.id, await readJson(req));
     events.notify(user.id, ['shares']);

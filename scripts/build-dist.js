@@ -97,6 +97,7 @@ if (fs.existsSync(path.join(root, 'present.html'))) copy('present.html');
 // md.html = Markdown-Editor (SPEC-39), ebenfalls gebündelt.
 if (fs.existsSync(path.join(root, 'md.html'))) copy('md.html');
 if (fs.existsSync(path.join(root, 'guest-web.html'))) copy('guest-web.html');
+if (fs.existsSync(path.join(root, 'shared-office.html'))) copy('shared-office.html');
 for (const dir of ['icons', 'screenshots', 'docs']) {
   // docs/ ist optional (Nutzer-Doku) – ein fehlender Ordner darf den Build
   // nicht abbrechen.
@@ -202,6 +203,7 @@ const presentPage = bundlePage('present.html', 'present.bundle', false);
 // für den Pfad zur .wasm behalten), darum das data-wasm-Attribut im HTML.
 const mdPage = bundlePage('md.html', 'md.bundle', false);
 const guestWebPage = bundlePage('guest-web.html', 'guest-web.bundle', false);
+const sharedOfficePage=bundlePage('shared-office.html','shared-office.bundle',false);
 
 // 5) Eigenständig geladene Dateien behalten ihre Namen
 //    gnpdf-worker.js: new Worker('js/gnpdf-worker.js', { type: 'module' })
@@ -324,6 +326,7 @@ for (const rel of ['js/gnpdf-worker.js', 'js/mcp.js', 'js/storage-usage.js', 'js
     immutable.push(`/js/${presentPage.bundleName}`);
     revalidate.push('/present.html');
   }
+  if (sharedOfficePage) { immutable.push(`/js/${sharedOfficePage.bundleName}`); revalidate.push('/shared-office.html'); }
   if (guestWebPage) {
     immutable.push(`/js/${guestWebPage.bundleName}`);
     revalidate.push('/guest-web.html');

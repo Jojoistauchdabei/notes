@@ -3477,7 +3477,8 @@ async function gnGetPdfPageCount(pdfBytes) {
 // pageRangeStr z. B. „1-3,5", leer = alle. Offline -> Hinweis-Textbox statt bg.
 async function importPdfAsNewPages(file, pageRangeStr, opts) {
   opts = opts || {};
-  const book = openBook(); if (!book || !file) return [];
+  const book = opts.detached || openBook(); if (!book || !file) return [];
+  if (opts.detached && !opts.strict) throw new Error('Separater PDF-Import benötigt strikten Modus');
   if (importTooBig(file, 'pdf')) { importReject(file.name, 'pdf'); return []; }
   let pdfBytes;
   try { pdfBytes = new Uint8Array(await file.arrayBuffer()); }
@@ -3569,6 +3570,7 @@ async function importPdfAsNewPages(file, pageRangeStr, opts) {
     // Kein renderRail() pro Seite: der Lauf am Ende (renderAll) baut die Rail
     // ohnehin einmal komplett neu auf. Bei 200 PDF-Seiten waeren das 200 Volldurchlaeufe.
   }
+  if (opts.detached) return staged;
   if (opts.strict) {
     if (openBook() !== book || liveReadonly()) throw new Error('Notizbuch während des Imports gewechselt');
     book.pages.splice(insertAfterIdx() + 1, 0, ...staged);
@@ -3578,6 +3580,91 @@ async function importPdfAsNewPages(file, pageRangeStr, opts) {
   setSaveStatus('💾 gespeichert (' + createdIds.length + ' PDF-Seite(n))');
   return createdIds;
 }
+/* PDF annotation project: create only after all selected PDF pages render. */
+let pdfWorkspaceImportRunning = false;
+function choosePdfWorkspace() {
+  const input = $('pdfWorkspaceFile'); if (input) input.click();
+}
+async function importPdfWorkspace(ev) {
+  const file = ev.target.files && ev.target.files[0]; ev.target.value = '';
+  if (!file || pdfWorkspaceImportRunning || openBook()?._guestSession) return;
+  pdfWorkspaceImportRunning = true;
+  const book = newBook(file.name.replace(/\.pdf$/i, '') || 'PDF', false);
+  book.kind = 'pdf';
+  try {
+    let range = '';
+    if (typeof FederwerkDialog !== 'undefined') {
+      range = await FederwerkDialog.prompt('Seitenbereich (z. B. 1–3,5; leer = alle Seiten). Seiten werden als annotierbare Bilder importiert.', '', {title:'PDF-Notizbuch'});
+      if (range === null) return;
+      range = range.replace(/–/g, '-');
+    }
+    const pages = await importPdfAsNewPages(file, range, {strict:true,detached:book});
+    if (!pages.length) throw new Error('Keine PDF-Seiten ausgewählt');
+    if (openBook()?._guestSession) throw new Error('Import in Gastansicht nicht verfügbar');
+    if (book.folderId && !(state.folders || []).some(f=>f.id===book.folderId)) throw new Error('Zielordner nicht mehr vorhanden');
+    book.pages = pages; book.updatedAt = Date.now();
+    state.books.unshift(book);
+    persistNow(); renderLibrary(); openBookView(book.id);
+    setSaveStatus('💾 PDF-Notizbuch gespeichert');
+  } catch(e) { alert('PDF-Notizbuch konnte nicht importiert werden: '+e.message); }
+  finally { pdfWorkspaceImportRunning = false; }
+}
+
+let pdfWorkspaceExportRunning = false;
+async function exportPdfWorkspace() {
+  const book=openBook();
+  if (!book || guestExportDenied(book) || pdfWorkspaceExportRunning) return;
+  if (!book.pages || !book.pages.length) return;
+  pdfWorkspaceExportRunning=true;
+  const snapshot=JSON.parse(JSON.stringify(book));
+  try {
+    if (snapshot.pages.length>200) throw new Error('Maximal 200 PDF-Seiten pro Export');
+    const resolve=ref=>(typeof GrimoireStore !== 'undefined'?GrimoireStore.dataUrl(ref):Promise.resolve(ref));
+    async function image(ref) {
+      const src=await resolve(ref);
+      if(!src) throw new Error('Ein Bild fehlt – bitte synchronisieren und erneut versuchen');
+      return new Promise((ok,fail)=>{const img=new Image();img.onload=()=>ok(img);img.onerror=()=>fail(new Error('Bild konnte nicht geladen werden'));img.src=src;});
+    }
+    const pages=[];let totalBytes=0;
+    for(const page of snapshot.pages) {
+      const dims=pageDimsOf(page,snapshot.paper), canvas=document.createElement('canvas');
+      canvas.width=dims.w;canvas.height=dims.h;
+      const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,dims.w,dims.h);
+      if(page.bg) ctx.drawImage(await image(page.bg),0,0,dims.w,dims.h);
+      for(const im of page.images || []) {
+        const img=await image(im.src),w=im.w*dims.w;
+        ctx.drawImage(img,im.x*dims.w,im.y*dims.h,w,img.height*w/img.width);
+      }
+      for(const stroke of page.strokes || []) drawStroke(ctx,stroke);
+      ctx.fillStyle='#2a1a0e';ctx.font='22px serif';
+      for(const t of page.texts || []) {
+        let y=t.y*dims.h+24,x=t.x*dims.w+8;
+        const maxWidth=Math.max(1,dims.w-x-8);
+        for(const paragraph of stripHtml(t.html).split('\n')) {
+          let line='';
+          for(const token of paragraph.split(/\s+/)) {
+            const next=line?line+' '+token:token;
+            if(line && ctx.measureText(next).width>maxWidth) {ctx.fillText(line,x,y,maxWidth);y+=26;line=token;}
+            else line=next;
+          }
+          if(line) ctx.fillText(line,x,y,maxWidth);
+          y+=26;
+        }
+      }
+      const blob=await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('Seitenbild nicht exportierbar')), 'image/jpeg',.9));
+      const jpeg=new Uint8Array(await blob.arrayBuffer());totalBytes+=jpeg.length;
+      if(totalBytes>64*1024*1024) throw new Error('PDF-Export über 64 MB');
+      pages.push({width:dims.w,height:dims.h,jpeg}); canvas.width=1;canvas.height=1;
+    }
+    const bytes=FederwerkPdfWorkspace.buildPdf(pages);
+    const url=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+    const a=document.createElement('a');a.href=url;a.download=(snapshot.title || 'Notizbuch').replace(/[\\/:*?"<>|]/g,'_')+'.pdf';a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),2000);
+    setSaveStatus('✅ PDF mit Anmerkungen exportiert');
+  } catch(e) { alert('PDF-Export fehlgeschlagen: '+e.message); }
+  finally { pdfWorkspaceExportRunning=false; }
+}
+
 // <input>-Handler für PDF-Import als neue Seiten (Bereich per Dialog wählbar).
 async function importPdfAsPages(ev, presetRange) {
   const files = (ev.target.files && Array.from(ev.target.files)) || [];
@@ -3954,7 +4041,7 @@ function normalizeBook(obj) {
   });
   if (!b.pages.length && !isOfficeDoc(b)) b.pages.push(newPage());
   // Dokumenttyp + Karteikarten erhalten (legacy ohne kind = Notizbuch)
-  b.kind = (obj.kind === 'flashcards' || obj.kind === 'deck') ? 'flashcards' : 'notebook';
+  b.kind = (obj.kind === 'flashcards' || obj.kind === 'deck') ? 'flashcards' : obj.kind === 'pdf' ? 'pdf' : 'notebook';
   if (b.kind === 'flashcards') {
     try {
       if (typeof FederwerkFlashcards !== 'undefined' && FederwerkFlashcards.ensureDeck) {
@@ -4910,7 +4997,7 @@ const CRAFT_APPS = Object.freeze([
   { name: 'VectorCraft', role: 'Vektorillustration', formats: ['.svg'], engine: 'craft-wasm' },
   { name: 'DesignCraft', role: 'Satz & Layout', formats: ['.idml'], engine: 'craft-wasm' },
   { name: 'LightCraft', role: 'Fotobearbeitung' },
-  { name: 'PdfCraft', role: 'PDF-Bearbeitung' },
+  { name: 'PdfCraft', role: 'PDF-Notizen', formats: ['.pdf'], pdfWorkspace: true },
   { name: 'EffectCraft', role: 'Effekte' },
   { name: 'AniCraft', role: 'Animation' },
   { name: 'FigCraft', role: 'Interface-Design' },
@@ -4924,7 +5011,7 @@ const CRAFT_APPS = Object.freeze([
 
 // This is a view of the existing project store, not a second document store.
 function craftProjectDocs(kind, books, folderId) {
-  return (books || []).filter(book => book && book.office && book.office.kind === kind &&
+  return (books || []).filter(book => book && !book._guestSession && (kind === 'pdf' ? book.kind === 'pdf' : book.office && book.office.kind === kind) &&
     (folderId === 'all' || (folderId === 'unsorted' ? !book.folderId : book.folderId === folderId)));
 }
 
@@ -4936,10 +5023,10 @@ function renderCraftApps() {
     const editor = app.kind && typeof FederwerkOfficeWriter !== 'undefined' &&
       typeof FederwerkOfficeDoc !== 'undefined';
     const formats = (app.formats || []).map(f => '<code class="craft-app__fmt">' + esc(f) + '</code>').join(' ');
-    const badge = editor ? 'Editor integriert' : app.engine ? 'Notizbuch-Import – kein Editor' : 'Noch nicht integriert';
-    const docs = editor ? craftProjectDocs(app.kind, state.books, folderId) : [];
-    const actions = editor ? '<button type="button" class="mini-button" data-craft-create="' +
-      esc(app.kind) + '">Neues Dokument</button>' +
+    const badge = editor ? 'Editor integriert' : app.pdfWorkspace ? 'PDF-Notizbuch – Raster' : app.engine ? 'Notizbuch-Import – kein Editor' : 'Noch nicht integriert';
+    const docs = editor || app.pdfWorkspace ? craftProjectDocs(app.pdfWorkspace ? 'pdf' : app.kind, state.books, folderId) : [];
+    const actions = (editor || app.pdfWorkspace) ? (app.pdfWorkspace ? '<button type="button" class="mini-button" data-craft-pdf="true">PDF-Notizbuch importieren</button><p>Seiten annotieren und als neues Raster-PDF exportieren; Originaltext, Formulare und Signaturen bleiben nicht erhalten.</p>' : '<button type="button" class="mini-button" data-craft-create="' +
+      esc(app.kind) + '">Neues Dokument</button>') +
       (docs.length ? '<div class="craft-app__docs">' + docs.map(book =>
         '<button type="button" class="mini-button" data-craft-open="' + esc(book.id) +
         '">' + esc(book.title || 'Ohne Titel') + '</button>').join('') + '</div>' : '') :
@@ -4969,15 +5056,16 @@ function closeCraftOverlay() {
   }
 }
 document.addEventListener('click', e => {
-  const button = e.target.closest('#craftAppGrid button[data-craft-create], #craftAppGrid button[data-craft-open]');
+  const button = e.target.closest('#craftAppGrid button[data-craft-create], #craftAppGrid button[data-craft-open], #craftAppGrid button[data-craft-pdf]');
   if (!button) return;
+  if(button.dataset.craftPdf) { closeCraftOverlay(); choosePdfWorkspace(); return; }
   const kind = button.dataset.craftCreate;
   if (kind && CRAFT_APPS.some(app => app.kind === kind)) {
     closeCraftOverlay(); createOfficeDoc(kind);
   } else if (button.dataset.craftOpen) {
     const book = (state.books || []).find(b => b.id === button.dataset.craftOpen);
-    if (book && CRAFT_APPS.some(app => app.kind && book.office?.kind === app.kind &&
-       craftProjectDocs(app.kind, [book], activeFolderId || 'all').length)) {
+    if (book && CRAFT_APPS.some(app => (app.kind || app.pdfWorkspace) &&
+       craftProjectDocs(app.pdfWorkspace ? 'pdf' : app.kind, [book], activeFolderId || 'all').length)) {
       closeCraftOverlay(); openBookView(book.id);
     }
   }

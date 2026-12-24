@@ -113,6 +113,13 @@ CREATE TABLE IF NOT EXISTS guest_sessions (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_guest_sessions_invite ON guest_sessions (invite_hash);
 CREATE INDEX IF NOT EXISTS idx_guest_sessions_expiry ON guest_sessions (expires_at);
+CREATE TABLE IF NOT EXISTS shared_office_documents (
+  copy_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, book_id TEXT NOT NULL, title TEXT NOT NULL,
+  text_content TEXT NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_shared_office_owner ON shared_office_documents(owner_id, book_id);
+CREATE TABLE IF NOT EXISTS shared_office_links (share_id TEXT PRIMARY KEY, copy_id TEXT NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS idx_shared_office_links_copy ON shared_office_links(copy_id);
 CREATE TABLE IF NOT EXISTS guest_web_snapshots (
   share_id TEXT PRIMARY KEY,
   source TEXT NOT NULL,

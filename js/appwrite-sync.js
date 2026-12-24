@@ -176,7 +176,7 @@
     const hasDeckData = (Array.isArray(bb.cards) && bb.cards.length > 0)
       || (bb.deckOptions && typeof bb.deckOptions === 'object')
       || (Array.isArray(bb.reviewLog) && bb.reviewLog.length > 0);
-    if (!isDeckBook(bb) && !hasDeckData) return { v: 1, pages: pg };
+    if (!isDeckBook(bb) && !hasDeckData) return bb.kind === 'pdf' ? { v: 1, pages: pg, kind: 'pdf' } : { v: 1, pages: pg };
     return {
       v: 2, pages: pg, kind: 'flashcards',
       cards: normDeckCards(bb.cards),
@@ -194,6 +194,7 @@
     else return out;
     if (p.office && ['doc','sheet','slides','web'].includes(p.office.kind)) out.office = p.office;
     if (p.kind === 'flashcards' || p.kind === 'deck') out.kind = 'flashcards';
+    else if (p.kind === 'pdf') out.kind = 'pdf';
     if (Array.isArray(p.cards)) out.cards = p.cards;
     if (p.deckOptions && typeof p.deckOptions === 'object') out.deckOptions = p.deckOptions;
     if (Array.isArray(p.reviewLog)) out.reviewLog = p.reviewLog;
@@ -203,7 +204,7 @@
   // Decks – ein Notebook-Envelope löscht lokale Karten nie stillschweigend).
   function applyEnvelopeToBook(b, env) {
     if (env?.office) b.office = env.office;
-    b.kind = env && env.kind === 'flashcards' ? 'flashcards' : 'notebook';
+    b.kind = env && env.kind === 'flashcards' ? 'flashcards' : env?.kind === 'pdf' ? 'pdf' : 'notebook';
     if (b.kind === 'flashcards' && env) {
       b.cards = normDeckCards(env.cards);
       b.deckOptions = normDeckOptions(env.deckOptions);
@@ -217,7 +218,7 @@
     return {
       v: 2, title: b.title || '', folderId: b.folderId || null, pages: b.pages || [],
       office: b.office,
-      kind: deck ? 'flashcards' : 'notebook',
+      kind: deck ? 'flashcards' : b.kind === 'pdf' ? 'pdf' : 'notebook',
       cards: deck ? normDeckCards(b.cards) : [],
       deckOptions: deck ? normDeckOptions(b.deckOptions) : null,
       reviewLog: deck ? normReviewLog(b.reviewLog) : [],

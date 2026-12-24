@@ -32,7 +32,7 @@ function limit(key, max, window = 60000) {
   if (++entry.n > max) throw limited();
 }
 
-function create(ownerId, input, webSnapshot = null) {
+function create(ownerId, input, webSnapshot = null, officeCopy = null) {
   limit('create:' + ownerId, 20, DAY);
   const now = Date.now();
   const expiresAt = Number(input?.expiresAt);
@@ -53,8 +53,19 @@ function create(ownerId, input, webSnapshot = null) {
     if (webSnapshot) d.prepare('INSERT INTO guest_web_snapshots VALUES (?,?,?)')
       .run(share.shareId, webSnapshot.source, webSnapshot.revision);
 
+    if (officeCopy) {
+      if (officeCopy.initial) {
+        if (d.prepare('SELECT COUNT(*) AS n FROM shared_office_documents WHERE owner_id=?').get(ownerId).n >= 100)
+          throw bad('Maximal 100 gemeinsame Textkopien pro Konto.');
+        d.prepare('INSERT INTO shared_office_documents VALUES (?,?,?,?,?,1,?)')
+          .run(officeCopy.id, ownerId, share.bookId, share.title, officeCopy.initial.text, Date.now());
+      }
+      const copy = d.prepare('SELECT owner_id FROM shared_office_documents WHERE copy_id=?').get(officeCopy.id);
+      if (!copy || copy.owner_id !== ownerId) throw denied();
+      d.prepare('INSERT INTO shared_office_links VALUES (?,?)').run(share.shareId, officeCopy.id);
+    }
     d.exec('COMMIT');
-    return { share, invitationToken: secret, kind: webSnapshot ? 'web' : 'notebook' };
+    return { share, invitationToken: secret, kind: officeCopy ? 'office' : webSnapshot ? 'web' : 'notebook' };
   } catch (e) { d.exec('ROLLBACK'); throw e; }
 }
 
@@ -139,6 +150,7 @@ function listOwned(ownerId) {
 }
 
 function shareKind(shareId) {
+  if (db.social().prepare('SELECT 1 FROM shared_office_links WHERE share_id=?').get(shareId)) return 'office';
   return db.social().prepare('SELECT 1 FROM guest_web_snapshots WHERE share_id=?').get(shareId) ? 'web' : 'notebook';
 }
 

@@ -177,25 +177,68 @@ Dekodierlogik portiert aus [parser-for-goodnotes](https://github.com/Kaih1825/pa
 
 Dekodierlogik portiert aus [parser-for-goodnotes](https://github.com/Kaih1825/parser-for-goodnotes) von Kaih1825 (MIT License, © 2025 Document Parser for GoodNotes contributors).
 
-### ChatGPT im selbst gehosteten Web-Chat
+### ChatGPT-Verbindung: lokal, persönliche VM oder freigegebene Website
 
-Am Rechner bei Federwerk anmelden und im Projektordner mit Node.js
-`node scripts/chatgpt-login.js https://federwerk.ponnet.org` ausführen.
-Den ausgegebenen Link innerhalb von fünf Minuten im selben Browser öffnen,
-„Mit ChatGPT fortfahren“ wählen und bei OpenAI bestätigen. Der Helfer lauscht
-nur auf 127.0.0.1. Bei eigener Installation die eigene HTTPS-Adresse einsetzen.
-Danach im iPad-Browser auf demselben Server mit demselben Federwerk-Konto
-den KI-Chat öffnen. Voraussetzung ist ein für die Plannutzung freigegebenes
-ChatGPT-Konto. Pro Federwerk-Konto wird eine Registrierung unterstützt.
+**Standardmäßig ist ChatGPT-Plannutzung auf einem öffentlich gehosteten
+Federwerk-Server deaktiviert.** Die Federwerk-/WorkOS-Anmeldung bleibt unverändert.
+OpenAI unterscheidet lokale Open-Source-Nutzung und freigegebene gehostete
+Partner-Integrationen: [Quickstart](https://developers.openai.com/siwc/quickstart),
+[Plannutzung und Interesseformular](https://developers.openai.com/siwc/token-sharing-open-source).
+Nicht über ein anderes Client-ID, kopierte Browser-Tokens oder inoffizielle
+ChatGPT-Endpunkte ausweichen.
 
-Beim Senden gehen bis zu 24 Nachrichten der aktuellen Verbindung im gewählten
-Chat an OpenAI. Lokale Entwürfe und Notizbuchinhalte werden nicht angehängt.
-Der Verlauf liegt im lokalen Browserprofil. Auf gemeinsam genutzten Geräten
-getrennte Browserprofile verwenden. „Trennen“ widerruft den Refresh-Token,
-entfernt die Tokens auf dem Server und behält die Registrierungskennung für
-die erneute Anmeldung. Die Zugangsdaten liegen als Dateien mit Modus 0600
-unter FW_DATA_DIR/chatgpt. Dieses Verzeichnis vor Zugriff schützen und aus
-unverschlüsselten Backups ausschließen.
+**Lokale Installation auf dem eigenen PC:** Server-Umgebung bewusst auf
+`FW_CHATGPT_MODE=local`, `FW_HOST=127.0.0.1` und
+`FW_CHATGPT_ORIGIN=http://127.0.0.1:8080` setzen (Port bei Bedarf anpassen).
+Keine öffentliche Weiterleitung konfigurieren; bei HTTP keine Secure-Cookie-
+Erzwingung per FW_PUBLIC_URL/FW_FORCE_SECURE verwenden. Im selben lokalen
+Browser bei Federwerk anmelden, dann im Projektordner
+`node scripts/chatgpt-login.js http://127.0.0.1:8080` ausführen und den Link
+innerhalb von zehn Minuten öffnen. Bei OpenAI selbst anmelden und die
+Plannutzung bestätigen. Der Helfer akzeptiert nur Loopback-Ursprünge.
+
+**Eigene persönliche VM, nur für das eigene Konto:** OpenAI dokumentiert
+[die VM-Übertragung](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms):
+zuerst dieselbe Federwerk-Version lokal verbinden, dann die geschützte
+Registrierungsdatei (lokales Datenverzeichnis `chatgpt/`, Dateiname ist
+SHA-256 der lokalen Federwerk-Konto-ID in Base64url; NICHT die Datei `host`)
+mit einem sicheren Kanal wie SSH auf die eigene VM übertragen. Auf der VM
+`FW_CHATGPT_MODE=personal-vm`, `FW_CHATGPT_ORIGIN` und `FW_PUBLIC_URL` mit
+der exakten HTTPS-Origin sowie `FW_CHATGPT_OWNER_ID` mit der ID des eigenen,
+vorhandenen Federwerk-Kontos setzen. Den Dienst während des Imports stoppen,
+damit keine parallele Token-Erneuerung stattfindet. Als Federwerk-Dienstbenutzer
+mit derselben Umgebung `node scripts/chatgpt-import-vm.js /geschuetzter/pfad`
+ausführen. Eine vorhandene Registrierung wird nicht ohne `--replace`
+überschrieben; die Identität und der Client müssen dabei übereinstimmen.
+Die lokale Quelle nicht weiter nutzen; nur die VM soll Tokens erneuern.
+Dieser Modus ist auf das konfigurierte Besitzer-Konto begrenzt. Keine
+Übertragung über Browser, Chat oder öffentliche Links.
+
+**Öffentlich gehostete Mehrnutzer-Web-App / mobile Browser:** Zunächst den
+bei OpenAI beschriebenen [Partnerzugang](https://developers.openai.com/siwc/website)
+beantragen und explizite Freigabe zur Plannutzung abwarten. Erst danach
+für einen von OpenAI bereitgestellten, dafür freigegebenen **öffentlichen**
+OAuth-Client `FW_CHATGPT_MODE=approved`, `FW_CHATGPT_ORIGIN=https://eigene-domain`,
+`FW_PUBLIC_URL=https://eigene-domain`, `FW_CHATGPT_CLIENT_ID` sowie
+`FW_CHATGPT_PLAN_APPROVED=1` als ausdrückliche Bestätigung der tatsächlich
+von OpenAI erteilten Plannutzungsfreigabe setzen.
+Der registrierte HTTPS-Rückruf muss exakt
+`https://eigene-domain/api/ai/chatgpt/callback` entsprechen.
+Der Modus verwendet die konfigurierte Client-ID (kein dynamisches Registrieren),
+prüft Sitzung/PKCE/Nonce und tauscht den Code auf dem Server aus. Vertrauliche
+Clients oder abweichende Partnerverträge müssen nach der konkreten
+Freigabedokumentation separat implementiert werden. Die Konfiguration
+selbst erteilt keine OpenAI-Freigabe.
+
+Bei verbundener KI gehen bis zu 24 Nachrichten der aktuellen Verbindung
+an OpenAI. HTML-Quelltext wird nur nach der ausdrücklich beschrifteten
+Sendeaktion übermittelt. Tokens werden nicht in Browser-Storage gespeichert.
+„Trennen“ widerruft den Refresh-Token und entfernt die lokalen Tokens;
+bei einer in ChatGPT aufgehobenen Verbindung muss erneut autorisiert
+werden. Geschützte Zugangsdaten unter `FW_DATA_DIR/chatgpt` (0700/0600)
+niemals in Logs, Chat, Quellcode oder unverschlüsselte Backups kopieren.
+Der lokale OpenAI-kompatible KI-Backendpfad ist unabhängig; ein API-Projekt
+wird separat abgerechnet, nicht stillschweigend alternativ aktiviert.
 
 ### WorkOS-Anmeldung
 

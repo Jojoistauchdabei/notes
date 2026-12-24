@@ -5,9 +5,9 @@
   let state = { chats: [], activeId: null, draft: '' };
   let root;
   let provider = {}, waiting = false, hint = '', selected = '';
-  const setupLink = location.hash.match(/^#chatgpt-(port|callback)=(.+)$/);
+  const setupLink = location.hash.match(/^#chatgpt-(port|callback|result)=(.+)$/);
   const PORT_KEY = 'federwerk.chatgpt.loopback.v1';
-  const PORT_TTL = 5 * 60 * 1000;
+  const PORT_TTL = 10 * 60 * 1000;
   // Only remember the helper's port, not authorization codes or tokens. This
   // lets a desktop user sign into Federwerk/reload before starting ChatGPT.
   function rememberPort(port) {
@@ -26,9 +26,11 @@
     return null;
   }
   let setupPort = null, setupUntil = 0;
-  let callback = null;
+  let callback = null, webResult = null;
   if (setupLink) history.replaceState(null, '', location.pathname + location.search);
-  if (setupLink?.[1] === 'callback') {
+  if (setupLink?.[1] === 'result') {
+    webResult = setupLink[2]; forgetPort();
+  } else if (setupLink?.[1] === 'callback') {
     callback = new URLSearchParams(setupLink[2]);
     forgetPort();
   } else if (setupLink?.[1] === 'port') {
@@ -48,8 +50,8 @@
       method: 'POST', credentials: 'same-origin', mode: 'same-origin', redirect: 'error',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
     });
-    if (response.status === 401) throw new Error('Bitte zuerst bei Federwerk anmelden.');
     const result = await response.json();
+    if (response.status === 401 && !result.error) throw new Error('Bitte zuerst bei Federwerk anmelden.');
     if (!response.ok) throw new Error(result.error || 'ChatGPT nicht erreichbar.');
     return result;
   }
@@ -59,7 +61,8 @@
       '<span>ChatGPT-Abo · Nachrichten gehen an OpenAI</span><select aria-label="ChatGPT-Modell">' +
       provider.models.map(m => '<option value="' + esc(m.slug) + '">' + esc(m.display_name) + '</option>').join('') +
       '</select><button data-provider-action="disconnect">Trennen</button>' :
-      '<span>Nur lokal · keine KI-Antworten</span><button data-provider-action="start">Mit ChatGPT fortfahren</button>';
+      '<span>Nur lokal · keine KI-Antworten</span>' +
+      (provider.disabled || provider.canStart === false ? '' : '<button data-provider-action="start" data-oai-siwc-button>Mit ChatGPT fortfahren</button>');
     const select = bar.querySelector('select');
     if (select) {
       if (provider.models.some(m => m.slug === selected)) select.value = selected;
@@ -77,9 +80,14 @@
     waiting = true; hint = ''; providerBar();
     try {
       if (action === 'start') {
+        if (provider.disabled || provider.canStart === false) { hint = provider.reason || 'ChatGPT-Verbindung nicht verfügbar.'; return; }
+        if (provider.mode === 'approved') {
+          const result = await api('start', {});
+          location.assign(result.url); return;
+        }
         const port = activePort();
         if (!port) {
-          hint = 'Diese Verbindung wird am PC eingerichtet. Starte im Projektordner: node scripts/chatgpt-login.js ' + location.origin + ' — öffne den ausgegebenen Link im selben, bei Federwerk angemeldeten Browser innerhalb von 5 Minuten. Danach kannst du den verbundenen Chat auch auf dem Handy öffnen.';
+          hint = 'Diese Verbindung wird am PC eingerichtet. Starte im Projektordner: node scripts/chatgpt-login.js ' + location.origin + ' — öffne den ausgegebenen Link im selben, bei Federwerk angemeldeten Browser innerhalb von 10 Minuten. Diese lokale Verbindung kann nicht über einen öffentlichen Webserver eingerichtet werden.';
           return;
         }
         const result = await api('start', { port });
@@ -93,9 +101,15 @@
         await api('finish', fields);
       }
       provider = await api(action === 'disconnect' ? action : 'status', { connection: provider.connection });
-      if (provider.unavailable) hint = 'Verbindung fehlgeschlagen. Chat erneut öffnen oder Verbindung trennen.';
+      if (provider.reason) hint = provider.reason;
+      else if (provider.unavailable) hint = 'Verbindung fehlgeschlagen. Chat erneut öffnen oder Verbindung trennen.';
       else if (provider.connected && !provider.models.length) hint = 'Kein Modell verfügbar.';
-      if (!provider.connected && activePort()) hint = 'Bereit zur Anmeldung. Klicke auf „Mit ChatGPT fortfahren“.';
+      if (!provider.connected && !provider.disabled && provider.canStart !== false && provider.mode !== 'approved' && activePort()) hint = 'Bereit zur Anmeldung. Klicke auf „Mit ChatGPT fortfahren“.';
+      if (webResult) {
+        if (webResult === 'failed') hint = 'ChatGPT-Anmeldung fehlgeschlagen oder abgelaufen. Bitte erneut versuchen.';
+        if (webResult === 'declined') hint = 'ChatGPT-Plannutzung nicht freigegeben.';
+        webResult = null;
+      }
     } catch (error) {
       if (action === 'status') provider = {};
       hint = error instanceof SyntaxError || error instanceof TypeError ? 'ChatGPT-Dienst nicht erreichbar.' : error.message;
