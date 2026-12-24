@@ -283,6 +283,7 @@ function rememberSelection() {
     const doc = D();
     const book = (state.books || []).find((b) => b && b.id === id);
     if (!book || !doc.isOfficeBook(book)) return;
+    window.FederwerkWebEditor?.close();
     doc.normalize(book);
 
     if (typeof state !== 'undefined') state.openOfficeId = id;
@@ -302,12 +303,13 @@ function rememberSelection() {
     el('officeTitle').textContent = book.title;
     el('officeKind').textContent = doc.kindLabel(book.office.kind);
     const emailButton = el('officeEmailShare');
+    if (emailButton) emailButton.hidden = book.office.kind === 'web';
     if (emailButton) emailButton.title = book.office.kind === 'doc' ? 'Text in eine E-Mail übernehmen' : 'Datei herunterladen und E-Mail vorbereiten';
     const dateiFeld2 = el('officeFile');
     if (dateiFeld2) dateiFeld2.accept = acceptFuerArt(book.office.kind);
     const importButton = el('officeImport');
     const exportButton = el('officeExport');
-    const label = book.office.kind === 'doc' ? 'DOCX' : book.office.kind === 'sheet' ? 'XLSX' : 'PPTX';
+    const label = book.office.kind === 'doc' ? 'DOCX' : book.office.kind === 'sheet' ? 'XLSX' : book.office.kind === 'web' ? 'HTML' : 'PPTX';
     if (importButton) {
       importButton.textContent = '📥 ' + label + ' importieren';
       importButton.title = label + ' importieren und den Inhalt dieses Dokuments ersetzen';
@@ -335,7 +337,7 @@ function rememberSelection() {
       }
       const editor = book.office.kind === 'sheet'
         ? window.FederwerkOfficeSheet
-        : window.FederwerkOfficeSlides;
+        : book.office.kind === 'web' ? window.FederwerkWebEditor : window.FederwerkOfficeSlides;
       if (!editor || !editor.open(book)) {
         el('officeBlocks').innerHTML = '';
         const hint = document.createElement('p');
@@ -369,6 +371,7 @@ function rememberSelection() {
     if (book) {
       if (book.office.kind === 'sheet') window.FederwerkOfficeSheet?.close();
       else if (book.office.kind === 'slides') window.FederwerkOfficeSlides?.close();
+      else if (book.office.kind === 'web') window.FederwerkWebEditor?.close();
       else if (saveTimer) flushSave();
       if (typeof state !== 'undefined') state.openOfficeId = null;
       if (typeof renderLibrary === 'function') renderLibrary();
@@ -447,6 +450,7 @@ function rememberSelection() {
     doc: { endung: '.docx', mime: DOCX_MIME, editor: null },
     sheet: { endung: '.xlsx', mime: XLSX_MIME, editor: 'FederwerkOfficeSheet' },
     slides: { endung: '.pptx', mime: PPTX_MIME, editor: 'FederwerkOfficeSlides' },
+    web: { endung: '.html', mime: 'text/html', editor: 'FederwerkWebEditor' },
   };
 
   function acceptFuerArt(kind) {
@@ -474,6 +478,7 @@ function rememberSelection() {
     if (!book || !book.office) { sag('Kein Office-Dokument geöffnet.'); return; }
     const art = ARTEN[book.office.kind];
     if (!art) return;
+    if (book.office.kind === 'web') return window.FederwerkWebEditor?.importHtml(datei);
     const teile = engineUndBridge();
     if (!teile) return;
     let bytes;
@@ -500,6 +505,7 @@ function rememberSelection() {
     if (!book || !book.office) return;
     const art = ARTEN[book.office.kind];
     if (!art) return;
+    if (book.office.kind === 'web') return window.FederwerkWebEditor?.exportHtml();
     if (art.editor) {
       const e = window[art.editor];
       const method = book.office.kind === 'sheet' ? 'exportXlsx' : 'exportPptx';

@@ -1,0 +1,35 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const Doc=require('../js/office-doc');
+const Sync=require('../js/appwrite-sync');
+const Web=require('../js/web-editor');
+test('web office book roundtrips sync envelope and hashes distinguish source',()=>{
+  const b=Doc.create('web','Quiz');
+  const hash=JSON.stringify(Sync.hashableBook(b));
+  const html='<script>window.score=1</script><button>Quiz</button>';
+  assert.ok(Web.change(b,html));
+  assert.equal(b.office.revision,2);
+  assert.notEqual(JSON.stringify(Sync.hashableBook(b)),hash);
+  const remote=Sync.parseEnvelope(JSON.stringify(Sync.bookEnvelope(b)));
+  assert.equal(remote.office.source,html);
+  assert.equal(remote.office.previous.includes('Meine Webseite'),true);
+  assert.equal(remote.office.revision,2);
+  const clone=Sync.applyEnvelopeToBook({id:b.id,pages:[]},remote);
+  assert.equal(Doc.isOfficeBook(clone),true);
+  assert.equal(Doc.kindOf(clone),'web');
+  assert.match(Doc.stats(clone).unit,/Revision 2/);
+});
+test('editing group keeps original checkpoint; oversized input leaves data intact',()=>{
+  const b=Doc.create('web');
+  const original=b.office.source;
+  Web.change(b,'<p>A</p>');
+  Web.change(b,'<p>AB</p>',false);
+  assert.equal(b.office.previous,original);
+  assert.throws(()=>Web.change(b,'ä'.repeat(Web.MAX_DOCUMENT_BYTES/2+1)),/maximal/);
+  assert.equal(b.office.source,'<p>AB</p>');
+  assert.equal(Web.change(b,b.office.source),false);
+  Web.change(b,b.office.previous,true);
+  assert.equal(b.office.source,original);
+  assert.equal(b.office.previous,'<p>AB</p>');
+});

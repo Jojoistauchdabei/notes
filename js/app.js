@@ -1240,7 +1240,7 @@ function isOfficeDoc(b) {
   try {
     if (typeof FederwerkOfficeDoc !== 'undefined' && FederwerkOfficeDoc.isOfficeBook) return FederwerkOfficeDoc.isOfficeBook(b);
   } catch { /* Fallback unten */ }
-  return !!(b && b.office && (b.office.kind === 'doc' || b.office.kind === 'sheet' || b.office.kind === 'slides'));
+  return !!(b && b.office && (b.office.kind === 'doc' || b.office.kind === 'sheet' || b.office.kind === 'slides' || b.office.kind === 'web'));
 }
 /* Freie Nummer fuer ein neues Office-Dokument.
  *
@@ -1261,7 +1261,7 @@ function nextOfficeNumber(kind, label) {
 }
 /* Office-Dokument anlegen und direkt im Editor öffnen. */
 function createOfficeDoc(kind) {
-  const k = (kind === 'sheet' || kind === 'slides') ? kind : 'doc';
+  const k = (kind === 'sheet' || kind === 'slides' || kind === 'web') ? kind : 'doc';
   const label = (typeof FederwerkOfficeDoc !== 'undefined') ? FederwerkOfficeDoc.kindLabel(k) : 'Dokument';
   const n = nextOfficeNumber(k, label);
   const b = (typeof FederwerkOfficeDoc !== 'undefined')
@@ -1319,6 +1319,7 @@ function showLibrary() {
   $('viewLibrary').classList.add('active');
   $('viewBook').classList.remove('active');
   const vo = $('viewOffice');
+  if (vo && vo.classList.contains('active') && typeof window !== 'undefined') window.FederwerkWebEditor?.close();
   if (vo) vo.classList.remove('active');
   renderLibrary();
 }
@@ -1347,6 +1348,7 @@ function openBookView(id, pageId, paneIdx) {
   setActivePane(target, true);
   $('viewLibrary').classList.remove('active');
   const vo = $('viewOffice');
+  if (vo && vo.classList.contains('active') && typeof window !== 'undefined') window.FederwerkWebEditor?.close();
   if (vo) vo.classList.remove('active');
   $('viewBook').classList.add('active');
   syncSplitToState();
@@ -3935,7 +3937,7 @@ function normalizeBook(obj) {
       }
     } catch { try { delete p.size; } catch { /* ignore */ } }
   });
-  if (!b.pages.length) b.pages.push(newPage());
+  if (!b.pages.length && !isOfficeDoc(b)) b.pages.push(newPage());
   // Dokumenttyp + Karteikarten erhalten (legacy ohne kind = Notizbuch)
   b.kind = (obj.kind === 'flashcards' || obj.kind === 'deck') ? 'flashcards' : 'notebook';
   if (b.kind === 'flashcards') {

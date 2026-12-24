@@ -1,0 +1,10 @@
+.fw-web-editor { display: grid; align-content: start; gap: .75rem; min-width: 0; overflow: auto; padding: 1rem; height: 100%; }
+.fw-web-editor p { margin: 0; color: var(--muted, #777); font-size: .9rem; }
+.fw-web-editor .fw-web-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.fw-web-editor textarea { width: 100%; min-width: 0; box-sizing: border-box; min-height: 12rem; resize: vertical; font: .9rem/1.5 monospace; background: var(--paper, #fff); color: var(--ink, #222); border: 1px solid var(--line, #bbb); border-radius: .5rem; padding: .6rem; }
+.fw-web-editor textarea[aria-label="KI-Änderungsauftrag"] { min-height: 4rem; margin-block: .5rem; }
+.fw-web-editor .fw-web-preview:empty { display: none; }
+.fw-web-editor iframe { display: block; width: 100%; min-height: 22rem; border: 1px solid var(--line, #bbb); border-radius: .5rem; background: white; }
+.fw-web-editor details > summary { cursor: pointer; font-weight: 600; }
+.fw-web-editor details > button { margin: .4rem 0; }
+.fw-web-editor [hidden], #viewOffice[data-kind="web"] #officeEmailShare { display: none !important; }

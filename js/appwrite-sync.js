@@ -192,7 +192,7 @@
     if (!p || typeof p !== 'object') return out;
     if (Array.isArray(p.pages)) out.pages = p.pages;
     else return out;
-    if (p.office && ['doc','sheet','slides'].includes(p.office.kind)) out.office = p.office;
+    if (p.office && ['doc','sheet','slides','web'].includes(p.office.kind)) out.office = p.office;
     if (p.kind === 'flashcards' || p.kind === 'deck') out.kind = 'flashcards';
     if (Array.isArray(p.cards)) out.cards = p.cards;
     if (p.deckOptions && typeof p.deckOptions === 'object') out.deckOptions = p.deckOptions;

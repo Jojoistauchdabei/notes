@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="css/canvas.css">
   <link rel="stylesheet" href="css/dashboard.css">
   <link rel="stylesheet" href="css/home-chat.css">
+  <link rel="stylesheet" href="css/web-editor.css">
   <link rel="stylesheet" href="css/ink-editor.css">
   <link rel="stylesheet" href="css/dark.css">
   <!-- Theme-System: laeuft synchron VOR dem ersten Paint und setzt
@@ -228,6 +229,7 @@
                     <button onclick="createOfficeDoc('doc')">Textdokument · WordCraft</button>
                     <button onclick="createOfficeDoc('sheet')">Tabelle · GridCraft</button>
                     <button onclick="createOfficeDoc('slides')">Präsentation · DeckCraft</button>
+                    <button onclick="createOfficeDoc('web')">HTML-Webseite</button>
                     <button onclick="createFlashDeck()">Karteikarten</button>
                     <button onclick="document.getElementById('importFile').click()">JSON importieren</button>
                   </div>
@@ -905,6 +907,8 @@
   <!-- Office (SPEC-40): Modell zuerst, der Writer baut darauf auf, app.js
        braucht isOfficeDoc() fuer die Karten der Bibliothek. -->
   <script src="js/office-doc.js"></script>
+  <script src="js/web-document.js"></script>
+  <script src="js/web-editor.js"></script>
   <script src="js/office-writer.js"></script>
   <!-- Lädt das Office-WASM erst bei Bedarf nach (office_wasm.js), deshalb steht
        hier nur der Adapter selbst im Bundle. -->

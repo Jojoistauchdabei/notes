@@ -101,7 +101,7 @@ describe('Office: Knopf, der den Writer öffnet', () => {
   });
 
   it('rät die Art nicht, sondern nimmt die übergebene', () => {
-    assert.match(app, /kind === 'sheet' \|\| kind === 'slides'\) \? kind : 'doc'/,
+    assert.match(app, /kind === 'sheet' \|\| kind === 'slides' \|\| kind === 'web'\) \? kind : 'doc'/,
       'nur doc, sheet und slides sind zulaessig');
   });
 

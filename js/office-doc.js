@@ -13,7 +13,7 @@
 (function () {
   'use strict';
 
-  const KINDS = { doc: 'Dokument', sheet: 'Tabelle', slides: 'Präsentation' };
+  const KINDS = { doc: 'Dokument', sheet: 'Tabelle', slides: 'Präsentation', web: 'HTML-Webseite' };
   const BLOCK_TYPES = ['p', 'h1', 'h2', 'h3', 'ul', 'ol', 'quote', 'code', 'hr'];
 
   let seq = 0;
@@ -26,7 +26,7 @@
   const HEADING_TYPES = ['h1', 'h2', 'h3'];
 
   function isOfficeBook(b) {
-    return !!(b && b.office && typeof b.office === 'object' && KINDS[b.office.kind]);
+    return !!(b && b.office && typeof b.office === 'object' && Object.hasOwn(KINDS, b.office.kind));
   }
 
   function kindOf(b) {
@@ -81,6 +81,7 @@
     if (k === 'doc') book.office.blocks = [block('p', '')];
     if (k === 'sheet') book.office.sheets = [{ id: uid('s'), name: 'Tabelle1', rows: 40, cols: 12, cells: {} }];
     if (k === 'slides') book.office.slides = [{ id: uid('d'), name: 'Folie 1', items: [{ text: '', x: 8, y: 12, w: 84, h: 16 }] }];
+    if (k === 'web') Object.assign(book.office, { source: '<h1>Meine Webseite</h1>\n<p>Hier beginnt deine Idee.</p>', revision: 1, previous: null });
     return book;
   }
 
@@ -127,6 +128,11 @@
         })),
       }));
     }
+    if (o.kind === 'web') {
+      if (typeof o.source !== 'string') o.source = '';
+      if (!Number.isSafeInteger(o.revision) || o.revision < 1) o.revision = 1;
+      if (typeof o.previous !== 'string') o.previous = null;
+    }
     if (!Array.isArray(book.pages)) book.pages = [];
     return book;
   }
@@ -147,6 +153,7 @@
   function plainText(book) {
     if (!isOfficeBook(book)) return '';
     const o = book.office;
+    if (o.kind === 'web') return stripHtml(o.source);
     if (o.kind === 'doc') return (o.blocks || []).map((b) => stripHtml(b.html)).join('\n').trim();
     if (o.kind === 'sheet') {
       const out = [];
@@ -184,7 +191,8 @@
     else if (o.kind === 'sheet') {
       const s = (o.sheets || [])[0] || {};
       unit = (o.sheets || []).length + ' Blatt/Blätter · ' + (s.rows || 0) + '×' + (s.cols || 0);
-    } else if (o.kind === 'slides') unit = (o.slides || []).length + ' Folie(n)';
+    } else if (o.kind === 'web') unit = 'Webseite · Revision ' + (o.revision || 1);
+    else if (o.kind === 'slides') unit = (o.slides || []).length + ' Folie(n)';
     return { words: wordCount(text), chars: text.length, unit };
   }
 
