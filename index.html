@@ -34,63 +34,84 @@
   </style>
 </head>
 <body class="app-goodnotes">
+  <!-- Icon-Sprite (Lucide-Stil, stroke=currentColor): ein <symbol> pro Icon,
+       referenziert per <use href="#i-…">. Kein Emoji als Icon. -->
+  <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+    <symbol id="i-brush" viewBox="0 0 24 24"><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"/></symbol>
+    <symbol id="i-marker" viewBox="0 0 24 24"><path d="M3 21h4l11-11a2.83 2.83 0 0 0-4-4L3 17v4Z"/><path d="m14 6 4 4"/></symbol>
+    <symbol id="i-eraser" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4L15 1l7 7L9.7 20.3a2.4 2.4 0 0 1-3.4 0Z"/><path d="M22 21H7"/></symbol>
+    <symbol id="i-text" viewBox="0 0 24 24"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></symbol>
+    <symbol id="i-move" viewBox="0 0 24 24"><path d="M12 2v20"/><path d="M2 12h20"/><path d="m5 9-3 3 3 3"/><path d="m9 5 3-3 3 3"/><path d="m15 19-3 3-3-3"/><path d="m19 9 3 3-3 3"/></symbol>
+    <symbol id="i-laser" viewBox="0 0 24 24"><path d="M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12Z"/><path d="M6 6h12"/><path d="M12 12v6"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></symbol>
+    <symbol id="i-file-down" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></symbol>
+    <symbol id="i-image-plus" viewBox="0 0 24 24"><path d="M16 5h6"/><path d="M19 2v6"/><path d="M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></symbol>
+    <symbol id="i-file-plus" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/></symbol>
+    <symbol id="i-pen-square" viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.4 2.6a2.1 2.1 0 0 1 3 3L9 18l-4 1 1-4Z"/></symbol>
+    <symbol id="i-broadcast" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/><circle cx="12" cy="12" r="2"/></symbol>
+    <symbol id="i-present" viewBox="0 0 24 24"><path d="M2 3h20"/><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"/><path d="m7 21 5-5 5 5"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+    <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.3l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15"/></symbol>
+    <symbol id="i-pages" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></g></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 13h6M9 17h4"/></symbol>
+    <symbol id="i-people" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  </svg>
   <div class="container app-shell">
-    <!-- ===== Goodnotes-Kopfleiste (dunkel) ===== -->
-    <header class="header app-header" role="banner">
-      <div class="status-row status-row--top" aria-hidden="true">
-        <div class="status-left">
-          <span class="status-time" id="statusTime">4:02</span>
-          <span class="status-date" id="statusDate">Donnerstag 26. Nov.</span>
-        </div>
-        <div class="status-right">
-          <span class="status-icon" title="VPN">🔒 VPN</span>
-          <span class="status-batt" title="Akku">81%</span>
-        </div>
+    <!-- ===== App-Leiste (kompakt): Marke, offene Dokumente, Aktionen =====
+         Ersetzt die fruehere hohe GoodNotes-Kopfzeile: keine Fake-Statuszeile,
+         keine Marken-Hero – seltene Aktionen liegen im ⋯-Menue. -->
+    <header class="header app-header app-bar" role="banner">
+      <div class="app-brand" title="Federwerk">
+        <img class="brand-logo" src="icons/logo.svg" alt="" width="22" height="22">
+        <span class="app-brand-name">Federwerk</span>
       </div>
-      <div class="header-main">
-        <h1 class="brand">
-          <img class="brand-logo" src="icons/logo.svg" alt="" width="52" height="52">
-          <span class="brand-name">Federwerk</span>
-          <span class="brand-tagline">Gedanken von deiner Hand.</span>
-        </h1>
-        <div class="header-buttons">
-          <div class="header-group">
-            <button class="btn-export" onclick="exportAllJSON()" aria-label="Exportiere alle Bücher als JSON">⬇ Export JSON</button>
-            <button class="btn-import" onclick="document.getElementById('importFile').click()" aria-label="Importiere JSON-Dateien">⬆ Import JSON</button>
-            <button class="btn-import" onclick="document.getElementById('gnFile').click()" aria-label="Importiere GoodNotes-Dateien">📥 GoodNotes</button>
-            <button class="btn-import" onclick="location.href='md.html'" aria-label="Markdown-Editor öffnen" title="Markdown-Editor: Live-Vorschau mit markdown-wasm">✎ Markdown</button>
+      <div class="app-bar-actions">
+        <button type="button" class="app-icon-btn" onclick="openSettingsPage()" aria-label="Einstellungen und Konto" title="Einstellungen & Konto"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg></button>
+        <details class="app-menu" id="appMenu">
+          <summary class="app-menu-btn" title="Menü" aria-label="Menü">⋯</summary>
+          <div class="app-menu-body" role="menu">
+            <button type="button" class="app-menu-item btn-export" role="menuitem" onclick="exportAllJSON()">⬇ Export JSON</button>
+            <button type="button" class="app-menu-item btn-import" role="menuitem" onclick="document.getElementById('importFile').click()">⬆ Import JSON</button>
+            <button type="button" class="app-menu-item btn-import" role="menuitem" onclick="document.getElementById('gnFile').click()">📥 GoodNotes</button>
+            <button type="button" class="app-menu-item btn-import" role="menuitem" onclick="location.href='md.html'" title="Markdown-Editor: Live-Vorschau mit markdown-wasm">✎ Markdown</button>
+            <button type="button" class="app-menu-item btn-print" role="menuitem" onclick="window.print()">🖨 Druck / PDF</button>
+            <span class="version-tag" aria-hidden="true">v1.9.0 · BUILD 20.09.2026-1</span>
           </div>
-          <div class="header-group">
-            <button class="btn-print" onclick="window.print()" aria-label="Seite drucken oder als PDF speichern">🖨 Druck / PDF</button>
-          </div>
-          <span class="version-tag" aria-hidden="true">v1.9.0 · BUILD 20.09.2026-1</span>
-        </div>
+        </details>
       </div>
     </header>
 
     <input id="importFile" type="file" accept=".json,application/json" multiple onchange="importAllJSON(event)" style="display:none" aria-hidden="true">
     <input id="gnFile" type="file" accept=".goodnotes" multiple onchange="importGoodNotes(event)" style="display:none" aria-hidden="true">
 
-    <!-- ===== Tab-Leiste (offene Dokumente) ===== -->
-    <div class="tab-bar" role="tablist" aria-label="Offene Dokumente" id="tabBar">
-      <!-- Tabs werden zur Laufzeit gefuellt; statische Platzhalter fuer Layout -->
-      <div class="tab active" role="tab" aria-selected="true">Federwerk</div>
-    </div>
-
     <!-- ===== Werkzeugleiste ===== -->
+    <!-- Kleine Icons statt Text (Label spannt .btn-label, CSS blendet es aus,
+         aria-label/title bleiben als Tooltip). Der Griff macht die Leiste
+         per Drag verschiebbar; die Position merkt sich der Browser. -->
     <div class="toolbar box no-print" role="toolbar" aria-label="Werkzeugleiste" id="toolbar">
+      <button type="button" class="toolbar-grip" id="toolbarGrip" aria-label="Werkzeugleiste verschieben" title="Ziehen: verschieben · Doppelklick: zurücksetzen"><svg class="ico" aria-hidden="true"><use href="#i-grip"/></svg></button>
+      <div class="sep" role="separator" aria-hidden="true"></div>
       <div class="tool-group tool-group--nav" role="group" aria-label="Navigation">
-        <button class="mini-button" onclick="showLibrary()" aria-label="Zurück zur Bibliothek">← Bibliothek</button>
+        <button class="mini-button" onclick="showLibrary()" aria-label="Zurück zur Bibliothek" title="Zurück zur Bibliothek"><svg class="ico" aria-hidden="true"><use href="#i-arrow-left"/></svg><span class="btn-label">Bibliothek</span></button>
       </div>
       <div class="sep" role="separator" aria-hidden="true"></div>
       <div class="tool-group tool-group--tools" id="toolButtons" role="group" aria-label="Werkzeuge">
-        <button class="mini-button picked" data-tool="pen" onclick="setTool('pen')" aria-label="Stift-Werkzeug" aria-pressed="true">✒ Stift</button>
-        <button class="mini-button" onclick="openCanvasFlow()" aria-label="Canvas-Schreibfluss öffnen" title="HTML5-Canvas auf der Seite: Stift/Marker/Radierer, Druck, Pinch-Zoom">Canvas</button>
-        <button class="mini-button" data-tool="marker" onclick="setTool('marker')" aria-label="Marker-Werkzeug" aria-pressed="false">🖍 Marker</button>
-        <button class="mini-button" data-tool="eraser" onclick="setTool('eraser')" aria-label="Radierer-Werkzeug" aria-pressed="false">⌫ Radierer</button>
-        <button class="mini-button" data-tool="text" onclick="setTool('text')" aria-label="Text-Werkzeug" aria-pressed="false">T Text</button>
-        <button class="mini-button" data-tool="move" onclick="setTool('move')" aria-label="Auswahl-Werkzeug" aria-pressed="false">✥ Auswahl</button>
-        <button class="mini-button" data-tool="laser" onclick="setTool('laser')" aria-label="Laserpointer-Werkzeug (speichert nichts, Taste L)" aria-pressed="false" title="Laserpointer (L) – zum Zeigen, speichert nichts">🔦 Laser</button>
+        <button class="mini-button picked" data-tool="pen" onclick="setTool('pen')" aria-label="Stift-Werkzeug" aria-pressed="true" title="Stift"><svg class="ico" aria-hidden="true"><use href="#i-pen"/></svg><span class="btn-label">Stift</span></button>
+        <button class="mini-button" onclick="openCanvasFlow()" aria-label="Canvas-Schreibfluss öffnen" title="Canvas: Stift/Marker/Radierer, Druck, Pinch-Zoom"><svg class="ico" aria-hidden="true"><use href="#i-brush"/></svg><span class="btn-label">Canvas</span></button>
+        <button class="mini-button" data-tool="marker" onclick="setTool('marker')" aria-label="Marker-Werkzeug" aria-pressed="false" title="Marker"><svg class="ico" aria-hidden="true"><use href="#i-marker"/></svg><span class="btn-label">Marker</span></button>
+        <button class="mini-button" data-tool="eraser" onclick="setTool('eraser')" aria-label="Radierer-Werkzeug" aria-pressed="false" title="Radierer"><svg class="ico" aria-hidden="true"><use href="#i-eraser"/></svg><span class="btn-label">Radierer</span></button>
+        <button class="mini-button" data-tool="text" onclick="setTool('text')" aria-label="Text-Werkzeug" aria-pressed="false" title="Text"><svg class="ico" aria-hidden="true"><use href="#i-text"/></svg><span class="btn-label">Text</span></button>
+        <button class="mini-button" data-tool="move" onclick="setTool('move')" aria-label="Auswahl-Werkzeug" aria-pressed="false" title="Auswahl"><svg class="ico" aria-hidden="true"><use href="#i-move"/></svg><span class="btn-label">Auswahl</span></button>
+        <button class="mini-button" data-tool="laser" onclick="setTool('laser')" aria-label="Laserpointer-Werkzeug (speichert nichts, Taste L)" aria-pressed="false" title="Laserpointer (L) – zum Zeigen, speichert nichts"><svg class="ico" aria-hidden="true"><use href="#i-laser"/></svg><span class="btn-label">Laser</span></button>
       </div>
       <div class="sep" role="separator" aria-hidden="true"></div>
       <div class="tool-group tool-group--colors" role="group" aria-label="Farbe und Stärke">
@@ -111,90 +132,83 @@
       </div>
       <div class="sep" role="separator" aria-hidden="true"></div>
       <div class="tool-group" title="Apple Pencil schreibt immer; Finger und Maus scrollen standardmäßig" role="group" aria-label="Finger- und Maus-Schreiben">
-        <button class="mini-button" id="fingerDrawToggle" onclick="setFingerDraw(!inputPrefs.fingerDraw)" aria-label="Finger- und Maus-Schreiben umschalten" title="Finger und Maus scrollen; zum Schreiben einschalten">✍ Schreiben: aus</button>
+        <button class="mini-button" id="fingerDrawToggle" onclick="setFingerDraw(!inputPrefs.fingerDraw)" aria-label="Finger- und Maus-Schreiben umschalten" title="Finger und Maus scrollen; zum Schreiben einschalten"><svg class="ico" aria-hidden="true"><use href="#i-hand"/></svg><span class="btn-label">Schreiben: aus</span></button>
       </div>
       <div class="sep" role="separator" aria-hidden="true"></div>
       <div class="tool-group tool-group--actions" role="group" aria-label="Aktionen">
-        <button class="mini-button" onclick="undo()" aria-label="Rückgängig machen">↩</button>
-        <button class="mini-button" onclick="redo()" aria-label="Wiederherstellen">↪</button>
-        <button class="mini-button" onclick="openDocImportDialog(activePaneIdx(),event)" aria-label="Seiten aus anderem Dokument importieren" title="Seiten aus einem anderen Dokument hinter die aktuelle Seite importieren">⤵ Doc-Import</button>
-        <button class="mini-button" onclick="duplicatePageAsTemplate()" aria-label="Seite als leere Vorlage duplizieren" title="Leere Vorlage der aktuellen Seite (ohne Handschrift, Textfelder, Marker)">⧉ Vorlage</button>
-        <button class="mini-button" onclick="document.getElementById('imgFile').click()" aria-label="Bild einfügen">🖼 Bild</button>
+        <button class="mini-button" onclick="undo()" aria-label="Rückgängig machen" title="Rückgängig"><svg class="ico" aria-hidden="true"><use href="#i-undo"/></svg></button>
+        <button class="mini-button" onclick="redo()" aria-label="Wiederherstellen" title="Wiederherstellen"><svg class="ico" aria-hidden="true"><use href="#i-redo"/></svg></button>
+        <button class="mini-button" onclick="openDocImportDialog(activePaneIdx(),event)" aria-label="Seiten aus anderem Dokument importieren" title="Seiten aus einem anderen Dokument hinter die aktuelle Seite importieren"><svg class="ico" aria-hidden="true"><use href="#i-file-down"/></svg><span class="btn-label">Doc-Import</span></button>
+        <button class="mini-button" onclick="duplicatePageAsTemplate()" aria-label="Seite als leere Vorlage duplizieren" title="Leere Vorlage der aktuellen Seite (ohne Handschrift, Textfelder, Marker)"><svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg><span class="btn-label">Vorlage</span></button>
+        <button class="mini-button" onclick="document.getElementById('imgFile').click()" aria-label="Bild einfügen" title="Bild einfügen"><svg class="ico" aria-hidden="true"><use href="#i-image"/></svg><span class="btn-label">Bild</span></button>
         <input id="imgFile" type="file" accept="image/*" multiple onchange="importImage(event)" style="display:none" aria-hidden="true">
-        <button class="mini-button" onclick="document.getElementById('imgPageFile').click()" aria-label="Bild als neue Seite einfügen">🖼+ Seite</button>
+        <button class="mini-button" onclick="document.getElementById('imgPageFile').click()" aria-label="Bild als neue Seite einfügen" title="Bild als neue Seite einfügen"><svg class="ico" aria-hidden="true"><use href="#i-image-plus"/></svg><span class="btn-label">Seite</span></button>
         <input id="imgPageFile" type="file" accept="image/*" multiple onchange="importImageAsPage(event)" style="display:none" aria-hidden="true">
-        <button class="mini-button" onclick="document.getElementById('pdfPageFile').click()" aria-label="PDF als neue Seiten importieren">📄+ PDF</button>
+        <button class="mini-button" onclick="document.getElementById('pdfPageFile').click()" aria-label="PDF als neue Seiten importieren" title="PDF als neue Seiten importieren"><svg class="ico" aria-hidden="true"><use href="#i-file-plus"/></svg><span class="btn-label">PDF</span></button>
         <input id="pdfPageFile" type="file" accept="application/pdf" multiple onchange="importPdfAsPages(event)" style="display:none" aria-hidden="true">
-        <button class="mini-button" onclick="openTextEditorForSelected()" aria-label="Texteditor öffnen">✎ Texteditor</button>
-        <button class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('host')" aria-label="Seite live mit anderen teilen" title="Seite live teilen (Share-Link + Live-Cursor)">🔴 Live</button>
-        <button class="mini-button" id="presentBtn" onclick="presentToggle()" aria-label="Auf zweiten Bildschirm präsentieren" aria-pressed="false" title="Dokument auf zweiten Monitor / Apple TV spiegeln. Die Hauptansicht bleibt unverändert und steuert die Show.">▶ Präsentieren</button>
-        <button class="mini-button" onclick="window.FederwerkChat && FederwerkChat.open()" aria-label="KI-Chat öffnen" title="KI-Chat: das selbst gehostete Sprachmodell fragen, optional mit der aktuellen Seite als Kontext">💬 KI-Chat</button>
-        <button class="mini-button" onclick="clearPage()" aria-label="Seite leeren">Seite leeren</button>
+        <button class="mini-button" onclick="document.getElementById('gnPageFile').click()" aria-label="GoodNotes-Seiten in dieses Dokument importieren" title="GoodNotes-Seiten hinter der aktuellen Seite importieren"><svg class="ico" aria-hidden="true"><use href="#i-file-down"/></svg><span class="btn-label">GoodNotes</span></button>
+        <input id="gnPageFile" type="file" accept=".goodnotes,application/zip" multiple onchange="importGoodNotesAsPages(event)" style="display:none" aria-hidden="true">
+        <button class="mini-button" onclick="openTextEditorForSelected()" aria-label="Texteditor öffnen" title="Texteditor öffnen"><svg class="ico" aria-hidden="true"><use href="#i-pen-square"/></svg><span class="btn-label">Texteditor</span></button>
+        <button class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('host')" aria-label="Seite live mit anderen teilen" title="Seite live teilen (Share-Link + Live-Cursor)"><svg class="ico" aria-hidden="true"><use href="#i-broadcast"/></svg><span class="btn-label">Live</span></button>
+        <button class="mini-button" id="presentBtn" onclick="presentToggle()" aria-label="Auf zweiten Bildschirm präsentieren" aria-pressed="false" title="Dokument auf zweiten Monitor / Apple TV spiegeln. Die Hauptansicht bleibt unverändert und steuert die Show."><svg class="ico" aria-hidden="true"><use href="#i-present"/></svg><span class="btn-label">Präsentieren</span></button>
+        <button class="mini-button" onclick="window.FederwerkChat && FederwerkChat.open()" aria-label="KI-Chat öffnen" title="KI-Chat: das selbst gehostete Sprachmodell fragen, optional mit der aktuellen Seite als Kontext"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span class="btn-label">KI-Chat</span></button>
+        <button class="mini-button" onclick="clearPage()" aria-label="Seite leeren" title="Seite leeren"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span class="btn-label">Seite leeren</span></button>
       </div>
     </div>
 
     <!-- ===== BIBLIOTHEK ===== -->
     <div class="view active" id="viewLibrary">
-      <div class="box library-card">
-        <div class="search-bar no-print">
-          <input type="text" id="librarySearch" placeholder="Suchen: Text, tag:#x, file:Titel, &quot;Phrase&quot;, -aus, A OR B ..." oninput="renderLibrarySoon()" aria-label="Federwerk durchsuchen" title="Syntax: Text | tag:#name | file:Titel | &quot;exakte Phrase&quot; | -ausschluss | A OR B">
-          <button onclick="openGraphOverlay()" style="white-space:nowrap" aria-label="Graph-Ansicht öffnen">◈ Graph</button>
-          <button onclick="openCraftOverlay()" style="white-space:nowrap" aria-label="ArtCraft-Apps öffnen" title="Zwölf quelloffene Rust-Apps von ArtCraft">◆ Craft</button>
-          <button onclick="createNotebook()" style="white-space:nowrap" aria-label="Neues Buch erstellen">+ Neues Buch</button>
-          <button onclick="createFlashDeck()" style="white-space:nowrap" aria-label="Neues Karteikarten-Deck erstellen">+ 🂠 Deck</button>
-          <button class="mini-button" onclick="federwerkLearnOpen()" style="white-space:nowrap" aria-label="Lernen-Missionsmodus öffnen" title="Lernen: Quiz-Missionen mit Videos/Webseiten, XP, Streak und Level">📚 Lernen</button>
-          <button id="newOfficeBtn" onclick="createOfficeDoc('doc')" style="white-space:nowrap" aria-label="Neues Office-Dokument erstellen und im Writer öffnen" title="Office (SPEC-40): Textdokument mit Überschriften, Listen, Formatierung und DOCX-Import/Export">+ 📄 Office</button>
-        </div>
-        <div class="folder-chips no-print" id="folderChips" role="tablist" aria-label="Ordner-Filter (mobil)"></div>
+      <div class="library-home">
+        <aside class="dash-sidebar" aria-label="Hauptnavigation">
+          <div class="dash-logo"><svg class="dash-feather" viewBox="0 0 64 64" aria-hidden="true"><path d="M9 55c7-21 17-38 39-48 5 19-4 38-27 46 3-7 8-14 15-21-9 5-18 13-27 23Z" fill="#d5a171"/><path d="M8 57c10-15 20-26 34-38M19 48l-1-12m10 4-1-12m11 1 7-2" fill="none" stroke="#9a6948" stroke-width="2.2" stroke-linecap="round"/></svg><b>Federwerk</b></div>
+          <nav>
+            <button class="active" onclick="showLibrary()"><span>⌂</span>Startseite</button>
+            <button onclick="setActiveFolder('all')"><svg class="ico"><use href="#i-folder"/></svg>Arbeitsbereiche</button>
+            <button onclick="document.getElementById('importFile').click()"><svg class="ico"><use href="#i-file-down"/></svg>Dateien</button>
+            <button onclick="window.FederwerkLive && FederwerkLive.openDialog('host')"><svg class="ico"><use href="#i-people"/></svg>Geteilte Inhalte</button>
+            <hr>
+            <button onclick="openGraphOverlay()">▥ Aktivität</button>
+            <button onclick="openSettingsPage()"><svg class="ico"><use href="#i-settings"/></svg>Einstellungen</button>
+            <button onclick="openCraftOverlay()">ⓘ Hilfe</button>
+          </nav>
+          <button class="dash-sync" onclick="openSettingsPage()"><span>●</span><b>Live synchronisiert</b><small>Zuletzt: Gerade eben</small><i>⟳</i></button>
+        </aside>
+        <header class="dash-topbar">
+          <label class="dash-search"><svg class="ico"><use href="#i-search"/></svg><input id="librarySearch" placeholder="Suchen in Federwerk …" oninput="renderLibrarySoon()"></label>
+          <div class="dash-top-status"><span>●</span> Live synchronisiert <b>⟳</b></div>
+          <div class="dash-avatars"><span>👩🏻</span><span>👨🏻</span><b>+2</b></div>
+          <button class="dash-user" onclick="openSettingsPage()"><span>J</span><i aria-hidden="true">⌄</i></button>
+        </header>
         <div class="library-layout">
-          <aside class="folder-sidebar no-print" aria-label="Ordner">
-            <div class="folder-sidebar-head">
-              <div>
-                <div class="section-title folder-sidebar-title">Dateien</div>
-                <div class="folder-sidebar-subtitle">Dokumente und Ordner</div>
-              </div>
-              <button class="mini-button folder-new-button" onclick="createFolderUI()" aria-label="Neuen Ordner erstellen" title="Neuen Ordner erstellen">＋</button>
-            </div>
-            <div class="folder-toolbar" aria-label="Ordneransicht">
-              <button type="button" class="folder-toolbar-button" onclick="setActiveFolder('all',event)" title="Alle Dokumente anzeigen">⌂ <span>Alle Dateien</span></button>
-              <button type="button" class="folder-toolbar-icon" onclick="expandAllFolders()" title="Alle Ordner aufklappen" aria-label="Alle Ordner aufklappen">＋</button>
-              <button type="button" class="folder-toolbar-icon" onclick="collapseAllFolders()" title="Alle Ordner zuklappen" aria-label="Alle Ordner zuklappen">−</button>
-            </div>
-            <nav class="folder-nav" id="folderNav" aria-label="Ordner-Liste"></nav>
-            <div class="folder-hint">Ordner wie im Dateimanager verwalten: ziehen, ablegen, doppelklicken zum Umbenennen oder Rechtsklick für weitere Aktionen.</div>
-          </aside>
           <section class="library-main" aria-live="polite">
             <div id="conflictBanner" class="conflict-banner no-print" style="display:none" role="alert"></div>
-            <div class="divider"><div class="divider-line"></div><div class="divider-title" id="libraryFolderTitle">Alle Bücher</div><div class="divider-line"></div></div>
+            <div class="dash-welcome"><span>☀</span><div><h1>Guten Morgen, Jonas!</h1><p>Deine Projekte, immer griffbereit.</p></div></div>
+            <div class="dash-section-head"><h2>Deine Arbeitsbereiche</h2><button onclick="createFolderUI()">Alle anzeigen →</button></div>
             <div class="library-grid" id="libraryGrid"></div>
+            <div class="dash-lower"><section><div class="dash-section-head"><h2>Zuletzt geöffnet</h2><button>Alle ansehen →</button></div><div class="dash-recent" id="dashRecent"></div><button class="dash-present" onclick="presentToggle()">▣ Beamer-Modus <span>Perfekt für deine Präsentation　→</span></button></section><aside class="dash-activity"><h2>⚡ Aktivität</h2><p><b>M</b> Marie hat „Kunst – Präsentation“ bearbeitet <small>vor 12 Min.</small></p><p><b>L</b> Lukas hat einen Kommentar hinterlassen <small>vor 38 Min.</small></p><p><b>J</b> Du hast „Mathe – Funktionen“ bearbeitet <small>vor 1 Std.</small></p><footer>Alle Aktivitäten anzeigen　→</footer></aside></div>
           </section>
         </div>
-      </div>
-      <div class="box">
-        <div class="section-title">Über Federwerk</div>
-        <div style="font-size:14px">Handschrift-Notizbuch im Papier-Stil: Stift, Marker, Radierer, Textboxen mit Rich-Text-Editor, Bilder, Seiten, Thumbnails. Mehrere Dokumente in der Bibliothek, Einzel- und Gesamt-Export als JSON, <b>GoodNotes-Import (.goodnotes)</b> inkl. Handschrift. Alles wird lokal im Browser gespeichert – kein Server, offline-fähig (PWA). Optional: <b>☁ Appwrite-Cloud</b> für Notizen- und Datei-Sync zwischen Geräten – siehe „Appwrite-Cloud" unten.</div>
-      </div>
-      <div class="box">
-        <div class="section-title">🔴 Liveshare</div>
-        <div class="cloud-status-wrap">
-          <div id="liveStatus" aria-live="polite">Liveshare: aus – über „🔴 Live" starten.</div>
-          <div style="font-size:13px;opacity:.85">Seite live mit anderen teilen: Share-Link (Lesen/Edit, mit Ablauf) + Live-Cursor. Läuft über deine Appwrite-Tabellen <code>shares</code>/<code>share_events</code> – Login in ⚙ nötig, kein Drittanbieter.</div>
-          <div class="live-status-wrap no-print">
-            <button class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('host')" aria-label="Seite live teilen">🔴 Hosten</button>
-            <button class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('join')" aria-label="Live-Session beitreten">➕ Beitreten</button>
+        <aside class="dashboard-tools" aria-label="Werkzeuge und Timer"><header><svg class="ico"><use href="#i-grip"/></svg><b>Werkzeuge</b><button aria-label="Werkzeugpanel schließen">×</button></header><button><svg class="ico"><use href="#i-pen"/></svg>Stift <i>●</i></button><button><svg class="ico"><use href="#i-marker"/></svg>Markieren <i>●</i></button><button><svg class="ico"><use href="#i-text"/></svg>Notiz⌄</button><hr><h3>◴ Timer</h3><strong>25:00</strong><footer><button>▶</button><button>◴</button></footer></aside>
+
+        <!-- Schwebende Aktionen (Vorbild: Notiz-Apps): Suche unten links,
+             "+" unten rechts. Das Suchfeld klappt erst auf Klick aus.
+             Die Anlege-Aktionen sind eigene Kreise um den Plus-Button. -->
+        <div class="library-fabs no-print">
+          <div class="library-search-dock" id="librarySearchDock">
+            <button type="button" class="library-fab" id="librarySearchToggle" onclick="toggleLibrarySearch()" aria-label="Suche öffnen" aria-expanded="false" aria-controls="librarySearch" title="Suchen">
+              <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
+            </button>
+            <input type="text" id="librarySearch" placeholder="Suchen: Text, tag:#x, file:Titel, &quot;Phrase&quot;, -aus, A OR B ..." oninput="renderLibrarySoon()" aria-label="Federwerk durchsuchen" title="Syntax: Text | tag:#name | file:Titel | &quot;exakte Phrase&quot; | -ausschluss | A OR B">
           </div>
-        </div>
-      </div>
-      <div class="box">
-        <div class="section-title">☁ Appwrite-Cloud</div>
-        <div class="cloud-status-wrap">
-          <div id="awStatus" aria-live="polite">Appwrite-Dateien: Sync über ⚙ einrichten.</div>
-          <div id="awDbStatus" aria-live="polite" style="font-size:13px;opacity:.85">Notizen-Sync bereit.</div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px" class="no-print">
-            <button class="mini-button" onclick="window.FederwerkSyncUI && FederwerkSyncUI.syncNow()" aria-label="Notizen mit Appwrite synchronisieren">🗂 Notizen syncen</button>
-            <button class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.syncNow()" aria-label="Dateien mit Appwrite synchronisieren">⬆⬇ Dateien syncen</button>
-            <button class="mini-button" onclick="window.FederwerkSyncUI && FederwerkSyncUI.openDiagnostics()" aria-label="Appwrite-Synchronisation diagnostizieren">🛠 Diagnose</button>
-            <button class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.openSettings()" aria-label="Appwrite-Einstellungen öffnen">⚙ Einstellungen</button>
+          <div id="libraryPlusWrap" class="library-plus-wrap">
+            <button type="button" class="library-fab library-fab--plus" id="libraryPlusToggle" aria-label="Neu erstellen" aria-expanded="false">+</button>
+            <button type="button" class="library-fab" id="libraryPlusNew" onclick="createNotebook()" aria-label="Neues Buch erstellen" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-file-plus"/></svg></button>
+            <button type="button" class="library-fab" id="libraryPlusDeck" onclick="createFlashDeck()" aria-label="Neues Karteikarten-Deck erstellen" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-image-plus"/></svg></button>
+            <button type="button" class="library-fab" id="newOfficeBtn" onclick="createOfficeDoc('doc')" aria-label="Neues Office-Dokument erstellen" title="Office (SPEC-40): Textdokument mit Überschriften, Listen, Formatierung und DOCX-Import/Export" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-text"/></svg></button>
+            <button type="button" class="library-fab" id="libraryPlusGraph" onclick="openGraphOverlay()" aria-label="Graph-Ansicht öffnen" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-grip"/></svg></button>
+            <button type="button" class="library-fab" id="libraryPlusCraft" onclick="openCraftOverlay()" aria-label="ArtCraft-Apps öffnen" title="Zwölf quelloffene Rust-Apps von ArtCraft" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-pen"/></svg></button>
+            <button type="button" class="library-fab" id="libraryPlusLearn" onclick="federwerkLearnOpen()" aria-label="Lernen-Missionsmodus öffnen" title="Lernen: Quiz-Missionen mit Videos/Webseiten, XP, Streak und Level" aria-expanded="false"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg></button>
+            <button type="button" class="library-fab" id="libraryPlusFolder" onclick="createFolderUI()" aria-label="Neuen Ordner erstellen" title="Neuen Ordner erstellen"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg></button>
           </div>
         </div>
       </div>
@@ -217,39 +231,44 @@
       <div class="split-container" id="splitContainer">
         <div class="split-pane" id="pane0" data-pane="0" onclick="setActivePane(0)">
           <div class="box no-print pane-bar">
-            <select id="bookSelect" onchange="openBookInPane(this.value, 0)" style="max-width:220px;flex:1" aria-label="Dokument im linken Bereich wählen"></select>
-            <input type="text" id="bookTitle" onchange="renameBook(this.value)" style="max-width:200px;flex:1" placeholder="Buchtitel" aria-label="Buchtitel">
-            <select id="paperSelect" onchange="setPaper(this.value)" style="max-width:170px;flex:0 0 auto" aria-label="Papiervorlage wählen">
-              <optgroup label="Blanko & Formate">
-                <option value="blank-a4">Blanko A4</option>
-                <option value="blank-a5">Blanko A5 hoch</option>
-                <option value="blank-square">Blanko Quadrat</option>
-                <option value="blank-letter">Blanko US-Letter</option>
-              </optgroup>
-              <optgroup label="Linien & Raster">
-                <option value="lined-a4">Liniert A4</option>
-                <option value="lined-margin-a4">Liniert mit Rand</option>
-                <option value="grid-a4">Kariert klein A4</option>
-                <option value="grid-large-a4">Kariert groß A4</option>
-                <option value="dots-a4">Punktraster A4</option>
-              </optgroup>
-              <optgroup label="Spezial">
-                <option value="cornell-a4">Cornell-Notizen</option>
-                <option value="todo-a4">Checkliste / Todo</option>
-                <option value="music-a4">Notenlinien</option>
-              </optgroup>
-            </select>
-            <select id="pageFormat" onchange="setPageSizeInPane(this.value, 0)" style="max-width:140px;flex:0 0 auto" aria-label="Seitenformat wählen" title="Seitenformat dieser Seite: Buchvorlage folgen oder eigenes Format (jede Seite darf anders sein)">
-              <option value="__auto">Buchvorlage (auto)</option>
-              <option value="a4p">A4 Hoch</option>
-              <option value="a4l">A4 Quer</option>
-              <option value="square">Quadrat</option>
-            </select>
-            <button class="mini-button" onclick="addPageInPane(0,event)" aria-label="Neue Seite hinzufügen">+ Seite</button>
-            <button class="mini-button" onclick="duplicatePageInPane(0,event)" aria-label="Seite duplizieren">Duplizieren</button>
-            <button class="mini-button" onclick="deletePageInPane(0,event)" aria-label="Seite löschen">Seite löschen</button>
-            <button class="mini-button" onclick="exportPagePNGInPane(0,event)" aria-label="Seite als PNG exportieren">PNG</button>
-            <button class="mini-button" onclick="clearPageBgInPane(0,event)" aria-label="Hintergrund entfernen">HG entfernen</button>
+            <div class="pane-bar-doc">
+              <select id="bookSelect" onchange="openBookInPane(this.value, 0)" aria-label="Dokument im linken Bereich wählen"></select>
+              <input type="text" id="bookTitle" onchange="renameBook(this.value)" placeholder="Buchtitel" aria-label="Buchtitel">
+            </div>
+            <div class="pane-bar-page">
+              <select id="paperSelect" onchange="setPaper(this.value)" aria-label="Papiervorlage wählen" title="Papiervorlage">
+                <optgroup label="Blanko & Formate">
+                  <option value="blank-a4">Blanko A4</option>
+                  <option value="blank-a5">Blanko A5 hoch</option>
+                  <option value="blank-square">Blanko Quadrat</option>
+                  <option value="blank-letter">Blanko US-Letter</option>
+                </optgroup>
+                <optgroup label="Linien & Raster">
+                  <option value="lined-a4">Liniert A4</option>
+                  <option value="lined-margin-a4">Liniert mit Rand</option>
+                  <option value="grid-a4">Kariert klein A4</option>
+                  <option value="grid-large-a4">Kariert groß A4</option>
+                  <option value="dots-a4">Punktraster A4</option>
+                </optgroup>
+                <optgroup label="Spezial">
+                  <option value="cornell-a4">Cornell-Notizen</option>
+                  <option value="todo-a4">Checkliste / Todo</option>
+                  <option value="music-a4">Notenlinien</option>
+                </optgroup>
+              </select>
+              <select id="pageFormat" onchange="setPageSizeInPane(this.value, 0)" aria-label="Seitenformat wählen" title="Seitenformat dieser Seite: Buchvorlage folgen oder eigenes Format (jede Seite darf anders sein)">
+                <option value="__auto">Buchvorlage (auto)</option>
+                <option value="a4p">A4 Hoch</option>
+                <option value="a4l">A4 Quer</option>
+                <option value="square">Quadrat</option>
+              </select>
+              <span class="pane-bar-sep" aria-hidden="true"></span>
+              <button class="mini-button" onclick="addPageInPane(0,event)" aria-label="Neue Seite hinzufügen" title="Neue Seite hinzufügen">＋ Seite</button>
+              <button class="mini-button" onclick="duplicatePageInPane(0,event)" aria-label="Seite duplizieren" title="Seite duplizieren">⧉ Dupl.</button>
+              <button class="mini-button" onclick="deletePageInPane(0,event)" aria-label="Seite löschen" title="Seite löschen">Löschen</button>
+              <button class="mini-button" onclick="exportPagePNGInPane(0,event)" aria-label="Seite als PNG exportieren" title="Seite als PNG exportieren">PNG</button>
+              <button class="mini-button" onclick="clearPageBgInPane(0,event)" aria-label="Hintergrund entfernen" title="Hintergrund entfernen">HG</button>
+            </div>
           </div>
           <div class="work-layout">
             <div class="page-rail no-print" id="pageRail"></div>
@@ -268,9 +287,9 @@
                 </div>
               </div>
               <div class="status-line no-print">
-                <button type="button" class="rail-toggle" id="railToggle" aria-expanded="true" aria-controls="pageRail" title="Seiten-Vorschau ein-/ausblenden"><span class="rail-toggle-icon" aria-hidden="true">🗎</span><span class="rail-toggle-label">Seiten</span></button>
+                <button type="button" class="rail-toggle" id="railToggle" aria-expanded="false" aria-controls="pageRail" title="Seiten-Vorschau ein-/ausblenden"><svg class="ico" aria-hidden="true"><use href="#i-pages"/></svg><span class="rail-toggle-label">Seiten</span></button>
                 <span id="statusPage" aria-live="polite">Seite 1/1</span>
-                <span id="statusTool">✒ Stift</span>
+                <span id="statusTool">Stift</span>
                 <span id="statusSave">💾 gespeichert</span>
                 <span class="pane-badge" id="paneBadge0">● aktiv</span>
                 <span class="present-chip" id="presentChip" hidden></span>
@@ -284,40 +303,45 @@
         </div>
         <div class="split-pane" id="pane1" data-pane="1" onclick="setActivePane(1)" style="display:none">
           <div class="box no-print pane-bar">
-            <select id="bookSelectB" onchange="openBookInPane(this.value, 1)" style="max-width:220px;flex:1" aria-label="Dokument im rechten Bereich wählen"></select>
-            <input type="text" id="bookTitleB" onchange="renameBookInPane(this.value, 1)" style="max-width:200px;flex:1" placeholder="Buchtitel" aria-label="Buchtitel rechter Bereich">
-            <select id="paperSelectB" onchange="setPaperInPane(this.value, 1)" style="max-width:170px;flex:0 0 auto" aria-label="Papiervorlage wählen rechter Bereich">
-              <optgroup label="Blanko & Formate">
-                <option value="blank-a4">Blanko A4</option>
-                <option value="blank-a5">Blanko A5 hoch</option>
-                <option value="blank-square">Blanko Quadrat</option>
-                <option value="blank-letter">Blanko US-Letter</option>
-              </optgroup>
-              <optgroup label="Linien & Raster">
-                <option value="lined-a4">Liniert A4</option>
-                <option value="lined-margin-a4">Liniert mit Rand</option>
-                <option value="grid-a4">Kariert klein A4</option>
-                <option value="grid-large-a4">Kariert groß A4</option>
-                <option value="dots-a4">Punktraster A4</option>
-              </optgroup>
-              <optgroup label="Spezial">
-                <option value="cornell-a4">Cornell-Notizen</option>
-                <option value="todo-a4">Checkliste / Todo</option>
-                <option value="music-a4">Notenlinien</option>
-              </optgroup>
-            </select>
-            <select id="pageFormatB" onchange="setPageSizeInPane(this.value, 1)" style="max-width:140px;flex:0 0 auto" aria-label="Seitenformat wählen rechter Bereich" title="Seitenformat dieser Seite: Buchvorlage folgen oder eigenes Format (jede Seite darf anders sein)">
-              <option value="__auto">Buchvorlage (auto)</option>
-              <option value="a4p">A4 Hoch</option>
-              <option value="a4l">A4 Quer</option>
-              <option value="square">Quadrat</option>
-            </select>
-            <button class="mini-button" onclick="addPageInPane(1,event)" aria-label="Neue Seite hinzufügen rechter Bereich">+ Seite</button>
-            <button class="mini-button" onclick="duplicatePageInPane(1,event)" aria-label="Seite duplizieren rechter Bereich">Duplizieren</button>
-            <button class="mini-button" onclick="deletePageInPane(1,event)" aria-label="Seite löschen rechter Bereich">Seite löschen</button>
-            <button class="mini-button" onclick="exportPagePNGInPane(1,event)" aria-label="Seite als PNG exportieren rechter Bereich">PNG</button>
-            <button class="mini-button" onclick="clearPageBgInPane(1,event)" aria-label="Hintergrund entfernen rechter Bereich">HG entfernen</button>
-            <button class="mini-button" onclick="closeSplit(event)" aria-label="Rechten Bereich schließen">✕</button>
+            <div class="pane-bar-doc">
+              <select id="bookSelectB" onchange="openBookInPane(this.value, 1)" aria-label="Dokument im rechten Bereich wählen"></select>
+              <input type="text" id="bookTitleB" onchange="renameBookInPane(this.value, 1)" placeholder="Buchtitel" aria-label="Buchtitel rechter Bereich">
+            </div>
+            <div class="pane-bar-page">
+              <select id="paperSelectB" onchange="setPaperInPane(this.value, 1)" aria-label="Papiervorlage wählen rechter Bereich" title="Papiervorlage">
+                <optgroup label="Blanko & Formate">
+                  <option value="blank-a4">Blanko A4</option>
+                  <option value="blank-a5">Blanko A5 hoch</option>
+                  <option value="blank-square">Blanko Quadrat</option>
+                  <option value="blank-letter">Blanko US-Letter</option>
+                </optgroup>
+                <optgroup label="Linien & Raster">
+                  <option value="lined-a4">Liniert A4</option>
+                  <option value="lined-margin-a4">Liniert mit Rand</option>
+                  <option value="grid-a4">Kariert klein A4</option>
+                  <option value="grid-large-a4">Kariert groß A4</option>
+                  <option value="dots-a4">Punktraster A4</option>
+                </optgroup>
+                <optgroup label="Spezial">
+                  <option value="cornell-a4">Cornell-Notizen</option>
+                  <option value="todo-a4">Checkliste / Todo</option>
+                  <option value="music-a4">Notenlinien</option>
+                </optgroup>
+              </select>
+              <select id="pageFormatB" onchange="setPageSizeInPane(this.value, 1)" aria-label="Seitenformat wählen rechter Bereich" title="Seitenformat dieser Seite: Buchvorlage folgen oder eigenes Format (jede Seite darf anders sein)">
+                <option value="__auto">Buchvorlage (auto)</option>
+                <option value="a4p">A4 Hoch</option>
+                <option value="a4l">A4 Quer</option>
+                <option value="square">Quadrat</option>
+              </select>
+              <span class="pane-bar-sep" aria-hidden="true"></span>
+              <button class="mini-button" onclick="addPageInPane(1,event)" aria-label="Neue Seite hinzufügen rechter Bereich" title="Neue Seite hinzufügen">＋ Seite</button>
+              <button class="mini-button" onclick="duplicatePageInPane(1,event)" aria-label="Seite duplizieren rechter Bereich" title="Seite duplizieren">⧉ Dupl.</button>
+              <button class="mini-button" onclick="deletePageInPane(1,event)" aria-label="Seite löschen rechter Bereich" title="Seite löschen">Löschen</button>
+              <button class="mini-button" onclick="exportPagePNGInPane(1,event)" aria-label="Seite als PNG exportieren rechter Bereich" title="Seite als PNG exportieren">PNG</button>
+              <button class="mini-button" onclick="clearPageBgInPane(1,event)" aria-label="Hintergrund entfernen rechter Bereich" title="Hintergrund entfernen">HG</button>
+              <button class="mini-button" onclick="closeSplit(event)" aria-label="Rechten Bereich schließen" title="Rechten Bereich schließen">✕</button>
+            </div>
           </div>
           <div class="work-layout">
             <div class="page-rail no-print" id="pageRailB"></div>
@@ -336,9 +360,9 @@
                 </div>
               </div>
               <div class="status-line no-print">
-                <button type="button" class="rail-toggle" id="railToggleB" aria-expanded="true" aria-controls="pageRailB" title="Seiten-Vorschau ein-/ausblenden"><span class="rail-toggle-icon" aria-hidden="true">🗎</span><span class="rail-toggle-label">Seiten</span></button>
+                <button type="button" class="rail-toggle" id="railToggleB" aria-expanded="false" aria-controls="pageRailB" title="Seiten-Vorschau ein-/ausblenden"><svg class="ico" aria-hidden="true"><use href="#i-pages"/></svg><span class="rail-toggle-label">Seiten</span></button>
                 <span id="statusPageB" aria-live="polite">Seite 1/1</span>
-                <span id="statusToolB">✒ Stift</span>
+                <span id="statusToolB">Stift</span>
                 <span class="pane-badge" id="paneBadge1">● aktiv</span>
               </div>
             </div>
@@ -353,6 +377,23 @@
        Suche, Appwrite-Sync). Diese Ansicht ist nur die Editorfläche.
        Der Writer hängt die Toolbar zur Laufzeit an #officeToolbar. -->
   <div class="view" id="viewOffice">
+    <aside class="office-sidebar" aria-label="Hauptnavigation">
+      <div class="dash-logo"><svg class="dash-feather" viewBox="0 0 64 64" aria-hidden="true"><path d="M9 55c7-21 17-38 39-48 5 19-4 38-27 46 3-7 8-14 15-21-9 5-18 13-27 23Z" fill="#d5a171"/><path d="M8 57c10-15 20-26 34-38M19 48l-1-12m10 4-1-12m11 1 7-2" fill="none" stroke="#9a6948" stroke-width="2.2" stroke-linecap="round"/></svg><b>Federwerk</b></div>
+      <nav>
+        <button onclick="showLibrary()"><span>⌂</span>Startseite</button>
+        <button onclick="showLibrary()"><svg class="ico"><use href="#i-folder"/></svg>Arbeitsbereiche</button>
+        <button onclick="showLibrary()"><svg class="ico"><use href="#i-file-down"/></svg>Dateien</button>
+        <button onclick="window.FederwerkLive && FederwerkLive.openDialog('host')"><svg class="ico"><use href="#i-people"/></svg>Geteilte Inhalte</button>
+        <hr><button onclick="openGraphOverlay()">▥ Aktivität</button><button onclick="openSettingsPage()"><svg class="ico"><use href="#i-settings"/></svg>Einstellungen</button><button onclick="openCraftOverlay()">ⓘ Hilfe</button>
+      </nav>
+      <button class="dash-sync" onclick="openSettingsPage()"><span>●</span><b>Live synchronisiert</b><small>Zuletzt: Gerade eben</small><i>⟳</i></button>
+    </aside>
+    <header class="office-topbar">
+      <label class="dash-search"><svg class="ico"><use href="#i-search"/></svg><input id="officeSearch" placeholder="Suchen in Federwerk …"></label>
+      <div class="dash-top-status"><span>●</span> Live synchronisiert <b>⟳</b></div>
+      <div class="dash-avatars"><span>👩🏻</span><span>👨🏻</span><b>+2</b></div>
+      <button class="dash-user" onclick="openSettingsPage()"><span>J</span><i aria-hidden="true">⌄</i></button>
+    </header>
     <div class="fw-office">
       <div class="fw-office-bar">
         <button type="button" class="mini-button" id="officeBack" aria-label="Zurück zur Bibliothek">← Bibliothek</button>
@@ -361,15 +402,12 @@
         <!-- DOCX über das Office-WASM. Der Import ersetzt den Inhalt des
              geöffneten Dokuments, deshalb steht das im Titel und aria-label. -->
         <span class="fw-office-io">
-          <button type="button" class="mini-button" id="officeNew"
-                  title="Weiteres Dokument anlegen und direkt öffnen"
-                  aria-label="Neues Dokument anlegen">+ Neu</button>
-          <button type="button" class="mini-button" id="officeImport"
-                  title="DOCX importieren – ersetzt den Inhalt dieses Dokuments"
-                  aria-label="DOCX importieren">📥 Import</button>
-          <button type="button" class="mini-button" id="officeExport"
-                  title="Als DOCX speichern"
-                  aria-label="Als DOCX exportieren">📤 Export</button>
+          <button type="button" class="office-favorite" aria-label="Als Favorit markieren" aria-pressed="false" onclick="this.classList.toggle('is-favorite');this.setAttribute('aria-pressed',this.classList.contains('is-favorite'))">☆</button>
+          <details class="office-actions"><summary aria-label="Weitere Dokumentaktionen">•••</summary><div class="office-actions-menu">
+            <button type="button" class="mini-button" id="officeNew" title="Weiteres Dokument anlegen und direkt öffnen" aria-label="Neues Dokument anlegen">+ Neu</button>
+            <button type="button" class="mini-button" id="officeImport" title="DOCX importieren – ersetzt den Inhalt dieses Dokuments" aria-label="DOCX importieren">📥 Import</button>
+            <button type="button" class="mini-button" id="officeExport" title="Als DOCX speichern" aria-label="Als DOCX exportieren">📤 Export</button>
+          </div></details>
           <input type="file" id="officeFile" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
         </span>
       </div>
@@ -381,6 +419,8 @@
       </div>
       <div class="fw-office-status" id="officeStatus" aria-live="polite"></div>
     </div>
+    <aside class="office-timer" aria-label="Timer"><span>◴</span><strong>25:00</strong><footer><button aria-label="Timer starten">▶</button><button aria-label="Timer zurücksetzen">◴</button></footer></aside>
+    <div class="office-history" aria-label="Bearbeitung"><button onclick="document.execCommand('undo')" aria-label="Rückgängig">↶</button><button onclick="document.execCommand('redo')" aria-label="Wiederholen">↷</button></div>
   </div>
 
   <!-- TEXTEDITOR-OVERLAY -->
@@ -428,29 +468,72 @@
     </div>
   </div>
 
-  <!-- PREVIEW-OVERLAY: große Seitenvorschau (Klick auf Mini-Thumbnail) -->
-  <div id="previewOverlay" class="editor-overlay" onclick="if (event.target === this) closePagePreview()">
-    <div class="editor-modal preview-modal">
+  <!-- SERVER-OVERLAY: Anmeldung, Datei-Sync mit Speicheroptimierung -->
+  <!-- ===== Einstellungen & Konto =====
+       Account, Darstellung, Sync und Liveshare an einem Ort. Der
+       Liveshare- und Cloud-Status leben nur noch hier – nicht mehr in der
+       Bibliothek. Öffnet über ⚙ in der App-Leiste. -->
+  <div id="settingsOverlay" class="editor-overlay" onclick="if (event.target === this) closeSettingsPage()">
+    <div class="editor-modal settings-modal">
       <div class="editor-header">
-        <div class="editor-header-title">🔍 <span id="previewTitle">SEITE 1</span></div>
-        <button type="button" class="mini-button" onclick="closePagePreview()" style="font-size: 14px; padding: 2px 8px; line-height: 1;" aria-label="Seitenvorschau schließen">✕</button>
+        <div class="editor-header-title">Einstellungen</div>
+        <button type="button" class="mini-button" onclick="closeSettingsPage()" aria-label="Einstellungen schließen">✕</button>
       </div>
-      <div class="preview-body">
-        <button type="button" class="mini-button preview-nav" onclick="stepPreview(-1)" title="Vorherige Seite" aria-label="Vorherige Seite">◀</button>
-        <canvas id="previewCanvas" aria-hidden="true"></canvas>
-        <button type="button" class="mini-button preview-nav" onclick="stepPreview(1)" title="Nächste Seite" aria-label="Nächste Seite">▶</button>
-      </div>
-      <div class="editor-footer" style="justify-content:space-between">
-        <span id="previewMeta" style="font-size:12px;align-self:center"></span>
-        <span style="display:flex;gap:8px">
-          <button type="button" class="inactive" onclick="closePagePreview()" aria-label="Schließen">Schließen</button>
-          <button type="button" onclick="openPreviewPage()" aria-label="Seite öffnen">Seite öffnen →</button>
-        </span>
+      <div class="settings-body">
+        <section class="settings-section" aria-labelledby="setKonto">
+          <h3 class="settings-title" id="setKonto">Konto</h3>
+          <div id="awStatus" class="settings-status" aria-live="polite">Appwrite-Dateien: Sync über ⚙ einrichten.</div>
+          <div class="settings-actions">
+            <button type="button" class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.openSettings()">Anmelden / Konto verwalten</button>
+            <button type="button" class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.logout()">Abmelden</button>
+          </div>
+        </section>
+
+        <section class="settings-section" aria-labelledby="setDesign">
+          <h3 class="settings-title" id="setDesign">Darstellung</h3>
+          <div class="settings-actions">
+            <!-- themes.js haengt hier den Design-Umschalter ein -->
+            <div class="header-buttons"></div>
+            <span class="settings-group-label" aria-hidden="true">Helligkeit:</span>
+            <button type="button" class="mini-button" data-settings-scheme="auto" onclick="setSettingsScheme('auto')">Wie das System</button>
+            <button type="button" class="mini-button" data-settings-scheme="light" onclick="setSettingsScheme('light')">Hell</button>
+            <button type="button" class="mini-button" data-settings-scheme="dark" onclick="setSettingsScheme('dark')">Dunkel</button>
+          </div>
+        </section>
+
+        <section class="settings-section" aria-labelledby="setCloud">
+          <h3 class="settings-title" id="setCloud">Cloud &amp; Sync</h3>
+          <div id="awDbStatus" class="settings-status" aria-live="polite">Notizen-Sync bereit.</div>
+          <div class="settings-actions">
+            <button type="button" class="mini-button" onclick="window.FederwerkSyncUI && FederwerkSyncUI.syncNow()">Notizen syncen</button>
+            <button type="button" class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.syncNow()">Dateien syncen</button>
+            <button type="button" class="mini-button" onclick="window.FederwerkSyncUI && FederwerkSyncUI.openDiagnostics()">Diagnose</button>
+            <button type="button" class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.openSettings()">Server</button>
+          </div>
+        </section>
+
+        <section class="settings-section" aria-labelledby="setLive">
+          <h3 class="settings-title" id="setLive">Liveshare</h3>
+          <div id="liveStatus" class="settings-status" aria-live="polite">Liveshare: aus – über „Live" starten.</div>
+          <div class="settings-actions">
+            <button type="button" class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('host')">Hosten</button>
+            <button type="button" class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('join')">Beitreten</button>
+          </div>
+        </section>
+
+        <section class="settings-section" aria-labelledby="setAbout">
+          <h3 class="settings-title" id="setAbout">Über</h3>
+          <div class="settings-status">Federwerk v1.9.0 · Gedanken von deiner Hand.</div>
+          <div class="settings-actions">
+            <a class="mini-button" href="agent.html" target="_blank" rel="noopener">KI-Agent / MCP</a>
+            <a class="mini-button" href="docs/mcp.md" target="_blank" rel="noopener">MCP-Doku</a>
+            <a class="mini-button" href="https://github.com/Jojoistauchdabei/notes" target="_blank" rel="noopener">GitHub</a>
+          </div>
+        </section>
       </div>
     </div>
   </div>
 
-  <!-- SERVER-OVERLAY: Anmeldung, Datei-Sync mit Speicheroptimierung -->
   <div id="awOverlay" class="editor-overlay" onclick="if (event.target === this && window.FederwerkFilesUI) FederwerkFilesUI.closeSettings()">
     <div class="editor-modal" style="max-width:560px">
       <div class="editor-header">

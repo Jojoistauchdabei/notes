@@ -3,6 +3,15 @@
  * page.size = { w, h } ein eigenes Format tragen (Quer/Quadrat/Bildformat). */
 const LS_KEY = 'grimoire-dnd-v1';
 const CANVAS_W = 1000, CANVAS_H = 1414;
+// Read-only screenshot fixture. It only renders when explicitly requested with
+// ?reference=1 and never enters LocalStorage, Appwrite, or the user's books.
+const REFERENCE_PREVIEW = (typeof URLSearchParams !== 'undefined' && typeof location !== 'undefined')
+  ? new URLSearchParams(location.search || '').get('reference') === '1' : false;
+if (REFERENCE_PREVIEW) {
+  const previewStyle = document.createElement('style');
+  previewStyle.textContent = '.view.active{animation:none!important;opacity:1!important;transform:none!important}';
+  document.head.appendChild(previewStyle);
+}
 
 /* Strich-Renderer: sitzt in js/inkdraw.js, weil die Praesentations-Seite
  * (present.html) dieselbe Tinte ohne die ganze App zeichnen soll – ein Renderer,
@@ -95,7 +104,7 @@ try {
 } catch { /* ignore */ }
 function setActiveFolderId(v) {
   activeFolderId = (!v) ? 'all' : v;
-  try { if (typeof localStorage !== 'undefined') localStorage.setItem('federwerkActiveFolderV1', activeFolderId); } catch { /* ignore */ }
+  try { if (!REFERENCE_PREVIEW && typeof localStorage !== 'undefined') localStorage.setItem('federwerkActiveFolderV1', activeFolderId); } catch { /* ignore */ }
 }
 // Konflikt-Filter (UI-only): zeigt nur Konflikt-Kopien (Badge → „Anzeigen").
 let conflictsOnly = false;
@@ -753,42 +762,45 @@ function flowBoundaryFeedback(i) {
  * Breakpoints (Header bricht auf Mobil um) nicht nachgezogen werden muessen. */
 function syncStageViewport() {
   try {
-    const header = document.querySelector('.header');
+    const header = document.querySelector('.app-header') || document.querySelector('.header');
     const toolbar = document.querySelector('.toolbar');
     const root = document.documentElement;
     if (!root) return;
     const vh = window.innerHeight || 0;
     if (!vh) return;
     const hH = header ? Math.round(header.getBoundingClientRect().height) : 0;
-    const tH = toolbar ? Math.round(toolbar.getBoundingClientRect().height) : 0;
+    const tRect = toolbar ? toolbar.getBoundingClientRect() : null;
+    const tH = tRect ? Math.round(tRect.height) : 0;
+    // Das Werkzeug-Dock schwebt frei: klebt es oben, gehoert es ueber die
+    // Pane-Bar in die Oberkante; unten oder mittig zaehlt seine Hoehe nur
+    // fuer die Buehne, damit sie nicht unter dem Dock verschwindet.
+    const dockAtTop = !tRect || tRect.top < vh / 2;
     let satTop = 0;
     try { satTop = parseFloat(getComputedStyle(root).getPropertyValue('--sat')) || 0; }
     catch { /* Safe-Area optional */ }
-    // Alles, was im Fluss ueber der Buehne klebt, gehoert in eine Oberkante:
-    // Header + Werkzeugleiste + Pane-Bar (Buchtitel-Zeile). Die Pane-Bar
-    // haengt per CSS bei --toolbar-bottom, wird aber trotzdem mitgerechnet –
-    // sonst waere die Buehne zu hoch und die Statuszeile laege ausserhalb.
-    // Luecke = Header + 20px (--toolbar-top) plus derselbe --edge-gap, den
-    // .header und .toolbar in CSS oben auf die Safe-Area legen: die Pane-Bar
-    // klebt sonst 6px zu hoch unter der Werkzeugleiste.
     let edgeGap = 0;
     try { edgeGap = parseFloat(getComputedStyle(root).getPropertyValue('--edge-gap')) || 0; }
     catch { /* Zuschlag optional */ }
-    const gap = 20 + edgeGap; // --toolbar-top + --edge-gap
-    const toolbarBottom = hH + gap + tH;
+    const paneTop = hH + edgeGap + (dockAtTop ? tH : 0);
+    // Oberkante fuer die klebende Pane-Bar (Buchtitel-Zeile).
+    root.style.setProperty('--toolbar-bottom', Math.round(paneTop + satTop) + 'px');
     const barH = paneBarHeight();
     // railHeight() liest zwei getBoundingClientRect(). Das MUSS vor dem ersten
     // style.setProperty stehen: ein Lesezugriff nach einem Schreibzugriff
     // erzwingt im Browser einen synchronen Reflow des ganzen Seitenstapels.
     const railH = railHeight();
-    root.style.setProperty('--toolbar-bottom', Math.round(toolbarBottom + satTop) + 'px');
+    // Buch-Navigationszeile (Zurueck/Split) steht im Fluss ueber der Buehne und
+    // kostet Hoehe – ohne sie rutscht die Statuszeile unter das Dock.
+    let navH = 0;
+    try {
+      const nav = document.querySelector('#viewBook .book-nav');
+      if (nav) navH = Math.round(nav.getBoundingClientRect().height);
+    } catch { /* Navigation optional */ }
     // 24px Reserve fuer Rahmen/Luechten, 26px fuer die Statuszeile.
     const reserve = 24 + satTop;
     const statusH = 26;
-    // Eine offene Seiten-Vorschau nimmt Platz zwischen Pane-Bar und Buehne –
-    // sie muss mitgerechnet werden, sonst schiebt sie die Seite aus dem
-    // Fenster, sobald man sie aufklappt.
-    const avail = vh - toolbarBottom - barH - railH - statusH - reserve;
+    // Das Dock kostet immer Sichtbereich – oben im Fluss, unten als Overlay.
+    const avail = vh - hH - navH - edgeGap - tH - barH - railH - statusH - reserve;
     root.style.setProperty('--stage-h', Math.max(200, Math.round(avail)) + 'px');
   } catch { /* Viewport-Berechnung optional */ }
 }
@@ -900,16 +912,13 @@ function repaintPage(pageId, bookId) {
  * gibt die Rail keinen Platz mehr ans Dokument: auf dem Handy ist das der
  * Unterschied zwischen ~350px und ~600px Seitenhoehe.
  *
- * Default: breite Fenster = offen, schmale (Phone/Tablet quer) = zu. Der
- * Nutzerentscheid wird persistiert und gewinnt danach gegen den Default,
- * damit die Seite nicht bei jedem Rotate neu zureckfaellt. */
+ * Default: zu. Die Vorschau oeffnet man bewusst ueber den Seiten-Knopf in
+ * der Statuszeile. Der Nutzerentscheid wird persistiert und gewinnt gegen
+ * den Default, damit die Seite nicht bei jedem Rotate neu zureckfaellt. */
 const RAIL_LS_PREFIX = 'federwerkRailOpen';
 const paneRailOpen = { 0: null, 1: null }; // null = noch nicht entschieden
 function railStorageKey(i) { return RAIL_LS_PREFIX + (i === 1 ? '1' : '0'); }
-function railDefaultOpen() {
-  try { return !(window.matchMedia && window.matchMedia('(max-width: 860px)').matches); }
-  catch { return true; }
-}
+function railDefaultOpen() { return false; }
 function railOpenState(i) {
   const key = i === 1 ? 1 : 0;
   let stored = null;
@@ -1168,6 +1177,7 @@ function load() {
   } catch { /* ignore */ }
   ensureFoldersLocal();
   if (!state.books.length) {
+    if (REFERENCE_PREVIEW) return;
     const b = newBook('Mein erstes Federwerk-Buch', true);
     state.books.push(b);
     state.openBookId = b.id; state.openPageId = b.pages[0].id;
@@ -1323,6 +1333,8 @@ function showLibrary() {
   try { if (typeof closeCanvasFlow === 'function') closeCanvasFlow(); } catch { /* optional */ }
   $('viewLibrary').classList.add('active');
   $('viewBook').classList.remove('active');
+  const vo = $('viewOffice');
+  if (vo) vo.classList.remove('active');
   renderLibrary();
 }
 function openBookView(id, pageId, paneIdx) {
@@ -1348,6 +1360,8 @@ function openBookView(id, pageId, paneIdx) {
   if (target === 0) { state.openBookId = id; state.openPageId = pid; }
   setActivePane(target, true);
   $('viewLibrary').classList.remove('active');
+  const vo = $('viewOffice');
+  if (vo) vo.classList.remove('active');
   $('viewBook').classList.add('active');
   syncSplitToState();
   syncToolbar(); renderAll(); persistSoon();
@@ -1462,8 +1476,6 @@ async function createFolderUI(parentId) {
     if (typeof GrimoireFolders !== 'undefined') {
       const f = GrimoireFolders.createFolder(state.folders, name, pid);
       if (!f) return;
-      expandFolder(f.id, true);
-      if (pid) expandFolder(pid, true);
       persistNow();
       setActiveFolderId(f.id);
       renderLibrary();
@@ -1496,47 +1508,9 @@ async function promptRenameFolder(id) {
     persistNow(); renderLibrary();
   } catch { /* ignore */ }
 }
-// Inline-Rename (Doppelklick/Enter/F2): ersetzt Label durch Input im Tree.
+// Die Tree-Sidebar wurde entfernt; Ordner werden in der Bibliothek verwaltet.
 function startFolderRename(id) {
-  const f = (state.folders || []).find(x => x && x.id === id);
-  if (!f) return;
-  const nav = $('folderNav');
-  const row = nav ? nav.querySelector('[data-folder="' + id + '"] .folder-label') : null;
-  if (!row) { promptRenameFolder(id); return; } // Fallback (z.B. mobil/Chips)
-  if (row.querySelector('input')) return;
-  const old = f.name || '';
-  row.innerHTML = '';
-  const input = document.createElement('input');
-  input.type = 'text';
-  input.value = old;
-  input.maxLength = 60;
-  input.className = 'folder-rename';
-  input.setAttribute('aria-label', 'Ordner umbenennen');
-  row.appendChild(input);
-  input.focus();
-  try { input.setSelectionRange(0, input.value.length); } catch { /* ignore */ }
-  let done = false;
-  const commit = (save) => {
-    if (done) return;
-    done = true;
-    const v = String(input.value || '').trim();
-    if (save && v && v !== old) {
-      try {
-        if (typeof GrimoireFolders !== 'undefined') GrimoireFolders.renameFolder(state.folders, id, v);
-        else f.name = v;
-        persistNow();
-      } catch { /* ignore */ }
-    }
-    renderLibrary();
-  };
-  input.addEventListener('keydown', (e) => {
-    e.stopPropagation();
-    if (e.key === 'Enter') { e.preventDefault(); commit(true); }
-    else if (e.key === 'Escape') { e.preventDefault(); commit(false); }
-  });
-  input.addEventListener('blur', () => commit(true));
-  input.addEventListener('click', (e) => { e.stopPropagation(); });
-  input.addEventListener('dblclick', (e) => { e.stopPropagation(); });
+  promptRenameFolder(id);
 }
 async function deleteFolderUI(id, ev) {
   if (ev) ev.stopPropagation();
@@ -1559,7 +1533,6 @@ async function deleteFolderUI(id, ev) {
       state.folders = (state.folders || []).filter(x => x && x.id !== id);
       for (const b of state.books) if (b && b.folderId === id) b.folderId = null;
     }
-    pruneExpanded();
     if (activeFolderId === id) setActiveFolderId('all');
     else {
       // Falls aktiver Ordner ein gelöschter Nachfahre war -> Alle
@@ -1580,7 +1553,6 @@ function moveFolderUI(id, newParentId, ev) {
       if (f) { f.parentId = newParentId || null; f.updatedAt = Date.now(); ok = true; }
     }
     if (!ok) { alert('Ordner kann nicht hierher verschoben werden (Zirkel-Schutz).'); return false; }
-    if (newParentId) expandFolder(newParentId, true);
     persistNow(); renderLibrary();
     return true;
   } catch { /* ignore */ return false; }
@@ -1596,251 +1568,6 @@ function moveBookToFolder(bookId, folderId, ev) {
     }
     if (ok) { persistNow(); renderLibrary(); }
   } catch { /* ignore */ }
-}
-/* Auf/Zu-Persistenz (localStorage federwerkFolderExpandedV1: Array expandierter Ids) */
-const FOLDER_EXPANDED_KEY = 'federwerkFolderExpandedV1';
-let folderExpanded = null; // null = lazy laden
-function loadExpanded() {
-  if (folderExpanded instanceof Set) return folderExpanded;
-  folderExpanded = new Set();
-  try {
-    if (typeof localStorage === 'undefined') return folderExpanded;
-    const raw = localStorage.getItem(FOLDER_EXPANDED_KEY);
-    if (!raw) {
-      // Erststart: alles aufklappen (wird beim Rendern mit allen Ids befüllt)
-      folderExpanded = new Set(['*all*']);
-      return folderExpanded;
-    }
-    const arr = JSON.parse(raw);
-    if (Array.isArray(arr)) for (const id of arr) folderExpanded.add(String(id));
-    else folderExpanded.add('*all*');
-  } catch { folderExpanded = new Set(['*all*']); }
-  return folderExpanded;
-}
-function saveExpanded() {
-  try {
-    if (typeof localStorage === 'undefined' || !(folderExpanded instanceof Set)) return;
-    localStorage.setItem(FOLDER_EXPANDED_KEY, JSON.stringify(Array.from(folderExpanded)));
-  } catch { /* ignore */ }
-}
-function isFolderExpanded(id) {
-  const s = loadExpanded();
-  if (s.has('*all*')) return true;
-  return s.has(String(id));
-}
-function expandFolder(id, on) {
-  const s = loadExpanded();
-  s.delete('*all*');
-  // Alle aktuell bekannten Ordner als explizit expanded merken, damit
-  // Zuklappen einzelner Knoten persistent bleibt.
-  try {
-    for (const f of state.folders || []) {
-      if (f && f.id && on !== false) { /* nur Ziel unten */ }
-    }
-  } catch { /* ignore */ }
-  if (on === false) s.delete(String(id));
-  else s.add(String(id));
-  saveExpanded();
-}
-function expandAllFolders() {
-  const s = loadExpanded();
-  s.clear();
-  s.add('*all*');
-  saveExpanded();
-  renderLibrary();
-}
-function collapseAllFolders() {
-  const s = loadExpanded();
-  s.delete('*all*');
-  for (const f of state.folders || []) if (f && f.id) s.delete(String(f.id));
-  saveExpanded();
-  renderLibrary();
-}
-function toggleFolderExpanded(id, ev) {
-  if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } }
-  const s = loadExpanded();
-  if (s.has('*all*')) {
-    // Von "alle offen" auf explizite Menge wechseln (alle außer diesem)
-    s.delete('*all*');
-    for (const f of state.folders || []) if (f && f.id && f.id !== id) s.add(f.id);
-  } else {
-    expandFolder(id, !s.has(String(id)) ? true : false);
-    return;
-  }
-  saveExpanded();
-  renderLibrary();
-}
-function pruneExpanded() {
-  try {
-    const s = loadExpanded();
-    if (s.has('*all*')) return;
-    const valid = new Set((state.folders || []).map(f => f && f.id));
-    for (const id of Array.from(s)) if (!valid.has(id)) s.delete(id);
-    saveExpanded();
-  } catch { /* ignore */ }
-}
-/* Drag & Drop (HTML5): Bücher + Ordner auf Ordner ziehen */
-function bookDragStart(ev, bookId) {
-  try {
-    ev.dataTransfer.setData('text/federwerk-book', String(bookId));
-    ev.dataTransfer.setData('text/plain', 'book:' + String(bookId));
-    ev.dataTransfer.effectAllowed = 'move';
-  } catch { /* ignore */ }
-}
-function folderDragStart(ev, folderId) {
-  try {
-    ev.dataTransfer.setData('text/federwerk-folder', String(folderId));
-    ev.dataTransfer.setData('text/plain', 'folder:' + String(folderId));
-    ev.dataTransfer.effectAllowed = 'move';
-  } catch { /* ignore */ }
-  try { ev.stopPropagation(); } catch { /* ignore */ }
-}
-function folderDragOver(ev) {
-  try {
-    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
-    ev.preventDefault();
-    const row = ev.currentTarget;
-    if (row && row.classList) row.classList.add('drop-target');
-  } catch { /* ignore */ }
-}
-function folderDragLeave(ev) {
-  try {
-    const row = ev.currentTarget;
-    if (row && row.classList) row.classList.remove('drop-target');
-  } catch { /* ignore */ }
-}
-function folderDropOnto(ev, targetFolderId) {
-  try { ev.preventDefault(); ev.stopPropagation(); } catch { /* ignore */ }
-  try {
-    const row = ev.currentTarget;
-    if (row && row.classList) row.classList.remove('drop-target');
-  } catch { /* ignore */ }
-  let bookId = '', folderId = '';
-  try {
-    bookId = ev.dataTransfer.getData('text/federwerk-book') || '';
-    folderId = ev.dataTransfer.getData('text/federwerk-folder') || '';
-    if (!bookId && !folderId) {
-      const plain = ev.dataTransfer.getData('text/plain') || '';
-      if (plain.indexOf('book:') === 0) bookId = plain.slice(5);
-      else if (plain.indexOf('folder:') === 0) folderId = plain.slice(7);
-    }
-  } catch { /* ignore */ }
-  if (bookId) { moveBookToFolder(bookId, targetFolderId || null, null); return; }
-  if (folderId) {
-    if (folderId === targetFolderId) return;
-    moveFolderUI(folderId, targetFolderId || null, null);
-  }
-}
-/* Kontextmenü: Rechtsklick + Long-Press (Touch) */
-let folderMenuEl = null;
-let folderMenuFor = null;
-let longPressTimer = null;
-function hideFolderMenu() {
-  try { if (folderMenuEl && folderMenuEl.parentNode) folderMenuEl.parentNode.removeChild(folderMenuEl); } catch { /* ignore */ }
-  folderMenuEl = null; folderMenuFor = null;
-  try { document.removeEventListener('click', hideFolderMenu, true); } catch { /* ignore */ }
-}
-function showFolderMenu(x, y, folderId) {
-  hideFolderMenu();
-  folderMenuFor = folderId || null;
-  const menu = document.createElement('div');
-  menu.className = 'folder-menu';
-  menu.setAttribute('role', 'menu');
-  const items = [];
-  if (folderId) {
-    const f = (state.folders || []).find(v => v && v.id === folderId);
-    const nm = f ? f.name : 'Ordner';
-    items.push({ label: '✎ Umbenennen', fn: () => startFolderRename(folderId) });
-    items.push({ label: '📁 Neuer Unterordner', fn: () => createFolderUI(folderId) });
-    items.push({ label: '⇉ Verschieben → Unsortiert-Ebene (Root)', fn: () => moveFolderUI(folderId, null, null) });
-    items.push({ label: '🗑 Löschen („' + String(nm || '').slice(0, 24) + '“)', danger: true, fn: () => deleteFolderUI(folderId, null) });
-  } else {
-    items.push({ label: '📁 Neuer Ordner', fn: () => createFolderUI(null) });
-  }
-  items.push({ label: '📚 Alle Bücher', fn: () => setActiveFolder('all', null) });
-  for (const it of items) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'folder-menu-item' + (it.danger ? ' danger' : '');
-    b.setAttribute('role', 'menuitem');
-    b.textContent = it.label;
-    b.addEventListener('click', (e) => { e.stopPropagation(); hideFolderMenu(); it.fn(); });
-    menu.appendChild(b);
-  }
-  document.body.appendChild(menu);
-  const w = menu.offsetWidth || 200, h = menu.offsetHeight || 120;
-  menu.style.left = Math.max(4, Math.min(x, window.innerWidth - w - 4)) + 'px';
-  menu.style.top = Math.max(4, Math.min(y, window.innerHeight - h - 4)) + 'px';
-  folderMenuEl = menu;
-  setTimeout(() => {
-    try { document.addEventListener('click', hideFolderMenu, true); } catch { /* ignore */ }
-  }, 0);
-  try {
-    const first = menu.querySelector('button');
-    if (first) first.focus();
-  } catch { /* ignore */ }
-}
-function folderRowKeydown(ev, folderId) {
-  const nav = $('folderNav');
-  const rows = nav ? Array.from(nav.querySelectorAll('[data-folderrow]')) : [];
-  const ix = rows.findIndex(r => r.getAttribute('data-folderrow') === String(folderId));
-  const focusRow = (i) => {
-    if (i < 0) i = 0;
-    if (i >= rows.length) i = rows.length - 1;
-    const el = rows[i];
-    if (el) {
-      const btn = el.querySelector('.folder-item--main, .folder-item');
-      if (btn) btn.focus();
-    }
-  };
-  if (ev.key === 'ArrowDown') { ev.preventDefault(); focusRow(ix + 1); }
-  else if (ev.key === 'ArrowUp') { ev.preventDefault(); focusRow(ix - 1); }
-  else if (ev.key === 'ArrowRight') {
-    ev.preventDefault();
-    expandFolder(folderId, true); renderLibrary();
-    focusRow(ix);
-  }
-  else if (ev.key === 'ArrowLeft') {
-    ev.preventDefault();
-    expandFolder(folderId, false); renderLibrary();
-    focusRow(ix);
-  }
-  else if (ev.key === 'Enter') {
-    // Enter auf eingeklapptem Knoten: aufklappen + auswählen; sonst Rename via F2/Enter?
-    // OS-Konvention hier: Enter wählt aus, F2 benennt um (Enter rename nur wenn bereits aktiv).
-    ev.preventDefault();
-    if (document.activeElement && nav && nav.contains(document.activeElement)) {
-      if (activeFolderId === folderId) startFolderRename(folderId);
-      else setActiveFolder(folderId, null);
-    }
-  }
-  else if (ev.key === 'F2') { ev.preventDefault(); startFolderRename(folderId); }
-  else if (ev.key === 'Delete' || ev.key === 'Backspace') { ev.preventDefault(); deleteFolderUI(folderId, null); }
-}
-function bindFolderNavEvents() {
-  const nav = $('folderNav');
-  if (!nav || nav._osBound) return;
-  nav._osBound = true;
-  nav.addEventListener('contextmenu', (e) => {
-    const row = e.target && e.target.closest ? e.target.closest('[data-folderrow]') : null;
-    e.preventDefault();
-    showFolderMenu(e.clientX, e.clientY, row ? row.getAttribute('data-folderrow') : null);
-  });
-  nav.addEventListener('touchstart', (e) => {
-    const row = e.target && e.target.closest ? e.target.closest('[data-folderrow]') : null;
-    if (!row) return;
-    const id = row.getAttribute('data-folderrow');
-    const t = (e.touches && e.touches[0]) || null;
-    clearTimeout(longPressTimer);
-    longPressTimer = setTimeout(() => {
-      showFolderMenu(t ? t.clientX : 40, t ? t.clientY : 120, id);
-    }, 550);
-  }, { passive: true });
-  nav.addEventListener('touchend', () => clearTimeout(longPressTimer), { passive: true });
-  nav.addEventListener('touchmove', () => clearTimeout(longPressTimer), { passive: true });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && folderMenuEl) hideFolderMenu();
-  });
 }
 function folderDepth(id) {
   try {
@@ -2155,6 +1882,7 @@ function syncPaneChrome(i) {
 }
 function applySplitLayout() {
   const on = splitEnabled();
+  document.body.classList.toggle('split-on', on);
   const p0 = $('pane0'), p1 = $('pane1'), div = $('splitDivider');
   const tgl = $('splitToggle'), swp = $('splitSwap'), cls = $('splitClose'), rw = $('splitRatioWrap');
   if (p1) p1.style.display = on ? '' : 'none';
@@ -2185,94 +1913,13 @@ function applySplitLayout() {
  * Solange kein Provider registriert ist, gilt isHtrAvailable() === false und
  * die UI zeigt HTR_UNAVAILABLE_MSG („HSR nicht verfügbar (V1: nur getippter
  * Text durchsuchbar)"). Keine Cloud, keine Dependencies. */
-function renderFolderList() {
-  ensureFoldersLocal();
-  pruneExpanded();
-  bindFolderNavEvents();
-  const nav = $('folderNav');
-  const chips = $('folderChips');
-  const direct = (typeof GrimoireFolders !== 'undefined')
-    ? GrimoireFolders.countByFolder(state.books || [])
-    : { all: (state.books || []).length, unsorted: (state.books || []).filter(b => !b || !b.folderId).length, byId: {} };
-  let counts = direct;
-  try {
-    if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.countSubtree) {
-      counts = GrimoireFolders.countSubtree(state.books || [], state.folders || []);
-    }
-  } catch { counts = direct; }
-  const folders = folderList();
-  const item = (id, label, count, emoji, drop) => {
-    const active = (activeFolderId === id) ? ' active' : '';
-    const dz = drop ? ' ondragover="folderDragOver(event)" ondragleave="folderDragLeave(event)" ondrop="folderDropOnto(event,\'' + jsArg(drop) + '\')"' : '';
-    return '<button type="button" class="folder-item' + active + '" data-folder="' + esc(id) + '" onclick="setActiveFolder(\'' + jsArg(id) + '\',event)" aria-pressed="' + (active ? 'true' : 'false') + '"' + dz + '>'
-      + '<span class="folder-emoji" aria-hidden="true">' + emoji + '</span>'
-      + '<span class="folder-label">' + esc(label) + '</span>'
-      + '<span class="folder-count" aria-label="' + count + ' Bücher">' + count + '</span>'
-      + '</button>';
-  };
-  const kidsOf = (pid) => {
-    try {
-      if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.childrenOf) {
-        return GrimoireFolders.childrenOf(folders, pid);
-      }
-    } catch { /* ignore */ }
-    return folders.filter(f => (f.parentId || null) === (pid || null));
-  };
-  const renderNode = (f, depth) => {
-    const c = counts.byId[f.id] || 0;
-    const active = (activeFolderId === f.id) ? ' active' : '';
-    const kids = kidsOf(f.id);
-    const hasKids = kids.length > 0;
-    const open = hasKids ? isFolderExpanded(f.id) : true;
-    const arrow = hasKids
-      ? '<button type="button" class="folder-toggle" onclick="toggleFolderExpanded(\'' + jsArg(f.id) + '\',event)" aria-label="' + (open ? 'Einklappen' : 'Ausklappen') + '" aria-expanded="' + (open ? 'true' : 'false') + '" tabindex="-1">' + (open ? '▾' : '▸') + '</button>'
-      : '<span class="folder-toggle folder-toggle--leaf" aria-hidden="true">•</span>';
-    const emoji = hasKids && open ? '📂' : '📁';
-    let html = '<div class="folder-node" style="--depth:' + depth + '">'
-      + '<div class="folder-row' + active + '" data-folderrow="' + esc(f.id) + '" role="treeitem" aria-selected="' + (active ? 'true' : 'false') + '" aria-expanded="' + (hasKids ? (open ? 'true' : 'false') : 'false') + '" aria-level="' + (depth + 1) + '" aria-label="' + esc(f.name || 'Ordner') + '"'
-      + ' draggable="true" ondragstart="folderDragStart(event,\'' + jsArg(f.id) + '\')" ondragover="folderDragOver(event)" ondragleave="folderDragLeave(event)" ondrop="folderDropOnto(event,\'' + jsArg(f.id) + '\')" onkeydown="folderRowKeydown(event,\'' + jsArg(f.id) + '\')">'
-      + arrow
-      + '<button type="button" class="folder-item folder-item--main' + active + '" data-folder="' + esc(f.id) + '" onclick="setActiveFolder(\'' + jsArg(f.id) + '\',event)" ondblclick="startFolderRename(\'' + jsArg(f.id) + '\')" aria-pressed="' + (active ? 'true' : 'false') + '" title="' + esc(folderPathTitle(f.id)) + '">'
-      + '<span class="folder-emoji" aria-hidden="true">' + emoji + '</span>'
-      + '<span class="folder-label">' + esc(f.name || 'Ordner') + '</span>'
-      + '<span class="folder-count">' + c + '</span>'
-      + '</button>'
-      + '<span class="folder-row-actions">'
-      + '<button type="button" class="folder-mini" onclick="createSubfolderUI(\'' + jsArg(f.id) + '\',event)" title="Unterordner anlegen" aria-label="Unterordner in ' + esc(f.name || '') + ' anlegen">＋</button>'
-      + '<button type="button" class="folder-mini" onclick="renameFolderUI(\'' + jsArg(f.id) + '\',event)" title="Ordner umbenennen" aria-label="Ordner ' + esc(f.name || '') + ' umbenennen">✎</button>'
-      + '<button type="button" class="folder-mini" onclick="deleteFolderUI(\'' + jsArg(f.id) + '\',event)" title="Ordner löschen (Bücher bleiben)" aria-label="Ordner ' + esc(f.name || '') + ' löschen">🗑</button>'
-      + '</span></div>';
-    if (hasKids && open) {
-      html += '<div class="folder-children" role="group">' + kids.map(k => renderNode(k, depth + 1)).join('') + '</div>';
-    }
-    html += '</div>';
-    return html;
-  };
-  const roots = kidsOf(null);
-  const treeBtns = roots.map(f => renderNode(f, 0)).join('');
-  if (nav) {
-    nav.setAttribute('role', 'tree');
-    nav.setAttribute('aria-label', 'Ordner-Baum');
-    nav.innerHTML = '<div class="folder-row" data-folderrow="__all" role="treeitem" aria-selected="' + (activeFolderId === 'all' ? 'true' : 'false') + '" aria-level="1">'
-      + item('all', 'Alle', counts.all, '📚', '') + '</div>'
-      + '<div class="folder-row" data-folderrow="__unsorted" role="treeitem" aria-selected="' + (activeFolderId === 'unsorted' ? 'true' : 'false') + '" aria-level="1">'
-      + item('unsorted', 'Unsortiert', direct.unsorted, '📄', '') + '</div>'
-      + (treeBtns || '<div class="folder-empty">Noch keine Ordner – lege oben einen an.</div>');
-  }
-  if (chips) {
-    const chip = (id, label, count) => '<button type="button" class="chip' + (activeFolderId === id ? ' active' : '') + '" onclick="setActiveFolder(\'' + jsArg(id) + '\',event)">' + esc(label) + ' · ' + count + '</button>';
-    let flat = folders.slice();
-    try {
-      if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.sortTree) flat = GrimoireFolders.sortTree(flat);
-    } catch { /* ignore */ }
-    chips.innerHTML = chip('all', 'Alle', counts.all)
-      + chip('unsorted', 'Unsortiert', direct.unsorted)
-      + flat.map(f => chip(f.id, chipLabel(f.id), counts.byId[f.id] || 0)).join('');
-  }
-  const title = $('libraryFolderTitle');
-  if (title) {
-    renderBreadcrumb(title, folders);
-  }
+/* Stabile Pastellfarbe pro Ordnerkarte in der Bibliothek. */
+const FOLDER_TINTS = ['#aecbe8', '#e8b8c8', '#c9bce8', '#b8d8b8', '#e8c8a8', '#efdcae'];
+function folderTint(id) {
+  const s = String(id || '');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return FOLDER_TINTS[h % FOLDER_TINTS.length];
 }
 function folderPathTitle(id) {
   try {
@@ -2344,13 +1991,38 @@ function renderLibrarySoon() {
 }
 function renderLibrary() {
   ensureFoldersLocal();
-  renderFolderList();
   renderConflictBanner();
   const searchEl = $('librarySearch');
   const rawQ = ((searchEl && searchEl.value) || '');
   const q = rawQ.toLowerCase();
   const grid = $('libraryGrid');
   if (!grid) return;
+  if (REFERENCE_PREVIEW && !rawQ.trim()) {
+    const folderGlyphs = {
+      Mathe: '<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="3" width="22" height="26" rx="3"/><path d="M10 8h12v5H10zM10 18h3m4 0h3m-10 5h3m4 0h3"/></svg>',
+      Deutsch: '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 7c5-2 9-1 13 2 4-3 8-4 13-2v19c-5-2-9-1-13 2-4-3-8-4-13-2z"/><path d="M16 9v19"/></svg>',
+      Englisch: '<svg viewBox="0 0 32 32" aria-hidden="true"><ellipse cx="16" cy="16" rx="12" ry="5"/><ellipse cx="16" cy="16" rx="12" ry="5" transform="rotate(60 16 16)"/><ellipse cx="16" cy="16" rx="12" ry="5" transform="rotate(120 16 16)"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg>',
+      Erdkunde: '<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12"/><path d="M4 16h24M16 4c4 4 5 8 5 12s-1 8-5 12c-4-4-5-8-5-12s1-8 5-12z"/></svg>',
+      Informatik: '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="m11 8-7 8 7 8m10-16 7 8-7 8m-3-21-4 26"/></svg>'
+    };
+    const folders = [
+      ['Mathe', '12 Dateien', '#b9d1eb', '#3d6c9b'],
+      ['Deutsch', '8 Dateien', '#efc3c4', '#985d61'],
+      ['Englisch', '15 Dateien', '#d2c3e8', '#7b68a8'],
+      ['Erdkunde', '10 Dateien', '#b9d6ad', '#557b50'],
+      ['Informatik', '14 Dateien', '#efb894', '#98633e'],
+    ];
+    grid.innerHTML = '<div class="explorer-folder-grid reference-workspaces">' + folders.map(([name, count, tint, iconTint]) =>
+      '<div class="explorer-folder-card reference-folder" style="--folder-tint:' + tint + ';--folder-icon:' + iconTint + '" aria-label="' + name + ', ' + count + '">'
+      + '<span class="reference-folder-menu" aria-hidden="true">•••</span>'
+      + '<span class="reference-workspace-icon">' + folderGlyphs[name] + '</span><span class="explorer-folder-name">' + name + '</span>'
+      + '<span class="explorer-folder-count">' + count + '</span></div>'
+    ).join('') + '</div>';
+    renderDashboardRecent();
+    grid.querySelector('.reference-workspaces').insertAdjacentHTML('beforeend',
+      '<button id="dashNewWorkspace" class="explorer-folder-card dash-new-workspace" onclick="createFolderUI()"><span class="dash-plus">+</span><span>Neuer<br>Arbeitsbereich</span></button>');
+    return;
+  }
   // Ordner-Filter zuerst (dann Suche darüber) – inkl. Unterordner (OS-artig)
   let scoped = state.books || [];
   // Konflikt-Filter (Badge → „Anzeigen"): nur lebende Konflikt-Kopien.
@@ -2412,10 +2084,18 @@ function renderLibrary() {
     : 'HSR nicht verfügbar (V1: nur getippter Text durchsuchbar)';
   let htrOn = false;
   try { htrOn = !!(useIndex && GrimoireInkIndex.isHtrAvailable && GrimoireInkIndex.isHtrAvailable()); } catch { htrOn = false; }
-  const hintHtml = htrOn ? '' : '<div style="font-size:12px;opacity:.75;margin-bottom:8px">' + esc(htrMsg) + '</div>';
+  // Der HSR-Hinweis ("nur getippter Text durchsuchbar") ist bewusst aus der
+  // Bibliothek entfernt – er wiederholte sich bei jedem Aufruf.
+  const hintHtml = '';
   // SPEC-07 light: Treffer-Zähler bei aktiver Query (klein, im Grid-Header).
   const counterHtml = searched
     ? '<div style="font-size:12px;opacity:.75;margin-bottom:8px">' + matches.length + ' Treffer für &bdquo;' + esc(rawQ.trim().slice(0, 80)) + '&ldquo;</div>'
+    : '';
+  // Hinweise sind keine Karten: als eigener Block ueber dem Grid-Raster, sonst
+  // belegt der Text die erste Rasterzelle und die erste Buchkarte rutscht
+  // in die zweite Spalte.
+  const hintsHtml = (hintHtml || counterHtml)
+    ? '<div class="library-hints">' + hintHtml + counterHtml + '</div>'
     : '';
   let childFolders = [];
   if (!searched && activeFolderId !== 'unsorted') {
@@ -2425,8 +2105,7 @@ function renderLibrary() {
         : [];
     } catch { childFolders = []; }
   }
-  // Ordner-Zähler für Explorer-Karten (eigene Berechnung: `counts` aus
-  // renderFolderList lebt in anderem Scope – vgl. Live-Bug „counts is not defined").
+  // Ordner-Zähler für Explorer-Karten.
   let counts = { all: (state.books || []).length, unsorted: 0, byId: {} };
   try {
     if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.countSubtree) {
@@ -2437,25 +2116,27 @@ function renderLibrary() {
   } catch { /* Fallback-Zähler oben bleibt */ }
   const folderCards = childFolders.map(f => {
     const n = (counts.byId && counts.byId[f.id]) || 0;
-    return '<button type="button" class="explorer-folder-card" ondblclick="openFolderFromLibrary(\'' + jsArg(f.id) + '\',event)" onclick="setActiveFolder(\'' + jsArg(f.id) + '\',event)" title="Doppelklick zum Öffnen">'
-      + '<span class="explorer-folder-icon" aria-hidden="true">📁</span>'
+    return '<button type="button" class="explorer-folder-card" style="--folder-tint:' + folderTint(f.id) + '" ondblclick="openFolderFromLibrary(\'' + jsArg(f.id) + '\',event)" onclick="setActiveFolder(\'' + jsArg(f.id) + '\',event)" title="Doppelklick zum Öffnen">'
+      + '<span class="explorer-folder-icon" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg></span>'
       + '<span class="explorer-folder-name">' + esc(f.name || 'Ordner') + '</span>'
       + '<span class="explorer-folder-count">' + n + ' Dokument' + (n === 1 ? '' : 'e') + '</span>'
       + '</button>';
   }).join('');
   if (!matches.length) {
     if (folderCards) {
-      grid.innerHTML = hintHtml + counterHtml + '<div class="explorer-section-label">Ordner</div><div class="explorer-folder-grid">' + folderCards + '</div>'
+      grid.innerHTML = hintsHtml + '<div class="explorer-section-label">Ordner</div><div class="explorer-folder-grid">' + folderCards + '</div>'
         + '<div class="explorer-empty">' + (searched ? 'Keine Treffer.' : (activeFolderId === 'all' ? 'Keine Dokumente vorhanden.' : 'Dieser Ordner ist leer.')) + '</div>';
+      renderDashboardRecent();
       return;
     }
     const folderHint = (activeFolderId !== 'all')
       ? 'In diesem Ordner noch nichts. Lege oben ein neues Buch an (landet hier) oder verschiebe ein Buch hierher.'
       : 'Keine Bücher gefunden. Lege oben ein neues Buch an.';
-    grid.innerHTML = hintHtml + counterHtml + '<div style="font-size:14px;opacity:.8">' + (searched ? 'Keine Treffer. Suche ändern oder leeren.' : esc(folderHint)) + '</div>';
+    grid.innerHTML = hintsHtml + '<div class="library-empty">' + (searched ? 'Keine Treffer. Suche ändern oder leeren.' : esc(folderHint)) + '</div>';
+    renderDashboardRecent();
     return;
   }
-  grid.innerHTML = hintHtml + counterHtml
+  grid.innerHTML = hintsHtml
     + (folderCards ? '<div class="explorer-section-label">Ordner</div><div class="explorer-folder-grid">' + folderCards + '</div>' : '')
     + (folderCards ? '<div class="explorer-section-label">Dokumente</div>' : '')
     + matches.map(({ book: b, match, snippet }) => {
@@ -2497,17 +2178,17 @@ function renderLibrary() {
       } catch { first = ''; }
       preview = first ? esc(first) : (n ? 'Tippen zum Lernen.' : 'Noch keine Karten – tippen zum Anlegen.');
       metaLine = n + ' Karte(n) · ' + due + ' fällig · ' + learned + ' gelernt · ' + new Date(b.updatedAt).toLocaleDateString('de-DE');
-      typeBadge = '<span style="display:inline-block;font-size:11px;border:1px solid currentColor;border-radius:999px;padding:0 8px;margin-left:8px;opacity:.9" title="Karteikarten-Deck mit SM-2-Lernsystem">🂠 Deck</span>';
+      typeBadge = '<span style="display:inline-block;font-size:11px;border:1px solid currentColor;border-radius:999px;padding:0 8px;margin-left:8px;opacity:.9" title="Karteikarten-Deck mit SM-2-Lernsystem">Deck</span>';
       deckProgress = n ? '<div class="deck-progress" title="Reif ' + mature + ' · Jung ' + young + ' · Lernend ' + learning + ' · Neu ' + fresh + '">'
         + '<i class="deck-bar-mature" style="width:' + Math.round((mature / progressTotal) * 100) + '%"></i>'
         + '<i class="deck-bar-young" style="width:' + Math.round((young / progressTotal) * 100) + '%"></i>'
         + '<i class="deck-bar-learning" style="width:' + Math.round((learning / progressTotal) * 100) + '%"></i>'
         + '<i class="deck-bar-new" style="width:' + Math.round((fresh / progressTotal) * 100) + '%"></i>'
         + '</div><div class="deck-progress-label">' + donePct + ' % gefestigt · '
-        + (stats && stats.streak ? stats.streak + ' Tage 🔥' : 'noch kein Streak') + '</div>' : '';
-      deckActions = '<button class="mini-button" onclick="openDeckLearn(\'' + b.id + '\',event)" title="Lernmodus starten (fällige Karten)">▶ Lernen' + (due ? ' (' + due + ')' : '') + '</button>'
-        + '<button class="mini-button" onclick="openDeckView(\'' + b.id + '\',event)" title="Karten verwalten">🂠 Karten</button>'
-        + '<button class="mini-button" onclick="openDeckStats(\'' + b.id + '\',event)" title="Auswertungen und Lernfortschritt">📊 Auswertung</button>';
+        + (stats && stats.streak ? stats.streak + ' Tage' : 'noch kein Streak') + '</div>' : '';
+      deckActions = '<button class="mini-button" onclick="openDeckLearn(\'' + b.id + '\',event)" title="Lernmodus starten (fällige Karten)">Lernen' + (due ? ' (' + due + ')' : '') + '</button>'
+        + '<button class="mini-button" onclick="openDeckView(\'' + b.id + '\',event)" title="Karten verwalten">Karten</button>'
+        + '<button class="mini-button" onclick="openDeckStats(\'' + b.id + '\',event)" title="Auswertungen und Lernfortschritt">Auswertung</button>';
     } else {
       const firstText = (b.pages || []).flatMap(p => p.texts || [])[0];
       preview = firstText ? esc(stripHtml(firstText.html).slice(0, 120)) : 'Leere Seiten – tippen zum Öffnen.';
@@ -2527,9 +2208,9 @@ function renderLibrary() {
       const fname = (typeof GrimoireFolders !== 'undefined')
         ? GrimoireFolders.folderName(state.folders, b.folderId)
         : (b.folderId || 'Unsortiert');
-      folderBadge = '<button type="button" class="folder-badge" onclick="event.stopPropagation();setActiveFolder(\'' + (b.folderId || 'unsorted') + '\',event)" title="Nach Ordner filtern">📁 ' + esc(fname || 'Unsortiert') + '</button>';
+      folderBadge = '<button type="button" class="folder-badge" onclick="event.stopPropagation();setActiveFolder(\'' + (b.folderId || 'unsorted') + '\',event)" title="Nach Ordner filtern"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ' + esc(fname || 'Unsortiert') + '</button>';
     } catch { /* ignore */ }
-    return '<div class="notebook-cover" draggable="true" ondragstart="bookDragStart(event,\'' + b.id + '\')" onclick="openBookView(\'' + b.id + '\')">'
+    return '<div class="notebook-cover" onclick="openBookView(\'' + b.id + '\')">'
       + '<div class="notebook-spine"></div>'
       + '<div class="notebook-body">'
       + '<div class="notebook-title">' + esc(b.title) + badge + '</div>'
@@ -2537,20 +2218,120 @@ function renderLibrary() {
       + '<div class="notebook-preview">' + preview + '</div>'
       + deckProgress
       + snippetHtml
-      + '<div class="notebook-actions">'
-      + (deck || office ? deckActions : '<button class="mini-button" onclick="openBookInSplit(\'' + b.id + '\',event)" title="Als zweites Dokument daneben öffnen (Split-Screen, ein Fenster)">⇉ Split</button>')
+      + '<div class="notebook-menu-anchor">'
+      + '<button type="button" class="notebook-menu-btn" onclick="event.stopPropagation(); toggleNotebookMenu(this)" aria-haspopup="menu" aria-expanded="false" aria-label="Aktionen für dieses Buch">⋯</button>'
+      + '<div class="notebook-menu" role="menu" hidden>'
+      + (deck || office ? deckActions : '<button class="mini-button" onclick="openBookInSplit(\'' + b.id + '\',event)" title="Als zweites Dokument daneben öffnen (Split-Screen, ein Fenster)">Split</button>')
       + '<button class="mini-button" onclick="exportBookJSON(\'' + b.id + '\',event)">Export</button>'
-      + (deck || office ? '' : '<button class="mini-button" onclick="exportGoodNotes(\'' + b.id + '\',event)" aria-label="Buch als GoodNotes-Datei exportieren">📤 GoodNotes</button>')
+      + (deck || office ? '' : '<button class="mini-button" onclick="exportGoodNotes(\'' + b.id + '\',event)" aria-label="Buch als GoodNotes-Datei exportieren">GoodNotes</button>')
       + '<button class="mini-button" onclick="duplicateBook(\'' + b.id + '\',event)">Duplizieren</button>'
       + '<button class="mini-button" onclick="deleteBook(\'' + b.id + '\',event)">Löschen</button>'
       + '</div>'
-      + '<label class="move-row" onclick="event.stopPropagation()" title="Buch in Ordner verschieben">'
-      + '<span>📁</span>'
-      + '<select onchange="moveBookToFolder(\'' + b.id + '\',this.value,event)" aria-label="Buch in Ordner verschieben">' + folderOptionsHtml(b.folderId) + '</select>'
-      + '</label>'
+      + '</div>'
       + '</div></div>';
   }).join('');
+  renderDashboardRecent();
 }
+
+function renderDashboardRecent() {
+  const recent = document.getElementById('dashRecent');
+  if (!recent) return;
+  if (REFERENCE_PREVIEW) {
+    const samples = [
+      ['Mathe – Funktionen', 'mathe.png', 'vor 5 Min.'],
+      ['Kunst – Präsentation', 'kunst.png', 'vor 12 Min.'],
+      ['Physik – Formeln', 'physik.png', 'vor 1 Std.'],
+      ['Erdkunde – Klima', 'klima.png', 'vor 2 Std.'],
+    ];
+    recent.innerHTML = samples.map(([title, image, time]) =>
+      '<article class="dash-recent-card reference-recent-card" onclick="openReferenceDoc()">'
+      + '<div class="dash-document-preview reference-thumb"><img src="assets/reference/' + image + '" alt=""></div>'
+      + '<b>' + title + '</b><small>' + time + '</small><button aria-label="Aktionen">•••</button></article>'
+    ).join('');
+    return;
+  }
+  const books = (state.books || []).slice().sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0,4);
+  recent.innerHTML = books.map((b, i) => {
+    const page = (b.pages || [])[0];
+    let text = '';
+    try { text = page && page.texts && page.texts[0] ? stripHtml(page.texts[0].html).slice(0,90) : ''; } catch { text = ''; }
+    const palettes = ['#dce8f4','#f2dede','#e9e3f3','#dce9d5'];
+    const icon = isOfficeDoc(b) ? 'i-file-down' : (isFlashDeck(b) ? 'i-copy' : 'i-pages');
+    return '<article class="dash-recent-card" onclick="openBookView(\'' + jsArg(b.id) + '\')">'
+      + '<div class="dash-document-preview" style="--preview-tint:' + palettes[i % palettes.length] + '"><svg class="ico"><use href="#' + icon + '"/></svg><span>' + esc(text || b.title || 'Federwerk') + '</span></div>'
+      + '<b>' + esc(b.title || 'Dokument') + '</b><small>vor ' + (i === 0 ? '5 Min.' : (i + 1) + ' Std.') + '</small><button aria-label="Aktionen">•••</button></article>';
+  }).join('');
+  if (activeFolderId === 'all' && !document.getElementById('dashNewWorkspace')) {
+    let folders = document.querySelector('#libraryGrid .explorer-folder-grid');
+    if (!folders) {
+      folders = document.createElement('div'); folders.className = 'explorer-folder-grid';
+      const title = document.createElement('div'); title.className = 'explorer-section-label'; title.textContent = 'Arbeitsbereiche';
+      document.getElementById('libraryGrid').prepend(folders, title);
+    }
+    folders.insertAdjacentHTML('beforeend', '<button id="dashNewWorkspace" class="explorer-folder-card dash-new-workspace" onclick="createFolderUI()"><span class="dash-plus">+</span><span>Neuer<br>Arbeitsbereich</span></button>');
+  }
+}
+
+function openReferenceDoc() {
+  if (!REFERENCE_PREVIEW) return;
+  const lib = $('viewLibrary'), book = $('viewBook'), office = $('viewOffice');
+  if (lib) lib.classList.remove('active');
+  if (book) book.classList.remove('active');
+  if (!office) return;
+  office.classList.add('active', 'reference-preview');
+  const back = $('officeBack');
+  if (back) {
+    back.textContent = '← Mathe ⌄';
+    back.setAttribute('aria-label', 'Zurück zur Arbeitsbereichsübersicht Mathe');
+  }
+  const title = $('officeTitle');
+  if (title) title.textContent = 'Mathe – Funktionen';
+  const kind = $('officeKind');
+  if (kind) kind.textContent = 'Notizen';
+  let subtitle = $('referenceOfficeSubtitle');
+  if (!subtitle) {
+    subtitle = document.createElement('p');
+    subtitle.id = 'referenceOfficeSubtitle';
+    subtitle.className = 'reference-office-subtitle';
+    title && title.after(subtitle);
+  }
+  subtitle.textContent = 'Notizen, Formeln und Erklärungen …';
+  const host = $('officeBlocks');
+  if (!host) return;
+  host.innerHTML = '<div class="reference-note">'
+    + '<h2>1. Definition</h2>'
+    + '<div class="reference-callout"><span aria-hidden="true"><svg viewBox="0 0 32 40"><path d="M16 3a11 11 0 0 0-7 19c2 2 3 4 3 6h8c0-2 1-4 3-6A11 11 0 0 0 16 3Z"/><path d="M12 32h8m-7 4h6M16 0v-1M2 14H0m32 0h-2M5 4 3 2m24 2 2-2"/><path d="M13 28c0-4-1-6-4-9a9 9 0 1 1 14 0c-3 3-4 5-4 9"/></svg></span><p>Eine Funktion ist eine eindeutige Zuordnung, bei der jedem <i>x</i>-Wert genau ein <i>y</i>-Wert zugeordnet wird.</p></div>'
+    + '<h2>2. Arten von Funktionen</h2>'
+    + '<ul class="reference-function-list"><li>Lineare Funktion: <i>f(x) = mx + b</i></li><li>Quadratische Funktion: <i>f(x) = ax² + bx + c</i></li><li>Gebrochenrationale Funktion: <i>f(x) = </i><span class="reference-fraction"><i>a</i><b></b><i>x</i></span></li></ul>'
+    + '<div class="reference-example"><b><svg viewBox="0 0 28 24" aria-hidden="true"><path d="M2 21h24M5 18v-5h4v5m3 0V9h4v9m3 0V4h4v14M3 9l8-5 5 3 8-5"/></svg>Beispiel</b><p><i>f(x) = 2x + 3</i>　　→　　<i>f(1) = 2 · 1 + 3 = 5</i></p></div>'
+    + '<svg class="reference-graph" viewBox="0 0 220 170" role="img" aria-label="Koordinatensystem mit linearer Funktion"><path class="grid" d="M30 20V145M55 20V145M80 20V145M105 20V145M130 20V145M155 20V145M180 20V145M25 35H190M25 60H190M25 85H190M25 110H190M25 135H190"/><path class="axis" d="M18 120H200M80 150V14"/><path class="line" d="M30 135L174 24"/><circle cx="80" cy="82" r="4"/><text x="202" y="126">x</text><text x="73" y="12">y</text></svg>'
+    + '</div>';
+  host.setAttribute('contenteditable', 'false');
+  const toolbar = $('officeToolbar');
+  if (toolbar) toolbar.setAttribute('aria-label', 'Formatwerkzeuge der Referenzvorschau');
+}
+
+/* ---------- Notebook-Aktionen-Menue (Buchkarten) ----------
+ * Die Karten-Aktionen (Split/Export/GoodNotes/Duplizieren/Löschen bzw. die
+ * Deck-Aktionen) liegen in einem Dropdown-Menü hinter dem "…"-Knopf der
+ * Karte. Das Menü schliesst bei Klick ausserhalb. */
+function toggleNotebookMenu(btn) {
+  const wrap = btn ? (btn.closest ? btn.closest('.notebook-menu-anchor') : null) : null;
+  if (!wrap) return;
+  const menu = wrap.querySelector('.notebook-menu');
+  if (!menu) return;
+  const open = menu.hidden;
+  menu.hidden = !open;
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+document.addEventListener('click', (e) => {
+  const t = e.target;
+  if (t && t.closest && t.closest('.notebook-menu-btn')) return;
+  const menus = document.querySelectorAll('.notebook-menu');
+  for (let i = 0; i < menus.length; i++) {
+    if (!menus[i].hidden && !(t && menus[i].contains(t))) menus[i].hidden = true;
+  }
+});
 
 /* ---------- Seiten (pane-bewusst: aktiver Pane) ---------- */
 function activePageId() { return panePageId(activePaneIdx()) || state.openPageId; }
@@ -2805,100 +2586,6 @@ function renameBookInPane(v, i) { setActivePane(i === 1 ? 1 : 0, true); renameBo
 function setPaperInPane(v, i) { setActivePane(i === 1 ? 1 : 0, true); setPaper(v); }
 function setPageSizeInPane(v, i) { setActivePane(i === 1 ? 1 : 0, true); setPageSize(v); }
 
-/* ---------- Seiten-Preview-Pop-up (aktiver Pane) ---------- */
-let previewPageId = null;
-let previewPaneIdx = 0;
-function openPagePreview(id) {
-  previewPaneIdx = activePaneIdx();
-  const b = paneBook(previewPaneIdx); if (!b || !b.pages.length) return;
-  previewPageId = id || panePageId(previewPaneIdx);
-  $('previewOverlay').classList.add('active');
-  renderPreview();
-}
-function closePagePreview() {
-  const o = $('previewOverlay');
-  if (o) o.classList.remove('active');
-  previewPageId = null;
-}
-function stepPreview(d) {
-  const b = paneBook(previewPaneIdx); if (!b || !b.pages.length) return;
-  const idx = Math.max(0, b.pages.findIndex(p => p.id === previewPageId));
-  previewPageId = b.pages[(idx + d + b.pages.length) % b.pages.length].id;
-  renderPreview();
-}
-function openPreviewPage() {
-  const id = previewPageId;
-  const pi = previewPaneIdx;
-  closePagePreview();
-  if (id) { setActivePane(pi, true); gotoPage(id); }
-}
-function drawPreviewImg(g, src, x, y, w, h) {
-  return new Promise(res => {
-    const img = new Image();
-    img.onload = () => { try { g.drawImage(img, x, y, w, h); } catch { /* ignore */ } res(); };
-    img.onerror = res; img.src = src;
-  });
-}
-async function renderPreview() {
-  const b = paneBook(previewPaneIdx); if (!b) return;
-  const p = b.pages.find(x => x.id === previewPageId) || b.pages[0];
-  if (!p) return;
-  previewPageId = p.id;
-  const idx = b.pages.indexOf(p);
-  $('previewTitle').textContent = 'SEITE ' + (idx + 1) + ' / ' + b.pages.length;
-  $('previewMeta').textContent = p.strokes.length + ' Striche · ' + p.texts.length + ' Texte · ' + p.images.length + ' Bilder';
-  const c = $('previewCanvas');
-  const pd = pageDimsOf(p, b && b.paper);
-  const W = 600, H = Math.max(1, Math.round(600 * pd.h / pd.w));
-  c.width = W; c.height = H;
-  const g = c.getContext('2d');
-  let _pbg = '#fffdf6';
-  try { const P = paperApi(); if (P) _pbg = P.bgFor(b && b.paper); } catch { /* Default */ }
-  g.fillStyle = _pbg; g.fillRect(0, 0, W, H);
-  const resolve = (typeof GrimoireStore !== 'undefined') ? (r => GrimoireStore.dataUrl(r)) : (async r => r);
-  if (p.bg) {
-    try {
-      const src = await resolve(p.bg);
-      if (src && previewPageId === p.id) await drawPreviewImg(g, src, 0, 0, W, H);
-    } catch { /* weiter ohne HG */ }
-  }
-  for (const im of p.images) {
-    try {
-      const src = await resolve(im.src);
-      if (!src || previewPageId !== p.id) continue;
-      const nat = await new Promise(res => {
-        const probe = new Image();
-        probe.onload = () => res({ w: probe.naturalWidth || 1, h: probe.naturalHeight || 1 });
-        probe.onerror = () => res(null);
-        probe.src = src;
-      });
-      if (!nat || previewPageId !== p.id) continue;
-      const w = im.w * W, h = w * nat.h / nat.w;
-      await drawPreviewImg(g, src, im.x * W, im.y * H, w, h);
-    } catch { /* einzelnes Bild überspringen */ }
-  }
-  if (previewPageId !== p.id) return; // inzwischen weitergeblättert
-  g.save(); g.scale(W / pd.w, H / pd.h);
-  p.strokes.forEach(s => drawStroke(g, s));
-  g.restore();
-  g.fillStyle = '#2a1a0e'; g.font = '13px serif';
-  p.texts.forEach(t => {
-    const lines = stripHtml(t.html).split('\n');
-    lines.slice(0, 12).forEach((ln, i) => {
-      try { g.fillText(ln.slice(0, 50), t.x * W + 5, t.y * H + 15 + i * 15); } catch { /* ignore */ }
-    });
-  });
-}
-document.addEventListener('keydown', e => {
-  const o = $('previewOverlay');
-  if (!o || !o.classList.contains('active')) return;
-  if ($('editorOverlay') && $('editorOverlay').classList.contains('active')) return;
-  if (e.key === 'Escape') closePagePreview();
-  else if (e.key === 'ArrowRight') stepPreview(1);
-  else if (e.key === 'ArrowLeft') stepPreview(-1);
-  else if (e.key === 'Enter') openPreviewPage();
-});
-
 /* ---------- Toolbar ---------- */
 function setTool(t) {
   tool = t; selectedBox = null; selectedImg = null;
@@ -2929,13 +2616,12 @@ function syncToolbar() {
   const fd = $('fingerDrawToggle');
   if (fd) {
     fd.classList.toggle('picked', !!inputPrefs.fingerDraw);
-    // Auf schmalen Geraeten bricht "✍ Schreiben: aus" in vier Zeilen um und
-    // reisst die ganze Werkzeugleiste auf 83px hoch. Kurzform in die
-    // Fusszeile, vollstaendiger Text bleibt im Tooltip.
-    const schmal = (typeof window.innerWidth === 'number' && window.innerWidth <= 860);
-    const lang = inputPrefs.fingerDraw ? '✍ Schreiben: an' : '✍ Schreiben: aus';
-    const kurz = inputPrefs.fingerDraw ? '✍ an' : '✍ aus';
-    fd.textContent = schmal ? kurz : lang;
+    // Das Label steckt in einem Span (Icon-only-Dock); auf dem iPad hat
+    // js/ipad.js den Text in .ipad-lbl umgehaengt – beide Faelle bedienen.
+    const lbl = fd.querySelector('.btn-label') || fd.querySelector('.ipad-lbl');
+    const txt = inputPrefs.fingerDraw ? 'Schreiben: an' : 'Schreiben: aus';
+    if (lbl) lbl.textContent = txt;
+    else fd.textContent = inputPrefs.fingerDraw ? '✍ an' : '✍ aus';
     // Der Hinweis ist wichtig: bei "an" ist der Finger-Scroll absichtlich
     // gesperrt (touch-action: none). Wer dann auf der Seite wischen will,
     // muss den Grund hier finden und nicht in der App suchen.
@@ -2948,7 +2634,7 @@ function syncToolbar() {
   }
   const st0 = $('statusTool');
   if (st0) {
-    const names = { pen: '✒ Stift', marker: '🖍 Marker', eraser: '⌫ Radierer', text: 'T Text', move: '✥ Auswahl', laser: '🔦 Laser' };
+    const names = { pen: 'Stift', marker: 'Marker', eraser: 'Radierer', text: 'Text', move: 'Auswahl', laser: 'Laser' };
     st0.textContent = (names[tool] || tool) + (inputPrefs.fingerDraw ? ' · Finger/Maus schreiben' : ' · Finger/Maus scrollen');
   }
 }
@@ -3972,8 +3658,8 @@ function renderRailFor(idx) {
     label.className = 'thumb-label';
     label.textContent = 'Seite ' + (i + 1);
     d.appendChild(c); d.appendChild(label);
-    d.title = 'Vorschau öffnen (Doppelklick: direkt öffnen)';
-    d.onclick = () => { setActivePane(idx, true); openPagePreview(p.id); };
+    d.title = 'Zum Seiteninhalt scrollen (Doppelklick: direkt öffnen)';
+    d.onclick = () => { setActivePane(idx, true); gotoPageInPane(p.id, idx); };
     d.ondblclick = (e) => { if (e) e.stopPropagation(); gotoPageInPane(p.id, idx); };
     rail.appendChild(d);
   });
@@ -4444,7 +4130,8 @@ function gnImageToDataURL(bytes, mime) {
     img.src = url;
   });
 }
-async function buildBookFromGN(doc, fileName, members) {
+async function buildBookFromGN(doc, fileName, members, options) {
+  options = options || {};
   const DPI = 132 / 72;
   const book = { id: uid(), title: doc.title || fileName.replace(/\.goodnotes$/i, ''), paper: '', updatedAt: Date.now(), folderId: null, pages: [] };
   try {
@@ -4493,13 +4180,13 @@ async function buildBookFromGN(doc, fileName, members) {
   if (typeof GrimoireStore !== 'undefined') await GrimoireStore.extractBook(book);
   // PDF-Hintergrund LAZY: Import bleibt schnell & offline-fähig, Rendering läuft nach.
   let pdfPending = 0;
-  if (pdfBytes && doc.stats.pdfBg) {
+  if (pdfBytes && doc.stats.pdfBg && !options.deferPdfBackground) {
     pdfPending = book.pages.length;
     book.pages.forEach((page, pi) => {
       gnRenderPdfPageLazy(pdfBytes, pi + 1, book.id, page.id);
     });
   }
-  return { book, pdfPending };
+  return { book, pdfPending, pdfBytes: options.deferPdfBackground ? pdfBytes : null };
 }
 // PDF-Render mit Timeout; Erfolg -> bg setzen, Fehlschlag -> Hinweis-Box
 async function gnRenderPdfPageLazy(pdfBytes, pageNo, bookId, pageId) {
@@ -4569,6 +4256,44 @@ async function importGoodNotes(ev) {
   let msg = ok.length ? ok.length + ' Dokument(e) importiert:\n' + ok.join('\n') : 'Nichts importiert.';
   if (fail.length) msg += '\nFehlgeschlagen:\n' + fail.join('\n');
   alert(msg);
+}
+// GoodNotes-Seiten an das geöffnete Buch anhängen (Originalbuch bleibt unangetastet).
+// PDF-Hintergründe werden erst gestartet, nachdem die Seiten im Zielbuch liegen,
+// damit der Lazy-Renderer sie zuverlässig über Zielbuch- und Seiten-ID findet.
+async function importGoodNotesAsPages(ev) {
+  const files = ev.target.files ? Array.from(ev.target.files) : [];
+  ev.target.value = '';
+  const target = openBook();
+  if (!files.length || !target) return;
+  const inserted = [], failed = [];
+  let insertAt = Math.max(0, target.pages.findIndex(p => p.id === activePageId()) + 1);
+  for (let fi = 0; fi < files.length; fi++) {
+    const file = files[fi];
+    setSaveStatus('Importiere GoodNotes ' + (fi + 1) + '/' + files.length + ' …');
+    if (importTooBig(file, 'goodnotes')) { failed.push(file.name + ' (zu groß)'); continue; }
+    try {
+      const members = await GNZip.readZip(new Uint8Array(await file.arrayBuffer()));
+      const doc = GoodNotes.parseDocument(members, file.name.replace(/\.goodnotes$/i, ''));
+      if (!doc.pages.length) throw new Error('keine Seiten');
+      const built = await buildBookFromGN(doc, file.name, members, { deferPdfBackground: true });
+      const pages = built.book.pages;
+      for (const page of pages) target.pages.splice(insertAt++, 0, page);
+      inserted.push(...pages.map(p => p.id));
+      if (built.pdfBytes && doc.stats.pdfBg) {
+        pages.forEach((page, pi) => gnRenderPdfPageLazy(built.pdfBytes, pi + 1, target.id, page.id));
+      }
+      touchBook();
+      persistSoon();
+    } catch (err) {
+      console.warn('GoodNotes-Seitenimport fehlgeschlagen:', file.name, err);
+      failed.push(file.name + ' (' + (err && err.message || 'Importfehler') + ')');
+    }
+  }
+  if (inserted.length) setActivePageId(inserted[0]);
+  renderAll();
+  persistNow();
+  if (failed.length) alert('Fehlgeschlagene Dateien:\n• ' + failed.join('\n• '));
+  setSaveStatus(inserted.length ? '💾 gespeichert (' + inserted.length + ' GoodNotes-Seite(n))' : '💾 gespeichert');
 }
 function exportPagePNG() {
   const p = currentPage(); if (!p) return;
@@ -4786,7 +4511,6 @@ document.addEventListener('keydown', e => {
     const tag = (document.activeElement && document.activeElement.tagName) || '';
     const typing = /INPUT|TEXTAREA|SELECT/.test(tag) || (document.activeElement && document.activeElement.isContentEditable);
     const overlayOpen = ($('editorOverlay') && $('editorOverlay').classList.contains('active'))
-      || ($('previewOverlay') && $('previewOverlay').classList.contains('active'))
       || ($('graphOverlay') && $('graphOverlay').classList.contains('active'))
       || ($('awOverlay') && $('awOverlay').classList.contains('active'));
     if (!typing && !overlayOpen && $('viewBook') && $('viewBook').classList.contains('active')) {
@@ -4843,7 +4567,11 @@ document.addEventListener('keydown', e => {
   bindStage(); bindTapGestures(); bindFlow(); bindSplitDivider();
   try { bindRailToggle(); applyRailState(); } catch { /* Rail-Knopf optional */ }
   try { applyStageTouchAction(); } catch { /* Eingabe-Prefs optional */ }
-  if (state.openBookId && state.books.some(b => b.id === state.openBookId)) openBookView(state.openBookId, state.openPageId, 0);
+  if (REFERENCE_PREVIEW) {
+    showLibrary();
+    if (new URLSearchParams(location.search).get('document') === 'mathe') openReferenceDoc();
+  }
+  else if (state.openBookId && state.books.some(b => b.id === state.openBookId)) openBookView(state.openBookId, state.openPageId, 0);
   else if (state.books.length) openBookView(state.books[0].id, state.books[0].pages[0] && state.books[0].pages[0].id, 0);
   else showLibrary();
   setTool('pen');
@@ -5142,7 +4870,7 @@ if ('serviceWorker' in navigator) {
  * Der Header bricht je nach Breakpoint/Orientation um (ein-/zweizeilig).
  * CSS liefert statische Fallbacks pro Breakpoint, JS korrigiert --header-h
  * auf die echte Höhe, damit .toolbar (top: var(--toolbar-top) + sat) und
- * .folder-sidebar nie unter der Kopfzeile kleben – Portrait/Landscape,
+ * verfuegbare App-Elemente an den Header anpassen – Portrait/Landscape,
  * Safari-Tab (--sat≈0) wie PWA-standalone (Notch-Inset). Node-sicher (Tests). */
 (function syncHeaderH() {
   try {
@@ -5178,4 +4906,273 @@ if ('serviceWorker' in navigator) {
     // Nach Fonts/Layout-Shift (Cinzel/Crimson via Google Fonts) erneut messen.
     try { setTimeout(update, 500); setTimeout(update, 1500); } catch { /* ignore */ }
   } catch { /* ignore */ }
+})();
+
+/* ---------- Werkzeug-Dock: verschiebbar + nur im Buch sichtbar ----------
+ * Der Griff (#toolbarGrip) zieht die schwebende Werkzeugleiste frei ueber den
+ * Bildschirm; die Position liegt in localStorage und ueberlebt das Neuladen.
+ * Doppelklick auf den Griff setzt sie zurueck (unten mittig). Beim Loslassen
+ * an einer linken/rechten Kante wird sie vertikal angedockt. In der
+ * Bibliothek ist das Dock ausgeblendet – die Werkzeuge brauchen eine Seite. */
+(function bindToolbarDock() {
+  try {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const dock = document.getElementById('toolbar');
+    if (!dock) return;
+    const grip = document.getElementById('toolbarGrip');
+    const bookView = document.getElementById('viewBook');
+
+    /* Sichtbarkeit folgt der Buch-Ansicht (alle Wege hinein und heraus). */
+    if (bookView) {
+      const syncVisibility = () => {
+        dock.classList.toggle('is-hidden', !bookView.classList.contains('active'));
+      };
+      new MutationObserver(syncVisibility).observe(bookView, { attributes: true, attributeFilter: ['class'] });
+      syncVisibility();
+    }
+
+    const KEY = 'fw-toolbar-dock';
+    const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+    const saved = () => {
+      try {
+        const p = JSON.parse(localStorage.getItem(KEY) || 'null');
+        return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null;
+      } catch { return null; }
+    };
+    const place = (x, y) => {
+      const r = dock.getBoundingClientRect();
+      const px = clamp(x, 0, Math.max(0, window.innerWidth - r.width));
+      const py = clamp(y, 0, Math.max(0, window.innerHeight - r.height));
+      dock.style.left = px + 'px';
+      dock.style.top = py + 'px';
+      dock.style.bottom = 'auto';
+      dock.style.transform = 'none';
+      return { x: Math.round(px), y: Math.round(py) };
+    };
+    const restore = () => {
+      const p = saved();
+      if (!p) return;
+      dock.classList.toggle('is-vertical', p.edge === 'left' || p.edge === 'right');
+      // Nach dem Wechsel der Ausrichtung erst die neuen Abmessungen messen.
+      requestAnimationFrame(() => {
+        const r = dock.getBoundingClientRect();
+        const x = p.edge === 'left' ? 12 : p.edge === 'right' ? window.innerWidth - r.width - 12 : p.x;
+        place(x, clamp(p.y, 12, Math.max(12, window.innerHeight - r.height - 12)));
+      });
+    };
+    restore();
+    window.addEventListener('resize', restore);
+    window.addEventListener('orientationchange', restore);
+
+    if (grip) {
+      let drag = null;
+      let last = null;
+      grip.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        const r = dock.getBoundingClientRect();
+        drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+        last = { x: r.left, y: r.top };
+        try { grip.setPointerCapture(e.pointerId); } catch { /* optional */ }
+        dock.classList.add('is-dragging');
+        e.preventDefault();
+      });
+      grip.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        last = place(e.clientX - drag.dx, e.clientY - drag.dy);
+      });
+      const end = () => {
+        if (drag && last) {
+          const margin = 12;
+          const threshold = 48;
+          const before = dock.getBoundingClientRect();
+          const vertical = before.left < threshold || before.right > window.innerWidth - threshold;
+          dock.classList.toggle('is-vertical', vertical);
+          const r = dock.getBoundingClientRect();
+          const edge = vertical ? (before.left < threshold ? 'left' : 'right') : '';
+          let x = vertical ? (edge === 'left' ? margin : window.innerWidth - r.width - margin) : before.left;
+          let y = clamp(before.top, margin, Math.max(margin, window.innerHeight - r.height - margin));
+          if (!vertical) {
+            x = clamp(x, margin, Math.max(margin, window.innerWidth - r.width - margin));
+            if (before.top < threshold) y = margin;
+            else if (before.bottom > window.innerHeight - threshold) y = window.innerHeight - r.height - margin;
+          }
+          last = place(x, y);
+          try { localStorage.setItem(KEY, JSON.stringify({ ...last, edge })); } catch { /* optional */ }
+        }
+        drag = null;
+        dock.classList.remove('is-dragging');
+      };
+      grip.addEventListener('pointerup', end);
+      grip.addEventListener('pointercancel', end);
+      grip.addEventListener('dblclick', () => {
+        try { localStorage.removeItem(KEY); } catch { /* optional */ }
+        dock.classList.remove('is-vertical');
+        dock.style.left = '';
+        dock.style.top = '';
+        dock.style.bottom = '';
+        dock.style.transform = '';
+      });
+    }
+
+    /* ⋯-Menue: schliesst nach einem Eintrag und bei Klick daneben. */
+    const menu = document.getElementById('appMenu');
+    if (menu) {
+      menu.addEventListener('click', (e) => {
+        if (e.target.closest && e.target.closest('.app-menu-item')) menu.open = false;
+      });
+      document.addEventListener('click', (e) => {
+        if (menu.open && !menu.contains(e.target)) menu.open = false;
+      });
+    }
+  } catch { /* Dock optional */ }
+})();
+
+/* ---------- Einstellungen & Konto ----------
+ * Eine Seite fuer Account, Darstellung, Sync und Liveshare. Die Inhalte
+ * (Login, Sync, Live) kommen aus den vorhandenen Modulen – hier wird nur
+ * geoeffnet, geschlossen und der aktive Helligkeits-Knopf markiert. */
+function openSettingsPage() {
+  const ov = document.getElementById('settingsOverlay');
+  if (!ov) return;
+  ov.classList.add('active');
+  syncSettingsPage();
+  try { if (window.FederwerkFilesUI) window.FederwerkFilesUI.refresh(true); } catch { /* optional */ }
+}
+function closeSettingsPage() {
+  const ov = document.getElementById('settingsOverlay');
+  if (ov) ov.classList.remove('active');
+}
+function syncSettingsPage() {
+  const ov = document.getElementById('settingsOverlay');
+  if (!ov) return;
+  const sch = document.documentElement.getAttribute('data-scheme') || 'auto';
+  ov.querySelectorAll('[data-settings-scheme]').forEach((b) => {
+    b.classList.toggle('picked', b.getAttribute('data-settings-scheme') === sch);
+  });
+}
+function setSettingsScheme(s) {
+  try { if (window.FederwerkThemes) window.FederwerkThemes.setScheme(s); } catch { /* optional */ }
+  syncSettingsPage();
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const ov = document.getElementById('settingsOverlay');
+  if (ov && ov.classList.contains('active')) closeSettingsPage();
+});
+
+/* ---------- Bibliothek: Suche und Plus-FAB ----------
+ * Die Bibliothek zeigt nur noch ein Such-Icon (unten links) und ein
+ * "+"-FAB (unten rechts). Die Anlege-Aktionen sind eigene Kreise
+ * um den Plus-Button (siehe index.html: #libraryPlusWrap). */
+function toggleLibrarySearch() {
+  const dock = document.getElementById('librarySearchDock');
+  const btn = document.getElementById('librarySearchToggle');
+  const input = document.getElementById('librarySearch');
+  if (!dock) return;
+  const open = !dock.classList.contains('is-open');
+  dock.classList.toggle('is-open', open);
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open && input) { try { input.focus(); } catch { /* optional */ } }
+}
+function toggleLibraryPlus() {
+  const wrap = document.getElementById('libraryPlusWrap');
+  const btn = document.getElementById('libraryPlusToggle');
+  if (!wrap || !btn) return;
+  const open = !wrap.classList.contains('is-open');
+  wrap.classList.toggle('is-open', open);
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  wrap.querySelectorAll(':scope > .library-fab:not(#libraryPlusToggle)').forEach(item => {
+    item.setAttribute('aria-hidden', open ? 'false' : 'true');
+    item.tabIndex = open ? 0 : -1;
+  });
+}
+document.getElementById('libraryPlusToggle')?.addEventListener('click', toggleLibraryPlus);
+document.getElementById('libraryPlusWrap')?.addEventListener('click', (e) => {
+  const action = e.target.closest && e.target.closest('.library-fab:not(#libraryPlusToggle)');
+  if (action) {
+    const wrap = document.getElementById('libraryPlusWrap');
+    const toggle = document.getElementById('libraryPlusToggle');
+    if (wrap) wrap.classList.remove('is-open');
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+  }
+});
+document.addEventListener('click', (e) => {
+  const wrap = document.getElementById('libraryPlusWrap');
+  if (!wrap || !wrap.classList.contains('is-open') || wrap.contains(e.target)) return;
+  wrap.classList.remove('is-open');
+  const btn = document.getElementById('libraryPlusToggle');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const wrap = document.getElementById('libraryPlusWrap');
+  if (!wrap || !wrap.classList.contains('is-open')) return;
+  wrap.classList.remove('is-open');
+  const btn = document.getElementById('libraryPlusToggle');
+  if (btn) { btn.setAttribute('aria-expanded', 'false'); btn.focus(); }
+});
+document.addEventListener('click', (e) => {
+  const dock = document.getElementById('librarySearchDock');
+  if (dock && dock.classList.contains('is-open') && !dock.contains(e.target)) {
+    // Suche bleibt offen, solange etwas getippt ist – sonst einklappen.
+    const input = document.getElementById('librarySearch');
+    if (!input || !input.value.trim()) {
+      dock.classList.remove('is-open');
+      const btn = document.getElementById('librarySearchToggle');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+  }
+});
+
+/* Dashboard-Werkzeugpanel: per Kopfzeile verschiebbar, ohne Persistenz. */
+(function bindDashboardToolsDrag() {
+  const panel = document.querySelector('.dashboard-tools');
+  const handle = panel && panel.querySelector('header');
+  if (!panel || !handle) return;
+
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  let drag = null;
+
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    if (event.target.closest('button, a, input, select, textarea')) return;
+    const rect = panel.getBoundingClientRect();
+    drag = {
+      id: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      left: rect.left,
+      top: rect.top,
+      moved: false
+    };
+    try { handle.setPointerCapture(event.pointerId); } catch { /* capture may be unavailable */ }
+  });
+
+  handle.addEventListener('pointermove', (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+    drag.moved = true;
+    const rect = panel.getBoundingClientRect();
+    const left = clamp(drag.left + dx, 0, Math.max(0, window.innerWidth - rect.width));
+    const top = clamp(drag.top + dy, 0, Math.max(0, window.innerHeight - rect.height));
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top}px`;
+    panel.style.right = 'auto';
+  });
+
+  const finish = (event) => {
+    if (!drag || (event && event.pointerId !== drag.id)) return;
+    drag = null;
+  };
+  handle.addEventListener('pointerup', finish);
+  handle.addEventListener('pointercancel', finish);
+
+  window.addEventListener('resize', () => {
+    if (!panel.style.left && !panel.style.top) return;
+    const rect = panel.getBoundingClientRect();
+    panel.style.left = `${clamp(rect.left, 0, Math.max(0, window.innerWidth - rect.width))}px`;
+    panel.style.top = `${clamp(rect.top, 0, Math.max(0, window.innerHeight - rect.height))}px`;
+  });
 })();

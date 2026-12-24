@@ -289,7 +289,12 @@ function rememberSelection() {
     const vp = el('viewBook');
     if (vp) vp.classList.remove('active');
     const vo = el('viewOffice');
+    vo.classList.remove('reference-preview');
     vo.classList.add('active');
+    const referenceSubtitle = el('referenceOfficeSubtitle');
+    if (referenceSubtitle) referenceSubtitle.remove();
+    const officeHost = el('officeBlocks');
+    if (officeHost) officeHost.removeAttribute('contenteditable');
 
     el('officeTitle').textContent = book.title;
     el('officeKind').textContent = doc.kindLabel(book.office.kind);
@@ -590,6 +595,23 @@ function rememberSelection() {
       if (book && block) setBlockType(book, block, typeSel.value);
     };
     toolbar.appendChild(typeSel);
+
+    // Die schmale Werkzeugleiste zeigt die wichtigsten Formataktionen direkt.
+    // Seltenere Aktionen liegen in einem zugänglichen Mehr-Menü, statt am
+    // Rand abgeschnitten zu werden.
+    const formatButtons = Array.from(toolbar.querySelectorAll('.fw-office-btn'));
+    const directlyVisible = new Set([formatButtons[0], formatButtons[1], formatButtons[2], formatButtons[4]]);
+    const more = document.createElement('details');
+    more.className = 'fw-office-overflow';
+    const moreSummary = document.createElement('summary');
+    moreSummary.textContent = '•••';
+    moreSummary.setAttribute('aria-label', 'Weitere Formatwerkzeuge');
+    const moreMenu = document.createElement('div');
+    moreMenu.className = 'fw-office-overflow-menu';
+    for (const button of formatButtons) if (!directlyVisible.has(button)) moreMenu.appendChild(button);
+    moreMenu.appendChild(typeSel);
+    more.append(moreSummary, moreMenu);
+    toolbar.appendChild(more);
 
     el('officeBack').onclick = closeOffice;
 
