@@ -1165,6 +1165,13 @@ let libraryRevision;
 function contentRevision() {
   return JSON.stringify([state.books.map(b => [b.id, b.updatedAt, b.title, b.folderId]), state.folders]);
 }
+// Accountless guest books are temporary views, not part of the local library.
+function permanentBooks(books) { return (books || []).filter(b => !b?._guestSession); }
+function guestExportDenied(book) {
+  if (!book?._guestSession) return false;
+  setSaveStatus('Gastansicht: Export oder Kopie nicht verfügbar');
+  return true;
+}
 function persistNow(origin) {
   try {
     const next = contentRevision();
@@ -1178,7 +1185,7 @@ function persistNow(origin) {
     if (typeof GrimoireStore !== 'undefined') {
       GrimoireStore.saveNow(state).then(() => setSaveStatus('Lokal gespeichert'), () => setSaveStatus('⚠ Speichern fehlgeschlagen'));
     } else {
-      localStorage.setItem(LS_KEY, JSON.stringify(state));
+      localStorage.setItem(LS_KEY, JSON.stringify(state, (k,v) => k === 'books' && Array.isArray(v) ? permanentBooks(v) : (k && k[0] === '_' ? undefined : v)));
       setSaveStatus('💾 gespeichert');
     }
   } catch {
@@ -1399,7 +1406,7 @@ async function deleteBook(id, ev) {
     ? await FederwerkDialog.confirm('„' + (b.title || 'Unbenannt') + '“ wirklich löschen?', { title: 'Buch löschen', danger: true }).catch(() => false)
     : (typeof confirm !== 'undefined' ? confirm('Buch wirklich löschen?') : true);
   if (!ok) return;
-  window.FederwerkSync?.markDeleted(id);
+  if (!b._guestSession) window.FederwerkSync?.markDeleted(id);
   state.books = state.books.filter(b => b.id !== id);
   // Gelöschte Konflikt-Kopie aus der Badge-Registry nehmen.
   try { if (typeof FederwerkSync !== 'undefined' && FederwerkSync.resolveConflictCopy) FederwerkSync.resolveConflictCopy(id); } catch { /* Anzeige-Only */ }
@@ -1418,7 +1425,7 @@ async function deleteBook(id, ev) {
 }
 function duplicateBook(id, ev) {
   if (ev) ev.stopPropagation();
-  const src = state.books.find(b => b.id === id); if (!src) return;
+  const src = state.books.find(b => b.id === id); if (!src || guestExportDenied(src)) return;
   const copy = JSON.parse(JSON.stringify(src));
   delete copy.cloudRowId;
   copy.id = uid(); copy.title = src.title + ' (Kopie)';
@@ -3868,16 +3875,18 @@ function download(filename, text, type) {
 }
 function exportAllJSON() {
   (async () => {
+    const owned = permanentBooks(state.books);
     const books = (typeof GrimoireStore !== 'undefined')
-      ? await Promise.all(state.books.map(b => GrimoireStore.inlineBook(b)))
-      : state.books;
+      ? await Promise.all(owned.map(b => GrimoireStore.inlineBook(b)))
+      : owned;
+    const selected = owned.some(b => b.id === state.openBookId);
     ensureFoldersLocal();
-    download('grimoire-export.json', JSON.stringify(withFormatMeta({ books, folders: state.folders || [], openBookId: state.openBookId, openPageId: state.openPageId }), null, 2));
+    download('grimoire-export.json', JSON.stringify(withFormatMeta({ books, folders: state.folders || [], openBookId: selected ? state.openBookId : null, openPageId: selected ? state.openPageId : null }), null, 2));
   })().catch(e => alert('Export fehlgeschlagen: ' + e.message));
 }
 function exportBookJSON(id, ev) {
   if (ev) ev.stopPropagation();
-  const b = state.books.find(x => x.id === id); if (!b) return;
+  const b = state.books.find(x => x.id === id); if (!b || guestExportDenied(b)) return;
   (async () => {
     const out = (typeof GrimoireStore !== 'undefined') ? await GrimoireStore.inlineBook(b) : b;
     download('grimoire-' + (b.title || 'buch').replace(/[^\wäöüÄÖÜß-]+/gi, '_') + '.json', JSON.stringify(withFormatMeta(out), null, 2));
@@ -3885,7 +3894,7 @@ function exportBookJSON(id, ev) {
 }
 function exportGoodNotes(id, ev) {
   if (ev) ev.stopPropagation();
-  const b = state.books.find(x => x.id === id); if (!b) return;
+  const b = state.books.find(x => x.id === id); if (!b || guestExportDenied(b)) return;
   (async () => {
     try {
       const out = (typeof GrimoireStore !== 'undefined') ? await GrimoireStore.inlineBook(b) : b;
@@ -4404,11 +4413,11 @@ async function importDocumentsAsPages(ev) {
 }
 
 function exportPagePNG() {
+  const _book = openBook(); if (guestExportDenied(_book)) return;
   const p = currentPage(); if (!p) return;
   (async () => {
     const resolve = (typeof GrimoireStore !== 'undefined')
       ? (ref => GrimoireStore.dataUrl(ref)) : (async ref => ref);
-    const _book = openBook();
     const pd = pageDimsOf(p, _book && _book.paper);
     const c = document.createElement('canvas');
     c.width = pd.w; c.height = pd.h;

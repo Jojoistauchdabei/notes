@@ -657,6 +657,11 @@
   }
 
   function exportPagePDF(fileName) {
+    const book = W.openBook && W.openBook();
+    if (book?._guestSession) {
+      W.setSaveStatus?.('Gastansicht: Export oder Kopie nicht verfügbar');
+      return;
+    }
     const page = currentPage();
     if (!page) return;
     const d = pageDimsOf(page);
