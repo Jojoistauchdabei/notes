@@ -4510,7 +4510,7 @@ async function buildBookFromGN(doc, fileName, members, options) {
 }
 // PDF-Render mit Timeout; Erfolg -> bg setzen, Fehlschlag -> Hinweis-Box
 async function gnRenderPdfPageLazy(pdfBytes, pageNo, bookId, pageId) {
-  const done = async (ok, url) => {
+  const done = async (ok, url, renderError) => {
     const b = state.books.find(x => x.id === bookId);
     const p = b && b.pages.find(x => x.id === pageId);
     if (!p) return;
@@ -4520,7 +4520,9 @@ async function gnRenderPdfPageLazy(pdfBytes, pageNo, bookId, pageId) {
       // evtl. Fallback-Hinweis wieder entfernen
       p.texts = p.texts.filter(t => !stripHtml(t.html).includes('PDF-Hintergrund des Originals'));
     } else if (!p.bg) {
-      p.texts.push({ id: uid(), x: 0.06, y: 0.015, html: '<p><i>GoodNotes-Import: PDF-Hintergrund des Originals nicht übernommen (pdf.js offline nicht ladbar).</i></p>' });
+      const reason = String(renderError || 'unbekannter Renderfehler').slice(0, 180)
+        .replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+      p.texts.push({ id: uid(), x: 0.06, y: 0.015, html: '<p><i>GoodNotes-Import: PDF-Hintergrund nicht gerendert (' + reason + '). Dokument erneut importieren, um es noch einmal zu versuchen.</i></p>' });
     }
     touchBookLazy(bookId);
     persistSoon();
@@ -4529,13 +4531,13 @@ async function gnRenderPdfPageLazy(pdfBytes, pageNo, bookId, pageId) {
     if (visible) renderAll();
     else if (inBook) renderAll();
   };
-  const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('pdf-timeout')), 25000));
+  const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('pdf-timeout')), 90000));
   try {
     const url = await Promise.race([gnRenderPdfPage(pdfBytes, pageNo, 1000), timeout]);
     done(true, url);
   } catch (e) {
     console.warn('PDF-Hintergrund Seite ' + pageNo + ':', e);
-    done(false);
+    done(false, '', e && e.message || e);
   }
 }
 function touchBookLazy(bookId) {
