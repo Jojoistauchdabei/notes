@@ -92,8 +92,8 @@ function readBody(req, max) {
   });
 }
 
-const readJson = async (req) => {
-  const raw = await readBody(req);
+const readJson = async (req, max) => {
+  const raw = await readBody(req, max);
   if (!raw.length) return {};
   try { return JSON.parse(raw.toString('utf8')); }
   catch { throw Object.assign(new Error('Ungültiges JSON.'), { status: 400 }); }
@@ -368,6 +368,50 @@ async function handleApi(req, res, u) {
     if (chatAction[1] === 'send') body.messages = aiMessages(body);
     const result = await require('./chatgpt')(chatAction[1], user.id, auth.parseCookies(req.headers.cookie)[auth.COOKIE], body, { origin: req.headers.origin });
     return sendJson(res, 200, result, { 'Cache-Control': 'no-store' });
+  }
+
+  // ---- Stundenplan (WebUntis) ----
+  // Der Schulserver wird ausschließlich serverseitig angesprochen; die
+  // Zugangsdaten liegen verschlüsselt pro Nutzer auf dem Server. Aktivierung
+  // und optionaler Stundentimer sind getrennte, jederzeit änderbare
+  // Einstellungen, damit die Integration ohne erneute Anmeldung bei WebUntis
+  // deaktiviert werden kann.
+  const timetableRoute = /^\/api\/timetable\/(config|preferences|test|current)$/.exec(p);
+  if (timetableRoute) {
+    const timetable = require('./webuntis.js');
+    const action = timetableRoute[1];
+    const noStore = { 'Cache-Control': 'no-store' };
+    if ((m === 'PUT' || m === 'POST' || m === 'PATCH') &&
+        !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
+      return sendJson(res, 415, { error: 'JSON erforderlich.' }, noStore);
+    }
+    if (action === 'config' && m === 'GET') {
+      return sendJson(res, 200, { config: timetable.getConfig(user.id) }, noStore);
+    }
+    if (action === 'config' && (m === 'PUT' || m === 'POST')) {
+      const body = await readJson(req, 32 * 1024);
+      return sendJson(res, 200, { config: await timetable.saveConfig(user.id, body) }, noStore);
+    }
+    if (action === 'config' && m === 'DELETE') {
+      return sendJson(res, 200, { config: await timetable.deleteConfig(user.id) }, noStore);
+    }
+    if (action === 'preferences' && (m === 'PUT' || m === 'POST' || m === 'PATCH')) {
+      const body = await readJson(req, 8 * 1024);
+      return sendJson(res, 200, { config: timetable.savePreferences(user.id, body) }, noStore);
+    }
+    if (action === 'test' && m === 'POST') {
+      const body = await readJson(req, 32 * 1024);
+      return sendJson(res, 200, await timetable.testConfig(user.id, body), noStore);
+    }
+    if (action === 'current' && m === 'GET') {
+      const data = await timetable.getTimetable(user.id, {
+        date: u.searchParams.get('date') || undefined,
+        from: u.searchParams.get('from') || undefined,
+        to: u.searchParams.get('to') || undefined,
+        refresh: u.searchParams.get('refresh') === '1' || u.searchParams.get('refresh') === 'true',
+      });
+      return sendJson(res, 200, data, noStore);
+    }
   }
 
   // ---- Dokumente ----

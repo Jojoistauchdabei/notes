@@ -184,6 +184,26 @@
   const saveLearnProgress = (p) => call('PUT', '/api/learn/progress', p).then((j) => j.progress);
   const listLearnProgress = () => call('GET', '/api/learn/progress').then((j) => j.progress);
 
+  /* ---- Stundenplan (WebUntis, serverseitiger Proxy) ---- */
+  const timetableConfig = () => call('GET', '/api/timetable/config').then((j) => j.config);
+  const saveTimetableConfig = (input) =>
+    call('PUT', '/api/timetable/config', input).then((j) => j.config);
+  const testTimetableConfig = (input) => call('POST', '/api/timetable/test', input);
+  const deleteTimetableConfig = () =>
+    call('DELETE', '/api/timetable/config').then((j) => j.config);
+  const saveTimetablePreferences = (input) =>
+    call('PUT', '/api/timetable/preferences', input).then((j) => j.config);
+  const timetableCurrent = (opts) => {
+    const o = opts || {};
+    const q = new URLSearchParams();
+    if (o.date) q.set('date', o.date);
+    if (o.from) q.set('from', o.from);
+    if (o.to) q.set('to', o.to);
+    if (o.refresh) q.set('refresh', '1');
+    const qs = q.toString();
+    return call('GET', '/api/timetable/current' + (qs ? '?' + qs : ''));
+  };
+
   /* ---- Live-Kanal ----
    *
    * SSE statt WebSocket: Reconnect, Last-Event-ID und die HTTP-Semantik sind
@@ -219,6 +239,8 @@
     guestShareCreate, guestShareList, guestWebCreate, guestWebContent, guestWebStatus, guestJoin, guestEvents, guestAppend,
     subscribe, health,
     saveLearnProgress, listLearnProgress,
+    timetableConfig, saveTimetableConfig, testTimetableConfig,
+    deleteTimetableConfig, saveTimetablePreferences, timetableCurrent,
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

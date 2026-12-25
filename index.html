@@ -63,6 +63,7 @@
     <symbol id="i-broadcast" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/><circle cx="12" cy="12" r="2"/></symbol>
     <symbol id="i-present" viewBox="0 0 24 24"><path d="M2 3h20"/><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"/><path d="m7 21 5-5 5 5"/></symbol>
     <symbol id="i-chat" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
     <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.3l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15"/></symbol>
     <symbol id="i-pages" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></symbol>
@@ -228,11 +229,25 @@
         <header class="dash-topbar">
           <label class="dash-search"><svg class="ico"><use href="#i-solid-search"/></svg><input id="librarySearch" type="search" aria-label="Bibliothek durchsuchen" placeholder="Suchen in Federwerk …" oninput="renderLibrarySoon()"></label>
           <div class="dash-top-status" role="status"><span></span></div>
+          <button type="button" class="dash-ai timetable-topbar-btn" id="timetableTopbarBtn" aria-label="Stundenplan öffnen" title="Stundenplan" onclick="FederwerkTimetable.open()" hidden><svg class="ico" aria-hidden="true"><use href="#i-calendar"/></svg></button>
           <button type="button" class="dash-ai" aria-label="KI-Chat öffnen" title="KI-Chat" onclick="toggleHomeChat()"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6Z"/><path d="m19 15 1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></svg></button>
           <button class="dash-user" aria-label="Konto verwalten" onclick="FederwerkFilesUI.openSettings()"><svg class="ico"><use href="#i-outline-people"/></svg>Konto</button>
         </header>
         <div class="library-layout">
           <section class="library-main" aria-live="polite">
+            <section class="timetable-widget" id="timetableWidget" aria-label="Stundenplan" hidden>
+              <div class="timetable-widget-copy">
+                <span class="timetable-widget-kicker" id="timetableWidgetKicker">Stundenplan</span>
+                <strong class="timetable-widget-title" id="timetableWidgetTitle">Stundenplan wird geladen …</strong>
+                <span class="timetable-widget-meta" id="timetableWidgetMeta"></span>
+              </div>
+              <div class="timetable-widget-timer" id="timetableWidgetTimer" hidden>
+                <span>Stunde endet in</span>
+                <strong id="timetableWidgetRemaining">00:00</strong>
+                <i class="timetable-widget-progress" aria-hidden="true"><b id="timetableWidgetProgress"></b></i>
+              </div>
+              <button type="button" class="mini-button timetable-widget-open" onclick="FederwerkTimetable.open()">Plan öffnen</button>
+            </section>
             <div id="conflictBanner" class="conflict-banner no-print" style="display:none" role="alert"></div>
             <div class="dash-section-head"><h2 id="libraryHeading">Deine Arbeitsbereiche</h2>
               <div class="library-actions">
@@ -571,6 +586,49 @@
           <textarea id="settingsAutocorrectTest" data-fw-autocorrect rows="2" placeholder="Tippe z. B. Tastertur und drücke die Leertaste."></textarea>
         </section>
 
+        <section class="settings-section" id="timetableSettingsSection" aria-labelledby="setTimetable">
+          <h3 class="settings-title" id="setTimetable">Stundenplan (WebUntis)</h3>
+          <div id="timetableSettingsStatus" class="settings-status" aria-live="polite">Wird geladen …</div>
+          <div class="settings-actions timetable-settings-toggles">
+            <label class="settings-toggle"><input id="timetableEnabled" type="checkbox" onchange="FederwerkTimetable.setEnabled(this.checked)"> Integration aktiv</label>
+            <label class="settings-toggle"><input id="timetableLessonTimer" type="checkbox" onchange="FederwerkTimetable.setLessonTimer(this.checked)"> Timer für die Restzeit der laufenden Stunde anzeigen</label>
+            <label class="settings-toggle"><input id="gongEnabled" type="checkbox" onchange="FederwerkTimetable.setGongEnabled(this.checked)"> Gong-Ansichten aktiv</label>
+            <label class="settings-group-label" for="gongDesign">Gong-Design:</label>
+            <select id="gongDesign" onchange="FederwerkTimetable.setGongDesign(this.value)">
+              <option value="auto">auto</option>
+              <option value="hell">hell</option>
+              <option value="dunkel">dunkel</option>
+              <option value="schwarz">schwarz</option>
+              <option value="mitternacht">mitternacht</option>
+              <option value="ozean">ozean</option>
+              <option value="wald">wald</option>
+              <option value="abendrot">abendrot</option>
+              <option value="glas">glas</option>
+              <option value="eigen">eigen</option>
+            </select>
+          </div>
+          <form id="timetableConfigForm" class="timetable-settings-form" autocomplete="off" onsubmit="event.preventDefault(); FederwerkTimetable.saveCredentials()">
+            <label for="timetableServer">Server</label>
+            <input id="timetableServer" type="url" inputmode="url" maxlength="300" placeholder="https://schule.webuntis.com" required>
+            <label for="timetableSchool">Schule (Login-Name)</label>
+            <input id="timetableSchool" type="text" maxlength="100" placeholder="z. B. gymnasium-musterstadt" required>
+            <label for="timetableUsername">Benutzername</label>
+            <input id="timetableUsername" type="text" maxlength="200" autocomplete="username" required>
+            <label for="timetablePassword">Passwort</label>
+            <input id="timetablePassword" type="password" maxlength="500" autocomplete="current-password" placeholder="Wird verschlüsselt auf dem Server gespeichert">
+            <div class="settings-actions">
+              <button type="button" class="mini-button" id="timetableTestBtn" onclick="FederwerkTimetable.testCredentials()">Verbindung testen</button>
+              <button type="submit" class="mini-button" id="timetableSaveBtn">Speichern</button>
+              <button type="button" class="inactive" id="timetableDisconnectBtn" onclick="FederwerkTimetable.disconnect()" hidden>Trennen</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="settings-section" id="creditsSection" aria-labelledby="setCredits">
+          <h3 class="settings-title" id="setCredits">Credits</h3>
+          <div class="settings-status" id="creditsStatus">Gong – https://github.com/LeviiiCraft/gong-untis-widget (Lizenz: Alle Rechte vorbehalten)</div>
+        </section>
+
         <section class="settings-section" aria-labelledby="setCloud">
           <h3 class="settings-title" id="setCloud">Cloud &amp; Sync</h3>
           <div id="awDbStatus" class="settings-status" aria-live="polite">Noch kein Abgleich in dieser Sitzung.</div>
@@ -683,6 +741,38 @@
         <span id="learnFoot" style="font-size:12px;align-self:center;opacity:.75"></span>
         <span style="display:flex;gap:8px">
           <button type="button" class="inactive" onclick="federwerkLearnClose()" aria-label="Schließen">Schließen</button>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <!-- STUNDENPLAN-OVERLAY: WebUntis-Stunden (js/timetable.js) -->
+  <div id="timetableOverlay" class="editor-overlay" onclick="if (event.target === this) FederwerkTimetable.close()">
+    <div class="editor-modal timetable-modal" role="dialog" aria-modal="true" aria-labelledby="timetableTitle">
+      <div class="editor-header">
+        <div class="editor-header-title" id="timetableTitle">Stundenplan</div>
+        <button type="button" class="mini-button" onclick="FederwerkTimetable.close()" style="font-size: 14px; padding: 2px 8px; line-height: 1;" aria-label="Stundenplan schließen">✕</button>
+      </div>
+      <div class="timetable-toolbar" role="group" aria-label="Tag und Aktualisierung">
+        <button type="button" class="mini-button" onclick="FederwerkTimetable.shiftDay(-1)">← Vortag</button>
+        <button type="button" class="mini-button" onclick="FederwerkTimetable.goToday()">Heute</button>
+        <input type="date" id="timetableDate" aria-label="Datum wählen" onchange="FederwerkTimetable.setDate(this.value)">
+        <button type="button" class="mini-button" onclick="FederwerkTimetable.shiftDay(1)">Folgetag →</button>
+        <button type="button" class="mini-button" onclick="FederwerkTimetable.refresh(true)" title="Stunden neu von WebUntis holen">↻ Aktualisieren</button>
+        <span class="timetable-view-switch" role="group" aria-label="Gong-Ansicht">
+          <button type="button" class="mini-button" data-gong-view="jetzt" onclick="FederwerkTimetable.setGongView('jetzt')">Jetzt</button>
+          <button type="button" class="mini-button" data-gong-view="tag" onclick="FederwerkTimetable.setGongView('tag')">Tag</button>
+          <button type="button" class="mini-button" data-gong-view="woche" onclick="FederwerkTimetable.setGongView('woche')">Woche</button>
+          <button type="button" class="mini-button" data-gong-view="countdown" onclick="FederwerkTimetable.setGongView('countdown')">Countdown</button>
+          <button type="button" class="mini-button" data-gong-view="ausfall" onclick="FederwerkTimetable.setGongView('ausfall')">Ausfälle</button>
+          <button type="button" class="mini-button" data-gong-view="klausur" onclick="FederwerkTimetable.setGongView('klausur')">Klausuren</button>
+        </span>
+      </div>
+      <div id="timetableBody" class="timetable-body" aria-live="polite"></div>
+      <div class="editor-footer" style="justify-content:space-between">
+        <span id="timetableFoot" style="font-size:12px;align-self:center;opacity:.75"></span>
+        <span style="display:flex;gap:8px">
+          <button type="button" class="inactive" onclick="FederwerkTimetable.close()" aria-label="Schließen">Schließen</button>
         </span>
       </div>
     </div>
@@ -809,7 +899,7 @@
         <button type="button" class="mini-button" onclick="FederwerkP2P && FederwerkP2P.close()" style="font-size:14px;padding:2px 8px;line-height:1" aria-label="P2P-Sync schließen">✕</button>
       </div>
       <div class="p2p-body">
-        <p class="p2p-hint">Direkter Abgleich ohne Cloud: Im lokalen Netzwerk (WLAN/Hotspot) tauschen zwei Geräte je einen Verbindungscode aus. Bluetooth verbindet, sofern ein kompatibler BLE-Peer erreichbar ist. Es werden nur fehlende oder neuere Notizbücher/Ordner übernommen.</p>
+        <p class="p2p-hint">Direkter Abgleich ohne Cloud über WebRTC im lokalen Netzwerk (WLAN/Hotspot). Beide Geräte tauschen Verbindungscodes aus. Es werden nur fehlende oder neuere Notizbücher und Ordner übernommen.</p>
         <div class="p2p-grid">
           <section>
             <h3>Gerät A · Angebot</h3>
@@ -830,10 +920,6 @@
             <textarea id="p2pAnswerOut" rows="3" readonly placeholder="Antwort-Code erscheint hier"></textarea>
             <button type="button" class="mini-button" id="p2pCopyAnswer">Antwort kopieren</button>
           </section>
-        </div>
-        <div class="p2p-bt-row">
-          <button type="button" class="mini-button" id="p2pBtBtn">🔵 Bluetooth-Peer verbinden</button>
-          <span class="p2p-hint">Web Bluetooth: nur Chromium/Android mit BLE-Unterstützung.</span>
         </div>
         <div id="p2pStatus" class="p2p-status" role="status" aria-live="polite">Bereit.</div>
       </div>
@@ -950,6 +1036,7 @@
   <script src="js/present.js"></script>
   <script src="js/sha256.js"></script>
   <script src="js/api.js"></script>
+  <script src="js/timetable.js"></script>
   <script src="js/appwrite-files.js"></script>
   <script src="js/appwrite-sync.js"></script>
   <script src="js/liveshare.js"></script>

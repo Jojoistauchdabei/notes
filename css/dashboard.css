@@ -204,3 +204,19 @@
 #libraryGrid .ink-card .folder-badge {background:none;color:var(--muted);padding:0;min-height:20px;box-shadow:none;border:0;max-width:45%;overflow:hidden;white-space:nowrap;justify-content:flex-start}
 #libraryGrid .ink-card .notebook-meta {flex-wrap:nowrap;font-size:12px}
 #libraryGrid .ink-card .notebook-menu-btn {background:var(--surface,#fffaf3);color:var(--ink);border:0;box-shadow:0 2px 6px #0001}
+
+/* Stundenplan-Karte im Dashboard (nur bei aktiver WebUntis-Integration). */
+.timetable-widget {display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:0 0 18px;padding:12px 16px;background:var(--surface,#fffdf9);border:1px solid var(--border,#f0e6d2);border-radius:18px;box-shadow:0 2px 8px #5a40200c;color:var(--ink,#503d2d)}
+.timetable-widget[hidden],.timetable-topbar-btn[hidden] {display:none!important}
+.timetable-widget-copy {display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 220px}
+.timetable-widget-kicker {font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted,#8a7560)}
+.timetable-widget-title {font-size:17px;color:var(--ink,#3b2a1a);overflow-wrap:anywhere}
+.timetable-widget-meta {font-size:13px;color:var(--muted,#7a6a56);overflow-wrap:anywhere}
+.timetable-widget-timer {display:flex;flex-direction:column;align-items:flex-end;gap:3px;min-width:132px}
+.timetable-widget-timer[hidden] {display:none!important}
+.timetable-widget-timer span {font-size:11px;color:var(--muted,#8a7560)}
+.timetable-widget-timer strong {font-size:24px;line-height:1;font-variant-numeric:tabular-nums;color:var(--accent,#c95f31)}
+.timetable-widget-progress {display:block;width:100%;height:4px;border-radius:999px;background:color-mix(in srgb,var(--accent,#c95f31) 18%,transparent);overflow:hidden}
+.timetable-widget-progress b {display:block;height:100%;width:0;border-radius:inherit;background:var(--accent,#c95f31)}
+.timetable-widget-open {flex:0 0 auto}
+@media (max-width:640px){.timetable-widget{align-items:flex-start}.timetable-widget-timer{align-items:flex-start;min-width:110px}.timetable-widget-open{margin-left:auto}}

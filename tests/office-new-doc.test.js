@@ -96,7 +96,10 @@ describe('Office: Knopf, der den Writer öffnet', () => {
     // weiter, statt den Writer zu öffnen.
     assert.match(app, /if \(b0 && isOfficeDoc\(b0\)\) \{ openOfficeDoc\(id\); return; \}/,
       'ein Klick auf eine Office-Karte oeffnet den Writer');
-    assert.match(app, /function openOfficeDoc\(id\)[\s\S]{0,120}FederwerkOfficeWriter\.openBook\(id\)/,
+    const openStart = app.indexOf('function openOfficeDoc(id)');
+    const openEnd = app.indexOf('\nfunction isFlashDeck', openStart);
+    assert.ok(openStart >= 0 && openEnd > openStart, 'openOfficeDoc ist vorhanden');
+    assert.match(app.slice(openStart, openEnd), /FederwerkOfficeWriter\.openBook\(id\)/,
       'openOfficeDoc oeffnet den Writer');
   });
 

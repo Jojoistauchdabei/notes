@@ -77,6 +77,36 @@ async function call(method, p, body, opts = {}) {
   r = await call('POST', '/api/auth/login', { email: 'x@example.org', password: 'falsch' });
   ok('falsches Passwort 401', r.status === 401, 'status=' + r.status);
 
+  console.log('\n== Stundenplan (WebUntis) ==');
+  cookie = '';
+  r = await call('GET', '/api/timetable/config');
+  ok('Zeitplan ohne Session 401', r.status === 401, 'status=' + r.status);
+  r = await call('POST', '/api/auth/login', { email: 'x@example.org', password: 'passwort123' });
+  ok('Login fuer Zeitplan-Test', r.status === 200, JSON.stringify(r.data));
+  r = await call('GET', '/api/timetable/config');
+  ok('Zeitplan-Konfiguration default', r.status === 200 && r.data.config.configured === false &&
+    r.data.config.enabled === true && r.data.config.lessonTimer === false, JSON.stringify(r.data));
+  r = await call('GET', '/api/timetable/current');
+  ok('Zeitplan ohne Einrichtung 409', r.status === 409, 'status=' + r.status);
+  r = await call('PUT', '/api/timetable/preferences', { enabled: 'nein' });
+  ok('Ungueltige Preference 400', r.status === 400, 'status=' + r.status);
+  r = await fetch(base + '/api/timetable/preferences', { method: 'PUT', headers: { cookie }, body: JSON.stringify({ enabled: false }) });
+  ok('Zeitplan-Put ohne JSON-Content-Type 415', r.status === 415, 'status=' + r.status);
+  r = await call('PUT', '/api/timetable/preferences', { enabled: false });
+  ok('Preference deaktiviert', r.status === 200 && r.data.config.enabled === false, JSON.stringify(r.data));
+  r = await call('GET', '/api/timetable/config');
+  ok('Konfiguration nach Deaktivierung', r.data.config.enabled === false, JSON.stringify(r.data));
+  r = await call('GET', '/api/timetable/current');
+  ok('Aktueller Stundenplan gesperrt, wenn deaktiviert', r.status === 409, 'status=' + r.status);
+  r = await call('PUT', '/api/timetable/preferences', { enabled: true, lessonTimer: true });
+  ok('Preference Timer aktiviert', r.status === 200 && r.data.config.lessonTimer === true, JSON.stringify(r.data));
+  r = await call('PUT', '/api/timetable/preferences', { gongEnabled: true, gongDesign: 'hell' });
+  ok('Gong-Ansichten aktiviert', r.status === 200 && r.data.config.gongEnabled === true && r.data.config.gongDesign === 'hell', JSON.stringify(r.data));
+  r = await call('PUT', '/api/timetable/preferences', { gongDesign: 'invalid' });
+  ok('Ungueltiges Gong-Design 400', r.status === 400, 'status=' + r.status);
+  r = await call('PUT', '/api/timetable/config', { server: 'https://example.invalid' });
+  ok('Konfiguration ohne Zugangswort 400', r.status === 400, 'status=' + r.status);
+
   console.log('\n== ChatGPT-Konfiguration ==');
   process.env.FW_CHATGPT_MODE = 'disabled';
   r = await call('POST', '/api/ai/chatgpt/status', {}, {headers:{origin:base}});

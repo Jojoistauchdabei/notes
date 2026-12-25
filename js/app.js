@@ -5572,6 +5572,7 @@ function openSettingsPage() {
   if (!ov) return;
   ov.classList.add('active');
   syncSettingsPage();
+  try { if (window.FederwerkTimetable) window.FederwerkTimetable.onSettingsOpen(); } catch { /* optional */ }
   try { if (window.FederwerkFilesUI) window.FederwerkFilesUI.refresh(true); } catch { /* optional */ }
 }
 function closeSettingsPage() {

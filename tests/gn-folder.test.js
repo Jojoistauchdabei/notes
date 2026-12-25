@@ -102,3 +102,70 @@ test('gn-folder: GoodNotes-Ordner-ZIP mit verschachtelter .goodnotes-Datei', asy
   assert.equal(doc.pages.length, 2);
   assert.equal(plan.files[0].title, 'Notizen');
 });
+
+test('gn-folder: verschachtelter GoodNotes-Import mappt alle Seiten ohne ungültige Koordinaten', async () => {
+  const sample = fs.readFileSync(path.join(__dirname, 'fixtures', 'Notizen.goodnotes'));
+  const outer = makeZip([
+    { name: 'InfoQ1/Mathe/Notizen.goodnotes', data: sample },
+  ]);
+  const members = await GNZip.readZip(outer);
+  const item = GNFolder.planArchive(members).files[0];
+  const inner = await GNZip.readZip(new Uint8Array(item.bytes));
+  const doc = GoodNotes.parseDocument(inner, item.title);
+
+  assert.equal(doc.pages.length, 2);
+  let mappedStrokes = 0;
+  let mappedTexts = 0;
+  for (const page of doc.pages) {
+    const mapped = GoodNotes.mapPage(page);
+    mappedStrokes += mapped.strokes.length;
+    mappedTexts += mapped.texts.length;
+    for (const stroke of mapped.strokes) {
+      assert.ok(stroke.points.length > 0);
+      for (const point of stroke.points) {
+        assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y));
+      }
+    }
+    for (const text of mapped.texts) {
+      assert.ok(Number.isFinite(text.x) && Number.isFinite(text.y));
+      assert.equal(typeof text.html, 'string');
+    }
+  }
+  assert.ok(mappedStrokes > 0);
+  assert.ok(mappedTexts > 0);
+});
+
+test('gn-folder: vorhandener Klausur2-Batch verarbeitet jede GoodNotes-Datei', async (t) => {
+  const archiveRoot = '/home/jonas/.t3/scratch/2026-12-06-home-jonas-downloads-klausur2-zip-bacf6d1a/klausur2/Klausur2';
+  if (!fs.existsSync(archiveRoot)) {
+    t.skip('Klausur2-Export nicht in dieser Umgebung vorhanden');
+    return;
+  }
+  const files = [];
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(full);
+      else if (/\.goodnotes$/i.test(entry.name)) files.push(full);
+    }
+  };
+  visit(archiveRoot);
+  assert.equal(files.length, 17, 'erwartet alle 17 entpackten Dokumente aus dem Ordnerexport');
+  for (const file of files) {
+    const members = await GNZip.readZip(new Uint8Array(fs.readFileSync(file)));
+    const doc = GoodNotes.parseDocument(members, path.basename(file, '.goodnotes'));
+    assert.ok(doc.pages.length > 0, path.relative(archiveRoot, file) + ': keine Seiten');
+    for (const page of doc.pages) {
+      const mapped = GoodNotes.mapPage(page);
+      for (const stroke of mapped.strokes) {
+        assert.ok(stroke.points.length > 0, path.relative(archiveRoot, file) + ': leerer Strich');
+        for (const point of stroke.points) {
+          assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y), path.relative(archiveRoot, file) + ': ungültige Koordinate');
+        }
+      }
+      for (const text of mapped.texts) {
+        assert.ok(Number.isFinite(text.x) && Number.isFinite(text.y), path.relative(archiveRoot, file) + ': ungültige Textposition');
+      }
+    }
+  }
+});
