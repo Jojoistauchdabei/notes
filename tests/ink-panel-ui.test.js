@@ -8,7 +8,13 @@ const source = fs.readFileSync(path.join(__dirname, '../js/ink-editor.js'),'utf8
 const css = fs.readFileSync(path.join(__dirname, '../css/ink-editor.css'),'utf8');
 // Evaluate the actual panel controller in a DOM-free environment: init exits
 // when there is no editor view. Exercise state and focus, not isolated regexes.
-const context = vm.createContext({document:{getElementById:()=>null}});
+class NoopObserver {observe(){} disconnect(){}}
+const context = vm.createContext({
+  document:{getElementById:()=>null,querySelectorAll:()=>[],querySelector:()=>null},
+  window:{visualViewport:null,addEventListener(){}},
+  ResizeObserver:NoopObserver,MutationObserver:NoopObserver,
+  innerWidth:1024,innerHeight:768
+});
 vm.runInContext(source,context);
 const create = context.createInkPanelController;
 function fakeTrigger() {

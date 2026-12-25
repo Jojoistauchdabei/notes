@@ -29,9 +29,10 @@ describe('pageflow/einbau', () => {
     assert.ok(/id="drawCanvas"[^>]*data-part="drawCanvas"/.test(html), 'Canvas traegt data-part');
   });
 
-  it('der alte Wheel-/Swipe-Hijack ist entfernt (kein preventDefault auf Wheel)', () => {
+  it('natives Scrollen bleibt erhalten; Wheel zoomt nur mit Ctrl/Meta', () => {
     const app = read('js/app.js');
-    assert.ok(!app.includes("addEventListener('wheel'"), 'kein wheel-Listener mehr');
+    assert.match(app, /sc\.addEventListener\('wheel',[\s\S]*?if \(!e\.ctrlKey && !e\.metaKey\) return;[\s\S]*?e\.preventDefault\(\)/,
+      'wheel events ohne Ctrl oder Meta werden nicht abgefangen');
     assert.ok(!app.includes('scrollNavEnabled'), 'kein Scroll-Nav-Status mehr');
     assert.ok(!app.includes('GrimoireScrollNav'), 'keine Referenz auf das alte Modul');
     assert.ok(!fs.existsSync(path.join(root, 'js/scrollnav.js')), 'js/scrollnav.js geloescht');

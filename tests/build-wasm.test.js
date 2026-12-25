@@ -29,6 +29,22 @@ function makeRoot() {
     'fs.mkdirSync(process.env.DIST_DIR, { recursive: true });\n' +
     'fs.writeFileSync(process.env.DIST_DIR + "/index.html", "<!doctype html>");\n' +
     'console.log("build: stub");\n');
+  fs.writeFileSync(path.join(dir, 'scripts', 'artcraft-web.js'), 'module.exports = function () {};\n');
+  // build.js emits the separately loaded Matrix SDK before it handles the
+  // optional Office/Craft engines. Keep this isolated fixture independent of
+  // the repository's installed node_modules while preserving that build step.
+  const bin = path.join(dir, 'node_modules', '.bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const esbuild = path.join(bin, 'esbuild');
+  fs.writeFileSync(esbuild,
+    '#!/usr/bin/env node\n' +
+    'const fs=require("node:fs");\n' +
+    'const out=process.argv.find(x=>x.startsWith("--outfile="));\n' +
+    'if(out){fs.mkdirSync(require("node:path").dirname(out.slice(10)),{recursive:true});fs.writeFileSync(out.slice(10),"// fixture bundle\\n");}\n');
+  fs.chmodSync(esbuild, 0o755);
+  const crypto = path.join(dir, 'node_modules', '@matrix-org', 'matrix-sdk-crypto-wasm', 'pkg');
+  fs.mkdirSync(crypto, { recursive: true });
+  fs.writeFileSync(path.join(crypto, 'matrix_sdk_crypto_wasm_bg.wasm'), Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
   return dir;
 }
 
