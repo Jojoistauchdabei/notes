@@ -389,8 +389,11 @@ function bindInkDrag(panel, grip, rotate = false) {
     const w = viewport?.width || innerWidth, h = viewport?.height || innerHeight;
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const dx = Math.max(x, Math.min(rect.left,x+w-rect.width))-rect.left;
-    const dy = Math.max(y, Math.min(rect.top,y+h-rect.height))-rect.top;
+    const header = document.querySelector('.app-header');
+    const nav = document.querySelector('.ink-editor.active .ink-nav');
+    const top = Math.max(y,nav?.getBoundingClientRect().bottom || header?.getBoundingClientRect().bottom || 0);
+    const dx = Math.max(x+6, Math.min(rect.left,x+w-rect.width-6))-rect.left;
+    const dy = Math.max(top+6, Math.min(rect.top,y+h-rect.height-6))-rect.top;
     if (Math.abs(dx) > .1) el.style.left = (parseFloat(el.style.left)+dx)+'px';
     if (Math.abs(dy) > .1) el.style.top = (parseFloat(el.style.top)+dy)+'px';
   }

@@ -56,6 +56,11 @@ und wird über den bestehenden Cloudflare-Tunnel veröffentlicht
 - Die PocketBase-Datenbank der iPad-App bleibt unter `/_/` und `/api/collections/…`
   erreichbar (Pfad-Aufteilung in nginx).
 
+Bei gemeinsamem nginx müssen Downloads unter `/api/files/<64-stelliger SHA-256>`
+an Federwerk gehen. Die PocketBase-Regel lautet dafür
+`location ~ "^/api/files/(?![0-9a-f]{64}$)." { ... }`. So bleiben die mehrteiligen
+PocketBase-Pfade bei PocketBase und die Hash-Pfade fallen an Federwerk zurück.
+
 Das Web-ZIP am Release bleibt als portables Artefakt für andere Hosts erhalten.
 
 ## Web-Build-Größe

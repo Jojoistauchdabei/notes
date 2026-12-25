@@ -203,4 +203,19 @@ body.split-on .ink-editor .split-pane.active {outline:2px solid #deba95}
 
 .ink-nav .ink-page-add {margin-left:auto}
 .ink-editor .stage-scroll {overflow-x:auto;touch-action:pan-x pan-y;overflow-anchor:none}
-.ink-editor .stage-stack {width:var(--paper-width,100%);max-width:none}
+.ink-editor .stage-stack {width:calc(100% * var(--paper-scale,1));max-width:none}
+
+/* Keep the page in unzoomed coordinates. Scale paper, ink, text and images together. */
+@media screen {
+  .ink-editor .stage-stack .page-slot>.stage {
+    width:calc(100% / var(--paper-scale,1));
+    height:calc(100% / var(--paper-scale,1));
+    transform-origin:top left;
+    transform:scale(var(--paper-scale,1));
+  }
+  body:has(.ink-editor.active) #toolbar:not(.is-hidden) {
+    max-height:calc(100dvh - var(--ink-head) - var(--ink-nav) - env(safe-area-inset-top) - 16px);
+  }
+  body:has(.ink-editor.active) #toolbar.is-vertical {max-width:min(320px,calc(100vw - 24px))}
+  .ink-side .ink-palette[style*="position: fixed"] {max-height:calc(100dvh - var(--ink-head) - var(--ink-nav) - env(safe-area-inset-top) - 16px)}
+}

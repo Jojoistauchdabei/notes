@@ -346,7 +346,7 @@ function ensureStackFor(i) {
   if (f.zoomBook !== b?.id) {
     f.zoomBook = b?.id;
     f.paperZoom = 1;
-    stack.style.removeProperty('--paper-width');
+    stack.style.removeProperty('--paper-scale');
   }
   const sig = pages.map(p => p.id).join('|');
   const dims = [];
@@ -1009,18 +1009,46 @@ function bindPaperZoom(sc, i) {
     return {x:(a.clientX+b.clientX)/2-rect.left, y:(a.clientY+b.clientY)/2-rect.top,
       distance:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)};
   }
+  function anchor(start) {
+    const frame = sc.getBoundingClientRect();
+    const flow = flowOf(i);
+    const slot = flow.slots.find(node => node.getBoundingClientRect().bottom >= start.y + frame.top);
+    if (!slot) return null;
+    const rect = slot.getBoundingClientRect();
+    return {start,slot,zoom:flow.paperZoom || 1,
+      u:(start.x+frame.left-rect.left)/rect.width,v:(start.y+frame.top-rect.top)/rect.height};
+  }
+  function applyZoom({slot,u,v}, now, requested) {
+    const flow = flowOf(i);
+    const scale = Math.max(1,Math.min(4,requested));
+    if (scale !== flow.paperZoom) {
+      flow.paperZoom = scale;
+      stackFor(i).style.setProperty('--paper-scale',String(scale));
+      measureFlow(i);
+    }
+    const rect = slot.getBoundingClientRect(), frame = sc.getBoundingClientRect();
+    sc.scrollLeft += rect.left-frame.left+u*rect.width-now.x;
+    sc.scrollTop += rect.top-frame.top+v*rect.height-now.y;
+    onFlowScrollFor(i);
+  }
+  sc.addEventListener('wheel', e => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const frame = sc.getBoundingClientRect();
+    const point = {x:e.clientX-frame.left,y:e.clientY-frame.top};
+    const origin = anchor(point);
+    if (!origin) return;
+    const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? frame.height : 1);
+    applyZoom(origin,point,origin.zoom*Math.exp(-delta*.002));
+  }, {passive:false});
   sc.addEventListener('touchstart', e => {
     const touches = fingers(e);
     pinch = null;
     if (touches.length !== 2 || drawing?.pointerType === 'pen') return;
     const start = geometry(touches);
     if (start.distance < 1) return;
-    const flow = flowOf(i);
-    const slot = flow.slots.find(node => node.getBoundingClientRect().bottom >= start.y + sc.getBoundingClientRect().top);
-    if (!slot) return;
-    const rect = slot.getBoundingClientRect(), frame = sc.getBoundingClientRect();
-    pinch = {start,slot,zoom:flow.paperZoom || 1,
-      u:(start.x+frame.left-rect.left)/rect.width,v:(start.y+frame.top-rect.top)/rect.height};
+    pinch = anchor(start);
+    if (!pinch) return;
     if (e.cancelable) e.preventDefault();
   }, {passive:false});
   sc.addEventListener('touchmove', e => {
@@ -1029,23 +1057,13 @@ function bindPaperZoom(sc, i) {
     if (touches.length !== 2) return;
     if (e.cancelable) e.preventDefault();
     const now = geometry(touches);
-    const {start,slot,zoom,u,v} = pinch;
+    const {start,zoom} = pinch;
     if (!pinch.moved && Math.abs(now.distance-start.distance)<6 && Math.hypot(now.x-start.x,now.y-start.y)<6) return;
     if (!pinch.moved) {
       for (const touch of touches) touch.target.closest?.('.stage')?.dispatchEvent(new Event('paperzoom'));
       pinch.moved = true;
     }
-    const flow = flowOf(i);
-    const scale = Math.max(1,Math.min(4,zoom*now.distance/start.distance));
-    if (scale !== flow.paperZoom) {
-      flow.paperZoom = scale;
-      stackFor(i).style.setProperty('--paper-width',scale*100+'%');
-      measureFlow(i);
-    }
-    const rect = slot.getBoundingClientRect(), frame = sc.getBoundingClientRect();
-    sc.scrollLeft += rect.left-frame.left+u*rect.width-now.x;
-    sc.scrollTop += rect.top-frame.top+v*rect.height-now.y;
-    onFlowScrollFor(i);
+    applyZoom(pinch,now,zoom*now.distance/start.distance);
   }, {passive:false});
   for (const type of ['touchend','touchcancel']) sc.addEventListener(type,()=>{pinch=null;});
 }
