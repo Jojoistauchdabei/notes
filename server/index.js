@@ -401,7 +401,9 @@ async function handleApi(req, res, u) {
     if (action === 'disconnect' && m === 'POST') return sendJson(res, 200, iserv.disconnect(user.id), noStore);
     if (['folders','files','wolke','messages','email','email-folders','tasks','calendar'].includes(action) && m === 'GET') {
       const query = Object.fromEntries(u.searchParams);
-      return sendJson(res, 200, await iserv.request(user.id, action, query), noStore);
+      const result = await iserv.request(user.id, action, query);
+      if (['folders','files','wolke'].includes(action)) iserv.warmDocuments(user.id);
+      return sendJson(res, 200, result, noStore);
     }
   }
 
