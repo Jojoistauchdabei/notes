@@ -75,6 +75,7 @@ function makeFixture(eol, withPresent) {
   write('css/styles.css', ':root{--bg-image:url(\'../altes_Papier.jpg\')}' + eol + 'body{background-image:var(--bg-image)}');
   for (const s of scripts) write(s, '/* ' + s + ' */' + eol + 'window.X_' + path.basename(s, '.js') + ' = 1;');
   write('js/gnpdf-worker.js', 'self.onmessage = () => {};');
+  write('js/vendor/handwriting-worker.js', 'self.onmessage = () => {};');
   write('js/vendor/pdfjs-test/pdf.min.mjs', 'export const version = 1;');
   write('js/vendor/pdfjs-test/standard_fonts/test.pfb', 'font');
   write('icons/logo.svg', '<svg></svg>');
@@ -133,6 +134,8 @@ function assertBuilt(dist, eol) {
 
   const sw = fs.readFileSync(path.join(dist, 'sw.js'), 'utf8');
   assert.ok(sw.includes(scripts[0]), 'SW precacht das Bundle');
+  assert.ok(fs.existsSync(path.join(dist, 'js/vendor/handwriting-worker.js')), 'OCR-Worker wird ausgeliefert');
+  assert.ok(sw.includes('js/vendor/handwriting-worker.js'), 'SW precacht den OCR-Worker');
   assert.ok(!sw.includes("'index.html', 'css/styles.css'"), 'SW nutzt gehashtes CSS');
   assert.ok(!sw.includes('screenshots/'), 'SW ohne Screenshots');
   assert.ok(!fs.existsSync(path.join(dist, 'altes_Papier.png')), 'kein 2,5-MB-PNG im dist');
