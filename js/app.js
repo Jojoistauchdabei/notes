@@ -5663,6 +5663,7 @@ function openSettingsPage() {
   try { if (window.FederwerkFilesUI) window.FederwerkFilesUI.refresh(true); } catch { /* optional */ }
 }
 function openIservSettings() {
+  document.getElementById("iservOverlay")?.classList.remove("active");
   openSettingsPage();
   document.getElementById('setIserv')?.closest('.settings-section')?.scrollIntoView({ block: 'start' });
   document.getElementById('iservServer')?.focus({ preventScroll: true });

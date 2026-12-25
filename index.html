@@ -631,8 +631,8 @@
           <h3 class="settings-title" id="setIserv">IServ</h3>
           <div id="iservStatus" class="settings-status" aria-live="polite">Noch nicht verbunden.</div>
           <form class="timetable-settings-form" onsubmit="event.preventDefault(); FederwerkIserv.connect()" autocomplete="off">
-            <label for="iservServer">IServ-Adresse</label><input id="iservServer" type="url" placeholder="https://schule.example.de" required>
-            <label for="iservUsername">Benutzername</label><input id="iservUsername" autocomplete="username" required>
+            <label for="iservServer">Schul-URL</label><input id="iservServer" type="text" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://schule.example.de" required>
+            <label for="iservUsername">Benutzername</label><input id="iservUsername" autocapitalize="none" spellcheck="false" autocomplete="username" required>
             <small class="settings-hint">E-Mail-Adresse und Mailserver werden automatisch aus deinem IServ-Konto abgeleitet.</small>
             <label for="iservPassword">Passwort</label><input id="iservPassword" type="password" autocomplete="current-password" required>
             <div id="iservTwoFactorWrap" hidden><label for="iservTwoFactorCode">IServ-Bestätigungscode</label><input id="iservTwoFactorCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6-stelliger Code"></div>
