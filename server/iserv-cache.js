@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const interval = 10 * 60_000;
-const budget = 4 * 1024 ** 3;
+const budget = 30 * 1024 ** 3;
 const accounts = new Map();
 let queue = Promise.resolve();
 
