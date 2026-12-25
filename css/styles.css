@@ -2745,4 +2745,8 @@ dialog.craft-host[open] { position:fixed; inset:0; margin:0; padding:0; border:0
   padding:.65rem; border-radius:1rem; background:var(--panel, Canvas);
   color:var(--ink, CanvasText); box-shadow:0 6px 32px #0003;
 }
-#iservRoots .activity-row {width:100%; text-align:left}
+#libraryGrid .iserv-document {text-align:left;color:inherit;font:inherit}
+#libraryGrid .iserv-document img {width:100%;height:100%;object-fit:contain}
+#libraryGrid .iserv-inline-preview {grid-column:1/-1;width:100%;min-width:0;overflow:auto}
+#libraryGrid .iserv-inline-preview iframe {width:100%;height:65vh}
+#viewLibrary #createMenu[hidden] {display:none}

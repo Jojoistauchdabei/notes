@@ -146,7 +146,7 @@ describe('IServ-Dokumentaktionen',()=>{
     assert.match(source,/data-iserv-reconnect>IServ neu verbinden/);
     assert.match(source,/addEventListener\('click',\(\)=>openIservSettings\(\)\)/);
     assert.match(source,/cacheWrite\(key,data\);if\(area==='messages'&&roomId&&data\.content\?\.roomEncryption==='encrypted'\)data=await decryptMatrixRoom\(data,roomId\)/);
-    assert.match(source,/async function showPreview\(path,name\)\{const requestId=\+\+viewRequest/);
+    assert.match(source,/async function showPreview\(path,name,inlineHost,back\)\{const requestId=\+\+viewRequest/);
   });
 
   it('bindet Vorschau-Caches an ein Konto und verwirft Ansichten beim Trennen',()=>{

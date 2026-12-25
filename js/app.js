@@ -2069,6 +2069,12 @@ function renderLibrary() {
   const q = rawQ.toLowerCase();
   const grid = $('libraryGrid');
   if (!grid) return;
+  if (libraryMode === 'iserv') {
+    renderDashboardRecent();
+    $('folderTrail').replaceChildren();
+    FederwerkIserv.renderWorkspace(grid, $('folderTrail'), rawQ);
+    return;
+  }
   // Ordner-Filter zuerst (dann Suche darüber) – inkl. Unterordner (OS-artig)
   let scoped = state.books || [];
   if (activeFolderId !== 'all') {
@@ -2311,10 +2317,12 @@ function renderDashboardRecent() {
   const grid = $('libraryGrid');
   const folder = state.folders.find(f => f.id === activeFolderId);
   const searching = !!$('librarySearch').value.trim();
-  const mode = conflictsOnly || searching ? 'files' : folder || activeFolderId === 'unsorted' ? 'folder' : libraryMode;
+  const remoteFolder = libraryMode === 'iserv';
+  if ($('createMenu')) $('createMenu').hidden = remoteFolder;
+  const mode = remoteFolder ? 'folder' : conflictsOnly || searching ? 'files' : folder || activeFolderId === 'unsorted' ? 'folder' : libraryMode;
   const root = mode === 'home' || mode === 'folders';
   $('viewLibrary').dataset.page = mode;
-  $('libraryHeading').textContent = searching ? 'Suchergebnisse' : conflictsOnly ? 'Konflikte' :
+  if (!remoteFolder) $('libraryHeading').textContent = searching ? 'Suchergebnisse' : conflictsOnly ? 'Konflikte' :
     ({home:'Deine Arbeitsbereiche', folders:'Arbeitsbereiche', files:'Dateien', activity:'Aktivität', folder:folder?.name || 'Unsortiert'})[mode];
   document.querySelectorAll('.dash-sidebar [data-nav]').forEach(button => {
     const active = button.dataset.nav === (mode === 'folder' ? 'folders' : mode);
@@ -2323,7 +2331,7 @@ function renderDashboardRecent() {
     else button.removeAttribute('aria-current');
   });
   const trail = $('folderTrail');
-  trail.replaceChildren();
+  if (!remoteFolder) trail.replaceChildren();
   if (activeFolderId !== 'all') {
     for (const item of [{id:'all',name:'Arbeitsbereiche'}, ...GrimoireFolders.getPath(state.folders, activeFolderId)]) {
       const button = document.createElement('button');
