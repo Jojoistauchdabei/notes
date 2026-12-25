@@ -52,8 +52,12 @@ describe('IServ-Dokumentaktionen',()=>{
   it('stellt die abschaltbare Funktion in den Einstellungen bereit',()=>{
     assert.match(html,/<input id="iservDocumentActions"[^>]*onchange="FederwerkIserv\.setDocumentActions\(this\.checked\)"/);
     assert.match(html,/Dokumente und Seiten in IServ-Nachrichten, E-Mails und Aufgaben verwenden/);
-    assert.match(html,/<select id="iservSmtpPort"><option value="465">465 · SSL<\/option><option value="587">587 · STARTTLS<\/option><\/select>/);
-    assert.match(source,/smtpPort:document\.getElementById\('iservSmtpPort'\)\.value/);
+    assert.match(html,/<input id="iservServer"[^>]*required>/);
+    assert.match(html,/<input id="iservUsername"[^>]*required>/);
+    assert.match(html,/<input id="iservPassword" type="password"[^>]*required>/);
+    assert.match(html,/<div id="iservTwoFactorWrap" hidden>/);
+    assert.doesNotMatch(html,/id="iservEmailAddress"|id="iservSmtpHost"|id="iservSmtpPort"/);
+    assert.doesNotMatch(source,/iservEmailAddress|iservSmtpHost|iservSmtpPort/);
   });
 
   it('bietet für IServ-Dateien einen internen, authentifizierten Writer-Link an',()=>{
