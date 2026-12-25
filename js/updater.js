@@ -86,7 +86,7 @@
   }
 
   function showBanner(html) {
-    if (document.getElementById('fw-update-banner')) return;
+    if (!isTauri() || document.getElementById('fw-update-banner')) return;
     var bar = document.createElement('div');
     bar.id = 'fw-update-banner';
     bar.setAttribute('role', 'status');
@@ -166,7 +166,7 @@
   }
 
   function check(force) {
-    if (!navigator.onLine) return Promise.resolve(null);
+    if (!isTauri() || !navigator.onLine) return Promise.resolve(null);
     try {
       var last = parseInt(localStorage.getItem(CHECK_KEY) || '0', 10);
       if (!force && Date.now() - last < DAY_MS) return Promise.resolve(null);

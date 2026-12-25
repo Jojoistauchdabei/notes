@@ -237,7 +237,7 @@
   // js/api.js. Hier bleibt nur, was die Oberflaeche anzeigt.
   function loadConfig() {
     const a = api();
-    return { base: a.cfg().base, realtime: !!lsGet(REALTIME_KEY, false) };
+    return { base: a.cfg().base, realtime: !!lsGet(REALTIME_KEY, true) };
   }
   function saveConfig(patch) {
     if (patch && 'realtime' in patch) lsSet(REALTIME_KEY, !!patch.realtime);
@@ -638,12 +638,6 @@
       },
       openSettings() {
         const cfg = Files.loadConfig();
-        // Die alten Felder (Endpoint, Projekt, Datenbank, Bucket, Guard) sind
-        // entfallen: es gibt nur noch eine Basis-URL, und die steht in js/api.js.
-        // Die Elemente werden nicht mehr befüllt, damit das vorhandene ⚙-Fenster
-        // weiter bedienbar bleibt, ohne dass hier Felder erfunden werden.
-        const set = (id, v) => { const el = UI._el(id); if (el) el.value = v || ''; };
-        set('awEndpoint', cfg.base);
         const rt = UI._el('awRealtime'); if (rt) rt.checked = !!cfg.realtime;
         UI._msg('');
         const ov = UI._el('awOverlay');
@@ -652,14 +646,8 @@
       },
       closeSettings() { const ov = UI._el('awOverlay'); if (ov) ov.classList.remove('active'); },
       save() {
-        const get = id => { const el = UI._el(id); return el ? el.value.trim() : ''; };
-        const base = get('awEndpoint');
-        try {
-          if (base && !/^https?:$/.test(new URL(base).protocol)) throw new Error();
-          localStorage.setItem('federwerkApiV1', JSON.stringify({ base }));
-        } catch { UI._msg('Bitte eine gültige Server-URL eingeben.', true); return; }
         Files.saveConfig({ realtime: !!(UI._el('awRealtime') || {}).checked });
-        UI._msg(`Gespeichert: ${base || location.origin}`);
+        UI._msg('Einstellungen gespeichert.');
         window.dispatchEvent(new Event('federwerk:account-change'));
         UI.refresh(true);
       },

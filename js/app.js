@@ -2170,7 +2170,9 @@ function renderLibrary() {
       const firstText = (b.pages || []).flatMap(p => p.texts || [])[0];
       preview = firstText ? esc(stripHtml(firstText.html).slice(0, 120)) : 'Leere Seiten – tippen zum Öffnen.';
       const strokes = (b.pages || []).reduce((n, p) => n + (p.strokes || []).length, 0);
-      metaLine = (b.pages || []).length + ' Seite(n) · ' + strokes + ' Striche · ' + new Date(b.updatedAt).toLocaleDateString('de-DE');
+      const count = b.pages?.length || 0;
+      metaLine = count + (count === 1 ? ' Seite' : ' Seiten') + ' · ' + displayDate(b.updatedAt);
+      if (!firstText) preview = strokes ? 'Handschriftliche Notizen' : 'Notizbuch öffnen';
     }
     let badge = typeBadge;
     if (q && match && match !== 'none') {
@@ -2258,7 +2260,7 @@ function renderDashboardRecent() {
   $('folderRename').hidden = $('folderDelete').hidden = !folder;
   $('folderRename').onclick = () => promptRenameFolder(activeFolderId);
   $('folderDelete').onclick = () => deleteFolderUI(activeFolderId);
-  $('newFolderAction').textContent = folder ? '+ Unterordner' : '+ Ordner';
+  $('newFolderAction').textContent = folder ? 'Unterordner' : 'Ordner';
   if (root) {
     let folders = grid.querySelector('.explorer-folder-grid');
     if (!folders) {
@@ -2266,7 +2268,7 @@ function renderDashboardRecent() {
       folders.className = 'explorer-folder-grid';
       grid.replaceChildren(folders);
     }
-    folders.insertAdjacentHTML('beforeend','<button id="dashNewWorkspace" class="explorer-folder-card dash-new-workspace" onclick="createFolderUI()"><span class="dash-plus">+</span>Neuer Arbeitsbereich</button>');
+    folders.insertAdjacentHTML('beforeend','<button id="dashNewWorkspace" class="explorer-folder-card dash-new-workspace" aria-haspopup="dialog" aria-controls="creationWheel" onclick="openCreationWheel(this)"><span class="dash-plus">+</span>Neu</button>');
   }
   if (grid.querySelector('.explorer-folder-grid')) grid.querySelector('.explorer-empty')?.remove();
   const books = new Map(state.books.map(b => [b.id,b]));
@@ -3582,6 +3584,58 @@ async function importPdfAsNewPages(file, pageRangeStr, opts) {
 }
 /* PDF annotation project: create only after all selected PDF pages render. */
 let pdfWorkspaceImportRunning = false;
+function openCreationWheel(trigger) {
+  const wheel = $('creationWheel');
+  const box = trigger.getBoundingClientRect();
+  wheel.style.setProperty('--origin-x', box.left + box.width/2 + 'px');
+  wheel.style.setProperty('--origin-y', box.top + box.height/2 + 'px');
+  wheel.showModal();
+}
+
+const creationWheel = $('creationWheel');
+if (creationWheel) {
+  const items = creationWheel.querySelectorAll('button:not(.wheel-close)');
+  items.forEach((item, index) => {
+    const angle = 2 * Math.PI * index / items.length;
+    item.style.setProperty('--dx', Math.sin(angle));
+    item.style.setProperty('--dy', -Math.cos(angle));
+    item.style.setProperty('--delay', index * 24 + 'ms');
+  });
+  // Close before dispatching the action so the next dialog can take focus.
+  creationWheel.addEventListener('click', event => {
+    if (event.target === creationWheel || event.target.closest('button')) creationWheel.close();
+  }, true);
+  $('libraryImport').accept = $('importFile').accept + ',' + $('inkPageFiles').accept;
+}
+
+async function importLibraryFiles(input) {
+  const files = Array.from(input.files);
+  input.value = '';
+  const selection = files => ({target:{files, value:''}});
+  const json = [], notes = [], pages = [];
+  for (const file of files) {
+    if (/\.json$/i.test(file.name)) json.push(file);
+    else if (/\.goodnotes$/i.test(file.name)) notes.push(file);
+    else if (/\.pdf$/i.test(file.name)) await importPdfWorkspace(selection([file]));
+    else pages.push(file);
+  }
+  if (pages.length) {
+    const book = newBook(pages[0].name.replace(/\.[^.]+$/, ''), false);
+    const placeholder = book.pages[0];
+    state.books.unshift(book);
+    openBookView(book.id);
+    await importDocumentsAsPages(selection(pages));
+    if (book.pages.length > 1 && book.pages[0] === placeholder &&
+        !placeholder.strokes?.length && !placeholder.texts?.length && !placeholder.images?.length) {
+      book.pages.shift();
+      renderAll();
+      persistSoon();
+    }
+  }
+  if (notes.length) await importGoodNotes(selection(notes));
+  if (json.length) importAllJSON(selection(json));
+}
+
 function choosePdfWorkspace() {
   const input = $('pdfWorkspaceFile'); if (input) input.click();
 }
@@ -5430,9 +5484,6 @@ document.addEventListener('click', (e) => {
     dialog.showModal();
   };
   clock.closest('button').onclick = e => window.openFocusTimerSettings(e.currentTarget);
-  document.addEventListener('click', event => {
-    if (!event.target.closest('#createMenu')) $('createMenu').open = false;
-  });
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
   let drag = null;
 

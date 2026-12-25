@@ -128,6 +128,19 @@
       </div>
     </header>
 
+    <input id="libraryImport" type="file" multiple hidden onchange="importLibraryFiles(this)">
+    <dialog id="creationWheel" aria-label="Neu erstellen">
+      <button class="wheel-close" aria-label="Schließen" autofocus>+</button>
+      <button onclick="createNotebook()"><i>📓</i>Notizbuch</button>
+      <button onclick="createFolderUI()"><i>📁</i><span id="newFolderAction">Ordner</span></button>
+      <button onclick="createOfficeDoc('doc')"><i>📝</i>Text</button>
+      <button onclick="createOfficeDoc('sheet')"><i>📊</i>Tabelle</button>
+      <button onclick="createOfficeDoc('slides')"><i>📽️</i>Präsentation</button>
+      <button onclick="createOfficeDoc('web')"><i>🌐</i>Webseite</button>
+      <button onclick="createFlashDeck()"><i>🗂️</i>Karteikarten</button>
+      <button onclick="openCraftOverlay()"><i>🎨</i>ArtCraft</button>
+      <button onclick="document.getElementById('libraryImport').click()"><i>📥</i>Import</button>
+    </dialog>
     <input id="importFile" type="file" accept=".json,application/json" multiple onchange="importAllJSON(event)" style="display:none" aria-hidden="true">
     <input id="pdfWorkspaceFile" type="file" accept=".pdf,application/pdf" onchange="importPdfWorkspace(event)" hidden aria-hidden="true">
     <input id="inkPageFiles" type="file" accept=".goodnotes,.zip,.docx,.xlsx,.pptx,.pdf,.psd,.svg,.idml,.png,.jpg,.jpeg,.webp,.gif,.bmp,.html,.htm,.txt,.csv,.md,image/*,application/pdf" multiple onchange="importDocumentsAsPages(event)" hidden aria-hidden="true">
@@ -225,20 +238,7 @@
               <div class="library-actions">
                 <button id="folderRename" hidden>Umbenennen</button>
                 <button id="folderDelete" hidden>Löschen</button>
-                <button onclick="createFolderUI()" id="newFolderAction">+ Ordner</button>
-                <details id="createMenu"><summary>+ Neu</summary>
-                  <div onclick="this.parentNode.open=false">
-                    <button onclick="createNotebook()">Notizbuch</button>
-                    <button onclick="createOfficeDoc('doc')">Textdokument · WordCraft</button>
-                    <button onclick="createOfficeDoc('sheet')">Tabelle · GridCraft</button>
-                    <button onclick="createOfficeDoc('slides')">Präsentation · DeckCraft</button>
-                    <button onclick="createOfficeDoc('web')">HTML-Webseite</button>
-                    <button onclick="createFlashDeck()">Karteikarten</button>
-                    <button onclick="choosePdfWorkspace()">PDF-Notizbuch importieren</button>
-                    <button onclick="openCraftOverlay()">ArtCraft-Apps</button>
-                    <button onclick="document.getElementById('importFile').click()">JSON importieren</button>
-                  </div>
-                </details>
+                <button id="createMenu" aria-haspopup="dialog" aria-controls="creationWheel" onclick="openCreationWheel(this)">+ Neu</button>
               </div>
             </div>
             <nav id="folderTrail" aria-label="Ordnerpfad"></nav>
@@ -615,10 +615,8 @@
         <a class="aw-workos-login" href="/api/auth/workos/login">Mit WorkOS anmelden</a>
       </div>
       <div id="awMsg" role="status" aria-live="polite"></div>
-      <details><summary>Server und Synchronisierung</summary>
+      <details><summary>Synchronisierung</summary>
         <div class="fw-options">
-          <label for="awEndpoint">Serveradresse <span>(leer = aktueller Server)</span></label>
-          <input type="url" id="awEndpoint" autocomplete="url" placeholder="https://federwerk.example">
           <label class="fw-realtime"><input type="checkbox" id="awRealtime" onchange="window.FederwerkSyncUI && FederwerkSyncUI.toggleRealtime(this.checked)" aria-label="Automatische Synchronisierung aktivieren"> Änderungen automatisch synchronisieren</label>
           <div class="fw-settings-actions">
             <button type="button" class="inactive" onclick="window.FederwerkSyncUI && FederwerkSyncUI.syncNow()" aria-label="Jetzt synchronisieren">Jetzt synchronisieren</button>
