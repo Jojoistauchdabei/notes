@@ -4392,7 +4392,9 @@ async function gnRenderPdfWorker(pdfBytes, pageNo, targetW, cdn, timeoutMs) {
 async function gnRenderPdfPageMain(pdfBytes, pageNo, targetW, timeoutMs) {
   // Fallback nur für Browser ohne Worker/OffscreenCanvas (kann hängen -> kurzes Timeout)
   const pdfjs = await gnPdfJs();
-  const task = pdfjs.getDocument(gnPdfOptions(pdfBytes));
+  // PDF.js may transfer/detach the ArrayBuffer to its worker. Each page render
+  // gets an isolated copy so later pages can reuse the archive's PDF bytes.
+  const task = pdfjs.getDocument(gnPdfOptions(pdfBytes.slice()));
   let timer;
   const deadline = new Promise((_, reject) => {timer = setTimeout(() => reject(new Error('pdf-timeout')), timeoutMs || 20000);});
   try {
@@ -4413,7 +4415,9 @@ async function gnRenderPdfPageMain(pdfBytes, pageNo, targetW, timeoutMs) {
 }
 async function gnRenderPdfPage(pdfBytes, pageNo, targetW, timeoutMs) {
   const canWorker = (typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined');
-  if (canWorker) {
+  // The custom worker clones the full PDF for every page. Keep large files on
+  // the PDF.js path, which already has its own worker, to bound peak memory.
+  if (canWorker && pdfBytes.byteLength <= 64 * 1024 * 1024) {
     try { return await gnRenderPdfWorker(pdfBytes.slice(), pageNo, targetW, gnPdfModules(), timeoutMs || 30000); }
     catch (err) {
       // Some browsers can load PDF.js but fail in the module worker (canvas,
@@ -4464,7 +4468,7 @@ async function buildBookFromGN(doc, fileName, members, options) {
   if (members) {
     for (const k of Object.keys(members)) {
       const b = members[k];
-      if (k.startsWith('attachments/') && b.length > 5 && b[0] === 0x25 && b[1] === 0x50) { pdfBytes = b.slice(); break; }
+      if (k.startsWith('attachments/') && b.length > 5 && b[0] === 0x25 && b[1] === 0x50) { pdfBytes = b; break; }
     }
   }
   for (let pi = 0; pi < doc.pages.length; pi++) {
@@ -4534,10 +4538,10 @@ async function gnRenderPdfPageLazy(pdfBytes, pageNo, bookId, pageId) {
   const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('pdf-timeout')), 90000));
   try {
     const url = await Promise.race([gnRenderPdfPage(pdfBytes, pageNo, 1000), timeout]);
-    done(true, url);
+    await done(true, url);
   } catch (e) {
     console.warn('PDF-Hintergrund Seite ' + pageNo + ':', e);
-    done(false, '', e && e.message || e);
+    await done(false, '', e && e.message || e);
   }
 }
 function touchBookLazy(bookId) {
@@ -4590,6 +4594,7 @@ async function importGoodNotesFolderArchive(file, members) {
   let imported = 0, totalPages = 0;
   for (const item of plan.files) {
     try {
+      setSaveStatus('Importiere ' + (imported + 1) + '/' + plan.files.length + ' · ' + item.name + ' …');
       const itemBytes = isRangeArchive
         ? await members.readEntry(item.path, { maxEntry: 1024 * 1024 * 1024 })
         : item.bytes;
@@ -4598,26 +4603,41 @@ async function importGoodNotesFolderArchive(file, members) {
       let book;
       if (item.kind === 'goodnotes') {
         if (itemBytes.length > IMPORT_LIMITS.goodnotes) throw new Error('GoodNotes-Datei zu groß');
-        const sub = await GNZip.readZip(new Uint8Array(itemBytes), { maxEntry: 1024 * 1024 * 1024, maxTotal: 1536 * 1024 * 1024 });
+        const sub = await GNZip.readZip(itemBytes instanceof Uint8Array ? itemBytes : new Uint8Array(itemBytes), { maxEntry: 1024 * 1024 * 1024, maxTotal: 1536 * 1024 * 1024 });
         const doc = GoodNotes.parseDocument(sub, item.title);
         if (doc.pages.length > 1200) throw new Error('zu viele Seiten (max. 1200)');
         const built = await buildBookFromGN(doc, item.name, sub, { deferPdfBackground: true });
         book = built.book;
         book.folderId = folderId || null;
-        state.books.unshift(book);
+        book.archiveImportPath = item.path;
+        const oldAt = state.books.findIndex(b => b && (b.archiveImportPath === item.path ||
+          (b.folderId === book.folderId && b.title === book.title)));
+        if (oldAt >= 0) { book.id = state.books[oldAt].id; state.books[oldAt] = book; }
+        else state.books.unshift(book);
+        // Save annotations and page order before rendering any PDF backgrounds.
+        persistNow();
         if (built.pdfBytes && doc.stats.pdfBg) {
-          book.pages.forEach((p, pi) => gnRenderPdfPageLazy(built.pdfBytes, pi + 1, book.id, p.id));
+          for (let pi = 0; pi < book.pages.length; pi++) {
+            setSaveStatus('Importiere ' + (imported + 1) + '/' + plan.files.length + ' · PDF-Seite ' + (pi + 1) + '/' + book.pages.length + ' …');
+            await gnRenderPdfPageLazy(built.pdfBytes, pi + 1, book.id, book.pages[pi].id);
+          }
         }
       } else if (item.kind === 'pdf') {
         book = await buildBookFromArchivePdf(itemBytes, item.title, folderId);
-        state.books.unshift(book);
+        const oldAt = state.books.findIndex(b => b && b.folderId === book.folderId && b.title === book.title);
+        if (oldAt >= 0) { book.id = state.books[oldAt].id; state.books[oldAt] = book; }
+        else state.books.unshift(book);
       } else {
         book = await buildBookFromArchiveImage(itemBytes, item.name, item.title, folderId);
-        state.books.unshift(book);
+        const oldAt = state.books.findIndex(b => b && b.folderId === book.folderId && b.title === book.title);
+        if (oldAt >= 0) { book.id = state.books[oldAt].id; state.books[oldAt] = book; }
+        else state.books.unshift(book);
       }
       imported++;
       totalPages += book.pages.length;
       details.push(item.path + ' → ' + book.title + ' (' + book.pages.length + ' S.)');
+      persistNow();
+      await new Promise(resolve => setTimeout(resolve, 0));
     } catch (err) {
       failures.push(item.path + ': ' + (err && err.message || 'Importfehler'));
     }

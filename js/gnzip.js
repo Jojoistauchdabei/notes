@@ -157,7 +157,9 @@ var GNZip = (function () {
       total += uSize;
       if (total > maxTotal) throw new Error('ZIP: Entpackte Gesamtgröße zu groß');
       const raw = data.subarray(start, start + cSize);
-      out[name] = method === 0 ? raw.slice() : await inflateRaw(raw, Math.max(1, uSize));
+      // Stored entries can safely remain views into the input buffer. Avoid a
+      // second full-size copy when a GoodNotes container holds a huge PDF.
+      out[name] = method === 0 ? raw : await inflateRaw(raw, Math.max(1, uSize));
       if (out[name].length !== uSize) throw new Error('ZIP: Eintragsgröße stimmt nicht');
       if (out[name].length > maxEntry) throw new Error('ZIP: Entpackter Eintrag zu groß (' + name + ')');
       p += entryBytes;
