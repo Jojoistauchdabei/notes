@@ -2925,6 +2925,48 @@ function distToStroke(pt, s, radius) {
   return s.points.some(q => Math.hypot(q.x - pt.x, q.y - pt.y) <= radius + s.size / 2);
 }
 
+// A pen scratch must cross the same ink on at least two of four
+// substantial alternating passes. Use raw samples so smoothing cannot
+// swallow reversals. The trail is transient, never part of the document.
+function scratchVictims(strokes, trail) {
+  if (!trail || trail.length < 5 || typeof GrimoireErase === 'undefined') return [];
+  let minX=Infinity, maxX=-Infinity, minY=Infinity, maxY=-Infinity;
+  for (const p of trail) {
+    minX=Math.min(minX,p.x); maxX=Math.max(maxX,p.x);
+    minY=Math.min(minY,p.y); maxY=Math.max(maxY,p.y);
+  }
+  const span = maxX-minX;
+  if (span < 18 || maxY-minY > span*1.25) return [];
+  const threshold = Math.max(9,span*.38);
+  let edge=0, direction=0;
+  const turns=[0];
+  for (let i=1;i<trail.length;i++) {
+    const dx=trail[i].x-trail[edge].x;
+    if (!direction && Math.abs(dx)>=threshold) direction=Math.sign(dx);
+    if (direction*dx>0) edge=i;
+    else if (direction*dx<=-threshold) {
+      turns.push(edge);
+      direction=-direction;
+      edge=i;
+    }
+  }
+  turns.push(edge);
+  if (turns.length < 5) return [];
+  const hits=new Map();
+  const ink=strokes.filter(s=>s.tool==='pen' && !s.closed && !s.fill);
+  for (let k=1;k<turns.length;k++) {
+    const samples=[];
+    for (let j=turns[k-1]+1;j<=turns[k];j++) {
+      const a=trail[j-1], b=trail[j];
+      const n=Math.max(1,Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)/4));
+      for(let t=1;t<=n;t++) samples.push({x:a.x+(b.x-a.x)*t/n,y:a.y+(b.y-a.y)*t/n});
+    }
+    for (const s of GrimoireErase.collectScribbleVictims(ink,samples,4,{mode:'stroke'}))
+      hits.set(s,(hits.get(s)||0)+1);
+  }
+  return [...hits.keys()].filter(s=>hits.get(s)>=2);
+}
+
 function bindStageFor(idx, el) {
   // `el` optional: im Continuous-Scroll-Modus wird JEDE gemountete Buehne
   // gebunden, nicht nur die aktive – sonst waeren Nachbarseiten stumm.
@@ -2959,6 +3001,10 @@ function bindStageFor(idx, el) {
     let added = 0;
     for (const ce of list) {
       const pos = stagePosFor(ce, idx, stage);
+      if (into.trail) {
+        if (Date.now()-into.started > 1250) into.trail = null;
+        else into.trail.push({x:pos.x,y:pos.y});
+      }
       let sm = null;
       if (into.stabilizer) {
         try { sm = into.stabilizer.push({ x: pos.x, y: pos.y, p: pos.p }, (ce.timeStamp || Date.now())); } catch { sm = null; }
@@ -3022,8 +3068,8 @@ function bindStageFor(idx, el) {
       snapshot();
       try { stage.setPointerCapture(ev.pointerId); } catch { /* Touch-Scroll darf nicht capturen */ }
       const stab = (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.createStabilizer)
-        ? GrimoirePencil.createStabilizer({ minDistance: 0.9 }) : null;
-      drawing = { tool, color: penColor, size: tool === 'marker' ? penSize * 3 : penSize, points: [], stabilizer: stab, pointerType: String(ev.pointerType || 'mouse') };
+        ? GrimoirePencil.createStabilizer({ minDistance: 0.45, minCutoff: 1.65, beta: 0.035, dcutoff: 2.5 }) : null;
+      drawing = { tool, color: penColor, size: tool === 'marker' ? penSize * 3 : penSize, points: [], started: Date.now(), trail: tool === 'pen' ? [] : null, stabilizer: stab, pointerType: String(ev.pointerType || 'mouse') };
       pushCoalesced(ev, drawing);
       if (!drawing.points.length) drawing.points.push({ x: pos.x, y: pos.y, p: pos.p });
       previewStroke(drawing.points, drawing.color, drawing.size, drawing.tool, stage, idx);
@@ -3118,6 +3164,24 @@ function bindStageFor(idx, el) {
       eraseTrail = null;
     }
     if (!drawing.erasing && drawing.points.length && p) {
+      if (ev.type === 'pointerup' && !liveReadonly()) {
+        const victims = scratchVictims(p.strokes,drawing.trail);
+        if (victims.length) {
+          const gone = new Set(victims);
+          p.strokes = p.strokes.filter(s => !gone.has(s));
+          drawing = null;
+          clearOverlayFor(idx);
+          touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(p.id);
+          const ids = victims.map(s => s.id).filter(Boolean);
+          if (ids.length) window.FederwerkLive?.emitLocalStrokeDeletes?.(ids);
+          return;
+        }
+        // Keep the actual tip position at lift-off despite filter latency.
+        const end = stagePosFor(ev,idx,stage);
+        const last = drawing.points[drawing.points.length-1];
+        if (Math.hypot(end.x-last.x,end.y-last.y)>0.5)
+          drawing.points.push({x:end.x,y:end.y,p:last.p});
+      }
       // Stabilizer ist Laufzeit-Only (Funktionen) -> nicht persistieren.
       // id/updatedAt: stabile IDs für Liveshare-LWW (harmlos ohne Session).
       const clean = { id: uid(), tool: drawing.tool, color: drawing.color, size: drawing.size, points: drawing.points, updatedAt: Date.now() };

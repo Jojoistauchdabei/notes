@@ -271,14 +271,27 @@ function bindInkDrag(panel, grip, rotate = false) {
       pagePicker.click();
     }),
     button('Seiten aus anderem Dokument importieren','Aus Notizbuch importieren',e => { panels.close(true); openDocImportDialog(pageTarget,e); }));
-  const importHint = document.createElement('p');
-  importHint.textContent = 'GoodNotes, ZIP, Word, Excel, PowerPoint, PDF, Bilder, HTML, Text, PSD, SVG und IDML';
-  pageOptions.append(importHint);
+  let pageAnchor;
+  function positionPageOptions() {
+    if (pageOptions.hidden || !pageAnchor) return;
+    const r = pageAnchor.getBoundingClientRect();
+    const margin = 10;
+    const below = innerHeight-r.bottom-2*margin;
+    const above = r.top-2*margin;
+    const up = below < pageOptions.scrollHeight && above > below;
+    pageOptions.style.maxHeight = Math.max(0,up ? above : below)+'px';
+    const left = r.left > innerWidth/2 ? r.right-pageOptions.offsetWidth : r.left;
+    pageOptions.style.left = Math.max(margin,Math.min(left,innerWidth-pageOptions.offsetWidth-margin))+'px';
+    pageOptions.style.top = (up ? r.top-margin-pageOptions.offsetHeight : r.bottom+margin)+'px';
+  }
+  window.addEventListener('resize',positionPageOptions);
   const pageTriggers = [];
   function showPageOptions(e,idx) {
     closeMobileTimer();
     pageTarget = idx;
+    pageAnchor = e.currentTarget;
     panels.toggle(pageOptions,e.currentTarget,e.detail === 0);
+    positionPageOptions();
   }
   const navAddPage = button('Seite hinzufügen','+',e => showPageOptions(e,activePaneIdx()));
   navAddPage.className = 'ink-page-add';
