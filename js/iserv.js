@@ -15,10 +15,116 @@
 
  function cacheDrop(area){try{const x=JSON.parse(localStorage.getItem(CACHE)||'{}');for(const k of Object.keys(x))if(k.startsWith(cacheScope+'|'+area+'|'))delete x[k];localStorage.setItem(CACHE,JSON.stringify(x))}catch{}}
  function setStatus(s){for(const id of ['iservStatus','iservModalStatus']){const el=document.getElementById(id);if(el)el.textContent=s}}
- function folderToolbar(){const rootName=current==='wolke'?'Wolke':'Meine Dateien';return '<div class=\"iserv-folder-toolbar\">'+(folderId?'<button type=\"button\" class=\"mini-button\" data-folder-up>← Zurück</button>':'')+'<button type=\"button\" class=\"mini-button\" data-folder-root>'+rootName+'</button>'+(folderTrail.length?folderTrail.map(x=>' <span>›</span> '+escape(x.name)).join(''):'')+(folderId?' <span>›</span> <strong>'+escape(folderName)+'</strong>':'')+'</div>'}
- async function refreshConfig(){try{const c=await FederwerkApi.iservConfig();cacheScope=c.connected?c.server+'|'+c.username:'unconnected';serverBase=c.connected?c.server:'';setStatus(c.connected?'Verbunden mit '+c.server+' · verschlüsselt mit deinem Federwerk-Konto synchronisiert.'+(c.messengerConnected?'':' · Messenger-Modul für dieses Konto nicht verfügbar'):'Noch nicht verbunden.');if(c.server)document.getElementById('iservServer').value=c.server;if(c.username)document.getElementById('iservUsername').value=c.username;}catch(e){setStatus(e.message)}}
- async function connect(){stopMatrixClient();viewRequest++;pendingAttachment=null;document.getElementById('iservOverlay')?.classList.remove('active');document.querySelectorAll('.iserv-picker').forEach(d=>{try{d.close()}catch{d.remove()}});setStatus('Verbinde mit IServ …');const otp=document.getElementById('iservTwoFactorCode');try{const c=await FederwerkApi.iservConnect({server:document.getElementById('iservServer').value.trim().replace(/^(?!https?:[/][/])/i,'https://'),username:document.getElementById('iservUsername').value,password:document.getElementById('iservPassword').value,twoFactorCode:otp?.value||''});document.getElementById('iservPassword').value='';document.getElementById('iservTwoFactorWrap')?.setAttribute('hidden','');localStorage.removeItem(CACHE);await previewCacheClear();cacheScope=c.server+'|'+c.username;serverBase=c.server;setStatus('Verbunden mit '+c.server+(c.messengerConnected?'':' · Messenger nicht verfügbar'));open('folders')}catch(e){setStatus(e.message);if(otp&&/Zwei-Faktor|2-Faktor|Bestätigungscode/i.test(e.message)){document.getElementById('iservTwoFactorWrap')?.removeAttribute('hidden');otp.focus()}}finally{if(otp)otp.value=''}}
- async function disconnect(){stopMatrixClient();viewRequest++;serverBase='';pendingAttachment=null;document.getElementById('iservOverlay')?.classList.remove('active');document.getElementById('iservContent')?.replaceChildren();document.querySelectorAll('.iserv-picker').forEach(d=>{try{d.close()}catch{d.remove()}});cacheScope='unconnected';localStorage.removeItem(CACHE);await previewCacheClear();try{await FederwerkApi.iservDisconnect();setStatus('IServ getrennt.')}catch(e){await refreshConfig();setStatus(e.message)}}
+ function folderToolbar(){const rootName=current==='wolke'?'Wolke':folderId===btoa('Groups')||folderTrail[0]?.id===btoa('Groups')?'Groups':'Meine Dateien';return '<div class=\"iserv-folder-toolbar\">'+(folderId?'<button type=\"button\" class=\"mini-button\" data-folder-up>← Zurück</button>':'')+'<button type=\"button\" class=\"mini-button\" data-folder-root>'+rootName+'</button>'+(folderTrail.length?folderTrail.map(x=>' <span>›</span> '+escape(x.name)).join(''):'')+(folderId?' <span>›</span> <strong>'+escape(folderName)+'</strong>':'')+'</div>'}
+ let syncAccount='', generation=0, syncing=false, lastSync=0, activityRows=[], counts={};
+ const roots=[['Home','folders','Files'],['Wolke','wolke','Wolke'],['Groups','folders','Groups']];
+ function redraw(){if(typeof renderDashboardRecent==='function')renderDashboardRecent()}
+ function setAccount(c){
+   const next=c?.connected?c.server+'|'+c.username:'';
+   if(next===syncAccount)return;
+   generation++;syncAccount=next;syncing=false;lastSync=0;activityRows=[];counts={};
+   document.getElementById('iservNotice')?.remove();
+   document.getElementById('iservRoots')?.remove();
+   redraw();
+   if(next)syncWorkspace();
+ }
+ function workspace(){
+   const dialog=document.createElement('dialog');
+   dialog.id='iservRoots';dialog.className='iserv-picker';
+   dialog.innerHTML='<section><h2>IServ</h2><div class="iserv-list"></div><form method="dialog"><button class="mini-button">Schließen</button></form></section>';
+   for(const [name,area,path] of roots){
+     const b=document.createElement('button');b.className='activity-row';
+     b.textContent=name;
+     const detail=document.createElement('small');
+     detail.textContent=counts[path]==null?'Öffnen':counts[path]+' Einträge';
+     b.append(detail);
+     b.onclick=()=>{dialog.close();folderId=null;folderTrail=[];if(path==='Groups')open(area,btoa(path),name);else open(area)};
+     dialog.querySelector('.iserv-list').append(b);
+   }
+   document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();
+ }
+ function visit(row){
+   if(row.area==='email'){mailFolder='INBOX';emailOffset=0}
+   open(row.area,row.target);
+ }
+ function notify(rows){
+   if(!rows.length||localStorage.getItem('iservAlerts')==='0')return;
+   document.getElementById('iservNotice')?.remove();
+   const box=document.createElement('aside');box.id='iservNotice';box.setAttribute('role','status');
+   const b=document.createElement('button'),dismiss=document.createElement('button');
+   b.className=dismiss.className='mini-button';
+   b.textContent=rows.length===1?rows[0].label:rows.length+' neue IServ-Aktivitäten';
+   b.onclick=()=>{box.remove();if(rows.length===1)visit(rows[0]);else libraryPage('activity')};
+   dismiss.textContent='×';dismiss.setAttribute('aria-label','Schließen');dismiss.onclick=()=>box.remove();
+   box.append(b,dismiss);document.body.append(box);setTimeout(()=>box.remove(),12000);
+ }
+ function collect(area,raw,c){
+   const list=[];
+   function add(target,id,title,label,date,alert=true){
+     if(!target||!id)return;
+     list.push({area,target,key:area+':'+id,title:String(title||label),label,at:Number(new Date(date))||Date.now(),alert});
+   }
+   if(area==='tasks'){
+     const doc=new DOMParser().parseFromString(raw,'text/html');
+     for(const a of doc.querySelectorAll('a[href]')){
+       const url=new URL(a.getAttribute('href'),c.server);
+       if(url.origin!==c.server||!/^\/iserv\/exercise\/(show|enter)\//.test(url.pathname))continue;
+       const row=a.closest('tr,li,article')||a.parentElement;
+       const status=[row.textContent,...Array.from(row.querySelectorAll('[title],[aria-label]'),x=>x.title||x.getAttribute('aria-label'))].join(' ').toLowerCase();
+       if(!/\boffen\b|nicht (?:bearbeitet|erledigt|abgegeben|eingereicht)|ausstehend|unbearbeitet|in bearbeitung|noch abzugeben/.test(status))continue;
+       add(url.pathname,url.pathname.replace('/enter/','/show/'),a.textContent.trim(),'Offene Aufgabe');
+     }
+   }else if(area==='email'){
+     for(const m of raw.messages||raw.data||raw.items||raw){
+       const uid=m.id?.uid??m.uid;
+       add(String(uid),uid,m.subject,'Neue E-Mail',m.date,!(m.seen||m.read||m.flags?.seen||m.flags?.includes?.('\\Seen')));
+     }
+   }else{
+     for(const [id,r] of Object.entries(raw.rooms?.join||{})){
+       const e=r.timeline?.events?.at(-1);
+       if(!e||!['m.room.message','m.room.encrypted'].includes(e.type)||e.sender?.split(':')[0]==='@'+c.username)continue;
+       const name=r.state?.events?.find(x=>x.type==='m.room.name')?.content?.name;
+       add(id,e.event_id,name||e.sender,'Neue Nachricht',e.origin_server_ts,r.unread_notifications?.notification_count!==0);
+     }
+   }
+   return [...new Map(list.map(row=>[row.key,row])).values()];
+ }
+ async function syncWorkspace(){
+   if(!syncAccount||syncing||document.hidden||Date.now()-lastSync<60000)return;
+   const epoch=generation,scope=syncAccount;
+   syncing=true;lastSync=Date.now();
+   try{
+     const c=await FederwerkApi.iservConfig();
+     if(epoch!==generation)return;
+     if(!c.connected||c.server+'|'+c.username!==scope){setAccount(null);await refreshConfig();return}
+     const alerts=[];
+     await Promise.allSettled([
+       ...roots.map(async ([name,area,path])=>{
+         const data=await FederwerkApi.iservList(area,{folder:btoa(path)});
+         if(epoch!==generation)return;
+         counts[path]=data.content.data.length;
+         cacheWrite(area+'|'+(path==='Groups'?btoa(path):area+'-root'),data,scope);
+       }),
+       ...(c.messengerConnected?['tasks','email','messages']:['tasks','email']).map(async area=>{
+         const data=await FederwerkApi.iservList(area,area==='email'?{mailbox:'INBOX',limit:30,offset:0}:{});
+         if(epoch!==generation)return;
+         const rows=collect(area,data.content,c);
+         const key='fwIservSeen:'+scope+':'+area;
+         const previous=JSON.parse(localStorage.getItem(key)||'null');
+         const seen=new Set(previous||[]);
+         const fresh=rows.filter(x=>!seen.has(x.key)&&x.alert&&(previous||area==='tasks'));
+         alerts.push(...fresh);
+         const old=activityRows.filter(x=>x.area!==area);
+         activityRows=old.concat(rows.map(x=>area==='tasks'?activityRows.find(y=>y.key===x.key)||x:x));
+         localStorage.setItem(key,JSON.stringify([...new Set([...rows.map(x=>x.key),...seen])].slice(0,1000)));
+       })
+     ]);
+     if(epoch===generation){redraw();if(!document.hidden)notify(alerts)}
+   }catch(e){if(epoch===generation&&e.status===401)setAccount(null)}finally{if(epoch===generation)syncing=false}
+ }
+ async function refreshConfig(){try{const c=await FederwerkApi.iservConfig();cacheScope=c.connected?c.server+'|'+c.username:'unconnected';serverBase=c.connected?c.server:'';setAccount(c);setStatus(c.connected?'Verbunden mit '+c.server+' · verschlüsselt mit deinem Federwerk-Konto synchronisiert.'+(c.messengerConnected?'':' · Messenger-Modul für dieses Konto nicht verfügbar'):'Noch nicht verbunden.');if(c.server)document.getElementById('iservServer').value=c.server;if(c.username)document.getElementById('iservUsername').value=c.username;}catch(e){setStatus(e.message)}}
+ async function connect(){stopMatrixClient();viewRequest++;pendingAttachment=null;document.getElementById('iservOverlay')?.classList.remove('active');document.querySelectorAll('.iserv-picker').forEach(d=>{try{d.close()}catch{d.remove()}});setStatus('Verbinde mit IServ …');const otp=document.getElementById('iservTwoFactorCode');try{const c=await FederwerkApi.iservConnect({server:document.getElementById('iservServer').value.trim().replace(/^(?!https?:[/][/])/i,'https://'),username:document.getElementById('iservUsername').value,password:document.getElementById('iservPassword').value,twoFactorCode:otp?.value||''});document.getElementById('iservPassword').value='';document.getElementById('iservTwoFactorWrap')?.setAttribute('hidden','');localStorage.removeItem(CACHE);await previewCacheClear();cacheScope=c.server+'|'+c.username;serverBase=c.server;setAccount(c);setStatus('Verbunden mit '+c.server+(c.messengerConnected?'':' · Messenger nicht verfügbar'));open('folders')}catch(e){setStatus(e.message);if(otp&&/Zwei-Faktor|2-Faktor|Bestätigungscode/i.test(e.message)){document.getElementById('iservTwoFactorWrap')?.removeAttribute('hidden');otp.focus()}}finally{if(otp)otp.value=''}}
+ async function disconnect(){stopMatrixClient();viewRequest++;serverBase='';pendingAttachment=null;document.getElementById('iservOverlay')?.classList.remove('active');document.getElementById('iservContent')?.replaceChildren();document.querySelectorAll('.iserv-picker').forEach(d=>{try{d.close()}catch{d.remove()}});cacheScope='unconnected';localStorage.removeItem(CACHE);await previewCacheClear();try{await FederwerkApi.iservDisconnect();setAccount(null);setStatus('IServ getrennt.')}catch(e){await refreshConfig();setStatus(e.message)}}
  function syncDocumentActionControls(){const enabled=documentActionsEnabled();document.querySelectorAll('[data-document-action]').forEach(x=>{x.hidden=!enabled;x.disabled=!enabled})}
  function setDocumentActions(v){localStorage.setItem(PREF,v?'1':'0');if(!v){pendingAttachment=null;document.querySelectorAll('[data-attachment-status]').forEach(x=>x.textContent='');document.querySelectorAll('.iserv-picker').forEach(d=>{try{d.close()}catch{d.remove()}})}syncDocumentActionControls()}
  function documentActionsEnabled(){return localStorage.getItem(PREF)!=='0'}
@@ -57,6 +163,6 @@
  function matrixMessageHtml(event){const encrypted=event.type==='m.room.encrypted',content=event.content||{},body=encrypted?'Verschlüsselte Nachricht':String(content.body||''),mxc=content.msgtype==='m.image'&&typeof content.url==='string'&&content.url.startsWith('mxc://')?content.url:'',encryptedFile=content.msgtype==='m.image'&&content.file&&typeof content.file.url==='string'&&content.file.url.startsWith('mxc://')?content.file:null,image=encryptedFile?'<img class="iserv-chat-image" data-encrypted-media="'+escape(encryptedFile.url)+'" data-encrypted-file="'+escape(JSON.stringify(encryptedFile))+'" data-encrypted-mime="'+escape(content.info?.mimetype||'application/octet-stream')+'" alt="'+escape(body)+'" loading="lazy">':mxc?'<img class="iserv-chat-image" src="/api/iserv/messages/media?mxc='+encodeURIComponent(mxc)+'" alt="'+escape(body)+'" loading="lazy">':'';return '<article class="iserv-chat-message"><strong>'+escape(event.sender||'')+'</strong><p>'+escape(body)+'</p>'+image+'</article>'}
  function render(d){const raw=d&&d.content||'';if(current==='messages'&&raw&&typeof raw==='object'){if(!roomId&&raw.rooms?.join){const rows=Object.entries(raw.rooms.join).map(([id,r])=>{const stateEvents=r.state?.events||[],named=stateEvents.find(e=>e.type==='m.room.name')?.content?.name,other=stateEvents.find(e=>e.type==='m.room.member'&&e.state_key!==raw.currentUserId&&e.content?.membership==='join'),name=named||other?.content?.displayname||other?.state_key||id,lastEvent=(r.timeline?.events||[]).filter(e=>e.type==='m.room.message'||e.type==='m.room.encrypted').slice(-1)[0],last=lastEvent?.type==='m.room.encrypted'?'Verschlüsselte Nachricht':lastEvent?.content?.body||'';return {id,name,last}});return '<div class="iserv-list">'+(rows.length?rows.map(r=>'<article class="iserv-item iserv-room"><div><strong>'+escape(r.name)+'</strong><p>'+escape(r.last)+'</p></div><button class="mini-button" data-room="'+escape(r.id)+'">Öffnen</button></article>').join(''):'<p>Keine Messenger-Räume vorhanden.</p>')+'</div>'}const rows=raw.chunk||raw.messages||[],encryptedRoom=raw.roomEncryption==='encrypted',canSend=encryptedRoom||raw.roomEncryption==='unencrypted',warning=encryptedRoom?'<p class="iserv-encryption-notice">Ende-zu-Ende-verschlüsselt · Nachrichten werden auf diesem Gerät verschlüsselt.</p>':canSend?'':'<p class="iserv-encryption-notice">Die Raumverschlüsselung konnte nicht geprüft werden. Nachrichten werden hier nicht gesendet. '+(serverBase?'<a href="'+escape(serverBase+'/iserv/messenger/')+'" target="_blank" rel="noopener">Im IServ-Messenger öffnen</a>':'')+'</p>',composer=canSend?'<form id="iservMessageForm" class="iserv-compose"><button type="button" class="mini-button" data-attach-page data-document-action title="Dokumentseite anhängen">Seite +</button><span data-attachment-status></span><input name="message" maxlength="10000" placeholder="Nachricht schreiben …"><button class="mini-button">Senden</button></form>':'';return '<button class="mini-button" data-room="">← Räume</button><div class="iserv-chat">'+rows.filter(e=>e.type==='m.room.message'||e.type==='m.room.encrypted').reverse().map(e=>matrixMessageHtml(e)).join('')+'</div>'+warning+composer}if(current==='tasks'&&typeof raw==='string'){const doc=new DOMParser().parseFromString(raw,'text/html'),links=[...doc.querySelectorAll('a[href]')].filter(a=>/\/iserv\/exercise\/(?:show|enter)\//.test(a.getAttribute('href')||''));if(taskPath)return '<button class="mini-button" data-task="">← Aufgaben</button><article class="iserv-task-detail"><h2>'+escape(doc.querySelector('h1,h2')?.textContent||'Aufgabe')+'</h2><div>'+((window.GrimoireSanitize&&GrimoireSanitize.sanitizeHtml(doc.body.innerHTML))||escape(doc.body.innerText))+'</div><label for="iservTaskComment">Kommentar zur Abgabe</label><textarea id="iservTaskComment" rows="3" maxlength="10000"></textarea><button type="button" class="mini-button" data-attach-page data-document-action>Dokumentseite anhängen</button><span data-attachment-status></span><button type="button" class="mini-button" data-submit-task data-document-action>Seite an Aufgabe abgeben</button></article>';return '<div class="iserv-list">'+(links.length?links.map(a=>'<article class="iserv-item"><strong>'+escape(a.textContent.trim()||'Aufgabe')+'</strong><p>'+escape(a.closest('tr')?.innerText||a.parentElement?.innerText||'')+'</p><button class="mini-button" data-task="'+escape(new URL(a.getAttribute('href'),location.origin).pathname)+'">Öffnen</button></article>').join(''):'<article class="iserv-item"><strong>Aufgaben</strong><p>'+escape(doc.body.innerText.slice(0,1200))+'</p></article>')+'</div>'}if(current==='email'){if(emailUid&&raw&&typeof raw==='object'){const env=raw.envelope||raw;const body=mailBody(raw);const safe=body&&window.GrimoireSanitize?GrimoireSanitize.sanitizeHtml(body):escape(body),attachments=Array.isArray(raw.attachments)?raw.attachments:[];const attachmentHtml=attachments.length?'<section class="iserv-mail-attachments"><h3>Anhänge</h3>'+attachments.map(a=>{const meta=a.data&&typeof a.data==='object'?a.data:a,part=meta.partId||meta.part||a.partId||a.part||a.id,filename=meta.filename||meta.name||a.filename||a.name||'IServ-Anhang',size=Number(meta.size||a.size);if(!part)return '';const href='/api/iserv/email/attachment?mailbox='+encodeURIComponent(mailFolder)+'&uid='+encodeURIComponent(emailUid)+'&part='+encodeURIComponent(part);return '<a class="mini-button" href="'+href+'">'+escape(filename)+(size?' · '+Math.ceil(size/1024)+' KB':'')+'</a>'}).join('')+'</section>':'';return '<button class="mini-button" data-email="">← Postfach</button><article class="iserv-mail-detail"><h2>'+escape(env.subject||'E-Mail')+'</h2><p><b>Von:</b> '+escape(emailAddress(env.from))+'</p><p><b>Datum:</b> '+escape(env.date||'')+'</p><div>'+safe+'</div>'+attachmentHtml+'</article>'}if(raw&&typeof raw==='object'){const rows=raw.messages||raw.data||raw.items||raw;const list=Array.isArray(rows)?rows:[];const folders=mailboxRows(raw),total=Number(raw.total??raw.meta?.total??0);return '<div class="iserv-mail-folders">'+(folders.length?folders.map(f=>'<button type="button" class="mini-button'+(f.path===mailFolder?' iserv-mail-folder-active':'')+'" data-mailbox="'+escape(f.path)+'">'+escape(f.name)+(Number(f.unread)?' ('+Number(f.unread)+')':'')+'</button>').join(''):'')+'</div><div class="iserv-mail-toolbar"><button class="mini-button" data-compose="1">Neue E-Mail</button><span>Nachrichten '+(list.length?emailOffset+1:0)+'–'+(emailOffset+list.length)+(total?' von '+total:'')+'</span><button type="button" class="mini-button" data-email-page="-1"'+(emailOffset?'':' disabled')+'>← Neuere</button><button type="button" class="mini-button" data-email-page="1"'+(list.length>=30&&(!total||emailOffset+list.length<total)?'':' disabled')+'>Ältere →</button></div><div class="iserv-list">'+(list.length?list.map(m=>'<article class="iserv-item iserv-mail-row"><button data-email="'+escape(m.id?.uid??m.uid??'')+'"><strong>'+escape(m.subject||'(Ohne Betreff)')+'</strong><span>'+escape(emailAddress(m.from))+'</span><small>'+escape(m.date||'')+'</small></button></article>').join(''):'<p>Keine E-Mails in diesem Postfach.</p>')+'</div><form id="iservEmailForm" class="iserv-mail-compose" hidden><label>An</label><input name="to" type="email" multiple required placeholder="name@schule.de, weitere@schule.de"><label>Betreff</label><input name="subject" required maxlength="500"><label>Nachricht</label><textarea name="text" rows="8" maxlength="100000"></textarea><button type="button" class="mini-button" data-attach-page data-document-action>Dokumentseite anhängen</button><span data-attachment-status></span><button class="mini-button">Senden</button></form>'}}if((current==='folders'||current==='wolke')&&raw&&typeof raw==='object'){const rows=raw.data||[];return folderToolbar()+'<div class="iserv-file-list">'+(rows.length?rows.map(x=>{const name=x.name?.text||x.name||'Datei',isFolder=x.type?.id==='Folder',path=filePath(x,name),rawThumb=typeof x.thumbnail==='string'?x.thumbnail:(x.thumbnail?.link||x.thumbnail?.url||x.thumbnail?.src||x.thumbnailUrl||x.thumbnail_url||''),thumb=rawThumb.startsWith('thumbnail/')?'/iserv/file/'+rawThumb:rawThumb;return '<article class="iserv-file-item">'+(!isFolder&&thumb.startsWith('/iserv/file/thumbnail/')?'<img class="iserv-file-thumbnail" data-thumb-ref="'+escape(thumb)+'" alt="" loading="lazy">':'<span class="iserv-file-icon">'+(isFolder?'📁':'📄')+'</span>')+'<div class="iserv-file-copy"><strong>'+escape(name)+'</strong><small>'+escape(x.date?.display||x.size||'')+'</small></div>'+(isFolder?'<button class="mini-button" data-folder="'+escape(x.id||'')+'" data-area="'+current+'" data-name="'+escape(name)+'">Öffnen</button>':'<button class="mini-button" data-preview="'+escape(path)+'" data-name="'+escape(name)+'">Vorschau</button>')+'</article>'}).join(''):'<p>Dieser Ordner ist leer.</p>')+'</div>'}if(current==='calendar')return calendarGrid(raw);if(raw&&typeof raw==='object'){const rows=Array.isArray(raw)?raw:(raw.events||raw.messages||raw.items||[]);if(Array.isArray(rows))return '<div class="iserv-list">'+(rows.length?rows.map((x)=>'<article class="iserv-item"><strong>'+escape(x.subject||x.title||x.name?.text||x.name||x.summary||x.senderName||'IServ-Eintrag')+'</strong><div>'+escape(x.from?.name||x.sender||x.start||x.date?.display||x.path||'')+'</div><p>'+escape(x.body||x.preview||x.description||x.lastMessage?.body||'')+'</p></article>').join(''):'<p>Keine Einträge vorhanden.</p>')+'</div>';return '<pre>'+escape(JSON.stringify(raw,null,2))+'</pre>'}const clean=window.GrimoireSanitize?GrimoireSanitize.sanitizeHtml(raw):escape(raw);return '<article class="iserv-page">'+clean+'</article>'}
  function close(){document.getElementById('iservOverlay')?.classList.remove('active')}
- document.addEventListener('DOMContentLoaded',()=>{refreshConfig();const c=document.getElementById('iservDocumentActions');if(c)c.checked=documentActionsEnabled()});
- root.FederwerkIserv={connect,disconnect,open,close,setDocumentActions,documentActionsEnabled,refreshConfig,pickDocument,previewLink,calendarEvents,calendarGrid,decodeMailRich,mailBody,matrixMessageHtml};
+ document.addEventListener('DOMContentLoaded',()=>{refreshConfig();setInterval(syncWorkspace,61000);document.addEventListener('visibilitychange',syncWorkspace);const alerts=document.getElementById('iservAlerts');if(alerts)alerts.checked=localStorage.getItem('iservAlerts')!=='0';const c=document.getElementById('iservDocumentActions');if(c)c.checked=documentActionsEnabled()});
+ root.FederwerkIserv={workspace,visit,get linked(){return !!syncAccount},get activities(){return activityRows},connect,disconnect,open,close,setDocumentActions,documentActionsEnabled,refreshConfig,pickDocument,previewLink,calendarEvents,calendarGrid,decodeMailRich,mailBody,matrixMessageHtml};
 })(typeof window!=='undefined'?window:globalThis);

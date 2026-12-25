@@ -2344,7 +2344,9 @@ function renderDashboardRecent() {
       folders.className = 'explorer-folder-grid';
       grid.replaceChildren(folders);
     }
-    folders.insertAdjacentHTML('beforeend','<button id="dashNewWorkspace" class="explorer-folder-card dash-new-workspace" aria-haspopup="dialog" aria-controls="creationWheel" onclick="openCreationWheel(this)"><span class="dash-plus">+</span>Neu</button>');
+    folders.querySelector('#dashIserv')?.remove();
+    if(window.FederwerkIserv?.linked)folders.insertAdjacentHTML('afterbegin','<button id="dashIserv" class="explorer-folder-card" style="--folder-tint:#498ca4" onclick="FederwerkIserv.workspace()"><span class="explorer-folder-icon"><svg class="ico"><use href="#i-folder"/></svg></span><span class="explorer-folder-name">IServ</span><span class="explorer-folder-count">Home · Wolke · Groups</span></button>');
+    if(!folders.querySelector('#dashNewWorkspace'))folders.insertAdjacentHTML('beforeend','<button id="dashNewWorkspace" class="explorer-folder-card dash-new-workspace" aria-haspopup="dialog" aria-controls="creationWheel" onclick="openCreationWheel(this)"><span class="dash-plus">+</span>Neu</button>');
   }
   if (grid.querySelector('.explorer-folder-grid')) grid.querySelector('.explorer-empty')?.remove();
   const books = new Map(state.books.map(b => [b.id,b]));
@@ -2353,17 +2355,17 @@ function renderDashboardRecent() {
   activity.replaceChildren();
   recent.replaceChildren();
   const entries = state.books.filter(b => Number(b.updatedAt) > 0).map(b => ({id:b.id, at:Number(b.updatedAt), label:'Geändert'}))
-    .concat(opened.map(row => ({...row,label:'Hier geöffnet'}))).sort((a,b) => b.at-a.at);
+    .concat(window.FederwerkIserv?.activities||[]).concat(opened.map(row => ({...row,label:'Hier geöffnet'}))).sort((a,b) => b.at-a.at);
   const target = mode === 'activity' ? grid : activity;
   if (mode === 'activity') grid.replaceChildren();
   for (const row of entries.slice(0, mode === 'activity' ? entries.length : 3)) {
     const button = document.createElement('button');
     button.className = 'activity-row';
-    button.textContent = books.get(row.id).title || 'Ohne Titel';
+    button.textContent = row.area ? row.title : books.get(row.id).title || 'Ohne Titel';
     const detail = document.createElement('small');
     detail.textContent = row.label + ' · ' + displayDate(row.at);
     button.append(detail);
-    button.onclick = () => openBookView(row.id);
+    button.onclick = () => row.area ? FederwerkIserv.visit(row) : openBookView(row.id);
     target.append(button);
   }
   if (!entries.length) target.textContent = 'Noch keine Aktivität.';

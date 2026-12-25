@@ -2738,3 +2738,11 @@ dialog.craft-host[open] { position:fixed; inset:0; margin:0; padding:0; border:0
 
 .iserv-mail-folders{display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px}.iserv-mail-folder-active{background:var(--accent,#8b5e3c)!important;color:#fff!important}.iserv-mail-attachments{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px;padding-top:12px;border-top:1px solid var(--border,#eadfce)}.iserv-mail-attachments h3{flex-basis:100%;margin:0}.iserv-mail-attachments a{text-decoration:none}
 .timetable-settings-form small{font-size:11px;line-height:1.4;color:var(--muted,#756656)}
+
+#iservNotice {
+  position:fixed; z-index:100000; top:calc(env(safe-area-inset-top) + 1rem);
+  right:1rem; max-width:calc(100vw - 2rem); display:flex; gap:.5rem;
+  padding:.65rem; border-radius:1rem; background:var(--panel, Canvas);
+  color:var(--ink, CanvasText); box-shadow:0 6px 32px #0003;
+}
+#iservRoots .activity-row {width:100%; text-align:left}
