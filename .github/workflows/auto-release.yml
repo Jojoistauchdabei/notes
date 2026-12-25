@@ -102,6 +102,10 @@ jobs:
         with:
           node-version: 22
 
+      - name: Abhängigkeiten installieren
+        if: steps.gate.outputs.wanted == 'true'
+        run: npm ci
+
       - name: Tests laufen lassen (Pflicht vor Release)
         if: steps.gate.outputs.wanted == 'true'
         run: npm test

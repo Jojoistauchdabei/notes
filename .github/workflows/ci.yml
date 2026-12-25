@@ -27,5 +27,8 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
       - name: Tests laufen lassen
         run: npm test

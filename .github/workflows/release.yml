@@ -32,6 +32,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
       - name: Tests laufen lassen
         run: npm test
 
@@ -44,6 +47,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.release.tag_name }}
+
+      - name: Node einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Abhängigkeiten installieren
+        run: npm ci
 
       - name: Office-WASM bauen (DOCX/XLSX/PPTX-Engine)
         uses: ./.github/actions/build-office-wasm
