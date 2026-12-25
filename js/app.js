@@ -4416,13 +4416,16 @@ async function gnRenderPdfPage(pdfBytes, pageNo, targetW, timeoutMs) {
   if (canWorker) {
     try { return await gnRenderPdfWorker(pdfBytes.slice(), pageNo, targetW, gnPdfModules(), timeoutMs || 30000); }
     catch (err) {
-      // PDF.js display-layer can require document for font/canvas factories,
-      // even with OffscreenCanvas. Retry only this capability failure;
-      // malicious/malformed PDFs and timeouts must not be retried on UI.
-      if (!/document is not defined|no-offscreen-canvas|kein 2d-kontext/.test(String(err.message))) throw err;
+      // Some browsers can load PDF.js but fail in the module worker (canvas,
+      // font or worker policy). Retry on the main thread; malformed documents
+      // fail there too and the caller reports both causes.
+      try { return await gnRenderPdfPageMain(pdfBytes, pageNo, targetW, 30000); }
+      catch (fallbackError) {
+        throw new Error('PDF.js Worker: ' + String(err.message || err) + '; Hauptthread: ' + String(fallbackError.message || fallbackError));
+      }
     }
   }
-  return gnRenderPdfPageMain(pdfBytes, pageNo, targetW, timeoutMs);
+  return gnRenderPdfPageMain(pdfBytes, pageNo, targetW, timeoutMs || 30000);
 }
 function gnImageToDataURL(bytes, mime) {
   return new Promise(res => {

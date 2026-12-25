@@ -16,6 +16,8 @@ test('offline PDF renderer loads same-origin assets and disallows eval', ()=>{
   assert.match(worker,/2400 \/ Math\.max/);
   assert.match(app,/maxImageSize: 16000000/);
   assert.match(worker,/maxImageSize: 16000000/);
+  assert.match(app,/PDF\.js Worker: .*Hauptthread:/);
+  assert.match(app,/pdf-timeout'\)\), 90000/);
   assert.match(read('server/index.js'), /'\.mjs': 'text\/javascript/);
 });
 
