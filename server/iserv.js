@@ -58,7 +58,7 @@ async function connect(user,input) {
  documents.clear(user);write(user,{server,username,password,mailAccount:emailAddress,smtpHost,smtpPort,cookie:cookieHeader(jar),matrixToken:matrix.access_token,matrixUserId:matrix.user_id,updated:Date.now()});sessions.delete(user);invalidateCache(user);return config(user);
 }
 const documents=require('./iserv-cache')({
- file,key,download:fileContent,
+ file,download:fileContent,
  list:(user,c,folder)=>requestFiles(user,c,{folder:Buffer.from(folder).toString('base64')},folder.split('/')[0]==='Wolke'?'wolke':'folders')
 });
 function warmDocuments(user){const c=read(user);if(c)documents.schedule(user,c)}

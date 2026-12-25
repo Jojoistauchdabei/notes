@@ -10,7 +10,7 @@ test('IServ document cache walks Home and Wolke, updates, expires and clears',as
   t.mock.method(Date,'now',()=>now);
   const reads=[];
   const cache=require('../iserv-cache')({
-    file:u=>path.join(dir,u),key:()=>Buffer.alloc(32,3),
+    file:u=>path.join(dir,u),
     list:async(u,c,folder)=>({content:{data:{
       Files:[{name:{text:'Schule'},type:{id:'Folder'}}],
       'Files/Schule':[{name:'Blatt.pdf',date:version}],
@@ -23,8 +23,9 @@ test('IServ document cache walks Home and Wolke, updates, expires and clears',as
   assert.deepEqual(reads,['Wolke/Mail.txt','Files/Schule/Blatt.pdf']);
   assert.equal(String(await cache.get('alice','Wolke/Mail.txt')),'private data 1');
   assert.equal(await cache.get('bob','Wolke/Mail.txt'),undefined);
-  for(const id of await fs.readdir(path.join(dir,'alice.documents')))
-    assert.ok(!(await fs.readFile(path.join(dir,'alice.documents',id))).includes('private data'));
+  const person=path.join(dir,'documents','alice');
+  assert.equal(await fs.readFile(path.join(person,'Home','Schule','Blatt.pdf'),'utf8'),'private data 1');
+  assert.equal(await fs.readFile(path.join(person,'Wolke','Mail.txt'),'utf8'),'private data 1');
   now+=610000;
   await cache.schedule('alice',c);
   assert.equal(reads.length,2);
@@ -32,6 +33,7 @@ test('IServ document cache walks Home and Wolke, updates, expires and clears',as
   await cache.schedule('alice',c);
   assert.equal(await cache.get('alice','Wolke/Mail.txt'),undefined);
   assert.equal(String(await cache.get('alice','Files/Schule/Blatt.pdf')),'private data 2');
+  await assert.rejects(fs.stat(path.join(person,'Wolke','Mail.txt')),{code:'ENOENT'});
   cache.clear('alice');
   assert.equal(await cache.get('alice','Files/Schule/Blatt.pdf'),undefined);
 });
