@@ -12,8 +12,21 @@ function reject(message, status = 400, code) { throw Object.assign(new Error(mes
 const unavailable = 'ChatGPT-Plannutzung für diese Installation nicht konfiguriert. Bei öffentlich gehosteten Apps ist eine OpenAI-Freigabe erforderlich.';
 const issuedClient = value => typeof value === 'string' && /^oaiapp_[A-Za-z0-9_-]+$/.test(value);
 function modeFor(id, origin) {
-  const mode = process.env.FW_CHATGPT_MODE || 'disabled';
-  const configured = process.env.FW_CHATGPT_ORIGIN || '';
+  let configured = process.env.FW_CHATGPT_ORIGIN || '';
+  let mode = process.env.FW_CHATGPT_MODE;
+  // A loopback-only server can safely default to local authorization. The
+  // origin still has to be explicitly configured and match the browser, so
+  // this never enables plan usage on a public installation.
+  if (!mode && process.env.FW_HOST === '127.0.0.1') {
+    try {
+      const requestOrigin = new URL(origin);
+      if (['127.0.0.1', 'localhost', '[::1]'].includes(requestOrigin.hostname)) {
+        mode = 'local';
+        configured ||= requestOrigin.origin;
+      }
+    } catch {}
+  }
+  mode ||= 'disabled';
   let parsed;
   try { parsed = new URL(configured); } catch { return { mode: 'disabled', reason: unavailable }; }
   if (parsed.origin !== configured || origin !== configured) return { mode: 'disabled', reason: unavailable };
