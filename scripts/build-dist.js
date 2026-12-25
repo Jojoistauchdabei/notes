@@ -93,6 +93,10 @@ fs.mkdirSync(path.join(dist, 'assets'), { recursive: true });
 for (const file of ['index.html', 'agent.html', 'manifest.webmanifest', 'sw.js', 'llms.txt', 'FEDERWERK_FORMAT.md', 'MCP_AI.md', 'federwerk.schema.json']) {
   copy(file);
 }
+if (fs.existsSync(path.join(root, "code/index.html"))) {
+  copy("code", { recursive: true });
+  execFileSync(process.execPath, [path.join(__dirname, "build-code.mjs"), path.join(dist, "code")], { stdio: "inherit" });
+}
 if (fs.existsSync(path.join(root, 'present.html'))) copy('present.html');
 // md.html = Markdown-Editor (SPEC-39), ebenfalls gebündelt.
 if (fs.existsSync(path.join(root, 'md.html'))) copy('md.html');

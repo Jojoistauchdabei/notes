@@ -65,7 +65,7 @@ Das Web-ZIP am Release bleibt als portables Artefakt für andere Hosts erhalten.
 
 ## Web-Build-Größe
 
-`npm run build` erzeugt eine optimierte `dist/` (~0,9 MB statt ~3,5 MB):
+`npm run build` erzeugt eine optimierte `dist/`:
 
 - `altes_Papier.png` (2,5 MB) bleibt Quell-Asset, im Build kommt nur die
   Papier-Textur als WebP (95K) + JPEG-Fallback (176K) mit – `css/styles.css`
@@ -254,3 +254,19 @@ bei WorkOS registrierte Redirect URI auf
 diese Werte in `/etc/federwerk/workos.env` mit Dateimodus 0600. Die WorkOS-
 Identität wird einer Federwerk-Anmeldung per bestätigter E-Mail zugeordnet.
 Die Federwerk-Sitzung bleibt ein HttpOnly-Cookie.
+
+### Code im Browser
+
+Mit Node.js ab 22.15 (Zstandard) und `npm ci && npm run build` bauen und
+`dist/` über HTTP oder HTTPS ausliefern. Unter **Neu → Code** öffnet sich
+Monaco, der Editor aus VS Code. Pro Sprache bleibt eine Datei im lokalen
+Browserspeicher. **Download** sichert den Quelltext. Strg/Cmd + Enter
+startet einen frischen Worker, **Stopp** beendet ihn.
+
+Die zusätzlichen rund 62 MiB in `dist/code/` werden bedarfsweise geladen.
+Python verwendet Pyodide mit Standardbibliothek. Java verwendet TraceJVM
+(AGPL-3.0-only, Core-Profil, benötigt WebAssembly GC) und erwartet eine
+Klasse Main ohne Paket mit public static void main(String[] args).
+Es gibt keine interaktive Standardeingabe. Nur vertrauenswürdigen Code
+ausführen, da Python über die JavaScript-Brücke auf Ressourcen derselben
+Origin zugreifen kann. Lizenzhinweise liegen unter `code/java/legal/` im Build.
