@@ -1165,7 +1165,7 @@ const stripHtml = h => {
 // den Tab (DoS), bevor irgendein Fehler sichtbar wird.
 const IMPORT_LIMITS = {
   json: 128 * 1024 * 1024,
-  goodnotes: 512 * 1024 * 1024,
+  goodnotes: 1024 * 1024 * 1024,
   pdf: 256 * 1024 * 1024,
   image: 64 * 1024 * 1024,
   imagePixels: 80e6
@@ -4578,7 +4578,11 @@ async function buildBookFromArchiveImage(bytes, name, title, folderId) {
   return { id: uid(), title: title || 'Scan', paper: '', updatedAt: Date.now(), folderId: folderId || null, pages: [page] };
 }
 async function importGoodNotesFolderArchive(file, members) {
-  const plan = GNFolder.planArchive(members);
+  const isRangeArchive = members && typeof members.readEntry === 'function';
+  const sourceMembers = isRangeArchive
+    ? Object.fromEntries(Object.keys(members.entries).map(k => [k, new Uint8Array(0)]))
+    : members;
+  const plan = GNFolder.planArchive(sourceMembers, { maxFiles: 500 });
   if (!plan.files.length) throw new Error('keine unterstützten Dateien im Ordner (GoodNotes/PDF/Bild)');
   ensureFoldersLocal();
   if (typeof GrimoireFolders === 'undefined') throw new Error('Ordnerverwaltung nicht verfügbar');
@@ -4586,15 +4590,17 @@ async function importGoodNotesFolderArchive(file, members) {
   let imported = 0, totalPages = 0;
   for (const item of plan.files) {
     try {
-      if (totalPages >= 1200) throw new Error('zu viele Seiten im Ordner (max. 1200)');
+      const itemBytes = isRangeArchive
+        ? await members.readEntry(item.path, { maxEntry: 1024 * 1024 * 1024 })
+        : item.bytes;
+      if (totalPages >= 20000) throw new Error('zu viele Seiten im Ordner (max. 20000)');
       const folderId = GNFolder.ensureFolderPath(GrimoireFolders, state.folders, item.folderPath);
       let book;
       if (item.kind === 'goodnotes') {
-        if (item.bytes.length > IMPORT_LIMITS.goodnotes) throw new Error('GoodNotes-Datei zu groß');
-        const sub = await GNZip.readZip(new Uint8Array(item.bytes));
+        if (itemBytes.length > IMPORT_LIMITS.goodnotes) throw new Error('GoodNotes-Datei zu groß');
+        const sub = await GNZip.readZip(new Uint8Array(itemBytes), { maxEntry: 1024 * 1024 * 1024, maxTotal: 1536 * 1024 * 1024 });
         const doc = GoodNotes.parseDocument(sub, item.title);
-        if (!doc.pages.length) throw new Error('keine Seiten');
-        if (doc.pages.length > 400) throw new Error('zu viele Seiten (max. 400)');
+        if (doc.pages.length > 1200) throw new Error('zu viele Seiten (max. 1200)');
         const built = await buildBookFromGN(doc, item.name, sub, { deferPdfBackground: true });
         book = built.book;
         book.folderId = folderId || null;
@@ -4603,10 +4609,10 @@ async function importGoodNotesFolderArchive(file, members) {
           book.pages.forEach((p, pi) => gnRenderPdfPageLazy(built.pdfBytes, pi + 1, book.id, p.id));
         }
       } else if (item.kind === 'pdf') {
-        book = await buildBookFromArchivePdf(item.bytes, item.title, folderId);
+        book = await buildBookFromArchivePdf(itemBytes, item.title, folderId);
         state.books.unshift(book);
       } else {
-        book = await buildBookFromArchiveImage(item.bytes, item.name, item.title, folderId);
+        book = await buildBookFromArchiveImage(itemBytes, item.name, item.title, folderId);
         state.books.unshift(book);
       }
       imported++;
@@ -4627,12 +4633,14 @@ async function importGoodNotes(ev) {
   for (let i = 0; i < list.length; i++) {
     const f = list[i];
     setSaveStatus('Importiere ' + (i + 1) + '/' + list.length + ' …');
-    if (importTooBig(f, 'goodnotes')) { fail.push('• ' + f.name + ' (zu groß)'); continue; }
+    if (!/\.zip$/i.test(f.name) && importTooBig(f, 'goodnotes')) { fail.push('• ' + f.name + ' (zu groß)'); continue; }
     try {
-      const buf = await f.arrayBuffer();
-      const members = await GNZip.readZip(new Uint8Array(buf));
+      const members = /\.zip$/i.test(f.name)
+        ? await GNZip.readZipFile(f)
+        : await GNZip.readZip(new Uint8Array(await f.arrayBuffer()), { maxEntry: 1024 * 1024 * 1024, maxTotal: 1536 * 1024 * 1024 });
+      const keys = members.entries ? Object.keys(members.entries) : Object.keys(members);
       const archiveKind = (typeof PagesImport !== 'undefined' && PagesImport.archiveKind)
-        ? PagesImport.archiveKind(members) : '';
+        ? PagesImport.archiveKind(Object.fromEntries(keys.map(k => [k, new Uint8Array(0)]))) : '';
       if (/\.zip$/i.test(f.name) && archiveKind === 'zip') {
         const result = await importGoodNotesFolderArchive(f, members);
         if (result.imported) {
@@ -4681,7 +4689,7 @@ async function importGoodNotesAsPages(ev) {
     setSaveStatus('Importiere GoodNotes ' + (fi + 1) + '/' + files.length + ' …');
     if (importTooBig(file, 'goodnotes')) { failed.push(file.name + ' (zu groß)'); continue; }
     try {
-      const members = await GNZip.readZip(new Uint8Array(await file.arrayBuffer()));
+      const members = await GNZip.readZip(new Uint8Array(await file.arrayBuffer()), { maxEntry: 1024 * 1024 * 1024, maxTotal: 1536 * 1024 * 1024 });
       const doc = GoodNotes.parseDocument(members, file.name.replace(/\.goodnotes$/i, ''));
       if (!doc.pages.length) throw new Error('keine Seiten');
       const built = await buildBookFromGN(doc, file.name, members, { deferPdfBackground: true });
@@ -4756,7 +4764,7 @@ async function importDocumentsAsPages(ev) {
     if (['goodnotes','zip','docx','xlsx','pptx'].includes(kind)) {
       if (file.size > (kind === 'goodnotes' || kind === 'zip' ? IMPORT_LIMITS.goodnotes : PagesImport.DOCUMENT_LIMIT))
         throw new Error('Datei ist zu groß');
-      const members = await GNZip.readZip(new Uint8Array(await file.arrayBuffer()));
+      const members = await GNZip.readZip(new Uint8Array(await file.arrayBuffer()), { maxEntry: 1024 * 1024 * 1024, maxTotal: 1536 * 1024 * 1024 });
       const actual = PagesImport.archiveKind(members);
       if (kind !== 'zip' && actual !== kind) throw new Error('Archivinhalt stimmt nicht mit Dateityp überein');
       if (actual === 'goodnotes') {

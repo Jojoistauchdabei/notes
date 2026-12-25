@@ -103,6 +103,15 @@ test('gn-folder: GoodNotes-Ordner-ZIP mit verschachtelter .goodnotes-Datei', asy
   assert.equal(plan.files[0].title, 'Notizen');
 });
 
+test('gn-folder: ZIP-Range-Reader liest Einträge ohne das Archiv als Ganzes zu entpacken', async () => {
+  const sample = fs.readFileSync(path.join(__dirname, 'fixtures', 'Notizen.goodnotes'));
+  const outer = makeZip([{ name: 'Schule/Mathe/Notizen.goodnotes', data: sample }]);
+  const archive = await GNZip.readZipFile(new Blob([outer]));
+  assert.deepEqual(Object.keys(archive.entries), ['Schule/Mathe/Notizen.goodnotes']);
+  const bytes = await archive.readEntry('Schule/Mathe/Notizen.goodnotes');
+  assert.deepEqual(Buffer.from(bytes), sample);
+});
+
 test('gn-folder: verschachtelter GoodNotes-Import mappt alle Seiten ohne ungültige Koordinaten', async () => {
   const sample = fs.readFileSync(path.join(__dirname, 'fixtures', 'Notizen.goodnotes'));
   const outer = makeZip([
