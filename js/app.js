@@ -1002,6 +1002,7 @@ function bindFlowFor(i) {
   sc._flowBound = true;
   sc.addEventListener('scroll', () => { try { onFlowScrollFor(i); } catch { /* ignore */ } }, { passive: true });
   sc.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'touch' && drawing?.pointerType === 'pen') return;
     try {
       const slot = ev.target && ev.target.closest ? ev.target.closest('.page-slot') : null;
       if (!slot) return;
@@ -2898,6 +2899,7 @@ function bindStageFor(idx, el) {
     return added;
   };
   stage.addEventListener('pointerdown', ev => {
+    if (ev.pointerType === 'touch' && drawing?.pointerType === 'pen') return;
     if ($('viewBook').classList.contains('active') === false) return;
     if (activePaneIdx() !== idx) setActivePane(idx, true);
     // SPEC-25: Zweit-/Dritt-Finger bricht laufende Ein-Finger-Zeichnung ab
@@ -2939,6 +2941,7 @@ function bindStageFor(idx, el) {
     }
     const inkTool = (tool === 'pen' || tool === 'marker' || tool === 'eraser');
     if (inkTool && !wantsInk(ev)) return;
+    if (inkTool && ev.pointerType === 'pen' && ev.cancelable) ev.preventDefault();
     activePointers.add(ev.pointerId);
     const pos = stagePosFor(ev, idx, stage);
     const p = currentPage(); if (!p) return;
@@ -3010,6 +3013,7 @@ function bindStageFor(idx, el) {
   stage.addEventListener('pointerleave', () => { if (isLaserActive()) return; clearHoverPreview(); });
   const finish = (ev) => {
     if (ev && ev.pointerId != null) activePointers.delete(ev.pointerId);
+    if (ev.pointerType === 'touch' && drawing?.pointerType === 'pen') return;
     // Laser: Button loslassen beendet nur den Druck – der Trail verblasst von selbst.
     if (isLaserActive()) { laserDown = false; return; }
     try {
@@ -3102,8 +3106,20 @@ function bindTapGesturesFor(idx, el) {
     return { x: x / Math.max(1, list.length), y: y / Math.max(1, list.length) };
   };
   let startCent = null;
+  // WebKit can pan a Pencil contact even after pointer capture. Cancel
+  // only stylus gestures and simultaneous palm contacts, before scrolling.
+  function consumePencilTouch(ev) {
+    if (drawing?.pointerType !== 'pen' &&
+        !(['pen','marker','eraser'].includes(tool) &&
+          Array.from(ev.touches).some(t => t.touchType === 'stylus'))) return false;
+    startT = 0;
+    startCent = null;
+    if (ev.cancelable) ev.preventDefault();
+    return true;
+  }
   stage.addEventListener('touchstart', ev => {
     if ($('viewBook').classList.contains('active') === false) return;
+    if (consumePencilTouch(ev)) return;
     if (ev.touches.length === 1) {
       startT = Date.now(); maxTouches = 1; maxMove = 0;
       startCent = centroid(ev.touches);
@@ -3111,12 +3127,13 @@ function bindTapGesturesFor(idx, el) {
       maxTouches = Math.max(maxTouches, ev.touches.length);
       startCent = centroid(ev.touches);
     }
-  }, { passive: true });
+  }, { passive: false });
   stage.addEventListener('touchmove', ev => {
+    if (consumePencilTouch(ev)) return;
     if (!startT || !startCent) return;
     const c = centroid(ev.touches);
     maxMove = Math.max(maxMove, Math.hypot(c.x - startCent.x, c.y - startCent.y));
-  }, { passive: true });
+  }, { passive: false });
   const end = ev => {
     if (!startT) return;
     if (ev.touches.length !== 0) return; // erst wenn alle Finger oben sind
