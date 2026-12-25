@@ -53,13 +53,12 @@ und wird über den bestehenden Cloudflare-Tunnel veröffentlicht
 
 - App: `https://federwerk.ponnet.org/`
 - Deploy im LXC: `bash deploy/lxc/deploy-app.sh /pfad/zum/repo`
-- Die PocketBase-Datenbank der iPad-App bleibt unter `/_/` und `/api/collections/…`
-  erreichbar (Pfad-Aufteilung in nginx).
-
-Bei gemeinsamem nginx müssen Downloads unter `/api/files/<64-stelliger SHA-256>`
-an Federwerk gehen. Die PocketBase-Regel lautet dafür
-`location ~ "^/api/files/(?![0-9a-f]{64}$)." { ... }`. So bleiben die mehrteiligen
-PocketBase-Pfade bei PocketBase und die Hash-Pfade fallen an Federwerk zurück.
+- iPad in der Web-App unter Einstellungen → Konto → iPad koppeln verbinden.
+  Den einmaligen Code innerhalb von fünf Minuten in den iPad-Einstellungen eingeben.
+- Unter `FW_DATA_DIR/users/<ID>/` liegen die persönliche SQLite-Datenbank
+  `docs.db`, das Cache-Secret `.secret` und der lesbare Cache `IServ/Home`
+  und `IServ/Wolke`. Die gemeinsame `auth.db` verwaltet Konten und Sitzungen.
+  Das Secret signiert Versionskennungen und ist kein Anmeldetoken.
 
 Das Web-ZIP am Release bleibt als portables Artefakt für andere Hosts erhalten.
 

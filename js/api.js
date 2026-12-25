@@ -180,7 +180,7 @@
   const shareAppend = (code, ev) =>
     call('POST', '/api/shares/' + encodeURIComponent(code) + '/events', ev);
 
-  /* ---- Lernen: Mission-Fortschritt (XP / Level / Streak) -> PocketBase ---- */
+  /* ---- Lernen: Mission-Fortschritt (XP / Level / Streak) -> Federwerk ---- */
   const saveLearnProgress = (p) => call('PUT', '/api/learn/progress', p).then((j) => j.progress);
   const listLearnProgress = () => call('GET', '/api/learn/progress').then((j) => j.progress);
 
@@ -245,6 +245,16 @@
 
   const api = {
     cfg, call, session, login, register, logout,
+    async pairDevice(button) {
+      const out=document.getElementById('pairCode');
+      button.disabled=true;
+      try {
+        const {code}=await call('POST','/api/mobile/pair',{});
+        out.textContent='Einmalcode für dein iPad (5 Minuten gültig) '+code;
+        setTimeout(()=>{if(out.textContent.includes(code))out.textContent=''},300000);
+      } catch(e) {out.textContent=e.message}
+      finally {button.disabled=false}
+    },
     listDocs, getDoc, putDoc, deleteDoc,
     listFolders, putFolder, deleteFolder,
     putFile, getFile, listFiles,

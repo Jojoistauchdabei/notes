@@ -223,6 +223,7 @@
           <button data-nav="files" aria-label="Dateien" title="Dateien" onclick="libraryPage('files')"><svg class="ico" aria-hidden="true"><use href="#i-outline-file"/></svg>Dateien</button>
           <button data-nav="iserv" aria-label="IServ öffnen" title="IServ" onclick="FederwerkIserv.open('folders')"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg>IServ</button>
           <button data-nav="activity" aria-label="Aktivität" title="Aktivität" onclick="libraryPage('activity')"><svg class="ico" aria-hidden="true"><use href="#i-chart"/></svg>Aktivität</button>
+          <button data-nav="timetable" aria-label="Stundenplan" title="Stundenplan" onclick="FederwerkTimetable.open()"><svg class="ico" aria-hidden="true"><use href="#i-calendar"/></svg>Stundenplan</button>
           <hr>
           <button data-nav="settings" aria-label="Einstellungen" title="Einstellungen" onclick="openSettingsPage()"><svg class="ico" aria-hidden="true"><use href="#i-outline-gear"/></svg>Einstellungen</button>
         </nav>
@@ -557,6 +558,8 @@
       <div class="settings-body">
         <section class="settings-section" aria-labelledby="setKonto">
           <h3 class="settings-title" id="setKonto">Konto</h3>
+          <button type="button" class="mini-button" onclick="FederwerkApi.pairDevice(this)">iPad koppeln</button>
+          <output id="pairCode" aria-live="polite"></output>
           <div id="awStatus" class="settings-status" aria-live="polite">Konto und Server verwalten.</div>
           <div class="settings-actions">
             <button type="button" class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.openSettings()">Anmelden / Konto verwalten</button>

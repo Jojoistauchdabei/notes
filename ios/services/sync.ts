@@ -1,6 +1,6 @@
-/** Offline-Sync: SQLite <-> shared Backend (PocketBase), op-basierte Sync-Queue. */
+/** Offline-Sync: SQLite <-> shared Backend (Federwerk), op-basierte Sync-Queue. */
 
-import { createCraftImport, createNote, deleteNote, listNotes, updateNote } from './pocketbase';
+import { createCraftImport, createNote, deleteNote, listNotes, updateNote } from './backend';
 import { query, run } from './sqlite';
 import type { CraftImport, PkNoteDraft, SyncResult } from './types';
 
@@ -56,7 +56,8 @@ export async function syncNow(): Promise<SyncResult> {
     try {
       if (op.op === 'create') {
         const payload = op.payload ? JSON.parse(op.payload) : {};
-        await createNote(payload);
+        await createNote({...payload,id:op.note_id});
+        await run("UPDATE notes SET synced=1 WHERE id=?", [op.note_id]);
         result.uploaded++;
       } else if (op.op === 'update') {
         const payload = op.payload ? JSON.parse(op.payload) : {};
@@ -64,15 +65,11 @@ export async function syncNow(): Promise<SyncResult> {
         result.uploaded++;
       } else if (op.op === 'craft_import') {
         const payload = op.payload ? JSON.parse(op.payload) : {};
-        await createCraftImport(payload);
+        await createCraftImport({...payload,id:op.note_id});
         await run('UPDATE craft_imports SET synced = 1 WHERE id = ?', [op.note_id ?? '']);
         result.uploaded++;
       } else if (op.op === 'delete') {
-        try {
-          await deleteNote(op.note_id);
-        } catch {
-          // Bereits auf dem Backend – weiter so.
-        }
+        await deleteNote(op.note_id);
         await run('DELETE FROM notes WHERE id = ?', [op.note_id]);
         result.deleted++;
       }
@@ -84,22 +81,29 @@ export async function syncNow(): Promise<SyncResult> {
     }
   }
 
+  if (result.ok) {
+    try { await pullNotes(); }
+    catch (e) { result.ok=false; result.error=String(e); }
+  }
   return result;
 }
 
 /** Optional: Notizen vom Backend in SQLite holen (unterstützt, falls gewünscht). */
 export async function pullNotes(): Promise<number> {
-  const { items } = await listNotes(50);
   let n = 0;
+  for(let page=1;;page++){
+  const { items } = await listNotes(20,page);
   for (const item of items) {
     if (!item.id) continue;
     await run(
-      `INSERT INTO notes (id, title, created, updated, starred, synced)
-       VALUES (?, ?, ?, ?, ?, 1)
-       ON CONFLICT(id) DO UPDATE SET title=excluded.title, updated=excluded.updated, starred=excluded.starred, synced=1`,
-      [item.id, item.title ?? '', item.created ?? '', item.updated ?? '', item.starred ? 1 : 0],
+      `INSERT INTO notes (id, title, created, updated, starred, image_data, synced)
+       VALUES (?, ?, ?, ?, ?, ?, 1)
+       ON CONFLICT(id) DO UPDATE SET title=excluded.title, updated=excluded.updated, starred=excluded.starred, image_data=excluded.image_data, synced=1 WHERE NOT EXISTS (SELECT 1 FROM sync_queue WHERE note_id=excluded.id)`,
+      [item.id, item.title ?? '', item.created ?? '', item.updated ?? '', item.starred ? 1 : 0, item.image_data ?? null],
     );
     n++;
+  }
+  if(items.length<20) break;
   }
   return n;
 }

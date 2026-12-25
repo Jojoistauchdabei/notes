@@ -2,7 +2,7 @@
   "name": "federwerk-ios",
   "displayName": "Federwerk iOS",
   "version": "1.9.0",
-  "description": "Federwerk – Handschrift-Notizbuch iOS (Expo, Apple Pencil/PencilKit, Offline-Sync mit PocketBase)",
+  "description": "Federwerk – Handschrift-Notizbuch iOS (Expo, Apple Pencil/PencilKit, Offline-Sync mit Federwerk und SQLite)",
   "private": true,
   "scripts": {
     "start": "expo start --dev-client",

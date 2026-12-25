@@ -1,4 +1,4 @@
-/** Typisierungen für Federwerk iOS – PocketBase-Backend und Notizen. */
+/** Typisierungen für Federwerk iOS – Federwerk-Backend und Notizen. */
 
 export type CraftImport = {
   id: string;
@@ -14,6 +14,7 @@ export type PbNote = {
   id?: string;
   title: string;
   starred?: boolean;
+  image_data?: string | null;
   created?: string;
   updated?: string;
 };

@@ -1,13 +1,13 @@
 /* Federwerk – Lernen-Missionsmodul (Web-Frontend).
  *
  * "Lernen"-Tab: Fach-Auswahl → Thema eingeben (vorschlagsbasierte Ressourcen) →
- * Mission starten (Duolingo-Style-Quiz) → Fortschritt speichern (PocketBase).
+ * Mission starten (Duolingo-Style-Quiz) → Fortschritt speichern (Federwerk).
  *
  * - Fach: Physik, Mathe, Chemie, Informatik.
  * - Thema: passende Videos/Webseiten werden vorgeschlagen (mit Thumbnails/Links).
  * - Quiz: Multiple Choice, Zuordnung (Paare matchen), Lückentext.
  * - Gamification: XP, Level, Streak.
- * - Fortschritt: localStorage (Fallback) + window.FederwerkApi (PocketBase-Backend
+ * - Fortschritt: localStorage (Fallback) + window.FederwerkApi (Federwerk-Backend
  *   ueber /api/learn/progress, siehe api/index.js Worker).
  *
  * Das Datenmodell (Subjects/Themen/Fragen/XP/Level/Streak) ist rein und fuer

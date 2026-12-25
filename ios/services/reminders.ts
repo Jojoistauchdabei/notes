@@ -2,7 +2,7 @@
 
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
-import { savePushToken } from './pocketbase';
+import { savePushToken } from './backend';
 
 const deviceName = Constants.deviceName ?? 'Federwerk iOS';
 

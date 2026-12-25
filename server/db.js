@@ -182,8 +182,7 @@ const userDbs = new Map();
  */
 function docs(userId) {
   if (userDbs.has(userId)) return userDbs.get(userId);
-  const dir = path.join(DATA_DIR, 'users', userId);
-  fs.mkdirSync(dir, { recursive: true });
+  const dir = require('./user-store').home(userId);
   const db = new DatabaseSync(path.join(dir, 'docs.db'));
   db.exec(DOCS_SCHEMA);
   db.exec(fileSchema());

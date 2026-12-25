@@ -21,7 +21,7 @@
       "typedRoutes": true
     },
     "extra": {
-      "PB_URL": "https://federwerk.ponnet.org"
+      "API_URL": "https://federwerk.ponnet.org"
     }
   }
 }

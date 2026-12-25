@@ -14,7 +14,7 @@ import {
   type LearnStats,
   type LearnStep,
 } from '../services/learning';
-import { listLearningProgress, saveLearningProgress } from '../services/pocketbase';
+import { listLearningProgress, saveLearningProgress } from '../services/backend';
 
 type LearnPhase = 'subjects' | 'topics' | 'resources' | 'mission' | 'result';
 

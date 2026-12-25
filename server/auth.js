@@ -210,6 +210,7 @@ function login(email, password, userAgent, clientIp) {
 }
 
 function issue(userId, userAgent) {
+  require('./user-store').home(userId);
   // Abgelaufene Sessions hier mitraeumen, nicht nur beim Aufloesen: resolve()
   // trifft genau die Zeile, die der Cookie gerade traegt. Alle anderen
   // abgelaufenen Zeilen wuerden bis zum 90-Tage-Ablauf liegen bleiben, weil

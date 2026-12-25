@@ -49,34 +49,30 @@ CREATE TABLE IF NOT EXISTS sync_queue (
 
 let db: DbLike | null = null;
 
-function exec(db: DbLike, sql: string): void {
-  (db.execAsync ?? db.execSync ?? (() => undefined))(sql);
-}
-
-export async function init(): Promise<void> {
-  if (!db) {
+let ready: Promise<void> | undefined;
+export function init(): Promise<void> {
+  if (!ready) ready = (async()=>{
     db = SQLite.openDatabaseSync('federwerk.db') as unknown as DbLike;
-  }
-  exec(db!, SCHEMA);
-}
-
-function db_(): DbLike {
-  if (!db) throw new Error('SQLite nicht initialisiert – init() aufrufen.');
-  return db;
+    if (db.execAsync) await db.execAsync(SCHEMA);
+    else db.execSync!(SCHEMA);
+  })().catch(e=>{ready=undefined;throw e;});
+  return ready;
 }
 
 /** SQL ausführen (Schreibzugriff). */
 export async function run(sql: string, params: any[] = []): Promise<void> {
-  const d = db_();
+  await init();
+  const d = db!;
   const fn = d.runAsync ?? d.runSync ?? (() => undefined);
-  await fn(sql, params);
+  await fn.call(d,sql, params);
 }
 
 /** Alle Zeilen lesen (Lesezugriff). */
 export async function query<T = any[]>(sql: string, params: any[] = []): Promise<T[]> {
-  const d = db_();
+  await init();
+  const d = db!;
   const fn = d.getAllAsync ?? d.getAllSync ?? (() => []);
-  const rows = await fn(sql, params);
+  const rows = await fn.call(d,sql, params);
   return (Array.isArray(rows) ? rows : []) as T[];
 }
 

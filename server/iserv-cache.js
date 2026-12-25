@@ -8,9 +8,16 @@ const budget = 30 * 1024 ** 3;
 
 let queue = Promise.resolve();
 
-module.exports = ({file, list, download}) => {
+module.exports = ({file, home, list, download}) => {
   const accounts = new Map();
   function directory(user) {
+    if (home) {
+      const dir=path.join(home(user),'IServ');
+      const legacy=path.join(path.dirname(file(user)),'documents',String(user));
+      const sync=require('node:fs');
+      if (!sync.existsSync(dir)&&sync.existsSync(legacy)) sync.renameSync(legacy,dir);
+      return dir;
+    }
     const id=String(user);
     const safe=/^[a-zA-Z0-9_-]{1,128}$/.test(id)?id:'~'+hash(id);
     return path.join(path.dirname(file(user)), 'documents', safe);
@@ -69,6 +76,7 @@ module.exports = ({file, list, download}) => {
       if (!active()) return;
       const dir=directory(user);
       await fs.mkdir(dir,{recursive:true,mode:0o700});
+      const secret=home?await fs.readFile(path.join(home(user),'.secret')):null;
       const manifest=path.join(dir,'.versions.json');
       const previous=await fs.readFile(manifest,'utf8').then(JSON.parse).catch(()=>({}));
       const versions=Object.create(null);
@@ -101,7 +109,8 @@ module.exports = ({file, list, download}) => {
           if (row.type?.id==='Folder') { folders.push(name); continue; }
           if (Number(row.size)>25*1024**2 || used>=budget) continue;
           const stamp=JSON.stringify([row.etag,row.date,row.size,row.version]);
-          const id=hash(JSON.stringify([c.server,c.username,c.updated,name,stamp]));
+          const version=JSON.stringify([c.server,c.username,c.updated,name,stamp]);
+          const id=secret?crypto.createHmac('sha256',secret).update(version).digest('hex'):hash(version);
           const target=path.join(dir,name.replace(/^Files\//,'Home/'));
           const old=state.entries.get(name);
           if (old?.id!==id) state.entries.delete(name);

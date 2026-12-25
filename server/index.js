@@ -359,7 +359,23 @@ async function handleApi(req, res, u) {
     res.writeHead(303, { Location: '/#chatgpt-result=' + result, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
     return res.end();
   }
+  if (p==='/api/mobile/redeem' && m==='POST') {
+    if (!/^application\/json/i.test(req.headers['content-type']||'')) return sendJson(res,415,{error:'JSON erforderlich.'});
+    const pairing=await readJson(req,1024);
+    const id=require('./mobile').redeem(pairing.code);
+    if (pairing.owner && pairing.owner!==id) return sendJson(res,409,{error:'Dieses iPad ist mit einem anderen Konto verbunden.'});
+    const session=auth.issue(id,req.headers['user-agent']);
+    return sendJson(res,200,{id},{'Set-Cookie':auth.cookieHeader(session.token,90*86400)});
+  }
   const user = requireUser(req);
+  if (p==='/api/mobile/pair' && m==='POST') return sendJson(res,200,require('./mobile').pair(user.id));
+  const mobile=/^\/api\/mobile\/(notes|craft_imports|ios_devices)(?:\/([^/]+))?$/.exec(p);
+  const learn=p==='/api/learn/progress';
+  if (mobile || learn) {
+    const body=['POST','PUT','PATCH'].includes(m)?await readJson(req):null;
+    const result=require('./mobile').records(user.id,learn?'learning':mobile[1],learn?'progress':mobile[2]&&decodeURIComponent(mobile[2]),m,u.searchParams,body);
+    return sendJson(res,200,learn?{progress:m==='GET'?result.items[0]||null:result}:result);
+  }
   const chatAction = /^\/api\/ai\/chatgpt\/(status|start|finish|disconnect|send)$/.exec(p);
   if (chatAction && m === 'POST') {
     if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
