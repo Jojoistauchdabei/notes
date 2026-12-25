@@ -560,6 +560,8 @@ function activatePanePage(i, pageId, opts) {
   // gescrollt, geklickt oder geblaettert wurde.
   if (ui) { ui.selBox = null; ui.selImg = null; }
   if (key === activePaneIdx()) { selectedBox = null; selectedImg = null; }
+  selectedStrokeIds = []; selectedStrokePageId = null;
+  try { clearOverlayFor(key); } catch { /* optional */ }
   // Seite ggf. erst mounten, damit sie die IDs uebernehmen kann.
   const st = stageForPageId(key, pageId) || mountSlotFor(key, pageIndexInPane(key, pageId));
   promoteStageEl(st, key);
@@ -1090,6 +1092,7 @@ function bindFlow() { bindFlowFor(0); bindFlowFor(1); }
 
 let undoStack = [], redoStack = [];
 let drawing = null, selectedBox = null, selectedImg = null;
+let selectedStrokeIds = [], selectedStrokePageId = null;
 let saveTimer = null;
 // SPEC-25: Scribble-Trail (Radierer) für Scribble-Erase
 let eraseTrail = null;
@@ -1384,6 +1387,43 @@ function touchBook() {
   // liefert die Bibliothekssuche nach einem Import/Loeschen alte Treffer.
   try { if (typeof GrimoireSearch !== 'undefined' && GrimoireSearch.dropCorpusCache) GrimoireSearch.dropCorpusCache(b); } catch { /* Suche optional */ }
 }
+window.FederwerkSmartInkHost = {
+  context() {
+    const book = openBook(), page = currentPage();
+    if (!book || !page) return null;
+    const dims = pageDimsOf(page, book.paper);
+    return {
+      book, page, dimensions: { width: dims.w, height: dims.h },
+      readonly: liveReadonly(), guest: !!book._guestSession,
+      color: penColor
+    };
+  },
+  insert(strokes) {
+    const book = openBook(), page = currentPage();
+    if (!book || !page || !book.pages.includes(page)) throw new Error('Öffne zuerst eine Notizbuchseite.');
+    if (liveReadonly() || book._guestSession) throw new Error('Einfügen ist in Gast- oder Lesesitzungen nicht erlaubt.');
+    if (book.kind === 'flashcards' || book.office) throw new Error('Smart Ink kann nur in Notizbuchseiten eingefügt werden.');
+    if (!Array.isArray(strokes) || !strokes.length || strokes.length > 4000) throw new Error('Ungültige oder zu große Strichvorschau.');
+    const dims = pageDimsOf(page, book.paper);
+    let pointCount = 0;
+    for (const stroke of strokes) {
+      if (!stroke || typeof stroke.id !== 'string' || !stroke.id || stroke.tool !== 'pen'
+        || !/^#[0-9a-f]{6}$/i.test(stroke.color) || !Number.isFinite(stroke.size)
+        || stroke.size < 0.3 || stroke.size > 12 || !Array.isArray(stroke.points) || !stroke.points.length)
+        throw new Error('Die Strichvorschau ist ungültig.');
+      for (const point of stroke.points) {
+        if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)
+          || point.x < 0 || point.x > dims.w || point.y < 0 || point.y > dims.h
+          || !Number.isFinite(point.p) || point.p < 0 || point.p > 1)
+          throw new Error('Ein Strich liegt außerhalb der Seite oder enthält ungültige Punkte.');
+        if (++pointCount > 50000) throw new Error('Die Vorschau enthält zu viele Punkte.');
+      }
+    }
+    snapshot();
+    page.strokes.push(...strokes);
+    touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(page.id);
+  }
+};
 /* Liveshare: Gäste im Lesemodus schauen nur zu (Schreiben/Radieren/Text blockiert). */
 function liveReadonly() {
   try {
@@ -2466,6 +2506,8 @@ function restore(json) {
   }
   if (s.pageId) setActivePageId(s.pageId);
   selectedBox = null; selectedImg = null;
+  selectedStrokeIds = []; selectedStrokePageId = null;
+  try { clearOverlayFor(0); clearOverlayFor(1); } catch { /* optional */ }
   touchBook(); persistSoon(); renderAll();
 }
 function moveHistory(from, to) {
@@ -2812,6 +2854,106 @@ function previewStroke(points, color, size, toolName, st, idx) {
   }
   drawStroke(o, { tool: toolName, color, size, points: previewLive.update(points), presmoothed: true });
 }
+function strokeBounds(stroke) {
+  let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+  for (const point of stroke && stroke.points || []) {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+    left = Math.min(left, point.x); right = Math.max(right, point.x);
+    top = Math.min(top, point.y); bottom = Math.max(bottom, point.y);
+  }
+  return Number.isFinite(left) ? { left, right, top, bottom } : null;
+}
+function selectedStrokeBounds(page) {
+  if (!page || selectedStrokePageId !== page.id || !selectedStrokeIds.length) return null;
+  const ids = new Set(selectedStrokeIds), bounds = (page.strokes || []).filter(stroke => ids.has(stroke.id)).map(strokeBounds).filter(Boolean);
+  if (!bounds.length) return null;
+  return bounds.reduce((all, item) => ({
+    left: Math.min(all.left, item.left), right: Math.max(all.right, item.right),
+    top: Math.min(all.top, item.top), bottom: Math.max(all.bottom, item.bottom)
+  }));
+}
+function drawSelectionOverlay(idx, page, lasso) {
+  const oc = overlayEl(idx);
+  if (!oc || !page) return;
+  const ctx = oc.getContext('2d'), d = paneDims(idx);
+  ctx.clearRect(0, 0, d.w, d.h);
+  const ids = new Set(selectedStrokeIds);
+  if (selectedStrokePageId === page.id) {
+    for (const stroke of page.strokes || []) if (ids.has(stroke.id))
+      drawStroke(ctx, { ...stroke, color: '#4278d4', alpha: 0.42 });
+    const box = selectedStrokeBounds(page);
+    if (box) {
+      ctx.save(); ctx.strokeStyle = '#4278d4'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+      ctx.strokeRect(box.left - 6, box.top - 6, Math.max(12, box.right - box.left + 12), Math.max(12, box.bottom - box.top + 12));
+      ctx.restore();
+    }
+  }
+  if (lasso && lasso.length > 1) {
+    ctx.save(); ctx.strokeStyle = '#4278d4'; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(lasso[0].x, lasso[0].y);
+    for (const point of lasso.slice(1)) ctx.lineTo(point.x, point.y);
+    ctx.closePath(); ctx.stroke(); ctx.restore();
+  }
+}
+function pointInPolygon(point, polygon) {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const a = polygon[i], b = polygon[j];
+    if ((a.y > point.y) !== (b.y > point.y)
+      && point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y || 1e-9) + a.x) inside = !inside;
+  }
+  return inside;
+}
+function segmentsIntersect(a, b, c, d) {
+  const cross = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const abC = cross(a, b, c), abD = cross(a, b, d), cdA = cross(c, d, a), cdB = cross(c, d, b);
+  const on = (p, q, r) => Math.min(p.x, q.x) - 1e-6 <= r.x && r.x <= Math.max(p.x, q.x) + 1e-6
+    && Math.min(p.y, q.y) - 1e-6 <= r.y && r.y <= Math.max(p.y, q.y) + 1e-6;
+  if (Math.abs(abC) < 1e-6 && on(a, b, c)) return true;
+  if (Math.abs(abD) < 1e-6 && on(a, b, d)) return true;
+  if (Math.abs(cdA) < 1e-6 && on(c, d, a)) return true;
+  if (Math.abs(cdB) < 1e-6 && on(c, d, b)) return true;
+  return ((abC < 0 && abD > 0) || (abC > 0 && abD < 0))
+    && ((cdA < 0 && cdB > 0) || (cdA > 0 && cdB < 0));
+}
+function lassoSelectsStroke(stroke, polygon, lassoBounds) {
+  const bounds = strokeBounds(stroke);
+  if (!bounds || bounds.right < lassoBounds.left || bounds.left > lassoBounds.right
+    || bounds.bottom < lassoBounds.top || bounds.top > lassoBounds.bottom) return false;
+  const points = stroke.points || [];
+  if (points.some(point => pointInPolygon(point, polygon))) return true;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    for (let j = 0; j < polygon.length; j++)
+      if (segmentsIntersect(a, b, polygon[j], polygon[(j + 1) % polygon.length])) return true;
+  }
+  return false;
+}
+function finishStrokeLasso(page, polygon) {
+  if (!page || polygon.length < 3) { selectedStrokeIds = []; selectedStrokePageId = null; return; }
+  const xs = polygon.map(point => point.x), ys = polygon.map(point => point.y);
+  const bounds = { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+  selectedStrokeIds = (page.strokes || []).filter(stroke => lassoSelectsStroke(stroke, polygon, bounds))
+    .map(stroke => stroke.id).filter(Boolean);
+  selectedStrokePageId = selectedStrokeIds.length ? page.id : null;
+}
+function deleteSelectedStrokes() {
+  const page = currentPage();
+  if (!page || !selectedStrokeIds.length || selectedStrokePageId !== page.id || liveReadonly()) return false;
+  const ids = new Set(selectedStrokeIds), removed = page.strokes.filter(stroke => ids.has(stroke.id));
+  if (!removed.length) return false;
+  snapshot(); page.strokes = page.strokes.filter(stroke => !ids.has(stroke.id));
+  selectedStrokeIds = []; selectedStrokePageId = null;
+  touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(page.id);
+  try { clearOverlayFor(activePaneIdx()); } catch { /* optional */ }
+  try { window.FederwerkLive?.emitLocalStrokeDeletes?.(removed.map(stroke => stroke.id).filter(Boolean)); } catch { /* Live sync optional */ }
+  return true;
+}
+document.addEventListener('keydown', event => {
+  if (!selectedStrokeIds.length || (event.key !== 'Delete' && event.key !== 'Backspace')) return;
+  if (event.target && event.target.closest && event.target.closest('input,textarea,[contenteditable="true"]')) return;
+  if (deleteSelectedStrokes()) event.preventDefault();
+});
 // Apple Pencil Hover-Preview: Ghost-Kreis am Cursor, kein Zeichnen (nur pen-Hover, Stift/Marker).
 function drawHoverPreview(pos, st, idx) {
   const oc = overlayFor(st, idx); if (!oc) return;
@@ -3072,6 +3214,27 @@ function bindStageFor(idx, el) {
       drawing = { erasing: true, pointerType: String(ev.pointerType || 'mouse') };
       eraseTrail = [{ x: pos.x, y: pos.y, t: Date.now() }];
       eraseAt(pos);
+    } else if (tool === 'move') {
+      if (ev.target.closest('.text-box,.img-layer > *')) return;
+      try { stage.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      if (selectedStrokePageId === p.id && selectedStrokeIds.length) {
+        const bounds = selectedStrokeBounds(p);
+        if (bounds && pos.x >= bounds.left - 10 && pos.x <= bounds.right + 10
+          && pos.y >= bounds.top - 10 && pos.y <= bounds.bottom + 10) {
+          const ids = new Set(selectedStrokeIds);
+          drawing = {
+            movingStrokes: true, pageId: p.id, start: { x: pos.x, y: pos.y }, bounds: { ...bounds }, moved: false,
+            strokes: p.strokes.filter(stroke => ids.has(stroke.id))
+              .map(stroke => ({ stroke, points: stroke.points.map(point => ({ ...point })) }))
+          };
+          ev.preventDefault();
+          return;
+        }
+      }
+      drawing = { lasso: true, pageId: p.id, pointerType: String(ev.pointerType || 'mouse'), points: [{ x: pos.x, y: pos.y }] };
+      selectedStrokeIds = []; selectedStrokePageId = null;
+      drawSelectionOverlay(idx, p, drawing.points);
+      ev.preventDefault();
     } else if (tool === 'text') {
       const el = ev.target.closest('.text-box');
       if (el) return; // Klick auf Box wird dort behandelt
@@ -3109,6 +3272,28 @@ function bindStageFor(idx, el) {
     // (aktiver Stroke gehört Pen/Maus; Finger-Scroll läuft parallel nativ).
     if (ev.pointerType === 'touch' && drawing.pointerType && drawing.pointerType !== 'touch') return;
     const pos = stagePosFor(ev, idx, stage);
+    if (drawing.lasso) {
+      const last = drawing.points[drawing.points.length - 1];
+      if (Math.hypot(pos.x - last.x, pos.y - last.y) >= 2) {
+        if (drawing.points.length >= 256) drawing.points = drawing.points.filter((_, index) => index % 2 === 0);
+        drawing.points.push({ x: pos.x, y: pos.y });
+      }
+      drawSelectionOverlay(idx, currentPage(), drawing.points);
+      return;
+    }
+    if (drawing.movingStrokes) {
+      const page = currentPage(), bounds = drawing.bounds;
+      if (!page || page.id !== drawing.pageId || !bounds) return;
+      const dimensions = paneDims(idx);
+      const dx = Math.max(-bounds.left, Math.min(dimensions.w - bounds.right, pos.x - drawing.start.x));
+      const dy = Math.max(-bounds.top, Math.min(dimensions.h - bounds.bottom, pos.y - drawing.start.y));
+      if (!drawing.moved && Math.hypot(dx, dy) < 1) return;
+      if (!drawing.moved) { snapshot(); drawing.moved = true; }
+      for (const item of drawing.strokes) item.stroke.points = item.points.map(point => ({ ...point, x: point.x + dx, y: point.y + dy }));
+      renderPageCanvas(stage, currentPage(), paneDims(idx));
+      drawSelectionOverlay(idx, currentPage());
+      return;
+    }
     if (drawing.erasing) {
       if (eraseTrail) {
         eraseTrail.push({ x: pos.x, y: pos.y, t: Date.now() });
@@ -3136,6 +3321,24 @@ function bindStageFor(idx, el) {
     } catch { /* ignore */ }
     if (!drawing) return;
     const p = currentPage();
+    if (drawing.lasso) {
+      const lasso = drawing, polygon = lasso.points;
+      drawing = null;
+      if (ev.type !== 'pointercancel' && p && p.id === lasso.pageId) finishStrokeLasso(p, polygon);
+      drawSelectionOverlay(idx, p);
+      return;
+    }
+    if (drawing.movingStrokes) {
+      const moved = drawing;
+      drawing = null;
+      if (moved.moved && p && p.id === moved.pageId) {
+        for (const item of moved.strokes) item.stroke.updatedAt = Date.now();
+        touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(p.id);
+        try { moved.strokes.forEach(item => window.FederwerkLive?.emitLocalStroke?.(item.stroke)); } catch { /* Live sync optional */ }
+      }
+      drawSelectionOverlay(idx, p);
+      return;
+    }
     // SPEC-25 Scribble-Erase: schnelles Hin-und-Her im Radierer löscht alle
     // berührten Strokes ganz (Stroke-Delete), auch im Precision-Modus.
     if (drawing.erasing && eraseTrail && p) {

@@ -26,6 +26,7 @@
   <link rel="stylesheet" href="css/home-chat.css">
   <link rel="stylesheet" href="css/web-editor.css">
   <link rel="stylesheet" href="css/ink-editor.css">
+  <link rel="stylesheet" href="css/smart-ink.css">
   <link rel="stylesheet" href="css/dark.css">
   <!-- Theme-System: laeuft synchron VOR dem ersten Paint und setzt
        data-theme/data-scheme, damit die Seite nicht kurz im Standard-Theme
@@ -203,6 +204,7 @@
         <button class="mini-button" onclick="document.getElementById('gnPageFile').click()" aria-label="GoodNotes-Seiten in dieses Dokument importieren" title="GoodNotes-Seiten hinter der aktuellen Seite importieren"><svg class="ico" aria-hidden="true"><use href="#i-file-down"/></svg><span class="btn-label">GoodNotes</span></button>
         <input id="gnPageFile" type="file" accept=".goodnotes,application/zip" multiple onchange="importGoodNotesAsPages(event)" style="display:none" aria-hidden="true">
         <button class="mini-button" onclick="openTextEditorForSelected()" aria-label="Texteditor öffnen" title="Texteditor öffnen"><svg class="ico" aria-hidden="true"><use href="#i-pen-square"/></svg><span class="btn-label">Texteditor</span></button>
+        <button class="mini-button" onclick="window.openSmartInkInsert && openSmartInkInsert()" aria-label="Text in meiner Handschrift einfügen" title="Text als eigene Handschrift einfügen">✍<span class="btn-label">Handschrift</span></button>
         <button class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('host')" aria-label="Zusammenarbeiten" title="Andere zur Zusammenarbeit einladen"><svg class="ico" aria-hidden="true"><use href="#i-broadcast"/></svg><span class="btn-label">Zusammenarbeiten</span></button>
         <button class="mini-button" id="presentBtn" onclick="presentToggle()" aria-label="Auf zweiten Bildschirm präsentieren" aria-pressed="false" title="Dokument auf zweiten Monitor / Apple TV spiegeln. Die Hauptansicht bleibt unverändert und steuert die Show."><svg class="ico" aria-hidden="true"><use href="#i-present"/></svg><span class="btn-label">Präsentieren</span></button>
         <button class="mini-button" onclick="toggleHomeChat()" aria-label="KI-Chat öffnen" title="KI-Chat · lokale Entwürfe"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span class="btn-label">KI-Chat</span></button>
@@ -569,6 +571,15 @@
           <div id="settingsAutocorrectStatus" class="settings-status" aria-live="polite">Deutsche und englische Wörterbücher werden geladen …</div>
           <label class="settings-group-label" for="settingsAutocorrectTest">Testfeld</label>
           <textarea id="settingsAutocorrectTest" data-fw-autocorrect rows="2" placeholder="Tippe z. B. Tastertur und drücke die Leertaste."></textarea>
+        </section>
+
+        <section class="settings-section" aria-labelledby="setSmartInk">
+          <h3 class="settings-title" id="setSmartInk">Smart Ink · eigene Handschrift</h3>
+          <div class="settings-status">Erstelle ein privates Profil mit deinen eigenen Schreibproben und füge Text als editierbare Stiftstriche ein. Profile bleiben auf diesem Gerät.</div>
+          <div class="settings-actions">
+            <button type="button" class="mini-button" onclick="window.openSmartInkSettings && openSmartInkSettings()">Profile verwalten &amp; trainieren</button>
+            <button type="button" class="mini-button" onclick="window.openSmartInkInsert && openSmartInkInsert()">In meiner Handschrift einfügen</button>
+          </div>
         </section>
 
         <section class="settings-section" aria-labelledby="setCloud">
@@ -956,6 +967,8 @@
   <script src="js/updater.js"></script>
   <script src="js/rag.js"></script>
   <script src="js/ai-chat.js"></script>
+  <script src="js/smart-ink-core.js"></script>
+  <script src="js/smart-ink.js"></script>
   <script src="js/handwriting-core.js"></script>
   <script src="js/handwriting.js"></script>
   <script src="js/p2p-sync.js"></script>
