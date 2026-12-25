@@ -4413,6 +4413,34 @@ async function gnRenderPdfPageMain(pdfBytes, pageNo, targetW, timeoutMs) {
     try { await task.destroy(); } catch { /* ignore */ }
   }
 }
+async function gnRenderPdfDocumentPages(pdfBytes, pageCount, onPage, timeoutMs) {
+  const pdfjs = await gnPdfJs();
+  const task = pdfjs.getDocument(gnPdfOptions(pdfBytes.slice()));
+  const withTimeout = promise => {
+    let timer;
+    return Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('pdf-timeout')), timeoutMs || 90000);
+    })]).finally(() => clearTimeout(timer));
+  };
+  try {
+    const pdf = await withTimeout(task.promise);
+    for (let pi = 0; pi < pageCount; pi++) {
+      const page = await withTimeout(pdf.getPage(Math.max(1, Math.min(pi + 1, pdf.numPages))));
+      const base = page.getViewport({ scale: 1 });
+      if (!(base.width > 0) || !(base.height > 0) || !Number.isFinite(base.width) || !Number.isFinite(base.height))
+        throw new Error('Ungültige PDF-Seitengröße');
+      const viewport = page.getViewport({ scale: Math.min(1000 / base.width, 2400 / Math.max(base.width, base.height)) });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(viewport.width));
+      canvas.height = Math.max(1, Math.round(viewport.height));
+      await withTimeout(page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise);
+      await onPage(pi, canvas.toDataURL('image/jpeg', 0.85));
+      try { page.cleanup(); } catch { /* ignore */ }
+    }
+  } finally {
+    try { await task.destroy(); } catch { /* ignore */ }
+  }
+}
 async function gnRenderPdfPage(pdfBytes, pageNo, targetW, timeoutMs) {
   const canWorker = (typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined');
   // The custom worker clones the full PDF for every page. Keep large files on
@@ -4513,35 +4541,31 @@ async function buildBookFromGN(doc, fileName, members, options) {
   return { book, pdfPending, pdfBytes: options.deferPdfBackground ? pdfBytes : null };
 }
 // PDF-Render mit Timeout; Erfolg -> bg setzen, Fehlschlag -> Hinweis-Box
+async function gnStorePdfBackground(ok, url, bookId, pageId, renderError) {
+  const b = state.books.find(x => x.id === bookId);
+  const p = b && b.pages.find(x => x.id === pageId);
+  if (!p) return;
+  if (ok && url) {
+    p.bg = (typeof GrimoireStore !== 'undefined') ? await GrimoireStore.putDataUrl(url) : url;
+    p.texts = p.texts.filter(t => !stripHtml(t.html).includes('PDF-Hintergrund des Originals'));
+  } else if (!p.bg) {
+    const reason = String(renderError || 'unbekannter Renderfehler').slice(0, 180)
+      .replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    p.texts.push({ id: uid(), x: 0.06, y: 0.015, html: '<p><i>GoodNotes-Import: PDF-Hintergrund nicht gerendert (' + reason + '). Dokument erneut importieren, um es noch einmal zu versuchen.</i></p>' });
+  }
+  touchBookLazy(bookId);
+  persistSoon();
+  const inBook = [0, 1].some(i => paneBookId(i) === bookId);
+  if (inBook) renderAll();
+}
 async function gnRenderPdfPageLazy(pdfBytes, pageNo, bookId, pageId) {
-  const done = async (ok, url, renderError) => {
-    const b = state.books.find(x => x.id === bookId);
-    const p = b && b.pages.find(x => x.id === pageId);
-    if (!p) return;
-    if (ok && url) {
-      // dataURL in Blob-Store auslagern statt State aufzublähen
-      p.bg = (typeof GrimoireStore !== 'undefined') ? await GrimoireStore.putDataUrl(url) : url;
-      // evtl. Fallback-Hinweis wieder entfernen
-      p.texts = p.texts.filter(t => !stripHtml(t.html).includes('PDF-Hintergrund des Originals'));
-    } else if (!p.bg) {
-      const reason = String(renderError || 'unbekannter Renderfehler').slice(0, 180)
-        .replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-      p.texts.push({ id: uid(), x: 0.06, y: 0.015, html: '<p><i>GoodNotes-Import: PDF-Hintergrund nicht gerendert (' + reason + '). Dokument erneut importieren, um es noch einmal zu versuchen.</i></p>' });
-    }
-    touchBookLazy(bookId);
-    persistSoon();
-    const visible = [0, 1].some(i => paneBookId(i) === bookId && panePageId(i) === pageId);
-    const inBook = [0, 1].some(i => paneBookId(i) === bookId);
-    if (visible) renderAll();
-    else if (inBook) renderAll();
-  };
   const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('pdf-timeout')), 90000));
   try {
     const url = await Promise.race([gnRenderPdfPage(pdfBytes, pageNo, 1000), timeout]);
-    await done(true, url);
+    await gnStorePdfBackground(true, url, bookId, pageId);
   } catch (e) {
     console.warn('PDF-Hintergrund Seite ' + pageNo + ':', e);
-    await done(false, '', e && e.message || e);
+    await gnStorePdfBackground(false, '', bookId, pageId, e && e.message || e);
   }
 }
 function touchBookLazy(bookId) {
@@ -4617,9 +4641,20 @@ async function importGoodNotesFolderArchive(file, members) {
         // Save annotations and page order before rendering any PDF backgrounds.
         persistNow();
         if (built.pdfBytes && doc.stats.pdfBg) {
-          for (let pi = 0; pi < book.pages.length; pi++) {
-            setSaveStatus('Importiere ' + (imported + 1) + '/' + plan.files.length + ' · PDF-Seite ' + (pi + 1) + '/' + book.pages.length + ' …');
-            await gnRenderPdfPageLazy(built.pdfBytes, pi + 1, book.id, book.pages[pi].id);
+          let renderedPages = 0;
+          try {
+            await gnRenderPdfDocumentPages(built.pdfBytes, book.pages.length, async (pi, url) => {
+              setSaveStatus('Importiere ' + (imported + 1) + '/' + plan.files.length + ' · PDF-Seite ' + (pi + 1) + '/' + book.pages.length + ' …');
+              await gnStorePdfBackground(true, url, book.id, book.pages[pi].id);
+              renderedPages++;
+            });
+          } catch (renderError) {
+            const reason = String(renderError && renderError.message || renderError);
+            console.warn('PDF-Hintergrund für ' + item.name + ':', renderError);
+            for (let pi = renderedPages; pi < book.pages.length; pi++) {
+              await gnStorePdfBackground(false, '', book.id, book.pages[pi].id, reason);
+            }
+            failures.push(item.path + ': PDF-Hintergrund konnte nicht vollständig gerendert werden (' + reason + ')');
           }
         }
       } else if (item.kind === 'pdf') {
