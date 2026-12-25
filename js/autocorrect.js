@@ -78,7 +78,7 @@
   function ensureBar() {
     if (bar) return bar;
     bar = document.createElement('section'); bar.id = 'fw-autocorrect-bar'; bar.setAttribute('aria-label','Autokorrektur');
-    bar.innerHTML = '<div class="fw-ac-head"><strong>Autokorrektur</strong><select aria-label="Sprache"><option value="auto">Deutsch + English</option><option value="de">Deutsch</option><option value="en">English</option></select><button type="button" class="fw-ac-close" aria-label="Leiste schließen">×</button></div><div class="fw-ac-suggestions"></div><div class="fw-ac-history"></div>';
+    bar.innerHTML = '<div class="fw-ac-head"><strong>Autokorrektur</strong><select aria-label="Sprache"><option value="auto">Deutsch + Englisch</option><option value="de">Deutsch</option><option value="en">Englisch</option></select><button type="button" class="fw-ac-close" aria-label="Leiste schließen">×</button></div><div class="fw-ac-suggestions"></div><div class="fw-ac-history"></div>';
     document.body.appendChild(bar);
     bar.querySelector('.fw-ac-close').onclick = () => { bar.classList.remove('visible'); };
     bar.querySelector('select').onchange = e => { state.language = e.target.value; save(); };
@@ -117,8 +117,8 @@
     suggestions.innerHTML = '';
     const show = candidates.slice(0,3);
     if (show.length) show.forEach(word => { const btn=document.createElement('button');btn.type='button';btn.className='fw-ac-chip';btn.textContent=word;btn.title='Vorschlag übernehmen';btn.onclick=()=>apply(word);suggestions.appendChild(btn); });
-    else { const info=document.createElement('span');info.className='fw-ac-muted';info.textContent='Kein Vorschlag · Leertaste übernimmt das Wort';suggestions.appendChild(info); }
-    const rows = records().slice(0,3); history.innerHTML = rows.length ? '<span class="fw-ac-history-title">Lernverlauf</span>'+rows.map(r=>{const total=r.count+r.rejected, pct=total?Math.round(r.rejected/total*100):0;return '<div class="fw-ac-row"><span>'+escapeHtml(r.bad)+' → '+escapeHtml(r.good)+'</span><span class="fw-ac-meter"><i style="width:'+pct+'%"></i></span><small>'+r.rejected+'× zurück</small></div>';}).join('') : '<span class="fw-ac-muted">Deine Korrekturen trainieren die Vorschläge.</span>';
+    else { const info=document.createElement('span');info.className='fw-ac-muted';info.textContent='Keine Vorschläge';suggestions.appendChild(info); }
+    const rows = records().slice(0,3); history.innerHTML = rows.length ? '<span class="fw-ac-history-title">Lernverlauf</span>'+rows.map(r=>{const total=r.count+r.rejected, pct=total?Math.round(r.rejected/total*100):0;return '<div class="fw-ac-row"><span>'+escapeHtml(r.bad)+' → '+escapeHtml(r.good)+'</span><span class="fw-ac-meter"><i style="width:'+pct+'%"></i></span><small>'+r.rejected+'× zurück</small></div>';}).join('') : '';
     b.classList.add('visible');
   }
   function escapeHtml(s) { return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
