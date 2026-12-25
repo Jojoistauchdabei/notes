@@ -11,7 +11,7 @@
 const db = require('./db.js');
 const files = require('./files.js');
 
-const MAX_CONTENT = 8 * 1024 * 1024; // 8 MB Dokument-JSON
+const MAX_CONTENT = 64 * 1024 * 1024; // grosse GoodNotes-Buecher enthalten viele Ink-Punkte
 
 function bad(msg) { const e = new Error(msg); e.status = 400; return e; }
 
@@ -70,7 +70,7 @@ function upsert(userId, input) {
   const id = validId(input && input.id);
   const content = String((input && input.content) || '');
   if (Buffer.byteLength(content, 'utf8') > MAX_CONTENT) {
-    const e = new Error(`Dokument zu gross (max. ${MAX_CONTENT} Bytes). Groessere Inhalte bitte als Datei ablegen.`);
+    const e = new Error(`Dokument zu gross (max. ${MAX_CONTENT} Bytes).`);
     e.status = 413;
     throw e;
   }

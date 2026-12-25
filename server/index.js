@@ -43,7 +43,7 @@ const APP_DIR = process.env.FW_APP_DIR || '/srv/federwerk/app';
 const STATIC_DIR = path.join(APP_DIR, 'dist');
 const SESSION_SECRET = process.env.FW_SESSION_SECRET || '';
 
-const MAX_BODY = 12 * 1024 * 1024;
+const MAX_BODY = 64 * 1024 * 1024;
 const workosStates = new Map();
 const log = (...a) => console.log('[federwerk]', ...a);
 
