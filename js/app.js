@@ -343,6 +343,11 @@ function ensureStackFor(i) {
   const f = flowOf(i);
   const b = paneBook(i);
   const pages = (b && b.pages) ? b.pages : [];
+  if (f.zoomBook !== b?.id) {
+    f.zoomBook = b?.id;
+    f.paperZoom = 1;
+    stack.style.removeProperty('--paper-width');
+  }
   const sig = pages.map(p => p.id).join('|');
   const dims = [];
   pages.forEach(p => { const d = pageDimsOf(p, b && b.paper); dims.push((d.w > 0 && d.h > 0) ? d : { w: CANVAS_W, h: CANVAS_H }); });
@@ -996,10 +1001,60 @@ function setFlowMountAll(on) {
 /* Ereignisse des Scrollers: scroll -> aktive Seite, pointerdown -> Seite unter
  * dem Finger aktivieren (Capture, damit Textbox-/Greif-Handler, die auf
  * currentPage() zugreifen, bereits die richtige Seite sehen). */
+function bindPaperZoom(sc, i) {
+  let pinch = null;
+  const fingers = e => Array.from(e.touches).filter(t => t.touchType !== 'stylus' && sc.contains(t.target));
+  function geometry([a,b]) {
+    const rect = sc.getBoundingClientRect();
+    return {x:(a.clientX+b.clientX)/2-rect.left, y:(a.clientY+b.clientY)/2-rect.top,
+      distance:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)};
+  }
+  sc.addEventListener('touchstart', e => {
+    const touches = fingers(e);
+    pinch = null;
+    if (touches.length !== 2 || drawing?.pointerType === 'pen') return;
+    const start = geometry(touches);
+    if (start.distance < 1) return;
+    const flow = flowOf(i);
+    const slot = flow.slots.find(node => node.getBoundingClientRect().bottom >= start.y + sc.getBoundingClientRect().top);
+    if (!slot) return;
+    const rect = slot.getBoundingClientRect(), frame = sc.getBoundingClientRect();
+    pinch = {start,slot,zoom:flow.paperZoom || 1,
+      u:(start.x+frame.left-rect.left)/rect.width,v:(start.y+frame.top-rect.top)/rect.height};
+    if (e.cancelable) e.preventDefault();
+  }, {passive:false});
+  sc.addEventListener('touchmove', e => {
+    if (!pinch || !pinch.slot.isConnected || drawing?.pointerType === 'pen') return;
+    const touches = fingers(e);
+    if (touches.length !== 2) return;
+    if (e.cancelable) e.preventDefault();
+    const now = geometry(touches);
+    const {start,slot,zoom,u,v} = pinch;
+    if (!pinch.moved && Math.abs(now.distance-start.distance)<6 && Math.hypot(now.x-start.x,now.y-start.y)<6) return;
+    if (!pinch.moved) {
+      for (const touch of touches) touch.target.closest?.('.stage')?.dispatchEvent(new Event('paperzoom'));
+      pinch.moved = true;
+    }
+    const flow = flowOf(i);
+    const scale = Math.max(1,Math.min(4,zoom*now.distance/start.distance));
+    if (scale !== flow.paperZoom) {
+      flow.paperZoom = scale;
+      stackFor(i).style.setProperty('--paper-width',scale*100+'%');
+      measureFlow(i);
+    }
+    const rect = slot.getBoundingClientRect(), frame = sc.getBoundingClientRect();
+    sc.scrollLeft += rect.left-frame.left+u*rect.width-now.x;
+    sc.scrollTop += rect.top-frame.top+v*rect.height-now.y;
+    onFlowScrollFor(i);
+  }, {passive:false});
+  for (const type of ['touchend','touchcancel']) sc.addEventListener(type,()=>{pinch=null;});
+}
+
 function bindFlowFor(i) {
   const sc = scrollerFor(i);
   if (!sc || sc._flowBound) return;
   sc._flowBound = true;
+  if (sc.closest('.ink-editor')) bindPaperZoom(sc,i);
   sc.addEventListener('scroll', () => { try { onFlowScrollFor(i); } catch { /* ignore */ } }, { passive: true });
   sc.addEventListener('pointerdown', (ev) => {
     if (ev.pointerType === 'touch' && drawing?.pointerType === 'pen') return;
@@ -3099,6 +3154,7 @@ function bindTapGesturesFor(idx, el) {
   const stage = el || $(eid('stage', idx));
   if (!stage || stage._tapGesturesBound) return;
   stage._tapGesturesBound = true;
+  stage.addEventListener('paperzoom', () => { startT = 0; });
   let startT = 0, maxTouches = 0, maxMove = 0;
   const centroid = list => {
     let x = 0, y = 0;

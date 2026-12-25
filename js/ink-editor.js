@@ -152,17 +152,6 @@ function bindInkDrag(panel, grip, rotate = false) {
   }
   history.append(...Array.from(actions.querySelectorAll('button')).slice(0,2));
   nav.prepend(button('Zur Bibliothek', icon('arrow-left'), showLibrary));
-  const pager = make('ink-pages ink-pill', nav);
-  function step(n) {
-    const idx = activePaneIdx();
-    const pages = paneBook(idx)?.pages || [];
-    const next = pages[pages.findIndex(p => p.id === panePageId(idx)) + n];
-    if (next) gotoPageInPane(next.id, idx);
-  }
-  const count = document.createElement('span');
-  const prev = button('Vorherige Seite', '‹', () => step(-1));
-  const next = button('Nächste Seite', '›', () => step(1));
-  pager.append(prev,count,next);
   const pagesButton = button('Seitenübersicht umschalten',icon('pages'),e => {
     const idx = activePaneIdx();
     if (narrow.matches) {
@@ -295,7 +284,7 @@ function bindInkDrag(panel, grip, rotate = false) {
   navAddPage.className = 'ink-page-add';
   navAddPage.setAttribute('aria-controls',pageOptions.id);
   pageTriggers.push(navAddPage);
-  pager.after(navAddPage);
+  pagesButton.before(navAddPage);
   for (const pane of view.querySelectorAll('.split-pane')) {
     const idx = Number(pane.dataset.pane);
     const bar = pane.querySelector('.pane-bar');
@@ -365,10 +354,6 @@ function bindInkDrag(panel, grip, rotate = false) {
     history.firstElementChild.disabled = !undoStack.length;
     history.lastElementChild.disabled = !redoStack.length;
     if (document.activeElement !== title) title.value = book.title;
-    const pos = book.pages.findIndex(p => p.id === panePageId(i));
-    count.textContent = (pos+1) + ' / ' + book.pages.length;
-    prev.disabled = pos <= 0;
-    next.disabled = pos >= book.pages.length-1;
     pagesButton.setAttribute('aria-expanded',String(!get(i ? 'pageRailB':'pageRail').classList.contains('is-collapsed')));
     docOptions.querySelectorAll('.pane-bar').forEach((el,j)=>{el.hidden = i !== j;});
     for (const el of palette.querySelectorAll('[data-color]')) el.setAttribute('aria-pressed',String(el.dataset.color===penColor));
@@ -392,4 +377,36 @@ function bindInkDrag(panel, grip, rotate = false) {
     changes.observe(get(key),{attributes:true,attributeFilter:['class'],childList:true});
   }
   new MutationObserver(()=>{ cleanup(); refresh(); if (narrow.matches && view.classList.contains('active')) adjustRail(); }).observe(view,{attributes:true,attributeFilter:['class']});
+})();
+
+// Recheck the rendered bounds after docking, viewport changes and reopening.
+(function keepFloatingControlsVisible() {
+  const controls = document.querySelectorAll('#toolbar,#inkFocusTimer,.ink-palette,.dashboard-timer');
+  const viewport = window.visualViewport;
+  function fit(el) {
+    if (!el.style.left) return;
+    const x = viewport?.offsetLeft || 0, y = viewport?.offsetTop || 0;
+    const w = viewport?.width || innerWidth, h = viewport?.height || innerHeight;
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dx = Math.max(x, Math.min(rect.left,x+w-rect.width))-rect.left;
+    const dy = Math.max(y, Math.min(rect.top,y+h-rect.height))-rect.top;
+    if (Math.abs(dx) > .1) el.style.left = (parseFloat(el.style.left)+dx)+'px';
+    if (Math.abs(dy) > .1) el.style.top = (parseFloat(el.style.top)+dy)+'px';
+  }
+  const resize = new ResizeObserver(entries => entries.forEach(entry => fit(entry.target)));
+  const move = new MutationObserver(entries => {
+    move.disconnect();
+    for (const el of new Set(entries.map(entry => entry.target))) fit(el);
+    controls.forEach(observeMove);
+  });
+  const observeMove = el => move.observe(el,{attributes:true,attributeFilter:['style']});
+  controls.forEach(el => {
+    resize.observe(el);
+    observeMove(el);
+  });
+  const update = () => controls.forEach(fit);
+  window.addEventListener('resize',update);
+  viewport?.addEventListener('resize',update);
+  viewport?.addEventListener('scroll',update);
 })();
