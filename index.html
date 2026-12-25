@@ -202,7 +202,7 @@
         <button class="mini-button" onclick="document.getElementById('gnPageFile').click()" aria-label="GoodNotes-Seiten in dieses Dokument importieren" title="GoodNotes-Seiten hinter der aktuellen Seite importieren"><svg class="ico" aria-hidden="true"><use href="#i-file-down"/></svg><span class="btn-label">GoodNotes</span></button>
         <input id="gnPageFile" type="file" accept=".goodnotes,application/zip" multiple onchange="importGoodNotesAsPages(event)" style="display:none" aria-hidden="true">
         <button class="mini-button" onclick="openTextEditorForSelected()" aria-label="Texteditor öffnen" title="Texteditor öffnen"><svg class="ico" aria-hidden="true"><use href="#i-pen-square"/></svg><span class="btn-label">Texteditor</span></button>
-        <button class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('host')" aria-label="Seite live mit anderen teilen" title="Seite live teilen (Share-Link + Live-Cursor)"><svg class="ico" aria-hidden="true"><use href="#i-broadcast"/></svg><span class="btn-label">Live</span></button>
+        <button class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('host')" aria-label="Zusammenarbeiten" title="Andere zur Zusammenarbeit einladen"><svg class="ico" aria-hidden="true"><use href="#i-broadcast"/></svg><span class="btn-label">Zusammenarbeiten</span></button>
         <button class="mini-button" id="presentBtn" onclick="presentToggle()" aria-label="Auf zweiten Bildschirm präsentieren" aria-pressed="false" title="Dokument auf zweiten Monitor / Apple TV spiegeln. Die Hauptansicht bleibt unverändert und steuert die Show."><svg class="ico" aria-hidden="true"><use href="#i-present"/></svg><span class="btn-label">Präsentieren</span></button>
         <button class="mini-button" onclick="toggleHomeChat()" aria-label="KI-Chat öffnen" title="KI-Chat · lokale Entwürfe"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg><span class="btn-label">KI-Chat</span></button>
         <button class="mini-button" onclick="clearPage()" aria-label="Seite leeren" title="Seite leeren"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span class="btn-label">Seite leeren</span></button>
@@ -745,10 +745,10 @@
   <div id="liveOverlay" class="editor-overlay" onclick="if (event.target === this && window.FederwerkLive) FederwerkLive.closeDialog()">
     <div class="editor-modal" style="max-width:560px">
       <div class="editor-header">
-        <div class="editor-header-title">🔴 LIVESHARE</div>
-        <button type="button" class="mini-button" onclick="window.FederwerkLive && FederwerkLive.closeDialog()" style="font-size: 14px; padding: 2px 8px; line-height: 1;" aria-label="Liveshare-Dialog schließen">✕</button>
+        <div class="editor-header-title">Zusammenarbeiten</div>
+        <button type="button" class="mini-button" onclick="window.FederwerkLive && FederwerkLive.closeDialog()" style="font-size: 14px; padding: 2px 8px; line-height: 1;" aria-label="Zusammenarbeit schließen">✕</button>
       </div>
-      <div class="editor-toolbar" role="group" aria-label="Liveshare-Modus">
+      <div class="editor-toolbar" role="group" aria-label="Art der Zusammenarbeit">
         <button type="button" id="liveTabHost" class="mini-button picked" onclick="window.FederwerkLive && FederwerkLive.openDialog('host')" aria-label="Seite hosten">🔴 Hosten</button>
         <button type="button" id="liveTabJoin" class="mini-button" onclick="window.FederwerkLive && FederwerkLive.openDialog('join')" aria-label="Session beitreten">➕ Beitreten</button>
       </div>

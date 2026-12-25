@@ -124,7 +124,6 @@ function bindInkDrag(panel, grip, rotate = false) {
   shareToggle.title = 'Teilen und Präsentieren';
   shareToggle.innerHTML = icon('broadcast');
   const shareBody = make('app-menu-body',share);
-  shareBody.append(button('Seite per E-Mail teilen','✉ E-Mail',() => window.FederwerkOfficeWriter.emailShareCanvas(activePaneIdx())));
   shareBody.append(button('Notizbuch als Raster-PDF exportieren','PDF exportieren',() => exportPdfWorkspace()));
   share.append(shareToggle,shareBody);
   head.append(share);
