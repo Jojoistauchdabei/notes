@@ -982,22 +982,24 @@ body:has(#viewOffice.active) > .container > .app-header,body:has(#viewOffice.act
   background-image: linear-gradient(var(--paper-grid) 1px, transparent 1px), linear-gradient(90deg, var(--paper-grid) 1px, transparent 1px);
   background-size: 24px 24px, 24px 24px;
 }
-#drawCanvas, #overlayCanvas, #drawCanvasB, #overlayCanvasB {
+/* IDs move to the active page. Every mounted page needs the same layers. */
+.stage > [data-part="drawCanvas"], .stage > [data-part="overlayCanvas"] {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
 }
-#bgLayer, #bgLayerB {
+.stage > [data-part="bgLayer"] {
   position: absolute;
   inset: 0;
   z-index: 1;
-  background-size: cover;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
   background-position: center;
   pointer-events: none;
 }
-#drawCanvas, #drawCanvasB { z-index: 2; }
-#overlayCanvas, #overlayCanvasB { z-index: 3; pointer-events: none; }
+.stage > [data-part="drawCanvas"] { z-index: 2; }
+.stage > [data-part="overlayCanvas"] { z-index: 3; pointer-events: none; }
 .text-layer, .img-layer { position: absolute; inset: 0; z-index: 4; }
 .text-layer { pointer-events: none; }
 .text-box {

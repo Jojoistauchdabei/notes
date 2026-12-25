@@ -3414,8 +3414,7 @@ function renderImgLayer() { renderImgLayerFor(activePaneIdx()); }
  * patchbare, <img>-Knoten vorhanden sind – sonst muss der Aufrufer neu rendern. */
 function patchResolvedAssetUrls() {
   let found = 0, patched = 0;
-  for (let i = 0; i < 2; i++) {
-    const layer = $(eid('imgLayer', i));
+  for (const layer of document.querySelectorAll('.stage > [data-part="imgLayer"]')) {
     if (!layer) continue;
     let imgs = [];
     try { imgs = layer.querySelectorAll('img[data-asset-ref]'); } catch { continue; }
@@ -4091,6 +4090,9 @@ function applyBgToLayer(bg, p) {
   if (!bg) return;
   let src = (p && p.bg) || null;
   if (src && typeof GrimoireStore !== 'undefined') src = GrimoireStore.url(src) || null;
+  // Keep the unresolved reference on its own layer, even when focus moves.
+  if (!src && p && p.bg) bg.setAttribute('data-pending-bg', p.bg);
+  else bg.removeAttribute('data-pending-bg');
   bg.style.backgroundImage = src ? 'url("' + src + '")' : 'none';
 }
 function applyBgFor(idx) { applyBgToLayer($(eid('bgLayer', idx)), panePage(idx)); }
@@ -5085,14 +5087,13 @@ bindRailToggle();
 applyRailState();
 if (typeof GrimoireStore !== 'undefined') {
   // Blob-URLs trudeln asynchron ein -> sichtbare Ebenen nachrendern
-GrimoireStore.subscribe(() => {
+  GrimoireStore.subscribe(() => {
       if (!($('viewBook') && $('viewBook').classList.contains('active'))) return;
-      // Nur die Bilder, deren URL gerade aufgeloest wurde, einsetzen. Der
-      // Hintergrund braucht weiterhin einen gezielten Nachzug (hat keinen
-      // Merksatz), die Bild-Layer aber keinen Neuaufbau mehr.
+      // Nachgeladene Dateien auch auf sichtbaren Nachbarseiten einsetzen.
       const r = patchResolvedAssetUrls();
-      applyBgFor(0);
-      if (splitEnabled()) applyBgFor(1);
+      for (const layer of document.querySelectorAll('.stage > [data-pending-bg]')) {
+        applyBgToLayer(layer, { bg: layer.getAttribute('data-pending-bg') });
+      }
       if (!r.found) {
         // Keine patchbaren <img> vorhanden (keine Bilder, oder noch sehr alter
         // DOM-Stand) -> wie bisher komplett neu zeichnen.
