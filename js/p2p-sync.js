@@ -21,6 +21,8 @@
   const SIGNAL_PREFIX = 'FWP2P1.';
   const CHUNK_SIZE = 24000;
   const MAX_BOOK_CHARS = 48 * 1024 * 1024;
+  const MAX_INCOMING_BOOKS = 2;
+  const MAX_CHUNK_CHARS = 24000;
   const MAX_SIGNAL_CHARS = 200000;
   const BLE_SERVICE = '6f646531-7379-6e63-0001-666564657277';
   const BLE_WRITE = '6f646531-7379-6e63-0002-666564657277';
@@ -344,6 +346,10 @@
       const id = String(msg.id || '');
       const total = Number(msg.chunks) || 0;
       if (!id || total < 1 || total > 2000) { session.stats.errors++; return; }
+      if (!session.incoming[id] && Object.keys(session.incoming).length >= MAX_INCOMING_BOOKS) {
+        session.stats.errors++;
+        return;
+      }
       session.incoming[id] = { total, parts: new Array(total), got: 0, bytes: 0 };
       return;
     }
@@ -352,7 +358,7 @@
       const rec = session.incoming[id];
       if (!rec) return;
       const i = Number(msg.i);
-      if (!Number.isInteger(i) || i < 0 || i >= rec.total || rec.parts[i] != null || typeof msg.data !== 'string') {
+      if (!Number.isInteger(i) || i < 0 || i >= rec.total || rec.parts[i] != null || typeof msg.data !== 'string' || msg.data.length > MAX_CHUNK_CHARS) {
         session.stats.errors++; return;
       }
       rec.bytes += msg.data.length;
