@@ -22,7 +22,10 @@
     for (const control of panel.querySelectorAll('button:not([data-close]),textarea,select')) control.disabled = value;
   }
   function failPending(error) {
-    for (const job of pending.values()) job.reject(error);
+    for (const job of pending.values()) {
+      clearTimeout(job.timer);
+      job.reject(error);
+    }
     pending.clear();
   }
   function cancelWorker() {
@@ -112,6 +115,7 @@
       const job = pending.get(data.id);
       if (!job) return;
       if (data.type === 'progress') { job.onProgress?.(data); return; }
+      clearTimeout(job.timer);
       pending.delete(data.id);
       if (data.error) job.reject(new Error(data.error));
       else job.resolve(typeof data.text === 'string' ? data.text : '');
@@ -149,9 +153,20 @@
     catch { return Promise.reject(new Error('Erkennungsmodell nicht verfügbar. Verbindung prüfen.')); }
     return new Promise((resolve,reject) => {
       const id = ++workerSeq;
-      pending.set(id,{resolve,reject,onProgress});
+      const timer = setTimeout(() => {
+        if (!pending.has(id)) return;
+        pending.delete(id);
+        reject(new Error('Zeitüberschreitung beim Laden oder Erkennen. Bitte erneut versuchen.'));
+        if (!pending.size) {
+          const dead = worker;
+          worker = null;
+          modelLoaded = false;
+          try { dead?.terminate(); } catch { /* ignore */ }
+        }
+      }, 120000);
+      pending.set(id,{resolve,reject,onProgress,timer});
       try { target.postMessage({id,pixels,width:canvas.width,height:canvas.height},[pixels.buffer]); }
-      catch (error) { pending.delete(id); reject(new Error('Erkennung konnte nicht gestartet werden.')); }
+      catch (error) { clearTimeout(timer); pending.delete(id); reject(new Error('Erkennung konnte nicht gestartet werden.')); }
     });
   }
 
