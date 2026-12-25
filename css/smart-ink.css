@@ -1,0 +1,56 @@
+.smart-ink-dialog {
+  width: min(760px, calc(100vw - 24px));
+  max-width: 760px;
+  max-height: min(92dvh, 900px);
+  padding: 0;
+  color: var(--text, #172033);
+  background: var(--surface, #fffaf4);
+  border: 1px solid var(--border, #d9cfc3);
+  border-radius: 18px;
+  box-shadow: 0 24px 80px #17203355;
+}
+.smart-ink-dialog::backdrop { background: #17203380; backdrop-filter: blur(3px); }
+.smart-ink-shell { display: flex; flex-direction: column; max-height: min(92dvh, 900px); }
+.smart-ink-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px 12px; border-bottom: 1px solid var(--border, #d9cfc3); }
+.smart-ink-head h2 { margin: 3px 0 0; font-size: 21px; }
+.smart-ink-eyebrow { color: var(--muted, #756c63); font-size: 10px; letter-spacing: .11em; }
+.smart-ink-tabs { display: flex; gap: 8px; padding: 12px 18px 0; }
+.smart-ink-tabs button, .smart-ink-mode button { border: 1px solid var(--border, #d9cfc3); border-radius: 999px; padding: 7px 12px; color: inherit; background: transparent; cursor: pointer; }
+.smart-ink-tabs button[aria-current="true"], .smart-ink-mode button[aria-pressed="true"] { background: var(--accent, #80583e); border-color: var(--accent, #80583e); color: white; }
+.smart-ink-panel { overflow: auto; padding: 14px 18px 18px; }
+.smart-ink-panel[hidden], [data-training][hidden], [data-insert-controls][hidden], [data-insert-no-profile][hidden], [data-insert-empty][hidden], [data-word-label][hidden], [data-glyph-label][hidden] { display: none; }
+.smart-ink-privacy, .smart-ink-hint, .smart-ink-footnote { margin: 0 0 12px; color: var(--muted, #756c63); font-size: 12px; line-height: 1.5; }
+.smart-ink-profile-row, .smart-ink-create, .smart-ink-training-actions, .smart-ink-insert-actions, .smart-ink-options, .smart-ink-placement { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 10px 0; }
+.smart-ink-dialog label { display: grid; gap: 5px; font-size: 12px; }
+.smart-ink-dialog input:not([type="checkbox"]), .smart-ink-dialog select, .smart-ink-dialog textarea { box-sizing: border-box; width: 100%; min-height: 36px; padding: 7px 9px; color: inherit; background: var(--field-bg, #fff); border: 1px solid var(--border, #d9cfc3); border-radius: 8px; font: inherit; }
+.smart-ink-dialog textarea { min-height: 100px; resize: vertical; }
+.smart-ink-profile-row > label { flex: 1 1 260px; }
+.smart-ink-create { padding: 12px; background: var(--field-bg, #fff); border-radius: 12px; }
+.smart-ink-create > label:first-child { flex: 1 1 220px; }
+.smart-ink-consent { display: flex !important; grid-template-columns: auto 1fr; align-items: center; max-width: 100%; }
+.smart-ink-consent input { margin: 0; }
+.smart-ink-dialog button:not(.mini-button) { min-height: 36px; border: 1px solid var(--accent, #80583e); border-radius: 9px; padding: 7px 12px; background: var(--accent, #80583e); color: #fff; font: inherit; cursor: pointer; }
+.smart-ink-dialog button:disabled { opacity: .5; cursor: not-allowed; }
+.smart-ink-coverage { margin: 14px 0 6px; font-weight: 650; font-size: 13px; }
+.smart-ink-mode { display: flex; gap: 8px; margin: 10px 0; }
+.smart-ink-sample-label { margin: 10px 0 6px; font-size: 13px; }
+.smart-ink-pad, .smart-ink-preview { display: block; width: 100%; height: auto; background: #fffdf9; border: 1px solid var(--border, #d9cfc3); border-radius: 10px; touch-action: none; }
+.smart-ink-pad { cursor: crosshair; }
+.smart-ink-char-grid, [data-missing-grid] { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.smart-ink-char-grid button, [data-missing-grid] button { min-width: 32px; padding: 4px !important; min-height: 30px !important; color: var(--text, #172033) !important; background: var(--field-bg, #fff) !important; border-color: var(--border, #d9cfc3) !important; }
+.smart-ink-missing { margin-top: 12px; font-size: 12px; }
+.smart-ink-status { min-height: 20px; margin: 7px 0; color: var(--muted, #756c63); font-size: 12px; line-height: 1.45; }
+.smart-ink-options > label { flex: 1 1 160px; }
+.smart-ink-options output { font-size: 11px; }
+.smart-ink-options input[type="color"] { width: 48px !important; min-height: 34px !important; padding: 2px !important; }
+.smart-ink-placement > label { flex: 1 1 120px; }
+.smart-ink-insert-actions button { background: transparent !important; color: inherit !important; }
+.smart-ink-no-profile { padding: 14px; text-align: center; }
+.smart-ink-footnote { margin-top: 8px; }
+@media (max-width: 560px) {
+  .smart-ink-dialog { width: calc(100vw - 12px); max-height: 95dvh; border-radius: 14px; }
+  .smart-ink-shell { max-height: 95dvh; }
+  .smart-ink-panel { padding: 12px; }
+  .smart-ink-head { padding: 12px; }
+  .smart-ink-tabs { padding-inline: 12px; }
+}

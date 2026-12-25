@@ -24,19 +24,22 @@ function makeFixture(eol, withPresent) {
   // "ohne present.html" prüft ins Leere.
   fs.rmSync(tmp.src, { recursive: true, force: true });
   fs.mkdirSync(tmp.src, { recursive: true });
-  const scripts = ['js/pencil.js', 'js/editor.js', 'js/app.js'];
+  const scripts = ['js/pencil.js', 'js/editor.js', 'js/app.js', 'js/smart-ink-core.js', 'js/smart-ink.js'];
   const html = [
     '<!DOCTYPE html>',
     '<html lang="de">',
     '<head>',
     '<link rel="manifest" href="manifest.webmanifest">',
     '<link href="css/styles.css" rel="stylesheet">',
+    '<link href="css/smart-ink.css" rel="stylesheet">',
     '</head>',
     '<body>',
     '<div class="container"><span class="version-tag">v1.2.3 · BUILD x</span></div>',
     '<script src="js/pencil.js"></script>',
     '<script src="js/editor.js"></script>',
     '<script src="js/app.js"></script>',
+    '<script src="js/smart-ink-core.js"></script>',
+    '<script src="js/smart-ink.js"></script>',
     '</body>',
     '</html>',
     '',
@@ -73,7 +76,8 @@ function makeFixture(eol, withPresent) {
   write('altes_Papier.webp', Buffer.from([0x52, 0x49, 0x46, 0x46]));
   write('altes_Papier.jpg', Buffer.from([0xff, 0xd8, 0xff]));
   write('css/styles.css', ':root{--bg-image:url(\'../altes_Papier.jpg\')}' + eol + 'body{background-image:var(--bg-image)}');
-  for (const s of scripts) write(s, '/* ' + s + ' */' + eol + 'window.X_' + path.basename(s, '.js') + ' = 1;');
+  write('css/smart-ink.css', '.smart-ink-dialog{display:block}' + eol);
+  for (const s of scripts) write(s, '/* ' + s + ' */' + eol + 'window.X_' + path.basename(s, '.js').replace(/-/g, '_') + ' = 1;');
   write('js/gnpdf-worker.js', 'self.onmessage = () => {};');
   write('js/vendor/handwriting-worker.js', 'self.onmessage = () => {};');
   write('js/vendor/pdfjs-test/pdf.min.mjs', 'export const version = 1;');
@@ -111,11 +115,12 @@ function assertBuilt(dist, eol) {
   assert.ok(html.includes('defer'), 'Bundle mit defer');
   assert.ok(!html.includes('js/pencil.js'), 'keine Einzel-Skripte mehr');
   assert.ok(!html.includes('css/styles.css'), 'CSS umgehängt');
+  assert.ok(!html.includes('css/smart-ink.css'), 'Smart Ink CSS in den Stylesheet-Bundle verschoben');
   assert.match(html, new RegExp('href="css/styles\\.[0-9a-f]{10}\\.css"'), 'gehashtes Stylesheet');
   if (eol === '\r\n') assert.ok(html.includes('\r\n'), 'CRLF-Zeilenenden bleiben erhalten');
 
   const bundle = fs.readFileSync(path.join(dist, scripts[0]), 'utf8');
-  for (const f of ['X_pencil', 'X_editor', 'X_app']) {
+  for (const f of ['X_pencil', 'X_editor', 'X_app', 'X_smart_ink_core', 'X_smart_ink']) {
     assert.ok(bundle.includes(f), f + ' im Bundle');
   }
 
@@ -124,6 +129,7 @@ function assertBuilt(dist, eol) {
   const cssText = fs.readFileSync(cssFile, 'utf8');
   assert.ok(!cssText.includes('altes_Papier.jpg'), 'ungehashte Bild-URL entfernt');
   assert.match(cssText, /url\('\.\.\/assets\/papier\.[0-9a-f]{10}\.jpg'\)/, 'gehashte Bild-URL im CSS');
+  assert.ok(cssText.includes('.smart-ink-dialog'), 'Smart Ink CSS im Stylesheet-Bundle');
 
   const assets = fs.readdirSync(path.join(dist, 'assets'));
   const webp = assets.find((f) => /^papier\.[0-9a-f]{10}\.webp$/.test(f));

@@ -247,7 +247,12 @@
     });
   }
 
-  window.FederwerkChat = { open, close, send, clear };
+  function latestAnswer() {
+    const last = history.slice().reverse().find(message => message.role === 'assistant' && typeof message.content === 'string');
+    return last ? last.content : '';
+  }
+
+  window.FederwerkChat = { open, close, send, clear, latestAnswer };
 
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', bind, { once: true });
   else bind();
