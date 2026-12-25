@@ -1985,15 +1985,6 @@ function applySplitLayout() {
   syncPaneChrome(0); syncPaneChrome(1);
 }
 
-/* SPEC-31 light/offline (ehrlich, kein Fake-OCR):
- * Bibliothekssuche nutzt GrimoireInkIndex (Titel + getippter Text + Tags).
- * Handschrift-Strokes sind NICHT durchsuchbar (kein Modell/Cloud) – Badges
- * melden daher nur „Titel"/„Text"/„Tag", nie „Handschrift".
- * HTR-Andockpunkt (später, z. B. MyScript-ähnlich):
- *   GrimoireInkIndex.registerHtrProvider('myscript', async (page) => [...woerter]);
- * Solange kein Provider registriert ist, gilt isHtrAvailable() === false und
- * die UI zeigt HTR_UNAVAILABLE_MSG („HSR nicht verfügbar (V1: nur getippter
- * Text durchsuchbar)"). Keine Cloud, keine Dependencies. */
 /* Stabile Pastellfarbe pro Ordnerkarte in der Bibliothek. */
 const FOLDER_TINTS = ['#aecbe8', '#e8b8c8', '#c9bce8', '#b8d8b8', '#e8c8a8', '#efdcae'];
 function folderTint(id) {
@@ -2129,13 +2120,6 @@ function renderLibrary() {
       return (b.pages || []).some(p => (p.texts || []).some(t => stripHtml(t.html).toLowerCase().includes(q)));
     }).map(b => ({ book: b, match: 'none', snippet: '' }));
   }
-  const htrMsg = (useIndex && GrimoireInkIndex.HTR_UNAVAILABLE_MSG)
-    ? GrimoireInkIndex.HTR_UNAVAILABLE_MSG
-    : 'HSR nicht verfügbar (V1: nur getippter Text durchsuchbar)';
-  let htrOn = false;
-  try { htrOn = !!(useIndex && GrimoireInkIndex.isHtrAvailable && GrimoireInkIndex.isHtrAvailable()); } catch { htrOn = false; }
-  // Der HSR-Hinweis ("nur getippter Text durchsuchbar") ist bewusst aus der
-  // Bibliothek entfernt – er wiederholte sich bei jedem Aufruf.
   const hintHtml = '';
   // SPEC-07 light: Treffer-Zähler bei aktiver Query (klein, im Grid-Header).
   const counterHtml = searched
@@ -2252,11 +2236,20 @@ function renderLibrary() {
         : '<svg class="ico"><use href="#i-pages"/></svg>';
       preview = '<div class="book-art" aria-hidden="true" style="--hue:' + hue + '"><div class="book-sheet">' + paper + '</div></div>';
     }
+    const needles = (queryLang
+      ? parsed.terms.filter(t => !t.negated && t.field === 'text' && t.value).map(t => t.value)
+      : [rawQ.trim()]).filter(Boolean).map(v => v.toLowerCase());
+    const hit = needles.length && match && match !== 'title' && match !== 'none' && useIndex && !deck && !office
+      && (b.pages || []).find(p => {
+        const text = GrimoireInkIndex.buildPageText(p).toLowerCase();
+        return needles.some(value => text.includes(value));
+      });
+    const pageArg = hit ? ", &quot;" + jsArg(hit.id) + "&quot;" : '';
     let badge = typeBadge;
     if (q && match && match !== 'none') {
       const label = match === 'tag' ? 'Tag' : (match === 'title' ? 'Titel' : 'Text');
       badge += '<span style="display:inline-block;font-size:11px;border:1px solid currentColor;border-radius:999px;padding:0 8px;margin-left:8px;opacity:.8"'
-        + ' title="Treffer in getipptem Text – keine Handschrift-Erkennung">' + label + '</span>';
+        + ' title="Suchtreffer">' + label + (hit ? ' · S. ' + (b.pages.indexOf(hit)+1) : '') + '</span>';
     }
     const snippetHtml = (q && snippet && match !== 'title')
       ? '<div style="font-size:12px;opacity:.75;margin-top:2px">' + esc(snippet) + '</div>' : '';
@@ -2267,7 +2260,7 @@ function renderLibrary() {
         : (b.folderId || 'Unsortiert');
       folderBadge = '<button type="button" class="folder-badge" onclick="event.stopPropagation();setActiveFolder(\'' + jsArg(b.folderId || 'unsorted') + '\',event)" title="Nach Ordner filtern"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ' + esc(fname || 'Unsortiert') + '</button>';
     } catch { /* ignore */ }
-    return '<div class="notebook-cover' + (deck || office ? '' : ' ink-card') + '" onclick="openBookView(\'' + jsArg(b.id) + '\')">'
+    return '<div class="notebook-cover' + (deck || office ? '' : ' ink-card') + '" onclick="openBookView(\'' + jsArg(b.id) + '\'' + pageArg + ')">'
       + '<div class="notebook-spine"></div>'
       + '<div class="notebook-body">'
       + '<div class="notebook-title">' + esc(b.title) + badge + '</div>'
@@ -4546,10 +4539,85 @@ function touchBookLazy(bookId) {
   const b = state.books.find(x => x.id === bookId);
   if (b) b.updatedAt = Date.now();
 }
+/* Ordner-Export (ZIP): GoodNotes legt die Ordnerstruktur als Pfade an. Jede
+ * enthaltene .goodnotes-Datei wird erneut entpackt (der Container steckt im
+ * Ordner-ZIP), PDFs/Bilder werden zu eigenen Notizbüchern. Die Ordnerpfade
+ * werden als verschachtelte Federwerk-Ordner übernommen (gleiche Namen
+ * wiederverwendet). */
+async function buildBookFromArchivePdf(bytes, title, folderId) {
+  if (bytes.length > IMPORT_LIMITS.pdf) throw new Error('PDF zu groß');
+  const book = { id: uid(), title: title || 'PDF', paper: '', updatedAt: Date.now(), folderId: folderId || null, pages: [] };
+  const file = new File([bytes], (title || 'Scan') + '.pdf', { type: 'application/pdf' });
+  const pages = await importPdfAsNewPages(file, '', { detached: book, strict: true });
+  if (!pages.length) throw new Error('PDF enthält keine Seiten');
+  book.pages = pages;
+  book.folderId = folderId || null;
+  return book;
+}
+async function buildBookFromArchiveImage(bytes, name, title, folderId) {
+  if (bytes.length > IMPORT_LIMITS.image) throw new Error('Bild zu groß');
+  const ext = String(name || '').toLowerCase().split('.').pop();
+  const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/png';
+  const dataUrl = await gnImageToDataURL(bytes, mime);
+  if (!dataUrl) throw new Error('Bild konnte nicht gelesen werden');
+  let page;
+  try {
+    if (typeof PagesImport !== 'undefined' && PagesImport.buildNewPageModel) {
+      const m = PagesImport.buildNewPageModel({});
+      page = { id: uid(), strokes: m.strokes || [], texts: m.texts || [], images: m.images || [], bg: null };
+    } else page = newPage();
+  } catch { page = newPage(); }
+  page.id = uid();
+  page.bg = (typeof GrimoireStore !== 'undefined' && GrimoireStore.putDataUrl)
+    ? await GrimoireStore.putDataUrl(dataUrl) : dataUrl;
+  return { id: uid(), title: title || 'Scan', paper: '', updatedAt: Date.now(), folderId: folderId || null, pages: [page] };
+}
+async function importGoodNotesFolderArchive(file, members) {
+  const plan = GNFolder.planArchive(members);
+  if (!plan.files.length) throw new Error('keine unterstützten Dateien im Ordner (GoodNotes/PDF/Bild)');
+  ensureFoldersLocal();
+  if (typeof GrimoireFolders === 'undefined') throw new Error('Ordnerverwaltung nicht verfügbar');
+  const failures = [], details = [];
+  let imported = 0, totalPages = 0;
+  for (const item of plan.files) {
+    try {
+      if (totalPages >= 1200) throw new Error('zu viele Seiten im Ordner (max. 1200)');
+      const folderId = GNFolder.ensureFolderPath(GrimoireFolders, state.folders, item.folderPath);
+      let book;
+      if (item.kind === 'goodnotes') {
+        if (item.bytes.length > IMPORT_LIMITS.goodnotes) throw new Error('GoodNotes-Datei zu groß');
+        const sub = await GNZip.readZip(new Uint8Array(item.bytes));
+        const doc = GoodNotes.parseDocument(sub, item.title);
+        if (!doc.pages.length) throw new Error('keine Seiten');
+        if (doc.pages.length > 400) throw new Error('zu viele Seiten (max. 400)');
+        const built = await buildBookFromGN(doc, item.name, sub, { deferPdfBackground: true });
+        book = built.book;
+        book.folderId = folderId || null;
+        state.books.unshift(book);
+        if (built.pdfBytes && doc.stats.pdfBg) {
+          book.pages.forEach((p, pi) => gnRenderPdfPageLazy(built.pdfBytes, pi + 1, book.id, p.id));
+        }
+      } else if (item.kind === 'pdf') {
+        book = await buildBookFromArchivePdf(item.bytes, item.title, folderId);
+        state.books.unshift(book);
+      } else {
+        book = await buildBookFromArchiveImage(item.bytes, item.name, item.title, folderId);
+        state.books.unshift(book);
+      }
+      imported++;
+      totalPages += book.pages.length;
+      details.push(item.path + ' → ' + book.title + ' (' + book.pages.length + ' S.)');
+    } catch (err) {
+      failures.push(item.path + ': ' + (err && err.message || 'Importfehler'));
+    }
+  }
+  if (imported) persistNow();
+  return { imported, totalPages, failures, details, unsupported: plan.unsupported };
+}
 async function importGoodNotes(ev) {
-  const files = ev.target.files; if (!files || !files.length) return;
+  const list = ev.target.files ? Array.from(ev.target.files) : [];
+  if (!list.length) return;
   ev.target.value = '';
-  const list = Array.from(files);
   const ok = [], fail = [];
   for (let i = 0; i < list.length; i++) {
     const f = list[i];
@@ -4558,6 +4626,18 @@ async function importGoodNotes(ev) {
     try {
       const buf = await f.arrayBuffer();
       const members = await GNZip.readZip(new Uint8Array(buf));
+      const archiveKind = (typeof PagesImport !== 'undefined' && PagesImport.archiveKind)
+        ? PagesImport.archiveKind(members) : '';
+      if (/\.zip$/i.test(f.name) && archiveKind === 'zip') {
+        const result = await importGoodNotesFolderArchive(f, members);
+        if (result.imported) {
+          ok.push('• ' + f.name + ': ' + result.imported + ' Dokument(e), ' + result.totalPages + ' Seite(n), Ordnerstruktur übernommen'
+            + (result.unsupported ? ', ' + result.unsupported + ' nicht unterstützte Datei(en) ignoriert' : ''));
+        }
+        if (result.failures.length) fail.push(...result.failures.map(x => '• ' + f.name + ' → ' + x));
+        if (!result.imported && !result.failures.length) fail.push('• ' + f.name + ' (keine Dokumente im Ordner)');
+        continue;
+      }
       const doc = GoodNotes.parseDocument(members, f.name.replace(/\.goodnotes$/i, ''));
       if (!doc.pages.length) throw new Error('keine Seiten');
       const { book, pdfPending } = await buildBookFromGN(doc, f.name, members);

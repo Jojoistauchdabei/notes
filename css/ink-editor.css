@@ -219,3 +219,42 @@ body.split-on .ink-editor .split-pane.active {outline:2px solid #deba95}
   body:has(.ink-editor.active) #toolbar.is-vertical {max-width:min(320px,calc(100vw - 24px))}
   .ink-side .ink-palette[style*="position: fixed"] {max-height:calc(100dvh - var(--ink-head) - var(--ink-nav) - env(safe-area-inset-top) - 16px)}
 }
+
+#handwriting {
+  margin:auto; width:min(520px,94vw); max-height:88dvh; overflow:auto;
+  padding:22px; background:var(--ink-card,var(--surface)); color:var(--text);
+  border:1px solid var(--border); border-radius:22px; box-shadow:0 20px 70px #0003;
+}
+#handwriting::backdrop {background:#140e0966;backdrop-filter:blur(4px)}
+#handwriting :is(header,div,footer) {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#handwriting header {justify-content:space-between;font-size:19px}
+#handwriting p {font-size:14px;line-height:1.5;margin:12px 0}
+#handwriting :is(select,textarea,button) {
+  font:inherit;font-size:14px;background:var(--surface);color:var(--text);
+  padding:9px 12px;border:1px solid var(--border);border-radius:12px;box-shadow:none
+}
+#handwriting textarea {display:block;width:100%;margin:6px 0 12px;resize:vertical;line-height:1.5}
+#handwriting section {margin:14px 0;font-size:14px}
+#handwriting section div {margin:6px 0}
+#handwriting .suspect {text-decoration:underline wavy #dc6355;text-underline-offset:4px}
+#handwriting footer {justify-content:flex-end}
+#handwriting [data-save] {background:var(--accent);color:var(--on-accent,#24180e);font-weight:600}
+
+/* KI-Chat RAG-Quellen */
+.ai-chat-sources {display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 0 2px;flex-basis:100%}
+.ai-chat-source {font:inherit;font-size:11px;padding:3px 8px;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--text);cursor:pointer;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ai-chat-source:hover {border-color:var(--accent)}
+.ai-chat-rag-hint {font-size:11px;opacity:.65}
+
+/* P2P-Sync */
+#p2pOverlay {z-index:1300}
+.p2p-modal {max-width:760px;max-height:90dvh;overflow:auto}
+.p2p-body {padding:14px 16px}
+.p2p-hint {font-size:12px;opacity:.72;line-height:1.45;margin:0 0 10px}
+.p2p-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.p2p-grid section {border:1px solid var(--border);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--surface)}
+.p2p-grid h3 {margin:0;font-size:14px}
+.p2p-grid label {display:flex;flex-direction:column;gap:4px;font-size:12px}
+.p2p-grid textarea {width:100%;box-sizing:border-box;font:12px/1.4 ui-monospace,monospace;padding:8px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);resize:vertical}
+.p2p-bt-row {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
+.p2p-status {margin-top:10px;font-size:13px;min-height:20px;padding:8px 10px;border-radius:10px;background:var(--surface);border:1px solid var(--border)}

@@ -181,6 +181,8 @@ var GrimoireSearch = (function () {
     try {
       var pages = (book && Array.isArray(book.pages)) ? book.pages : [];
       pages.forEach(function (p) {
+        var transcript = globalThis.inkTranscript?.(p);
+        if (transcript) out.push(transcript.replace(/</g, '&lt;'));
         var texts = (p && Array.isArray(p.texts)) ? p.texts : [];
         texts.forEach(function (t) {
           out.push(t && t.html != null ? String(t.html) : '');

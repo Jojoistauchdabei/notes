@@ -1,14 +1,14 @@
 'use strict';
 /* Federwerk – KI-Chat.
  *
- * Ein Chat-Fenster, das an das selbst gehostete llama.cpp im LLM-LXC geht
- * (Server-Route /api/ai/chat, OpenAI-kompatibel, SSE-gestreamt). Der Browser
- * spricht nie direkt mit dem Modell: die URL steht nur auf dem Server, und
- * ohne angemeldete Session gibt es keine Antwort.
+ * Ein Chat-Fenster, das ueber die Server-Route /api/ai/chat mit dem
+ * konfigurierten KI-Backend (OpenRouter) spricht (SSE-gestreamt). Der Browser
+ * spricht nie direkt mit dem Modell: Key und URL stehen nur auf dem Server,
+ * und ohne angemeldete Session gibt es keine Antwort.
  *
- * Optional wird die aktuelle Seite als Kontext mitgeschickt (Textboxen der
- * aktiven Seite + Dokumenttitel) – dieselbe Idee wie "frag das Dokument",
- * aber ohne Vektorindex: das Modell bekommt den Text einfach mit.
+ * RAG: Vor jeder Anfrage durchsucht FederwerkRag alle Notizbuecher (getippte
+ * Texte + gueltige OCR-Transkripte) und schickt die besten Seiten mit
+ * Quellenangabe als Kontext mit. Optional kommt die aktive Seite dazu.
  */
 (() => {
   const doc = document;
@@ -64,8 +64,8 @@
     return bubble;
   }
 
-  /** Kontext: Titel + Text der aktiven Seite (nur wenn angehakt). */
-  function contextText() {
+  /** Aktuelle Seite als zusaetzlicher Kontext (nur wenn angehakt). */
+  function currentPageText() {
     const cb = $('aiChatContext');
     if (cb && !cb.checked) return '';
     const parts = [];
@@ -77,7 +77,51 @@
       const text = (stage.innerText || '').trim();
       if (text) parts.push(text);
     }
-    return parts.join('\n\n').slice(0, 8000);
+    return parts.join('\n\n').slice(0, 5000);
+  }
+
+  /** RAG ueber alle Notizen + optionale aktive Seite. */
+  function buildContext(query) {
+    const books = (typeof window !== 'undefined' && window.state && Array.isArray(window.state.books))
+      ? window.state.books.filter(b => b && !b._guestSession) : [];
+    let rag = { sources: [], context: '' };
+    try {
+      if (window.FederwerkRag && typeof window.FederwerkRag.retrieve === 'function') {
+        rag = window.FederwerkRag.retrieve(query, books, { limit: 5, maxChars: 9000, perChunk: 1400 });
+      }
+    } catch { rag = { sources: [], context: '' }; }
+    const current = currentPageText();
+    const parts = [];
+    if (rag.context) parts.push(rag.context);
+    if (current) parts.push('[Aktuelle Seite]\n' + current);
+    return { context: parts.join('\n\n').slice(0, 16000), sources: rag.sources || [] };
+  }
+
+  function showSources(bubble, sources) {
+    if (!Array.isArray(sources) || !sources.length) return;
+    const row = bubble && bubble.parentElement;
+    if (!row) return;
+    row.style.flexWrap = 'wrap';
+    const box = doc.createElement('div');
+    box.className = 'ai-chat-sources';
+    box.setAttribute('aria-label', 'Verwendete Quellen');
+    for (const src of sources) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ai-chat-source';
+      btn.textContent = '📖 ' + (src.bookTitle || 'Notiz') + ' · S. ' + (src.pageNumber || '?');
+      btn.title = 'Quelle im Notizbuch oeffnen' + (src.excerpt ? ': ' + src.excerpt.slice(0, 160) : '');
+      btn.addEventListener('click', () => {
+        try {
+          if (typeof window.openBookView === 'function') {
+            close();
+            window.openBookView(src.bookId, src.pageId || undefined);
+          }
+        } catch { /* Navigation optional */ }
+      });
+      box.appendChild(btn);
+    }
+    row.appendChild(box);
   }
 
   function setBusy(v) {
@@ -103,6 +147,8 @@
     history.push({ role: 'user', content: text });
     const bubble = addMessage('assistant', '');
     bubble.classList.add('is-thinking');
+    const retrieved = buildContext(text);
+    showSources(bubble, retrieved.sources);
     setBusy(true);
 
     let acc = '';
@@ -126,7 +172,7 @@
         credentials: 'same-origin',
         body: JSON.stringify({
           messages: history.slice(-16),
-          context: contextText(),
+          context: retrieved.context,
         }),
       });
       if (!res.ok || !res.body) {

@@ -59,6 +59,20 @@
       return row.word;
     });
   };
+  let dictionariesDone = false, dictionariesLoaded = false;
+  const dictionaryWaiters = [];
+  function settleDictionaries(ok) {
+    dictionariesDone = true;
+    dictionariesLoaded = !!ok;
+    for (const fn of dictionaryWaiters.splice(0)) {
+      try { fn(dictionariesLoaded); } catch { /* ignore */ }
+    }
+  }
+  function whenReady(fn) {
+    if (typeof fn !== 'function') return;
+    if (dictionariesDone) { try { fn(dictionariesLoaded); } catch { /* ignore */ } return; }
+    dictionaryWaiters.push(fn);
+  }
   const loadDictionaries = async () => {
     try {
       const read = async file => { const response = await fetch('js/dictionaries/' + file); if(!response.ok) throw new Error('Dictionaries unavailable'); return response.text(); };
@@ -71,7 +85,8 @@
       dictionariesReady = true;
       syncSettings();
       if(active) render(active.el,tokenAtCaret(active.el)||active.token);
-    } catch (error) { console.warn('Federwerk-Wörterbücher konnten nicht geladen werden.',error); }
+      settleDictionaries(true);
+    } catch (error) { settleDictionaries(false); console.warn('Federwerk-Wörterbücher konnten nicht geladen werden.',error); }
   };
   loadDictionaries();
   let bar;
@@ -95,7 +110,7 @@
   }
   function setEnabled(value) { state.enabled=!!value;save();if(!state.enabled&&bar)bar.classList.remove('visible');syncSettings(); }
   function setLanguage(value) { state.language=['auto','de','en'].includes(value)?value:'auto';save();if(bar)bar.querySelector('select').value=state.language;if(active&&state.enabled)render(active.el,tokenAtCaret(active.el)||active.token);syncSettings(); }
-  window.FWAutoCorrect={setEnabled,setLanguage,syncSettings};
+  window.FWAutoCorrect={setEnabled,setLanguage,syncSettings,dictionary:lang=>spell[lang],whenReady};
   function render(el, token) {
     active = { el, token };
     const b = ensureBar(), suggestions = b.querySelector('.fw-ac-suggestions'), history = b.querySelector('.fw-ac-history');

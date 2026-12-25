@@ -119,7 +119,8 @@
           <div class="app-menu-body">
             <button type="button" class="app-menu-item btn-export" onclick="exportAllJSON()">⬇ Export JSON</button>
             <button type="button" class="app-menu-item btn-import" onclick="document.getElementById('importFile').click()">⬆ Import JSON</button>
-            <button type="button" class="app-menu-item btn-import" onclick="document.getElementById('gnFile').click()">📥 GoodNotes</button>
+            <button type="button" class="app-menu-item btn-import" onclick="document.getElementById('gnFile').click()">📥 GoodNotes / Ordner</button>
+            <button type="button" class="app-menu-item" onclick="FederwerkP2P && FederwerkP2P.open()">📡 P2P-Sync</button>
             <button type="button" class="app-menu-item btn-import" onclick="location.href='md.html'" title="Markdown-Editor: Live-Vorschau mit markdown-wasm">✎ Markdown</button>
             <button type="button" class="app-menu-item btn-print" onclick="window.print()">🖨 Druck / PDF</button>
             <span class="version-tag" aria-hidden="true">v1.9.0 · BUILD 20.09.2026-1</span>
@@ -144,7 +145,7 @@
     <input id="importFile" type="file" accept=".json,application/json" multiple onchange="importAllJSON(event)" style="display:none" aria-hidden="true">
     <input id="pdfWorkspaceFile" type="file" accept=".pdf,application/pdf" onchange="importPdfWorkspace(event)" hidden aria-hidden="true">
     <input id="inkPageFiles" type="file" accept=".goodnotes,.zip,.docx,.xlsx,.pptx,.pdf,.psd,.svg,.idml,.png,.jpg,.jpeg,.webp,.gif,.bmp,.html,.htm,.txt,.csv,.md,image/*,application/pdf" multiple onchange="importDocumentsAsPages(event)" hidden aria-hidden="true">
-  <input id="gnFile" type="file" accept=".goodnotes" multiple onchange="importGoodNotes(event)" style="display:none" aria-hidden="true">
+  <input id="gnFile" type="file" accept=".goodnotes,.zip,application/zip" multiple onchange="importGoodNotes(event)" style="display:none" aria-hidden="true">
 
     <!-- ===== Werkzeugleiste ===== -->
     <!-- Kleine Icons statt Text (Label spannt .btn-label, CSS blendet es aus,
@@ -233,7 +234,6 @@
         <div class="library-layout">
           <section class="library-main" aria-live="polite">
             <div id="conflictBanner" class="conflict-banner no-print" style="display:none" role="alert"></div>
-            <div class="dash-welcome"><svg class="dash-sun" viewBox="0 0 64 64" aria-hidden="true"><use href="#i-solid-sun"/></svg><div><h1>Willkommen!</h1><p>Deine Projekte, immer griffbereit.</p></div></div>
             <div class="dash-section-head"><h2 id="libraryHeading">Deine Arbeitsbereiche</h2>
               <div class="library-actions">
                 <button id="folderRename" hidden>Umbenennen</button>
@@ -801,8 +801,51 @@
   </div>
   <div id="liveBar" class="no-print" aria-live="polite"></div>
 
-  <!-- KI-CHAT-OVERLAY: Gespräch mit dem selbst gehosteten Modell
-       (Server-Route /api/ai/chat → llama.cpp im LLM-LXC).
+  <!-- P2P-SYNC: direkter Abgleich im lokalen Netzwerk (WebRTC) oder ueber BLE -->
+  <div id="p2pOverlay" class="editor-overlay" onclick="if (event.target === this) FederwerkP2P && FederwerkP2P.close()">
+    <div class="editor-modal p2p-modal" role="dialog" aria-modal="true" aria-label="P2P-Sync">
+      <div class="editor-header">
+        <div class="editor-header-title">📡 P2P-SYNC</div>
+        <button type="button" class="mini-button" onclick="FederwerkP2P && FederwerkP2P.close()" style="font-size:14px;padding:2px 8px;line-height:1" aria-label="P2P-Sync schließen">✕</button>
+      </div>
+      <div class="p2p-body">
+        <p class="p2p-hint">Direkter Abgleich ohne Cloud: Im lokalen Netzwerk (WLAN/Hotspot) tauschen zwei Geräte je einen Verbindungscode aus. Bluetooth verbindet, sofern ein kompatibler BLE-Peer erreichbar ist. Es werden nur fehlende oder neuere Notizbücher/Ordner übernommen.</p>
+        <div class="p2p-grid">
+          <section>
+            <h3>Gerät A · Angebot</h3>
+            <button type="button" class="mini-button" id="p2pHostBtn">1. Verbindungscode erzeugen</button>
+            <textarea id="p2pOfferOut" rows="3" readonly placeholder="Offer-Code erscheint hier"></textarea>
+            <button type="button" class="mini-button" id="p2pCopyOffer">Offer kopieren</button>
+            <label>Antwort-Code von Gerät B
+              <textarea id="p2pAnswerIn" rows="3" placeholder="Hier Antwort-Code einfügen"></textarea>
+            </label>
+            <button type="button" class="mini-button" id="p2pFinishHost">2. Verbinden &amp; abgleichen</button>
+          </section>
+          <section>
+            <h3>Gerät B · Beitreten</h3>
+            <label>Offer-Code von Gerät A
+              <textarea id="p2pOfferIn" rows="3" placeholder="Offer-Code hier einfügen"></textarea>
+            </label>
+            <button type="button" class="mini-button" id="p2pJoinBtn">1. Beitreten &amp; Antwort-Code erzeugen</button>
+            <textarea id="p2pAnswerOut" rows="3" readonly placeholder="Antwort-Code erscheint hier"></textarea>
+            <button type="button" class="mini-button" id="p2pCopyAnswer">Antwort kopieren</button>
+          </section>
+        </div>
+        <div class="p2p-bt-row">
+          <button type="button" class="mini-button" id="p2pBtBtn">🔵 Bluetooth-Peer verbinden</button>
+          <span class="p2p-hint">Web Bluetooth: nur Chromium/Android mit BLE-Unterstützung.</span>
+        </div>
+        <div id="p2pStatus" class="p2p-status" role="status" aria-live="polite">Bereit.</div>
+      </div>
+      <div class="editor-footer" style="justify-content:space-between">
+        <span class="p2p-hint">Lokales Netzwerk: WebRTC DataChannel, kein Server.</span>
+        <button type="button" class="inactive" onclick="FederwerkP2P && FederwerkP2P.close()">Schließen</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- KI-CHAT-OVERLAY: Gespräch mit dem konfigurierten KI-Backend
+       (Server-Route /api/ai/chat, Kontext per RAG aus allen Notizen).
        Der Verlauf lebt nur im Speicher dieses Tabs. -->
   <div id="aiChatOverlay" class="editor-overlay" onclick="if (event.target === this) FederwerkChat.close()">
     <div class="editor-modal ai-chat-modal" role="dialog" aria-modal="true" aria-label="KI-Chat">
@@ -815,11 +858,12 @@
       </div>
       <div class="ai-chat-status" id="aiChatStatus" aria-live="polite"></div>
       <div class="ai-chat-inputrow">
-        <textarea id="aiChatInput" rows="1" placeholder="Frage an das lokale Modell … (Enter sendet, Shift+Enter = Zeile)" aria-label="Nachricht"></textarea>
+        <textarea id="aiChatInput" rows="1" placeholder="Frage zu deinen Notizen … (Enter sendet, Shift+Enter = Zeile)" aria-label="Nachricht"></textarea>
         <button type="button" id="aiChatSend" onclick="FederwerkChat.send()" aria-label="Senden">Senden</button>
       </div>
       <div class="editor-footer ai-chat-foot">
-        <label class="ai-chat-context"><input type="checkbox" id="aiChatContext" checked> aktuelle Seite als Kontext</label>
+        <label class="ai-chat-context" title="Durchsucht alle Notizen (RAG) und nimmt passende Seiten als Quellen mit"><input type="checkbox" id="aiChatContext" checked> aktuelle Seite zusätzlich</label>
+        <span class="ai-chat-rag-hint">RAG: durchsucht alle Notizen</span>
         <button type="button" class="inactive" onclick="FederwerkChat.clear()" aria-label="Chat-Verlauf löschen">Verlauf löschen</button>
       </div>
     </div>
@@ -899,6 +943,7 @@
   <script src="js/craft-notebook-import.js"></script>
   <script src="js/pdf-workspace.js"></script>
   <script src="js/focus-timer.js"></script>
+  <script src="js/gn-folder.js"></script>
   <script src="js/app.js"></script>
   <script src="js/flash-ui.js"></script>
   <script src="js/presentflow.js"></script>
@@ -909,7 +954,11 @@
   <script src="js/appwrite-sync.js"></script>
   <script src="js/liveshare.js"></script>
   <script src="js/updater.js"></script>
+  <script src="js/rag.js"></script>
   <script src="js/ai-chat.js"></script>
+  <script src="js/handwriting-core.js"></script>
+  <script src="js/handwriting.js"></script>
+  <script src="js/p2p-sync.js"></script>
   <script src="js/ink-editor.js"></script>
   <script src="js/ipad.js"></script>
   <script src="js/sync-status.js"></script>

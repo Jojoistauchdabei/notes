@@ -1,10 +1,11 @@
-/* Federwerk SPEC-31 light/offline – getippter-Text-Index, kein Fake-OCR.
+/* Federwerk SPEC-31 light/offline – Seiten-Text-Index.
  *
- * Ehrlichkeit zuerst: echte Handschrift-Erkennung (HTR) ist ohne Modell/Cloud
- * nicht machbar. Dieses Modul behauptet daher NIE, Handschrift zu erkennen.
- * Es indexiert ausschließlich GETIPPTEN Text aus Textboxen (page.texts[].html)
- * plus Titel und #Tags. Stroke-Daten (Handschrift) fließen nur als Anzahl
- * (strokeCount) ein, nie als Treffer.
+ * Ehrlichkeit zuerst: Handschrift wird nur über tatsächlich gespeicherte,
+ * lokal erkannte OCR-Transkripte (`page.handwriting` mit gültiger
+ * Stroke-Signatur) indexiert. Ohne gespeichertes Transkript fließt ein Strich
+ * nur als Anzahl (strokeCount) ein, nie als erfundener Treffer.
+ * Getippter Text aus Textboxen (page.texts[].html) plus Titel und #Tags ist
+ * immer suchbar.
  *
  * - Rein DOM-frei (kein Zugriff auf Browser-APIs außer einem gegardeten
  *   typeof-Check für Export + navigator.language). Lädt per
@@ -65,10 +66,13 @@
     return s.replace(/\r\n?/g, '\n');
   }
 
-  // Plain-Text einer Seite aus allen Textboxen (leere Boxen werden übersprungen)
+  // Plain-Text einer Seite aus geprüftem OCR-Transkript + allen Textboxen
+  // (leere Boxen werden übersprungen).
   function buildPageText(page) {
-    if (!page || !Array.isArray(page.texts)) return '';
-    var parts = [];
+    if (!page) return '';
+    var transcript = globalThis.inkTranscript?.(page);
+    var parts = transcript ? [transcript] : [];
+    if (!Array.isArray(page.texts)) return parts.join('');
     for (var i = 0; i < page.texts.length; i++) {
       var t = page.texts[i];
       var html = (t && typeof t.html === 'string') ? t.html

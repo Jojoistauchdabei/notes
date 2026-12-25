@@ -519,10 +519,10 @@ async function handleApi(req, res, u) {
 
   // ---- KI-Chat ----
   //
-  // Ein duenner Proxy zum lokalen llama.cpp (OpenAI-kompatibel). Die URL
-  // steht in FW_AI_URL, das Modell optional in FW_AI_MODEL. Der Server
-  // streamt die Antwort durch (SSE), damit auf dem iPad Woerter erscheinen,
-  // waehrend das Modell rechnet - bei 27B auf CPU zaehlt das.
+  // Ein duenner Proxy zum konfigurierten KI-Backend (OpenAI-kompatibel,
+  // z. B. OpenRouter). URL/Key/Modell stehen nur in der Server-Umgebung.
+  // Der Server streamt die Antwort durch (SSE), damit auf dem iPad Woerter
+  // erscheinen, waehrend das Modell rechnet.
   if (p === '/api/ai/chat' && m === 'POST') {
     const body = await readJson(req);
     const base = String(process.env.FW_AI_URL || '').replace(/\/+$/, '');
@@ -534,7 +534,9 @@ async function handleApi(req, res, u) {
         role: 'system',
         content:
           'Du bist der KI-Assistent in Federwerk, einer Handschrift-Notizbuch-App. ' +
-          'Antworte knapp und auf Deutsch.\n\nAuszug aus dem gerade geoeffneten Dokument:\n' + context,
+          'Antworte knapp und auf Deutsch. Nutze den folgenden Kontext aus den Notizen ' +
+          '(RAG-Quellen sind mit [Quelle n | Buch | Seite] markiert) und erfinde nichts, ' +
+          'was nicht darin steht. Nenne bei Bedarf Buch und Seite.\n\nKontext aus den Notizen:\n' + context,
       });
     }
     const controller = new AbortController();

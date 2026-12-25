@@ -252,7 +252,10 @@ function bindInkDrag(panel, grip, rotate = false) {
   docOptions.hidden = true;
   const docOptionsTitle = document.createElement('h3');
   docOptionsTitle.textContent = 'Dokument & Seiten';
-  docOptions.append(docOptionsTitle);
+  const recognition = document.createElement('button');
+  recognition.textContent = 'Handschrift prüfen & durchsuchen';
+  recognition.onclick = () => { docOptions.hidden = true; window.openHandwriting(); };
+  docOptions.append(docOptionsTitle, recognition);
   docOptions.append(view.querySelector('.book-nav'));
   const pageOptions = make('ink-doc-options ink-page-options no-print',view);
   pageOptions.id = 'inkPageOptions';
