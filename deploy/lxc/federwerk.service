@@ -27,9 +27,10 @@ ExecStart=/usr/bin/node /srv/federwerk/app/server/index.js
 Restart=on-failure
 RestartSec=5
 
-# 512 MB LXC: zurueckhaltend, aber genug fuer SQLite und Dateioperationen.
-MemoryMax=320M
-MemoryHigh=256M
+# 4 GB Services-LXC: IServ-Konten, Datei-Vorschauen und die App brauchen
+# mehr Headroom als die fruehere 320-MB-Grenze, besonders unter Cache-Last.
+MemoryMax=768M
+MemoryHigh=512M
 
 # Der Dienst braucht nur sein eigenes Verzeichnis und die Datenablage.
 NoNewPrivileges=yes
