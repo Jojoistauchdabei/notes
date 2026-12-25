@@ -214,10 +214,12 @@ const sharedOfficePage=bundlePage('shared-office.html','shared-office.bundle',fa
 //    zur Laufzeit an den Dokumentanfang. Es darf deshalb nicht im Bundle
 //    landen (das wäre defer am Seitenende = sichtbarer Theme-Wechsel) und
 //    muss eigenständig kopiert werden.
-for (const rel of ['js/gnpdf-worker.js', 'js/mcp.js', 'js/storage-usage.js', 'js/themes.js']) {
+for (const rel of ['js/gnpdf-worker.js', 'js/vendor/handwriting-worker.js', 'js/mcp.js', 'js/storage-usage.js', 'js/themes.js']) {
   const p = path.join(root, rel);
   if (!fs.existsSync(p)) continue;
-  fs.writeFileSync(path.join(dist, rel), minify('js', fs.readFileSync(p, 'utf8'), path.basename(rel, '.js')));
+  const out = path.join(dist, rel);
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, minify('js', fs.readFileSync(p, 'utf8'), path.basename(rel, '.js')));
 }
 
 // 5a) Markdown-Editor: eigenes Stylesheet und der WASM-Parser.
@@ -279,6 +281,7 @@ for (const rel of ['js/gnpdf-worker.js', 'js/mcp.js', 'js/storage-usage.js', 'js
     `css/${cssName}`,
     `js/${appPage.bundleName}`,
     'js/gnpdf-worker.js',
+    'js/vendor/handwriting-worker.js',
     'manifest.webmanifest',
     paperFiles.webp,
     paperFiles.jpg,

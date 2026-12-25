@@ -91,7 +91,7 @@ test('p2p: UI und Skripte sind in index.html verdrahtet', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-  for (const id of ['p2pOverlay', 'p2pHostBtn', 'p2pOfferOut', 'p2pAnswerIn', 'p2pFinishHost', 'p2pOfferIn', 'p2pJoinBtn', 'p2pAnswerOut', 'p2pBtBtn', 'p2pStatus']) {
+  for (const id of ['p2pOverlay', 'p2pHostBtn', 'p2pOfferOut', 'p2pAnswerIn', 'p2pFinishHost', 'p2pOfferIn', 'p2pJoinBtn', 'p2pAnswerOut', 'p2pStatus']) {
     assert.match(html, new RegExp('id="' + id + '"'), id);
   }
   assert.match(html, /<script src="js\/p2p-sync\.js"><\/script>/);

@@ -204,7 +204,7 @@
 
   /* ---------- Browser-Transport & UI ---------- */
 
-  let pc = null, channel = null, activeSession = null, bleDevice = null, bleWrite = null, bound = false;
+  let pc = null, channel = null, activeSession = null, bound = false;
   let overlayEl = null;
   function doc() { return typeof document !== 'undefined' ? document : null; }
   function el(id) { const d = doc(); return d ? d.getElementById(id) : null; }
@@ -478,69 +478,6 @@
     setStatus('Antwort übernommen – warte auf Datenverbindung …');
   }
 
-  function decodeBleText(data) {
-    if (!data) return '';
-    try { return new TextDecoder().decode(data); } catch { return ''; }
-  }
-
-  async function connectBluetooth() {
-    const bt = root.navigator && root.navigator.bluetooth;
-    if (!bt) throw new Error('Web Bluetooth nicht verfügbar (Chromium/Android und HTTPS erforderlich).');
-    cleanupPeer();
-    setStatus('Bluetooth-Gerät auswählen …');
-    let device;
-    try {
-      device = await bt.requestDevice({ acceptAllDevices: true, optionalServices: [BLE_SERVICE] });
-    } catch (e) {
-      if (e && e.name === 'NotFoundError') throw new Error('Bluetooth-Auswahl abgebrochen.');
-      throw e;
-    }
-    bleDevice = device;
-    setStatus('Verbinde Bluetooth mit ' + (device.name || 'Peer') + ' …');
-    const server = await device.gatt.connect();
-    let service;
-    try { service = await server.getPrimaryService(BLE_SERVICE); }
-    catch { throw new Error('Dieser BLE-Peer bietet den Federwerk-Sync-Service nicht an.'); }
-    const writeChar = await service.getCharacteristic(BLE_WRITE);
-    const notifyChar = await service.getCharacteristic(BLE_NOTIFY);
-    bleWrite = writeChar;
-    await notifyChar.startNotifications();
-    let buffer = '';
-    const session = createSession({
-      type: 'ble',
-      send: async (msg) => {
-        const bytes = new TextEncoder().encode(JSON.stringify(msg) + '\n');
-        for (let off = 0; off < bytes.length; off += 180) {
-          const part = bytes.slice(off, Math.min(bytes.length, off + 180));
-          if (writeChar.writeValueWithoutResponse) await writeChar.writeValueWithoutResponse(part);
-          else await writeChar.writeValue(part);
-        }
-      },
-    });
-    notifyChar.addEventListener('characteristicvaluechanged', (ev) => {
-      buffer += decodeBleText(ev.target && ev.target.value);
-      let nl;
-      while ((nl = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, nl).trim();
-        buffer = buffer.slice(nl + 1);
-        if (!line) continue;
-        let msg;
-        try { msg = JSON.parse(line); } catch { continue; }
-        handleMessage(session, msg).catch((e) => {
-          session.stats.errors++;
-          setStatus('P2P-Fehler: ' + (e.message || e));
-        });
-      }
-    });
-    device.addEventListener('gattserverdisconnected', () => {
-      if (activeSession && activeSession.transport.type === 'ble' && !activeSession.finished) {
-        setStatus('Bluetooth-Verbindung getrennt.');
-      }
-    });
-    await beginSession(session);
-    setStatus('Bluetooth verbunden – tausche Bibliotheken …');
-  }
-
   async function copyField(id) {
     const node = el(id);
     if (!node || !node.value) throw new Error('Zuerst einen Code erzeugen.');
@@ -573,7 +510,6 @@
     bind('p2pFinishHost', finishHost);
     bind('p2pCopyOffer', () => copyField('p2pOfferOut'));
     bind('p2pCopyAnswer', () => copyField('p2pAnswerOut'));
-    bind('p2pBtBtn', connectBluetooth);
   }
 
   function open() {
@@ -589,10 +525,6 @@
     cleanupPeer();
     if (activeSession) activeSession.finished = true;
     activeSession = null;
-    if (bleDevice && bleDevice.gatt && bleDevice.gatt.connected) {
-      try { bleDevice.gatt.disconnect(); } catch { /* ignore */ }
-    }
-    bleDevice = null; bleWrite = null;
   }
 
   if (typeof root.addEventListener === 'function') {
@@ -601,11 +533,10 @@
 
   const api = {
     open, close,
-    hostOffer, join: joinWithOffer, finishHost, connectBluetooth,
+    hostOffer, join: joinWithOffer, finishHost,
     encodeSignal, decodeSignal,
     portableBook, manifestOf, planRequests, ensureRemoteFolders, mergeRemoteBook,
     safeFolderPath: folderSegments,
-    BLE_SERVICE, BLE_WRITE, BLE_NOTIFY,
   };
   if (root) root.FederwerkP2P = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
