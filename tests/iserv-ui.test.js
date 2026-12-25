@@ -142,7 +142,9 @@ describe('IServ-Dokumentaktionen',()=>{
     assert.match(source,/const area=current,previous=folderTrail\.pop\(\);if\(previous\)\{folderId=previous\.id;folderName=previous\.name;open\(area,folderId\)\}else open\(area\)/);
     assert.match(source,/const old=cacheRead\(key\);let cachedRendered=false;if\(old\)\{try\{const display=area==='messages'&&roomId&&old\.content\?\.roomEncryption==='encrypted'\?await decryptMatrixRoom\(old,roomId\):old/);
     assert.match(source,/cachedRendered=true}catch\{\}\}try\{const opts/);
-    assert.match(source,/if\(requestId===viewRequest&&!cachedRendered\)host\.innerHTML/);
+    assert.match(source,/if\(requestId===viewRequest&&!cachedRendered\)\{const reconnect=e\?\.status===401/);
+    assert.match(source,/data-iserv-reconnect>IServ neu verbinden/);
+    assert.match(source,/addEventListener\('click',\(\)=>openIservSettings\(\)\)/);
     assert.match(source,/cacheWrite\(key,data\);if\(area==='messages'&&roomId&&data\.content\?\.roomEncryption==='encrypted'\)data=await decryptMatrixRoom\(data,roomId\)/);
     assert.match(source,/async function showPreview\(path,name\)\{const requestId=\+\+viewRequest/);
   });
