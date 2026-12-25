@@ -31,27 +31,33 @@ function createInkPanelController(panels) {
   return {toggle, close, contains: element => !!open?.contains(element)};
 }
 
-function bindInkPaletteDrag(palette, grip) {
+function bindInkDrag(panel, grip, rotate = false) {
   let drag = null;
   const clamp = (n, max) => Math.min(Math.max(0,n),Math.max(0,max));
-  // Keep the grip under the pointer while the palette changes axis.
+  // Keep the grip under the pointer while the panel changes axis.
   function place(x,y) {
     const side = Math.min(x,innerWidth-x);
     const end = Math.min(y,innerHeight-y);
-    const horizontal = palette.classList.contains('horizontal');
-    if (Math.abs(side-end) > 18) palette.classList.toggle('horizontal', end < side);
-    palette.style.position = 'fixed';
-    const rect = palette.getBoundingClientRect();
+    const horizontal = panel.classList.contains('horizontal');
+    if (rotate && Math.abs(side-end) > 18) panel.classList.toggle('horizontal', end < side);
+    if (!rotate && !panel.style.position) {
+      // Keep the palette in place when the timer leaves the flex layout.
+      panel.parentElement.style.height = panel.offsetHeight + 'px';
+    }
+    panel.style.position = 'fixed';
+    const rect = panel.getBoundingClientRect();
     const handle = grip.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    palette.style.left = clamp(x - (handle.left-rect.left+handle.width/2),innerWidth-rect.width)+'px';
-    palette.style.top = clamp(y - (handle.top-rect.top+handle.height/2),innerHeight-rect.height)+'px';
+    panel.style.left = clamp(x - (handle.left-rect.left+handle.width/2),innerWidth-rect.width)+'px';
+    panel.style.top = clamp(y - (handle.top-rect.top+handle.height/2),innerHeight-rect.height)+'px';
   }
   function reset() {
-    palette.classList.remove('horizontal');
-    palette.style.position = palette.style.left = palette.style.top = '';
+    if (!rotate) panel.parentElement.style.height = '';
+    panel.classList.remove('horizontal');
+    panel.style.position = panel.style.left = panel.style.top = '';
   }
   grip.addEventListener('pointerdown',e => {
+    if (drag || e.isPrimary === false) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const rect = grip.getBoundingClientRect();
     drag = {id:e.pointerId,x:e.clientX-rect.left-rect.width/2,y:e.clientY-rect.top-rect.height/2};
@@ -71,7 +77,7 @@ function bindInkPaletteDrag(palette, grip) {
     place(rect.left+rect.width/2+direction[0],rect.top+rect.height/2+direction[1]);
   });
   window.addEventListener('resize',()=> {
-    if (!palette.style.left) return;
+    if (!panel.style.left) return;
     const rect = grip.getBoundingClientRect();
     if (rect.width && rect.height) place(rect.left+rect.width/2,rect.top+rect.height/2);
   });
@@ -166,8 +172,16 @@ function bindInkPaletteDrag(palette, grip) {
   pagesButton.className = 'ink-pill';
   nav.append(pagesButton);
   const side = make('ink-side no-print', view);
-  const timer = make('ink-clock',side);
-  timer.innerHTML = icon('solid-stopwatch');
+  const timer = make('ink-clock',make('ink-clock-slot',side));
+  const timerGrip = document.createElement('div');
+  timerGrip.className = 'ink-clock-grip';
+  timerGrip.tabIndex = 0;
+  timerGrip.setAttribute('role','group');
+  timerGrip.title = 'Timer verschieben – ziehen oder Pfeiltasten, Doppelklick oder Enter zum Zurücksetzen';
+  timerGrip.setAttribute('aria-label',timerGrip.title);
+  timerGrip.innerHTML = icon('solid-stopwatch');
+  timer.append(timerGrip);
+  bindInkDrag(timer,timerGrip);
   const timerValue = button('Timer einstellen','<strong>25:00</strong>',e=>window.openFocusTimerSettings?.(e.currentTarget));
   timerValue.className = 'focus-time-edit';
   timer.append(timerValue);
@@ -184,7 +198,7 @@ function bindInkPaletteDrag(palette, grip) {
   const paletteGrip = button('Farbwerkzeugleiste verschieben – Pfeiltasten, Enter zum Zurücksetzen',icon('grip'),()=>{});
   paletteGrip.className = 'ink-palette-grip';
   palette.append(paletteGrip);
-  bindInkPaletteDrag(palette, paletteGrip);
+  bindInkDrag(palette, paletteGrip, true);
   const colors = [['Anthrazit','#292738'],['Violett','#a77aef'],['Blau','#478eed'],['Grün','#78b964'],['Gelb','#ffca49'],['Koralle','#ffac9f']];
   const options = make('ink-options no-print',view);
   options.id = 'inkToolOptions';

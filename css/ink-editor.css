@@ -46,7 +46,7 @@ body:has(.ink-editor.active) .app-header {
 #toolbar [data-tool=pen] .ico {color:#433e3c;fill:#827671}
 #toolbar #toolButtons button:last-child {color:#634a37;font-size:16px;box-shadow:none;border:0;background:none;padding:0}
 .ink-editor.active {margin:0;padding:0;position:fixed;inset:calc(var(--ink-head) + env(safe-area-inset-top)) 0 0;}
-.ink-editor .split-container {height:calc(100% - var(--ink-nav));padding:0 calc(var(--ink-side) + 2 * var(--ink-gutter)) max(15px,env(safe-area-inset-bottom)) var(--ink-gutter)}
+.ink-editor .split-container {height:calc(100% - var(--ink-nav));padding:0 var(--ink-gutter) max(15px,env(safe-area-inset-bottom)) var(--ink-gutter)}
 .ink-editor .split-pane {background:transparent;border:0;padding:0;min-height:0}
 .ink-editor .work-layout {display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:minmax(0,1fr);align-items:stretch;height:100%;gap:var(--ink-gutter);padding:0;margin:0}
 .ink-editor .work-layout>div {grid-row:1;grid-column:2;min-height:0;min-width:0}
@@ -72,7 +72,14 @@ body:has(.ink-editor.active) .app-header {
 .ink-editor .page-thumb--template .thumb-label {display:none}
 .ink-side {position:absolute;right:var(--ink-gutter);top:calc(var(--ink-nav) + 6px);width:var(--ink-side);max-height:calc(100% - var(--ink-nav) - 16px);display:flex;align-items:center;flex-direction:column;gap:clamp(12px,3.5vh,38px)}
 .ink-clock {display:grid;grid-template-columns:1fr 1fr;justify-items:center;gap:9px 5px;padding:15px 8px;max-width:100%}
-.ink-clock>.ico,.ink-clock strong {grid-column:1/-1}
+.ink-side {pointer-events:none}
+.ink-side :is(.ink-clock,.ink-palette) {pointer-events:auto}
+.ink-clock-slot {width:var(--ink-side);flex:none}
+.ink-clock {width:var(--ink-side);position:relative;z-index:111;padding-block-start:5px}
+.ink-clock .ink-clock-grip {display:grid;place-items:center;width:100%;height:36px;border-radius:20px;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.ink-clock-grip:active {cursor:grabbing}
+.ink-clock-grip:focus-visible {outline:2px solid var(--accent)}
+.ink-clock>.ink-clock-grip,.ink-clock strong {grid-column:1/-1}
 .ink-clock strong {font-size:clamp(21px,1.8vw,27px)}
 .ink-clock button {width:34px;height:34px;border:var(--ink-line);font-size:14px}
 .ink-clock button:first-of-type {background:#674833;color:white}
