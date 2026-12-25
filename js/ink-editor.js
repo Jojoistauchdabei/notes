@@ -34,18 +34,27 @@ function createInkPanelController(panels) {
 function bindInkPaletteDrag(palette, grip) {
   let drag = null;
   const clamp = (n, max) => Math.min(Math.max(0,n),Math.max(0,max));
+  // Keep the grip under the pointer while the palette changes axis.
   function place(x,y) {
-    const rect = palette.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
+    const side = Math.min(x,innerWidth-x);
+    const end = Math.min(y,innerHeight-y);
+    const horizontal = palette.classList.contains('horizontal');
+    if (Math.abs(side-end) > 18) palette.classList.toggle('horizontal', end < side);
     palette.style.position = 'fixed';
-    palette.style.left = clamp(x,innerWidth-rect.width)+'px';
-    palette.style.top = clamp(y,innerHeight-rect.height)+'px';
+    const rect = palette.getBoundingClientRect();
+    const handle = grip.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    palette.style.left = clamp(x - (handle.left-rect.left+handle.width/2),innerWidth-rect.width)+'px';
+    palette.style.top = clamp(y - (handle.top-rect.top+handle.height/2),innerHeight-rect.height)+'px';
   }
-  function reset() { palette.style.position=''; palette.style.left=''; palette.style.top=''; }
+  function reset() {
+    palette.classList.remove('horizontal');
+    palette.style.position = palette.style.left = palette.style.top = '';
+  }
   grip.addEventListener('pointerdown',e => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    const rect = palette.getBoundingClientRect();
-    drag = {id:e.pointerId,x:e.clientX-rect.left,y:e.clientY-rect.top};
+    const rect = grip.getBoundingClientRect();
+    drag = {id:e.pointerId,x:e.clientX-rect.left-rect.width/2,y:e.clientY-rect.top-rect.height/2};
     try { grip.setPointerCapture(e.pointerId); } catch { /* optional */ }
   });
   grip.addEventListener('pointermove',e => {
@@ -58,13 +67,13 @@ function bindInkPaletteDrag(palette, grip) {
     const direction = {ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}[e.key];
     if (!direction) return;
     e.preventDefault();
-    const rect = palette.getBoundingClientRect();
-    place(rect.left+direction[0],rect.top+direction[1]);
+    const rect = grip.getBoundingClientRect();
+    place(rect.left+rect.width/2+direction[0],rect.top+rect.height/2+direction[1]);
   });
   window.addEventListener('resize',()=> {
     if (!palette.style.left) return;
-    const rect = palette.getBoundingClientRect();
-    if (rect.width && rect.height) place(rect.left,rect.top);
+    const rect = grip.getBoundingClientRect();
+    if (rect.width && rect.height) place(rect.left+rect.width/2,rect.top+rect.height/2);
   });
 }
 

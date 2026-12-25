@@ -172,11 +172,10 @@ body.split-on .ink-editor .split-pane.active {outline:2px solid #deba95}
 .ink-palette .ink-palette-grip:active {cursor:grabbing}
 .ink-palette .ink-palette-grip .ico {width:18px;height:18px}
 .ink-palette[style*="position: fixed"] {z-index:110;max-height:calc(100dvh - 8px)}
-@media (orientation:portrait) and (min-width:801px) {
-  .ink-side {top:calc(var(--ink-nav) + 6px);right:var(--ink-gutter);width:auto;max-width:calc(100vw - 2 * var(--ink-gutter));max-height:none;align-items:flex-end;flex-direction:row;gap:10px}
-  .ink-palette {width:auto;max-width:calc(100vw - 2 * var(--ink-gutter));height:58px;flex-direction:row;overflow-x:auto;overflow-y:hidden;border-radius:30px}
-  .ink-palette button {flex:0 0 42px;width:42px}
-}
+.ink-palette.horizontal {width:max-content;max-width:calc(100vw - 8px);height:58px;flex-direction:row;overflow-x:auto;overflow-y:hidden;padding:6px;border-radius:30px}
+.ink-palette.horizontal button {flex:0 0 42px;width:42px}
+.ink-palette.horizontal .ink-palette-grip {flex-basis:28px}
+.ink-palette.horizontal .ink-palette-grip .ico {transform:rotate(90deg)}
 @media(max-width:1100px) {
   body:has(.ink-editor.active){--ink-nav:112px}
   .ink-nav {height:56px;margin-bottom:56px}

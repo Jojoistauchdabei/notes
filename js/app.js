@@ -2116,7 +2116,7 @@ function renderLibrary() {
   grid.innerHTML = hintsHtml
     + (folderCards ? '<div class="explorer-section-label">Ordner</div><div class="explorer-folder-grid">' + folderCards + '</div>' : '')
     + (folderCards ? '<div class="explorer-section-label">Dokumente</div>' : '')
-    + matches.map(({ book: b, match, snippet }) => {
+    + matches.map(({ book: b, match, snippet }, cardIndex) => {
     const office = isOfficeDoc(b);
     const deck = !office && isFlashDeck(b);
     let preview = 'Leere Seiten – tippen zum Öffnen.';
@@ -2167,12 +2167,16 @@ function renderLibrary() {
         + '<button class="mini-button" onclick="openDeckView(\'' + b.id + '\',event)" title="Karten verwalten">Karten</button>'
         + '<button class="mini-button" onclick="openDeckStats(\'' + b.id + '\',event)" title="Auswertungen und Lernfortschritt">Auswertung</button>';
     } else {
-      const firstText = (b.pages || []).flatMap(p => p.texts || [])[0];
-      preview = firstText ? esc(stripHtml(firstText.html).slice(0, 120)) : 'Leere Seiten – tippen zum Öffnen.';
-      const strokes = (b.pages || []).reduce((n, p) => n + (p.strokes || []).length, 0);
-      const count = b.pages?.length || 0;
-      metaLine = count + (count === 1 ? ' Seite' : ' Seiten') + ' · ' + displayDate(b.updatedAt);
-      if (!firstText) preview = strokes ? 'Handschriftliche Notizen' : 'Notizbuch öffnen';
+      const pages = b.pages || [];
+      const count = pages.length;
+      const ink = pages.find(page => page.strokes?.length);
+      const text = pages.find(page => page.texts?.length)?.texts[0];
+      const hue = [154, 216, 26, 272, 347][Array.from(String(b.id)).reduce((n,c) => n+c.charCodeAt(0),0) % 5];
+      metaLine = count + (count === 1 ? ' Seite' : ' Seiten') + ' · ' + new Date(b.updatedAt).toLocaleDateString('de-DE');
+      const paper = ink ? '<canvas data-card-index="' + cardIndex + '"></canvas>'
+        : text ? '<span>' + esc(stripHtml(text.html).slice(0,160)) + '</span>'
+        : '<svg class="ico"><use href="#i-pages"/></svg>';
+      preview = '<div class="book-art" aria-hidden="true" style="--hue:' + hue + '"><div class="book-sheet">' + paper + '</div></div>';
     }
     let badge = typeBadge;
     if (q && match && match !== 'none') {
@@ -2189,7 +2193,7 @@ function renderLibrary() {
         : (b.folderId || 'Unsortiert');
       folderBadge = '<button type="button" class="folder-badge" onclick="event.stopPropagation();setActiveFolder(\'' + jsArg(b.folderId || 'unsorted') + '\',event)" title="Nach Ordner filtern"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ' + esc(fname || 'Unsortiert') + '</button>';
     } catch { /* ignore */ }
-    return '<div class="notebook-cover" onclick="openBookView(\'' + jsArg(b.id) + '\')">'
+    return '<div class="notebook-cover' + (deck || office ? '' : ' ink-card') + '" onclick="openBookView(\'' + jsArg(b.id) + '\')">'
       + '<div class="notebook-spine"></div>'
       + '<div class="notebook-body">'
       + '<div class="notebook-title">' + esc(b.title) + badge + '</div>'
@@ -2210,6 +2214,11 @@ function renderLibrary() {
       + '</div>'
       + '</div></div>';
   }).join('');
+  for (const canvas of grid.querySelectorAll('canvas[data-card-index]')) {
+    const book = matches[Number(canvas.dataset.cardIndex)].book;
+    const page = book.pages.find(p => p.strokes?.length);
+    if (page) paintThumbCanvas(canvas, page, book);
+  }
   renderDashboardRecent();
 }
 
