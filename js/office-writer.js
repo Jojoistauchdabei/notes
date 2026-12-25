@@ -213,6 +213,28 @@ function rememberSelection() {
     }
   }
 
+  function insertIservLink(name, url) {
+    const book=currentView(),host=el('officeBlocks');if (!book||book.office.kind!=='doc'||!host)return false;
+    restoreSelection();const block=blockOf(window.getSelection().anchorNode,host);if (!block)return false;
+    const safeName=String(name||'IServ-Datei').replace(/[<>]/g,'').slice(0,200),safeUrl=String(url||'');if (!safeUrl.startsWith('/api/iserv/content?path='))return false;
+    host.focus();document.execCommand('insertHTML',false,'<a href="'+safeUrl.replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'">'+safeName+'</a>');readBack(book,host);scheduleSave();return true;
+  }
+
+  function insertIservHtml(html) {
+    const book=currentView(),host=el('officeBlocks');if (!book||book.office.kind!=='doc'||!host)return false;
+    restoreSelection();const block=blockOf(window.getSelection()?.anchorNode,host);if (!block)return false;
+    const safe=sanitize(String(html||''));if (!safe.trim())return false;
+    host.focus();document.execCommand('insertHTML',false,safe);readBack(book,host);scheduleSave();return true;
+  }
+
+  async function previewDocxBytes(value) {
+    const parts=engineUndBridge();if (!parts)throw new Error('Office-Engine fehlt.');
+    const bytes=value instanceof Uint8Array?value:new Uint8Array(value);const result=await parts.e.docxToJson(bytes);if (!result.ok)throw new Error(result.error||'DOCX konnte nicht gelesen werden.');
+    const converted=parts.b.fromDocJson(result.value),preview=document.createElement('div');preview.className='fw-office-docx-preview';
+    for (const block of converted.blocks||[]){const node=renderBlock(block);node.contentEditable='false';preview.appendChild(node)}
+    return sanitize(preview.innerHTML);
+  }
+
   function execInline(book, cmd, value) {
     const host = el('officeBlocks');
     if (!host) return;
@@ -743,6 +765,7 @@ function rememberSelection() {
       // Aus dem Writer heraus ein weiteres Dokument anlegen. Vorher gab es den
       // Knopf nur in der Bibliothek - wer im Editor war und ein zweites
       // Dokument brauchte, musste erst zurueckklicken.
+      const iservInsert = el('officeIservInsert');if (iservInsert) iservInsert.onclick=()=>{el('viewOffice').querySelector('.office-actions').open=false;window.FederwerkIserv?.pickDocument()};
       const neuKnopf = el('officeNew');
       if (neuKnopf) {
         neuKnopf.onclick = function () {
@@ -761,6 +784,8 @@ function rememberSelection() {
     // Klick auf einen Absatz setzt den Typ-Selektor.
     el('officeBlocks').addEventListener('click', (ev) => {
       const host = el('officeBlocks');
+      const iservLink=ev.target.closest?.('a[href^="/api/iserv/content?path="]');
+      if (iservLink && host.contains(iservLink)) {ev.preventDefault();const url=new URL(iservLink.getAttribute('href'),location.origin);window.FederwerkIserv?.previewLink(url.searchParams.get('path')||'',iservLink.textContent||'IServ-Datei');return;}
       const block = blockOf(ev.target, host);
       const typeSel2 = el('officeType');
       if (block && typeSel2) typeSel2.value = block.dataset.blockType || 'p';
@@ -778,7 +803,7 @@ function rememberSelection() {
 
 if (typeof window !== 'undefined') window.FederwerkOfficeWriter = {
       openBook, closeOffice, readBack, sanitize, stripTags, updateToolbar,
-      importDocx, exportDocx, emailShareCanvas, DOCX_MIME,
+      importDocx, exportDocx, emailShareCanvas, insertIservLink, insertIservHtml, previewDocxBytes, DOCX_MIME,
       BLOCK_TYPES, INLINE, SAVE_DEBOUNCE,
     };
   if (typeof module !== 'undefined' && module.exports) {

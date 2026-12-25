@@ -4,6 +4,12 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const T = require('../js/timetable.js');
+const timetableSource = fs.readFileSync(path.join(__dirname, '..', 'js', 'timetable.js'), 'utf8');
+
+test('browser API root reaches the WebUntis factory',()=>{
+  assert.match(timetableSource,/const api = factory\(root\)/);
+  assert.match(timetableSource,/function \(root\) \{/);
+});
 
 test('formatRemaining begrenzt und formatiert', () => {
   assert.equal(T.formatRemaining(0), '00:00:00');

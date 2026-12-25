@@ -107,6 +107,37 @@ async function call(method, p, body, opts = {}) {
   r = await call('PUT', '/api/timetable/config', { server: 'https://example.invalid' });
   ok('Konfiguration ohne Zugangswort 400', r.status === 400, 'status=' + r.status);
 
+  console.log('\n== IServ-Messenger Medienproxy ==');
+  const iservApi = require('../iserv.js');
+  const originalMessageMedia = iservApi.messageMedia, originalEncryptedMessageMedia = iservApi.encryptedMessageMedia, originalFileContent = iservApi.fileContent, originalPreview = iservApi.preview;
+  iservApi.messageMedia = async () => ({ bytes: Buffer.from('fake-jpeg'), mime: 'image/jpeg' });
+  iservApi.encryptedMessageMedia = async () => ({ bytes: Buffer.from('ciphertext'), mime: 'application/octet-stream' });
+  iservApi.fileContent = async () => ({ bytes: Buffer.from('%PDF fake'), mime: 'application/pdf', filename: 'Heft.pdf' });
+  iservApi.preview = async () => ({ data: Buffer.from('%PDF fake').toString('base64'), mime: 'application/pdf' });
+  cookie = '';
+  r = await call('GET', '/api/iserv/matrix-session');
+  ok('Matrix-Zugangsdaten ohne Session 401', r.status === 401, 'status=' + r.status);
+  r = await call('GET', '/api/iserv/messages/encrypted-media?mxc=mxc%3A%2F%2Fschool%2Fopaque');
+  ok('Verschlüsseltes Matrix-Medium ohne Session 401', r.status === 401, 'status=' + r.status);
+  r = await call('GET', '/api/iserv/messages/media?mxc=mxc%3A%2F%2Fschule.example%2Fmedia123');
+  ok('Bildproxy ohne Session 401', r.status === 401, 'status=' + r.status);
+  r = await call('GET', '/api/iserv/content?path=Wolke%2FHeft.pdf');
+  ok('Dateilink ohne Session 401', r.status === 401, 'status=' + r.status);
+  r = await call('GET', '/api/iserv/preview?path=Wolke%2FHeft.pdf');
+  ok('Dateivorschau ohne Session 401', r.status === 401, 'status=' + r.status);
+  r = await call('POST', '/api/auth/login', { email: 'x@example.org', password: 'passwort123' });
+  ok('Login fuer Medienproxy', r.status === 200);
+  r = await call('GET', '/api/iserv/messages/media?mxc=mxc%3A%2F%2Fschule.example%2Fmedia123');
+  ok('Bildproxy liefert Bildbytes und MIME', r.status === 200 && Buffer.from(r.data).equals(Buffer.from('fake-jpeg')) && r.headers.get('content-type') === 'image/jpeg');
+  ok('Bildproxy ist privat und nosniff', r.headers.get('cache-control') === 'private, max-age=60' && r.headers.get('vary') === 'Cookie' && r.headers.get('x-content-type-options') === 'nosniff');
+  r = await call('GET', '/api/iserv/messages/encrypted-media?mxc=mxc%3A%2F%2Fschule.example%2Fciphertext');
+  ok('E2EE-Medienproxy liefert Ciphertext ohne Cache-Freigabe', r.status === 200 && Buffer.from(r.data).toString() === 'ciphertext' && r.headers.get('content-type') === 'application/octet-stream' && r.headers.get('vary') === 'Cookie' && r.headers.get('cache-control') === 'private, max-age=60');
+  r = await call('GET', '/api/iserv/content?path=Wolke%2FHeft.pdf');
+  ok('Originaldatei-Link liefert PDF mit Cookie-Cachebindung', r.status === 200 && Buffer.from(r.data).toString() === '%PDF fake' && r.headers.get('vary') === 'Cookie' && r.headers.get('cache-control') === 'private, max-age=60');
+  r = await call('GET', '/api/iserv/preview?path=Wolke%2FHeft.pdf');
+  ok('Vorschau-JSON ist an Cookie gebunden', r.status === 200 && r.data.mime === 'application/pdf' && r.headers.get('vary') === 'Cookie');
+  iservApi.messageMedia = originalMessageMedia; iservApi.encryptedMessageMedia = originalEncryptedMessageMedia; iservApi.fileContent = originalFileContent; iservApi.preview = originalPreview;
+
   console.log('\n== ChatGPT-Konfiguration ==');
   process.env.FW_CHATGPT_MODE = 'disabled';
   r = await call('POST', '/api/ai/chatgpt/status', {}, {headers:{origin:base}});

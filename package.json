@@ -5,7 +5,7 @@
   "description": "Handschrift-Notizbuch im Papier-Stil mit GoodNotes-Import",
   "scripts": {
     "test": "node --test tests/*.test.js",
-    "test:server": "node --test server/test/server.test.js server/test/security.test.js server/test/share-kinds.test.js server/test/share-code.test.js server/test/webuntis.test.js",
+    "test:server": "node --test server/test/server.test.js server/test/security.test.js server/test/share-kinds.test.js server/test/share-code.test.js server/test/webuntis.test.js server/test/iserv.test.js",
     "test:http": "node server/test/http.test.js && node server/test/mcp-http.test.js",
     "test:gc": "bash server/test/gc.test.sh",
     "test:mcp": "node --test tests/mcpserver.test.js tests/mcp-function.test.js",
@@ -20,6 +20,12 @@
     "tauri:ios": "tauri ios build --no-sign"
   },
   "dependencies": {
-    "@workos-inc/node": "^12.6.0"
+    "@workos-inc/node": "^12.6.0",
+    "nodemailer": "^11.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "matrix-encrypt-attachment": "^1.0.3",
+    "matrix-js-sdk": "^45.4.0"
   }
 }

@@ -220,6 +220,7 @@
           <button data-nav="home" aria-label="Startseite" title="Startseite" onclick="libraryPage('home')"><svg class="ico" aria-hidden="true"><use href="#i-solid-home"/></svg>Startseite</button>
           <button data-nav="folders" aria-label="Arbeitsbereiche" title="Arbeitsbereiche" onclick="libraryPage('folders')"><svg class="ico" aria-hidden="true"><use href="#i-outline-folder"/></svg>Arbeitsbereiche</button>
           <button data-nav="files" aria-label="Dateien" title="Dateien" onclick="libraryPage('files')"><svg class="ico" aria-hidden="true"><use href="#i-outline-file"/></svg>Dateien</button>
+          <button data-nav="iserv" aria-label="IServ öffnen" title="IServ" onclick="FederwerkIserv.open('folders')"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg>IServ</button>
           <button data-nav="activity" aria-label="Aktivität" title="Aktivität" onclick="libraryPage('activity')"><svg class="ico" aria-hidden="true"><use href="#i-chart"/></svg>Aktivität</button>
           <hr>
           <button data-nav="settings" aria-label="Einstellungen" title="Einstellungen" onclick="openSettingsPage()"><svg class="ico" aria-hidden="true"><use href="#i-outline-gear"/></svg>Einstellungen</button>
@@ -456,6 +457,7 @@
           <button data-nav="home" aria-label="Startseite" title="Startseite" onclick="libraryPage('home')"><svg class="ico" aria-hidden="true"><use href="#i-solid-home"/></svg>Startseite</button>
           <button data-nav="folders" aria-label="Arbeitsbereiche" title="Arbeitsbereiche" onclick="libraryPage('folders')"><svg class="ico" aria-hidden="true"><use href="#i-outline-folder"/></svg>Arbeitsbereiche</button>
           <button data-nav="files" aria-label="Dateien" title="Dateien" onclick="libraryPage('files')"><svg class="ico" aria-hidden="true"><use href="#i-outline-file"/></svg>Dateien</button>
+          <button data-nav="iserv" aria-label="IServ öffnen" title="IServ" onclick="FederwerkIserv.open('folders')"><svg class="ico" aria-hidden="true"><use href="#i-chat"/></svg>IServ</button>
           <button data-nav="activity" aria-label="Aktivität" title="Aktivität" onclick="libraryPage('activity')"><svg class="ico" aria-hidden="true"><use href="#i-chart"/></svg>Aktivität</button><hr>
           <button data-nav="settings" aria-label="Einstellungen" title="Einstellungen" onclick="openSettingsPage()"><svg class="ico" aria-hidden="true"><use href="#i-outline-gear"/></svg>Einstellungen</button>
         </nav>
@@ -478,6 +480,7 @@
           <details class="office-actions"><summary aria-label="Weitere Dokumentaktionen">•••</summary><div class="office-actions-menu">
             <button type="button" class="mini-button" id="officeNew" title="Weiteres Dokument anlegen und direkt öffnen" aria-label="Neues Dokument anlegen">+ Textdokument</button>
             <button type="button" class="mini-button" id="officeRename">Umbenennen</button>
+            <button type="button" class="mini-button" id="officeIservInsert">IServ-Datei einfügen</button>
             <button type="button" class="mini-button" id="officeImport" title="DOCX importieren – ersetzt den Inhalt dieses Dokuments" aria-label="DOCX importieren">📥 Import</button>
             <button type="button" class="mini-button" id="officeExport" title="Als DOCX speichern" aria-label="Als DOCX exportieren">📤 Export</button>
           </div></details>
@@ -622,6 +625,24 @@
               <button type="button" class="inactive" id="timetableDisconnectBtn" onclick="FederwerkTimetable.disconnect()" hidden>Trennen</button>
             </div>
           </form>
+        </section>
+
+        <section class="settings-section" aria-labelledby="setIserv">
+          <h3 class="settings-title" id="setIserv">IServ</h3>
+          <div id="iservStatus" class="settings-status" aria-live="polite">Noch nicht verbunden.</div>
+          <form class="timetable-settings-form" onsubmit="event.preventDefault(); FederwerkIserv.connect()" autocomplete="off">
+            <label for="iservServer">IServ-Adresse</label><input id="iservServer" type="url" placeholder="https://schule.example.de" required>
+            <label for="iservUsername">Benutzername</label><input id="iservUsername" autocomplete="username" required>
+            <label for="iservEmailAddress">IServ-E-Mail-Adresse (optional)</label><input id="iservEmailAddress" type="email" autocomplete="email" placeholder="name@schule.de">
+            <label for="iservSmtpHost">SMTP-Server (optional)</label><input id="iservSmtpHost" type="text" autocomplete="off" placeholder="smtp.schule.de">
+            <label for="iservSmtpPort">SMTP-Port</label><select id="iservSmtpPort"><option value="465">465 · SSL</option><option value="587">587 · STARTTLS</option></select>
+            <small class="settings-hint">Nur ausfüllen, wenn Maildomain oder SMTP-Server vom IServ-Webhost abweichen. Die vollständige Mailadresse dient auch zur Anmeldung am Mailserver. Port 465 verwendet SSL, Port 587 STARTTLS.</small>
+            <label for="iservPassword">Passwort</label><input id="iservPassword" type="password" autocomplete="current-password" required>
+            <label for="iservTwoFactorCode">2FA-Code (optional)</label><input id="iservTwoFactorCode" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="Nur wenn IServ danach fragt">
+            <div class="settings-actions"><button class="mini-button" type="submit">Verbinden</button><button class="inactive" type="button" onclick="FederwerkIserv.disconnect()">Trennen</button></div>
+          </form>
+          <label class="settings-toggle"><input id="iservDocumentActions" type="checkbox" checked onchange="FederwerkIserv.setDocumentActions(this.checked)"> Dokumente und Seiten in IServ-Nachrichten, E-Mails und Aufgaben verwenden</label>
+          <div class="settings-actions"><button class="mini-button" type="button" onclick="FederwerkIserv.open('folders')">Dateien</button><button class="mini-button" type="button" onclick="FederwerkIserv.open('wolke')">Wolke</button><button class="mini-button" type="button" onclick="FederwerkIserv.open('messages')">Messenger</button><button class="mini-button" type="button" onclick="FederwerkIserv.open('email')">E-Mail</button><button class="mini-button" type="button" onclick="FederwerkIserv.open('tasks')">Aufgaben</button><button class="mini-button" type="button" onclick="FederwerkIserv.open('calendar')">Kalender</button></div>
         </section>
 
         <section class="settings-section" id="creditsSection" aria-labelledby="setCredits">
@@ -1037,6 +1058,7 @@
   <script src="js/sha256.js"></script>
   <script src="js/api.js"></script>
   <script src="js/timetable.js"></script>
+  <script src="js/iserv.js"></script>
   <script src="js/appwrite-files.js"></script>
   <script src="js/appwrite-sync.js"></script>
   <script src="js/liveshare.js"></script>

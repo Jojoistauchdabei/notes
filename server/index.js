@@ -370,6 +370,41 @@ async function handleApi(req, res, u) {
     return sendJson(res, 200, result, { 'Cache-Control': 'no-store' });
   }
 
+  // ---- IServ workspace ----
+  if (p === '/api/iserv/matrix-session' && m === 'GET') {
+    return sendJson(res, 200, require('./iserv.js').matrixSession(user.id), { ...noStore, 'Vary': 'Cookie' });
+  }
+  const iservContent = p === '/api/iserv/content' && m === 'GET';
+  if (iservContent) { const result = await require('./iserv.js').fileContent(user.id, u.searchParams.get('path')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Content-Disposition': 'inline; filename=\"' + result.filename.replace(/[\"\r\n]/g, '_') + '\"', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie' }); }
+  const iservEmailAttachment = p === '/api/iserv/email/attachment' && m === 'GET';
+  if (iservEmailAttachment) { const result = await require('./iserv.js').emailAttachment(user.id, u.searchParams.get('mailbox'), u.searchParams.get('uid'), u.searchParams.get('part')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Content-Disposition': 'attachment; filename=\"' + result.filename + '\"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }); }
+  const iservThumbnail = p === '/api/iserv/thumbnail' && m === 'GET';
+  if (iservThumbnail) { const result = await require('./iserv.js').thumbnail(user.id, u.searchParams.get('ref')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff' }); }
+  const iservMessageMedia = p === '/api/iserv/messages/media' && m === 'GET';
+  if (iservMessageMedia) { const result = await require('./iserv.js').messageMedia(user.id, u.searchParams.get('mxc')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff' }); }
+  const iservEncryptedMessageMedia = p === '/api/iserv/messages/encrypted-media' && m === 'GET';
+  if (iservEncryptedMessageMedia) { const result = await require('./iserv.js').encryptedMessageMedia(user.id, u.searchParams.get('mxc')); return send(res, 200, result.bytes, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff' }); }
+  const iservPreview = p === '/api/iserv/preview' && m === 'GET';
+  if (iservPreview) { const result = await require('./iserv.js').preview(user.id, u.searchParams.get('path')); return sendJson(res, 200, result, { 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie' }); }
+  if (p === '/api/iserv/tasks/submit' && m === 'POST') { if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'JSON erforderlich.' }); const body = await readJson(req, 8 * 1024 * 1024); const result = await require('./iserv.js').submitExercise(user.id, body.path, body.attachment, body.comment); return sendJson(res, 200, result, { 'Cache-Control': 'no-store' }); }
+  if (p === '/api/iserv/email/send' && m === 'POST') { if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'JSON erforderlich.' }); const body = await readJson(req, 8 * 1024 * 1024); const result = await require('./iserv.js').sendEmail(user.id, body); return sendJson(res, 200, result, { 'Cache-Control': 'no-store' }); }
+  if (p === '/api/iserv/messages/send' && m === 'POST') { if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'JSON erforderlich.' }); const body = await readJson(req, 8 * 1024 * 1024); const result = await require('./iserv.js').sendMessage(user.id, body.roomId, body.text, body.attachment); return sendJson(res, 200, result, { 'Cache-Control': 'no-store' }); }
+  const iservRoute = /^\/api\/iserv\/(config|connect|disconnect|folders|files|wolke|messages|email|email-folders|tasks|calendar)$/.exec(p);
+  if (iservRoute) {
+    const iserv = require('./iserv.js');
+    const action = iservRoute[1];
+    const noStore = { 'Cache-Control': 'no-store' };
+    if (action === 'config' && m === 'GET') return sendJson(res, 200, { config: iserv.config(user.id) }, noStore);
+    if (m === 'POST' && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
+      return sendJson(res, 415, { error: 'JSON erforderlich.' }, noStore);
+    if (action === 'connect' && m === 'POST') return sendJson(res, 200, { config: await iserv.connect(user.id, await readJson(req, 16 * 1024)) }, noStore);
+    if (action === 'disconnect' && m === 'POST') return sendJson(res, 200, iserv.disconnect(user.id), noStore);
+    if (['folders','files','wolke','messages','email','email-folders','tasks','calendar'].includes(action) && m === 'GET') {
+      const query = Object.fromEntries(u.searchParams);
+      return sendJson(res, 200, await iserv.request(user.id, action, query), noStore);
+    }
+  }
+
   // ---- Stundenplan (WebUntis) ----
   // Der Schulserver wird ausschließlich serverseitig angesprochen; die
   // Zugangsdaten liegen verschlüsselt pro Nutzer auf dem Server. Aktivierung

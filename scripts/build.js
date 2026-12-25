@@ -213,6 +213,25 @@ async function copyWasm(kind, requiredOnly) {
 }
 
 (async function main() {
+  // The Matrix Rust crypto WASM must be emitted as a separate asset: esbuild
+  // cannot inline the SDK's import.meta.url based WASM fetch reliably across
+  // all supported static hosts. Keep the SDK bundle lazy-loaded by the UI.
+  const matrixOut = path.join(dist, 'js', 'vendor', 'iserv-matrix');
+  fs.mkdirSync(matrixOut, { recursive: true });
+  execFileSync(path.join(root, 'node_modules', '.bin', 'esbuild'), [
+    path.join(root, 'js', 'iserv-matrix-entry.js'),
+    '--bundle', '--format=esm', '--platform=browser', '--target=es2022',
+    '--outfile=' + path.join(matrixOut, 'matrix-sdk.js'),
+    '--loader:.wasm=file',
+  ], { cwd: root, stdio: 'inherit' });
+  const cryptoPkg = path.join(root, 'node_modules', '@matrix-org', 'matrix-sdk-crypto-wasm');
+  fs.mkdirSync(path.join(matrixOut, 'pkg'), { recursive: true });
+  fs.copyFileSync(path.join(cryptoPkg, 'pkg', 'matrix_sdk_crypto_wasm_bg.wasm'),
+    path.join(matrixOut, 'pkg', 'matrix_sdk_crypto_wasm_bg.wasm'));
+  const matrixHeaders = path.join(dist, '_headers');
+  const matrixRule = '/js/vendor/iserv-matrix/pkg/matrix_sdk_crypto_wasm_bg.wasm\n  Content-Type: application/wasm';
+  const currentHeaders = fs.existsSync(matrixHeaders) ? fs.readFileSync(matrixHeaders, 'utf8') : '';
+  if (!currentHeaders.includes(matrixRule.split('\n')[0])) fs.writeFileSync(matrixHeaders, currentHeaders.replace(/\s*$/, '\n\n') + matrixRule + '\n', 'utf8');
   await copyWasm('office', false);
   await copyWasm('craft', process.env.REQUIRE_CRAFT_WASM === '1');
   require('./artcraft-web')(dist);

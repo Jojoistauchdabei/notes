@@ -4804,6 +4804,30 @@ async function importDocumentsAsPages(ev) {
   } finally { documentImportRunning = false; }
 }
 
+function federwerkCanvasAttachment(canvas, filename) {
+  const maxBytes=5*1024*1024,qualities=[0.9,0.82,0.72,0.62];
+  const rawName=String(filename||'Federwerk-Seite.jpg').replace(/[^\w .()-]/g,'_').trim();
+  const stem=(rawName.replace(/\.(?:png|jpe?g|pdf)$/i,'').replace(/[ .]+$/g,'')||'Federwerk-Seite').slice(0,196);
+  const safeFilename=stem+'.jpg';
+  for(let scale=1;scale>=0.42;scale*=0.82){
+    let target=canvas;
+    if(scale<0.999){target=document.createElement('canvas');target.width=Math.max(1,Math.floor(canvas.width*scale));target.height=Math.max(1,Math.floor(canvas.height*scale));target.getContext('2d').drawImage(canvas,0,0,target.width,target.height)}
+    for(const quality of qualities){const base64=target.toDataURL('image/jpeg',quality).split(',')[1],padding=(base64.match(/=*$/)||[''])[0].length,bytes=Math.floor(base64.length*3/4)-padding;if(bytes<=maxBytes)return {filename:safeFilename,mime:'image/jpeg',base64}}
+  }
+  throw new Error('Die Dokumentseite bleibt nach der Komprimierung größer als 5 MB.');
+}
+
+async function federwerkPageImageBase64() {
+  const book=openBook(), page=currentPage();if(!book||!page)throw new Error('Kein geöffnetes Dokument.');
+  const dims=pageDimsOf(page,book.paper),canvas=document.createElement('canvas');canvas.width=dims.w;canvas.height=dims.h;const ctx=canvas.getContext('2d');let paper='#fffdf6';try{const P=paperApi();if(P)paper=P.bgFor(book.paper);else if(book.paper==='grid')paper='#fff'}catch{}ctx.fillStyle=paper;ctx.fillRect(0,0,dims.w,dims.h);
+  const resolve=ref=>(typeof GrimoireStore!=='undefined'?GrimoireStore.dataUrl(ref):Promise.resolve(ref));
+  async function image(ref){const src=await resolve(ref);if(!src)return null;return new Promise(ok=>{const img=new Image();img.onload=()=>ok(img);img.onerror=()=>ok(null);img.src=src})}
+  if(page.bg){const bg=await image(page.bg);if(bg)try{ctx.drawImage(bg,0,0,dims.w,dims.h)}catch{}}
+  await Promise.all((page.images||[]).map(async item=>{const img=await image(item.src);if(!img)return;const w=item.w*dims.w;try{ctx.drawImage(img,item.x*dims.w,item.y*dims.h,w,img.height*w/img.width)}catch{}}));
+  (page.strokes||[]).forEach(s=>drawStroke(ctx,s));ctx.fillStyle='#2a1a0e';ctx.font='22px serif';for(const t of page.texts||[]){const x=t.x*dims.w+8,maxWidth=Math.max(1,dims.w-x-8);let y=t.y*dims.h+24;for(const paragraph of stripHtml(t.html).split('\n')){let line='';for(const word of paragraph.split(/\s+/)){const next=line?line+' '+word:word;if(line&&ctx.measureText(next).width>maxWidth){ctx.fillText(line,x,y,maxWidth);y+=26;line=word}else line=next}if(line)ctx.fillText(line,x,y,maxWidth);y+=26}}
+  return federwerkCanvasAttachment(canvas,(book.title||'Federwerk-Seite')+'.jpg');
+}
+
 function exportPagePNG() {
   const _book = openBook(); if (guestExportDenied(_book)) return;
   const p = currentPage(); if (!p) return;
@@ -5574,6 +5598,11 @@ function openSettingsPage() {
   syncSettingsPage();
   try { if (window.FederwerkTimetable) window.FederwerkTimetable.onSettingsOpen(); } catch { /* optional */ }
   try { if (window.FederwerkFilesUI) window.FederwerkFilesUI.refresh(true); } catch { /* optional */ }
+}
+function openIservSettings() {
+  openSettingsPage();
+  document.getElementById('setIserv')?.closest('.settings-section')?.scrollIntoView({ block: 'start' });
+  document.getElementById('iservServer')?.focus({ preventScroll: true });
 }
 function closeSettingsPage() {
   const ov = document.getElementById('settingsOverlay');

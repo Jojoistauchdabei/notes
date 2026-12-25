@@ -204,6 +204,20 @@
     return call('GET', '/api/timetable/current' + (qs ? '?' + qs : ''));
   };
 
+  /* ---- IServ workspace ---- */
+  const iservConfig = () => call('GET', '/api/iserv/config').then((j) => j.config);
+  const iservConnect = (input) => call('POST', '/api/iserv/connect', input).then((j) => j.config);
+  const iservDisconnect = () => call('POST', '/api/iserv/disconnect');
+  const iservList = (area, opts) => {
+    const q = new URLSearchParams(opts || {});
+    return call('GET', '/api/iserv/' + encodeURIComponent(area) + (q.size ? '?' + q : ''));
+  };
+  const iservPreview = (filePath) => call('GET', '/api/iserv/preview?path=' + encodeURIComponent(filePath));
+  const iservSendMessage = (roomId, text, attachment) => call('POST', '/api/iserv/messages/send', { roomId, text, attachment });
+  const iservMatrixSession = () => call('GET', '/api/iserv/matrix-session');
+  const iservSendEmail = (input) => call('POST', '/api/iserv/email/send', input);
+  const iservSubmitTask = (path, attachment, comment) => call('POST', '/api/iserv/tasks/submit', { path, attachment, comment });
+
   /* ---- Live-Kanal ----
    *
    * SSE statt WebSocket: Reconnect, Last-Event-ID und die HTTP-Semantik sind
@@ -241,6 +255,7 @@
     saveLearnProgress, listLearnProgress,
     timetableConfig, saveTimetableConfig, testTimetableConfig,
     deleteTimetableConfig, saveTimetablePreferences, timetableCurrent,
+    iservConfig, iservConnect, iservDisconnect, iservList, iservPreview, iservSendMessage, iservMatrixSession, iservSendEmail, iservSubmitTask,
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
