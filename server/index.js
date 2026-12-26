@@ -472,7 +472,8 @@ async function handleApi(req, res, u) {
     const kind = u.searchParams.get('kind') || 'note';
     const since = u.searchParams.get('since');
     const limit = u.searchParams.get('limit');
-    return sendJson(res, 200, { items: docsApi.since(user.id, since, kind, limit) });
+    const metadataOnly = u.searchParams.get('metadata') === '1';
+    return sendJson(res, 200, { items: docsApi.since(user.id, since, kind, limit, metadataOnly) });
   }
   if (p === '/api/docs' && m === 'PUT') {
     const body = await readJson(req);

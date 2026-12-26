@@ -47,18 +47,31 @@ function rowToFolder(r) {
   };
 }
 
+function rowToMeta(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    title: r.title || '',
+    folderId: r.folder_id || null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    deletedAt: r.deleted_at || null,
+  };
+}
+
 /* Dokumente seit einem Zeitpunkt, nach Aktualitaet sortiert. Der Client
  * zieht seinen Delta-Pull ueber genau diese Grenze; ohne Index waere das
  * ein Tabellenscan pro Sync. */
-function since(userId, sinceMs, kind, limit) {
+function since(userId, sinceMs, kind, limit, metadataOnly = false) {
   const d = db.docs(userId);
   const lim = Math.min(Math.max(Number(limit) || 200, 1), 1000);
   if (kind === 'folder') {
     return d.prepare('SELECT * FROM folders WHERE updated_at > ? ORDER BY updated_at ASC, id ASC LIMIT ?')
       .all(Number(sinceMs) || 0, lim).map(rowToFolder);
   }
-  return d.prepare('SELECT * FROM docs WHERE updated_at > ? ORDER BY updated_at ASC, id ASC LIMIT ?')
-    .all(Number(sinceMs) || 0, lim).map(rowToDoc);
+  const columns = metadataOnly ? 'id, title, folder_id, created_at, updated_at, deleted_at' : '*';
+  return d.prepare(`SELECT ${columns} FROM docs WHERE updated_at > ? ORDER BY updated_at ASC, id ASC LIMIT ?`)
+    .all(Number(sinceMs) || 0, lim).map(metadataOnly ? rowToMeta : rowToDoc);
 }
 
 function get(userId, id) {

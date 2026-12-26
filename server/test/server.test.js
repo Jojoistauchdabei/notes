@@ -123,6 +123,10 @@ test('docs: Delta-Pull liefert nur, was nach since passiert ist', () => {
   assert.strictEqual(nurNeu.length, 1);
   assert.strictEqual(nurNeu[0].id, 'd2');
 
+  const metadata = docs.since(u.id, 0, 'note', 1000, true);
+  assert.strictEqual(metadata.length, 2);
+  assert.ok(metadata.every((row) => !Object.hasOwn(row, 'content')));
+
   assert.strictEqual(docs.since(u.id, t + 1000, 'note').length, 0, 'since in der Zukunft -> nichts');
   assert.strictEqual(docs.since(u.id, 0, 'note').length, 2, 'since=0 -> alles');
 });

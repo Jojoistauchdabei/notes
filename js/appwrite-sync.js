@@ -355,15 +355,16 @@
     return new Date(n).toISOString();
   }
   function toRow(d) {
-    return {
+    const row = {
       $id: d.id, name: d.name, parentId: d.parentId || null,
       title: d.title || '',
       folderId: d.folderId || null,
-      content: d.content || '',
       createdAt: msToIsoLocal(d.createdAt),
       updatedAt: msToIsoLocal(d.updatedAt),
       deletedAt: d.deletedAt ? msToIsoLocal(d.deletedAt) : null,
     };
+    if (Object.prototype.hasOwnProperty.call(d, 'content')) row.content = d.content || '';
+    return row;
   }
 
   // Kein Query-Dialekt mehr: der Server kennt nur ?since= und ?limit=. Der Sync
@@ -376,7 +377,7 @@
   }
   async function listRows(cfg, table, queries) {
     if (table === 'folders') return (await api().listFolders()).map(toRow);
-    return (await api().listDocs(0, 1000)).map(toRow);
+    return (await api().listDocs(0, 1000, true)).map(toRow);
   }
   async function upsertRow(cfg, table, rowId, data, userId) {
     if (table === 'folders') {
@@ -504,6 +505,11 @@
     return { content: json, contentFileId: null };
   }
   async function payloadToEnvelope(F, cfg, store, row) {
+    if (row.content === undefined && row.$id) {
+      const full = await api().getDoc(row.$id);
+      if (!full) return null;
+      row = Object.assign({}, row, toRow(full));
+    }
     let json = row.content || '';
     if (!json && row.contentFileId) {
       try {

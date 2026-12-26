@@ -83,6 +83,39 @@
     return data;
   }
 
+  // Sync traffic must survive slow responses and transient gateway/network
+  // failures. Fetch itself has no deadline; retry interrupted sync requests
+  // forever with bounded backoff, while auth/validation errors still surface.
+  async function retrySync(run) {
+    let pause = 1000;
+    for (;;) {
+      try { return await run(); }
+      catch (e) {
+        const status = Number(e && e.status);
+        const retryable = !status || status >= 500 || status === 408 || status === 425 || status === 429;
+        if (!retryable || e.corrupt) throw e;
+        await new Promise(resolve => setTimeout(resolve, pause));
+        pause = Math.min(pause * 2, 30000);
+      }
+    }
+  }
+  async function syncCall(method, path, body, opts = {}) {
+    return retrySync(async () => {
+      const { base } = cfg();
+      const headers = {};
+      let payload;
+      if (body instanceof FormData) payload = body;
+      else if (body !== undefined) { payload = JSON.stringify(body); headers['Content-Type'] = 'application/json'; }
+      for (const [k, v] of Object.entries(opts.headers || {})) headers[k] = v;
+      const r = await fetch(base + path, { method, headers, body: payload, credentials: 'same-origin' });
+      if (r.status === 204 || r.status === 205) return null;
+      const ct = r.headers.get('content-type') || '';
+      const data = ct.includes('json') ? await r.json() : await r.arrayBuffer();
+      if (!r.ok) throw Object.assign(new Error((data && data.error) || ('HTTP ' + r.status)), { status: r.status, body: data });
+      return data;
+    });
+  }
+
   /* ---- Auth ---- */
 
   async function session() {
@@ -94,16 +127,23 @@
   const logout = () => call('POST', '/api/auth/logout');
 
   /* ---- Dokumente und Ordner ---- */
-  const listDocs = (since, limit) =>
-    call('GET', '/api/docs?since=' + encodeURIComponent(Number(since) || 0) +
-                (limit ? '&limit=' + limit : '')).then((j) => j.items);
-  const getDoc = (id) => call('GET', '/api/docs/' + encodeURIComponent(id)).then((j) => j.doc);
-  const putDoc = (doc) => call('PUT', '/api/docs', doc).then((j) => j.doc);
-  const deleteDoc = (id) => call('DELETE', '/api/docs/' + encodeURIComponent(id));
+  const listDocs = async (since, limit, metadata = false) => {
+    const j = await syncCall('GET', '/api/docs?since=' + encodeURIComponent(Number(since) || 0) +
+      (limit ? '&limit=' + limit : '') + (metadata ? '&metadata=1' : ''));
+    if (!Array.isArray(j && j.items)) throw new Error('Unvollständige Dokumentliste vom Server.');
+    return j.items;
+  };
+  const getDoc = (id) => syncCall('GET', '/api/docs/' + encodeURIComponent(id)).then((j) => j.doc);
+  const putDoc = (doc) => syncCall('PUT', '/api/docs', doc).then((j) => j.doc);
+  const deleteDoc = (id) => syncCall('DELETE', '/api/docs/' + encodeURIComponent(id));
 
-  const listFolders = () => call('GET', '/api/folders').then((j) => j.items);
-  const putFolder = (f) => call('PUT', '/api/folders', f).then((j) => j.folder);
-  const deleteFolder = (id) => call('DELETE', '/api/folders/' + encodeURIComponent(id));
+  const listFolders = async () => {
+    const j = await syncCall('GET', '/api/folders');
+    if (!Array.isArray(j && j.items)) throw new Error('Unvollständige Ordnerliste vom Server.');
+    return j.items;
+  };
+  const putFolder = (f) => syncCall('PUT', '/api/folders', f).then((j) => j.folder);
+  const deleteFolder = (id) => syncCall('DELETE', '/api/folders/' + encodeURIComponent(id));
 
   /* ---- Dateien ---- */
 
@@ -115,28 +155,23 @@
     fd.append('sha256', sha256);
     fd.append('mime', mime || 'application/octet-stream');
     fd.append('file', new Blob([bytes]), 'blob');
-    return call('POST', '/api/files', fd);
+    return syncCall('POST', '/api/files', fd);
   }
   async function getFile(sha256) {
-    const { base } = cfg();
-    const r = await fetch(base + '/api/files/' + encodeURIComponent(sha256), { credentials: 'same-origin' });
-    if (r.status === 404 || r.status === 410) {
-      const e = new Error('Datei unbekannt.');
-      e.status = r.status;
-      throw e;
-    }
-    if (r.status === 500) {
-      // Der Server meldet so eine Beschaedigung ausdruecklich (Name passt
-      // nicht zum Inhalt). Sie darf nicht als "nicht da" durchgehen.
-      const e = new Error('Datei auf dem Server beschaedigt.');
-      e.status = 500;
-      e.corrupt = true;
-      throw e;
-    }
-    if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
-    return { bytes: new Uint8Array(await r.arrayBuffer()), mime: r.headers.get('content-type') || '' };
+    return retrySync(async () => {
+      const { base } = cfg();
+      const r = await fetch(base + '/api/files/' + encodeURIComponent(sha256), { credentials: 'same-origin' });
+      if (r.status === 404 || r.status === 410) throw Object.assign(new Error('Datei unbekannt.'), { status: r.status });
+      if (r.status === 500) throw Object.assign(new Error('Datei auf dem Server beschaedigt.'), { status: 500, corrupt: true });
+      if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status });
+      return { bytes: new Uint8Array(await r.arrayBuffer()), mime: r.headers.get('content-type') || '' };
+    });
   }
-  const listFiles = () => call('GET', '/api/files').then((j) => j.items);
+  const listFiles = async () => {
+    const j = await syncCall('GET', '/api/files');
+    if (!Array.isArray(j && j.items)) throw new Error('Unvollständige Dateiliste vom Server.');
+    return j.items;
+  };
 
   /* ---- Freigaben (Liveshare) ---- */
   // Anonymous guest credentials stay in memory, are never cookies and always

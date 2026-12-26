@@ -161,6 +161,8 @@ async function call(method, p, body, opts = {}) {
 
   r = await call('GET', '/api/docs?since=0&kind=note');
   ok('Delta-Pull liefert es zurueck', r.status === 200 && r.data.items.length === 1);
+  r = await call('GET', '/api/docs?since=0&kind=note&metadata=1');
+  ok('Sync-Metadaten lassen den großen Dokumentinhalt aus', r.status === 200 && r.data.items.length === 1 && !Object.hasOwn(r.data.items[0], 'content'));
 
   r = await call('PUT', '/api/docs', { id: 'b1', title: 'Alt', content: 'ALT', updatedAt: jetzt - 60000 });
   r = await call('GET', '/api/docs/b1');
