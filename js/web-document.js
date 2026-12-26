@@ -14,14 +14,15 @@
     "connect-src 'none'", "form-action 'none'", "base-uri 'none'",
     "object-src 'none'", "frame-src 'none'", "worker-src 'none'", "manifest-src 'none'"
   ].join('; ');
+  const PREFIX = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
+    POLICY + '"><meta name="referrer" content="no-referrer">';
   function source(html) {
     if (typeof html !== 'string' || new TextEncoder().encode(html).length > MAX_HTML_BYTES) {
       throw new Error('HTML-Dokument zu groß oder ungültig (maximal 2 MB).');
     }
     // Place policy before any supplied markup. A second CSP can only tighten
     // this policy; a document's own <base> cannot override base-uri 'none'.
-    return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
-      POLICY + '"><meta name="referrer" content="no-referrer">' + html;
+    return PREFIX + html;
   }
   function preview(document, html, title) {
     const src = source(html);
@@ -32,7 +33,13 @@
     frame.setAttribute('referrerpolicy', 'no-referrer');
     frame.setAttribute('title', String(title || 'HTML-Dokument (isolierte Vorschau)'));
     frame.setAttribute('allow', "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'");
-    frame.srcdoc = src;
+    // A trusted outer srcdoc enforces frame-src 'none' on every navigation
+    // of the sandboxed inner lesson, even if the application shell permits
+    // specific packaged editor URLs. The lesson cannot access or navigate
+    // its outer sandbox, and its content is escaped into an attribute.
+    const escaped = src.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    frame.srcdoc = PREFIX + '<style>html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0}</style>' +
+      '<iframe sandbox="allow-scripts" title="HTML-Dokument" referrerpolicy="no-referrer" srcdoc="' + escaped + '"></iframe>';
     return frame;
   }
   return Object.freeze({ MAX_HTML_BYTES, preview, source });

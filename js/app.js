@@ -1360,7 +1360,7 @@ function createOfficeDoc(kind) {
 }
 function openOfficeDoc(id) {
   const book = state.books.find(b => b.id === id);
-  if (book && window.openArtCraft) return window.openArtCraft(book);
+  if (book && ['doc', 'sheet', 'slides'].includes(book.office?.kind) && window.openArtCraft) return window.openArtCraft(book);
   if (typeof FederwerkOfficeWriter === 'undefined') { showLibrary(); return; }
   FederwerkOfficeWriter.openBook(id);
 }
