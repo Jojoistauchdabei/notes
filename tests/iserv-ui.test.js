@@ -141,8 +141,8 @@ describe('IServ-Dokumentaktionen',()=>{
   it('hält die Wolke-Navigation in der Wolke und verwirft veraltete Antworten',()=>{
     assert.match(source,/const area=current,previous=folderTrail\.pop\(\);if\(previous\)\{folderId=previous\.id;folderName=previous\.name;open\(area,folderId\)\}else open\(area\)/);
     assert.match(source,/const old=cacheRead\(key\);let cachedRendered=false;if\(old\)\{try\{const display=area==='messages'&&roomId&&old\.content\?\.roomEncryption==='encrypted'\?await decryptMatrixRoom\(old,roomId\):old/);
-    assert.match(source,/cachedRendered=true}catch\{\}\}try\{const opts/);
-    assert.match(source,/if\(requestId===viewRequest&&!cachedRendered\)\{const reconnect=e\?\.status===401/);
+    assert.match(source,/cachedRendered=true}catch\{\}\}if\(requestId!==viewRequest\)return;try\{const opts/);
+    assert.match(source,/if\(requestId===viewRequest&&\(!cachedRendered\|\|e\?\.status===401\|\|e\?\.status===403\)\)\{const reconnect=e\?\.status===401/);
     assert.match(source,/data-iserv-reconnect>IServ neu verbinden/);
     assert.match(source,/addEventListener\('click',\(\)=>openIservSettings\(\)\)/);
     assert.match(source,/cacheWrite\(key,data\);if\(area==='messages'&&roomId&&data\.content\?\.roomEncryption==='encrypted'\)data=await decryptMatrixRoom\(data,roomId\)/);
@@ -167,10 +167,10 @@ describe('IServ-Dokumentaktionen',()=>{
     assert.match(source,/function activeAttachment\(\)\{if\(!documentActionsEnabled\(\)\)/);
     assert.match(source,/function setPendingAttachment\(file\)\{if\(!documentActionsEnabled\(\)\)/);
     assert.match(source,/iservSendEmail\(\{[^}]*attachment:activeAttachment\(\)/);
-    assert.match(source,/sendMatrixMessage\(roomId,input\.value,attachment\)/);
+    assert.match(source,/sendMatrixMessage\(destination,text,attachment\)/);
     assert.match(source,/async function decryptMatrixRoom\(data,roomId\)/);
     assert.match(source,/data=await decryptMatrixRoom\(data,roomId\)/);
-    assert.match(source,/if\(!sentEncrypted\)await FederwerkApi\.iservSendMessage\(roomId,input\.value,attachment\)/);
+    assert.match(source,/if\(!sentEncrypted\)await FederwerkApi\.iservSendMessage\(destination,text,attachment\)/);
     assert.match(source,/crypto\.encryptAttachment\(plain\.buffer\)/);
     assert.match(source,/includeFilename:false/);
     assert.match(source,/data-encrypted-media/);
@@ -193,5 +193,35 @@ describe('IServ-Dokumentaktionen',()=>{
     assert.doesNotMatch(source,/encryptedRoom\?'':'<button type="button" class="mini-button" data-attach-page/);
     assert.match(source,/crypto\.encryptAttachment\(plain\.buffer\)/);
     assert.match(source,/includeFilename:false/);
+  });
+});
+
+describe('IServ-Chatwechsel während der Versandvorbereitung',()=>{
+  for(const logout of [false,true])it(logout?'bricht beim Kontowechsel ab':'behält Empfänger und Nachricht bei',async()=>{
+    const calls=[];
+    let release;
+    const pending=new Promise(resolve=>{release=resolve});
+    const context={
+      document:{addEventListener(){}},
+      localStorage:{getItem(){return null},removeItem(){},setItem(){}},
+      FederwerkApi:{iservSendMessage(...args){calls.push(args)}},
+      pending
+    };
+    vm.runInNewContext(source.replace('root.FederwerkIserv={',`
+      roomId='first';
+      sendMatrixMessage=()=>pending;
+      root.send=sendMessage;
+      root.change=()=>{roomId='second';viewRequest++;if(${logout})stopMatrixClient()};
+      root.FederwerkIserv={`),context);
+    const message={value:'Hallo'};
+    const event={preventDefault(){},currentTarget:{elements:{message},dataset:{}}};
+    const sending=context.send(event);
+    await context.send(event);
+    context.change();
+    message.value='Neue Nachricht';
+    release(false);
+    await sending;
+    assert.deepEqual(calls,logout?[]:[['first','Hallo',null]]);
+    assert.equal(message.value,'Neue Nachricht');
   });
 });
