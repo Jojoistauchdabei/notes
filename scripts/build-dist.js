@@ -100,6 +100,26 @@ if (fs.existsSync(path.join(root, "code/index.html"))) {
 if (fs.existsSync(path.join(root, 'present.html'))) copy('present.html');
 // md.html = Markdown-Editor (SPEC-39), ebenfalls gebündelt.
 if (fs.existsSync(path.join(root, 'md.html'))) copy('md.html');
+// Excalidraw is embedded as a locally bundled React component. Keep its editor
+// bundle, stylesheet and fonts on the same static host; no room/server service
+// or third-party CDN is needed at runtime.
+if (fs.existsSync(path.join(root, 'js/excalidraw-entry.jsx'))) {
+  copy('css/excalidraw-app.css');
+  const esbuild = require('esbuild');
+  esbuild.buildSync({
+    entryPoints: [path.join(root, 'js/excalidraw-entry.jsx')],
+    bundle: true, minify: true, platform: 'browser', format: 'iife', target: ['es2020'],
+    outfile: path.join(dist, 'js/excalidraw.bundle.js'),
+    define: { 'process.env.NODE_ENV': '"production"' },
+  });
+  const excalidrawPkg = path.join(root, 'node_modules/@excalidraw/excalidraw/dist/prod');
+  const excalidrawCss = fs.readFileSync(path.join(excalidrawPkg, 'index.css'), 'utf8')
+    .replaceAll('./fonts/', '../excalidraw-assets/fonts/');
+  fs.writeFileSync(path.join(dist, 'css/excalidraw.css'), excalidrawCss);
+  fs.cpSync(path.join(excalidrawPkg, 'fonts'), path.join(dist, 'excalidraw-assets/fonts'), { recursive: true });
+} else {
+  console.warn('build: Excalidraw-Quellen fehlen.');
+}
 if (fs.existsSync(path.join(root, 'guest-web.html'))) copy('guest-web.html');
 if (fs.existsSync(path.join(root, 'shared-office.html'))) copy('shared-office.html');
 for (const dir of ['icons', 'screenshots', 'docs']) {

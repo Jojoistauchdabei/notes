@@ -18,6 +18,10 @@ Import erfolgt im Browser ohne Hochladen an fremde Konverter. Bestehende Seiten 
 
 PDF-Import und GoodNotes-PDF-Hintergründe verwenden PDF.js 4.10.38 lokal (inklusive Worker, Fonts, CMaps). Nach App-Shell-Cache kein CDN oder Internet für PDF-Import nötig.
 
+## Excalidraw-Zeichnungen
+
+Über **+ Neu → Excalidraw** oder das Menü **Excalidraw** öffnet Federwerk einen eingebetteten Excalidraw-Editor. Beim Öffnen aus IServ entsteht eine bearbeitbare Kopie in der Bibliothek. `.excalidraw`-Dateien lassen sich öffnen, bearbeiten und wieder als Excalidraw-Datei speichern. **Teilen** übergibt die Datei an die Teilen-Funktion des Geräts; in Browsern ohne Datei-Teilen wird sie zum Anhängen heruntergeladen. Editor, Stylesheet und Schriftdateien werden beim App-Build lokal gebündelt. Dafür läuft kein Excalidraw-Server im LXC; gemeinsames Live-Zeichnen ist nicht Teil dieses Datei-Workflows.
+
 ## Releases: Web, Desktop & Android (mit Autoupdate)
 
 `dist/` ist nur ein lokales Build-Artefakt (`npm run build`) und wird nicht

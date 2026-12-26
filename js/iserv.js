@@ -266,7 +266,18 @@
    next.onclick=()=>draw(number+1);
    await draw(1);
  }
- async function showPreview(path,name,inlineHost,back){const requestId=++viewRequest,host=inlineHost||document.getElementById('iservContent'),sourceArea=current;try{const cached=await previewCacheRead(path);const r=cached||await FederwerkApi.iservPreview(path);if(requestId!==viewRequest)return;if(!cached)await previewCacheWrite(path,r);const url='data:'+r.mime+';base64,'+r.data;let body;if(r.mime==='application/pdf')body='<div class="iserv-pdf-preview">Lade PDF …</div>';else if(r.mime.startsWith('image/'))body='<img class="iserv-image-preview" src="'+url+'">';else if(r.mime==='application/vnd.openxmlformats-officedocument.wordprocessingml.document'){const binary=atob(r.data),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);const html=await root.FederwerkOfficeWriter?.previewDocxBytes(bytes);body=html?'<article class="iserv-docx-preview">'+html+'</article>':'<p>Word-Vorschau ist nicht verfügbar.</p>'}else body='<pre>'+escape(base64Text(r.data))+'</pre>';host.innerHTML='<div class="iserv-preview-head"><button class="mini-button" id="iservBackFiles">← Zurück zu Dateien</button><strong>'+escape(name)+'</strong></div>'+body;host.querySelector('#iservBackFiles').onclick=back||(()=>open(sourceArea,folderId));if(r.mime==='application/pdf'){
+ async function showPreview(path,name,inlineHost,back){const requestId=++viewRequest;
+   if (/\.excalidraw$/i.test(path) || /\.excalidraw$/i.test(name)) {
+     try {
+       const result = await FederwerkApi.iservPreview(path);
+       if (requestId !== viewRequest || (inlineHost && !inlineHost.isConnected)) return;
+       const bytes = Uint8Array.from(atob(result.data), c => c.charCodeAt(0));
+       await createDrawing(new File([bytes], name || path.split('/').pop(), {type: result.mime}));
+     } catch (error) { alert('IServ: ' + error.message); }
+     finally { if (inlineHost?.isConnected) back(); }
+     return;
+   }
+   const host=inlineHost||document.getElementById('iservContent'),sourceArea=current;try{const cached=await previewCacheRead(path);const r=cached||await FederwerkApi.iservPreview(path);if(requestId!==viewRequest)return;if(!cached)await previewCacheWrite(path,r);const url='data:'+r.mime+';base64,'+r.data;let body;if(r.mime==='application/pdf')body='<div class="iserv-pdf-preview">Lade PDF …</div>';else if(r.mime.startsWith('image/'))body='<img class="iserv-image-preview" src="'+url+'">';else if(r.mime==='application/vnd.openxmlformats-officedocument.wordprocessingml.document'){const binary=atob(r.data),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);const html=await root.FederwerkOfficeWriter?.previewDocxBytes(bytes);body=html?'<article class="iserv-docx-preview">'+html+'</article>':'<p>Word-Vorschau ist nicht verfügbar.</p>'}else body='<pre>'+escape(base64Text(r.data))+'</pre>';host.innerHTML='<div class="iserv-preview-head"><button class="mini-button" id="iservBackFiles">← Zurück zu Dateien</button><strong>'+escape(name)+'</strong></div>'+body;host.querySelector('#iservBackFiles').onclick=back||(()=>open(sourceArea,folderId));if(r.mime==='application/pdf'){
    const container=host.querySelector('.iserv-pdf-preview');
    try{await displayPdf(container,r.data)}catch{container.textContent='Die PDF-Vorschau konnte nicht geladen werden.'}
  }}catch(e){if(inlineHost){host.replaceChildren();const button=document.createElement('button');button.className='mini-button';button.textContent='Zurück zum Ordner';button.onclick=back;host.append(button)}if(requestId===viewRequest)host.insertAdjacentHTML('beforeend','<p>'+escape(e.message)+'</p>')}}

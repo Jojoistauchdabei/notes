@@ -39,6 +39,8 @@
     /* iPad/Praesentations-Modus: laeuft eine Show, bleibt die HAUPT-UI voll,
        nur das separate Beamer-Fenster ist schlank. */
   </style>
+  <link rel="stylesheet" href="css/excalidraw.css">
+  <link rel="stylesheet" href="css/excalidraw-app.css">
 </head>
 <body class="app-goodnotes">
   <!-- Icon-Sprite (Lucide-Stil, stroke=currentColor): ein <symbol> pro Icon,
@@ -123,6 +125,7 @@
             <button type="button" class="app-menu-item btn-import" onclick="document.getElementById('gnFile').click()">📥 GoodNotes / Ordner</button>
             <button type="button" class="app-menu-item" onclick="FederwerkP2P && FederwerkP2P.open()">📡 P2P-Sync</button>
             <button type="button" class="app-menu-item btn-import" onclick="location.href='md.html'" title="Markdown-Editor: Live-Vorschau mit markdown-wasm">✎ Markdown</button>
+            <button type="button" class="app-menu-item btn-import" onclick="createDrawing()" title="Excalidraw-Zeichnungen öffnen und bearbeiten">▱ Excalidraw</button>
             <button type="button" class="app-menu-item btn-print" onclick="window.print()">🖨 Druck / PDF</button>
             <span class="version-tag" aria-hidden="true">v1.9.0 · BUILD 20.09.2026-1</span>
           </div>
@@ -140,6 +143,7 @@
       <button onclick="createOfficeDoc('slides')"><i>📽️</i>Präsentation</button>
       <button onclick="createOfficeDoc('web')"><i>🌐</i>Webseite</button>
       <button onclick="createFlashDeck()"><i>🗂️</i>Karteikarten</button>
+      <button onclick="createDrawing()"><i>✏️</i>Excalidraw</button>
       <button onclick="openCraftOverlay()"><i>🎨</i>ArtCraft</button>
       <button onclick="location.href='code/index.html'"><i>⌨️</i>Code</button>
       <button onclick="document.getElementById('libraryImport').click()"><i>📥</i>Import</button>

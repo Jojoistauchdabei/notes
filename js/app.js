@@ -1409,6 +1409,7 @@ function showLibrary() {
 function openBookView(id, pageId, paneIdx) {
   const b0 = state.books.find(x => x.id === id);
   if (b0) rememberOpen(b0);
+  if (b0?.drawing) return showDrawing(b0);
   // Office (SPEC-40): eigenes Fenster mit Editor, kein Zeichen-Canvas.
   if (b0 && isOfficeDoc(b0)) { openOfficeDoc(id); return; }
   // Karteikarten-Decks öffnen die Deck-Ansicht (Lernen + Kartenliste), kein Zeichen-Canvas.
@@ -1468,6 +1469,32 @@ function openBookInSplit(id, ev) {
   } else {
     openBookView(id, b.pages[0] && b.pages[0].id, 1);
   }
+}
+let drawingLoader;
+async function showDrawing(book, file) {
+  try {
+    if (!drawingLoader) {
+      window.EXCALIDRAW_ASSET_PATH = new URL('excalidraw-assets/', document.baseURI).href;
+      drawingLoader = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'js/excalidraw.bundle.js';
+        script.onload = resolve;
+        script.onerror = () => { drawingLoader = null; reject(new Error('Editor konnte nicht geladen werden.')); };
+        document.head.append(script);
+      });
+    }
+    await drawingLoader;
+    await window.openDrawingEditor(book, file, (scene, first) => {
+      if (first && !state.books.includes(book)) state.books.unshift(book);
+      book.drawing = scene;
+      book.updatedAt = Date.now();
+      persistNow();
+    }, () => renderLibrary());
+  } catch (error) { alert('Excalidraw: ' + error.message); }
+}
+function createDrawing(file) {
+  const title = file ? file.name.replace(/\.excalidraw$/i, '') : 'Excalidraw ' + (state.books.length + 1);
+  return showDrawing(newBook(title), file);
 }
 function createNotebook() {
   const b = newBook('Neues Buch ' + (state.books.length + 1));
@@ -3780,7 +3807,8 @@ async function importLibraryFiles(input) {
   const selection = files => ({target:{files, value:''}});
   const json = [], notes = [], pages = [];
   for (const file of files) {
-    if (/\.json$/i.test(file.name)) json.push(file);
+    if (/\.excalidraw$/i.test(file.name)) await createDrawing(file);
+    else if (/\.json$/i.test(file.name)) json.push(file);
     else if (/\.goodnotes$/i.test(file.name)) notes.push(file);
     else if (/\.pdf$/i.test(file.name)) await importPdfWorkspace(selection([file]));
     else pages.push(file);
