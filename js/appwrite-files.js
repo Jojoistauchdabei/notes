@@ -482,6 +482,12 @@
       const say = typeof progress === 'function' ? progress : () => {};
       const me = await Files.session();
       if (!me) throw new Error('Bitte zuerst in den Appwrite-Einstellungen einloggen.');
+      // Gleiche Bindung wie beim Dokument-Sync, auch vor der Upload-Warteschlange.
+      const owner = JSON.stringify([cfg.base || window.location.origin, me.id]);
+      if (lsGet('federwerkSyncOwnerV1', owner) !== owner) {
+        throw new Error('Diese lokale Bibliothek ist mit einem anderen Konto oder Server verknüpft. Bitte das ursprüngliche Konto oder ein separates Browserprofil verwenden.');
+      }
+      lsSet('federwerkSyncOwnerV1', owner);
       const books = (typeof window !== 'undefined' && window.state && Array.isArray(window.state.books))
         ? window.state.books : [];
       const store = (typeof window !== 'undefined' && window.GrimoireStore) ? window.GrimoireStore : null;

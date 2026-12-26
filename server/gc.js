@@ -253,12 +253,28 @@ function restoreCold(db, tiers) {
   return { moved, rows, failures };
 }
 
-function deleteOrphans(db, tiers, rows) {
+function deleteOrphans(db, tiers, rows, currentPath) {
+  // Andere Nutzer können dieselben Bytes weiterhin in ihrem Index haben.
+  const shared = new Set();
+  for (const { db: otherPath } of findUserDbs(DATA)) {
+    if (otherPath === currentPath) continue;
+    const other = new DatabaseSync(otherPath, { readOnly: true });
+    try {
+      if (!hasFileSchema(other)) continue;
+      const lookup = other.prepare('SELECT 1 FROM files WHERE sha256 = ?');
+      for (const row of rows) if (lookup.get(row.sha256)) shared.add(row.sha256);
+    } finally { other.close(); }
+  }
   let freed = 0;
   const failures = [];
   const delRef = db.prepare('DELETE FROM file_refs WHERE sha256 = ?');
   const delFile = db.prepare('DELETE FROM files WHERE sha256 = ?');
   for (const r of rows) {
+    if (shared.has(r.sha256)) {
+      delRef.run(r.sha256);
+      delFile.run(r.sha256);
+      continue;
+    }
     for (const tier of ['hot', 'cold']) {
       const p = filePath(tiers[tier], r.sha256, r.mime);
       try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch (e) { failures.push({ sha: r.sha256, why: 'unlink: ' + e.message }); }
@@ -318,7 +334,7 @@ for (const { user, db: dbPath } of findUserDbs(DATA)) {
       summary.blocked.push({ user, reason: indexWarning(user, st) });
       entry.deleteBlocked = orphans.length;
     } else if (doDelete && orphans.length) {
-      const res = deleteOrphans(db, tiers, orphans);
+      const res = deleteOrphans(db, tiers, orphans, dbPath);
       entry.deleted = orphans.length;
       entry.freed = res.freed;
       entry.failures = res.failures;

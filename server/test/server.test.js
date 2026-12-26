@@ -360,3 +360,27 @@ test('shares: Ringpuffer haelt die Tabelle klein', () => {
   const seqs = alle.map((e) => e.seq);
   assert.deepStrictEqual(seqs, [...seqs].sort((a, b) => a - b), 'aufsteigend sortiert');
 });
+
+test('files: identische Bytes sind erst nach eigenem Upload in beiden Konten lesbar', () => {
+  const a = auth.createUser('qa-a@example.org', 'passwort123').id;
+  const b = auth.createUser('qa-b@example.org', 'passwort123').id;
+  const buf = Buffer.from('synthetic shared bytes');
+  const hash = files.sha256(buf);
+  files.put(a, hash, 'text/plain', buf);
+  assert.throws(() => files.get(b, hash), {status:404});
+  files.put(b, hash, 'text/plain', buf);
+  assert.deepStrictEqual(files.get(b, hash).buf, buf);
+  assert.deepStrictEqual(files.get(a, hash).buf, buf);
+
+  // Nur A hat die Referenz entfernt. Sein Index enthält noch eine andere Datei.
+  const keep = Buffer.from('keep');
+  files.put(a, files.sha256(keep), 'text/plain', keep);
+  files.setRefs(a, 'keep', [files.sha256(keep)]);
+  files.setRefs(b, 'book', [hash]);
+  db.docs(a).prepare('UPDATE files SET last_used_at=0 WHERE sha256=?').run(hash);
+  require('node:child_process').execFileSync(process.execPath, [
+    path.join(__dirname, '../gc.js'), '--delete', '--json'
+  ], {timeout:5000});
+  assert.throws(() => files.get(a, hash), {status:404});
+  assert.deepStrictEqual(files.get(b, hash).buf, buf);
+});
