@@ -2794,3 +2794,20 @@ dialog.craft-host[open] { position:fixed; inset:0; margin:0; padding:0; border:0
   .flash-listcontrols > * { width:100% }
   #flashFoot { display:none }
 }
+
+#legacyDialog [hidden] { display: none !important; }
+#legacyDialog {
+  margin: auto; box-sizing: border-box; width: min(94vw, 520px); max-height: 88dvh;
+  background: var(--surface-strong); color: var(--ink); border: 1px solid var(--border);
+  border-radius: 20px; padding: 22px; overflow: auto; overflow-wrap: anywhere;
+  font-size: 15px; line-height: 1.5;
+}
+#legacyDialog::backdrop { background: rgb(0 0 0 / .48); }
+#legacyDialog h2 { font-size: 20px; margin: 0; }
+#legacyDialog select { padding: 8px; background: var(--surface-strong); color: var(--ink); border: 1px solid var(--border); border-radius: 10px; font: inherit; }
+#legacyDialog input { accent-color: var(--accent); width: 18px; height: 18px; vertical-align: middle; }
+#legacyList { max-height: 32dvh; overflow-y: auto; margin: 12px 0; }
+#legacyList label { display: flex; padding: 11px 0; gap: 10px; border-bottom: 1px solid var(--border); }
+#legacyList input { flex: none; }
+#legacyDialog .settings-actions { justify-content: flex-end; }
+#legacyNext:not(:disabled) { background: #915022; color: white; }

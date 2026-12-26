@@ -137,6 +137,38 @@ var FederwerkMarkdownStore = (function () {
     return null;
   }
 
+  async function importCopies(docs, check, signal) {
+    const db = await openDb();
+    if (!db) throw new Error('Markdown-Speicher ist nicht verfügbar.');
+    check();
+    const tx = db.transaction(DOCS, 'readwrite'), store = tx.objectStore(DOCS);
+    return new Promise((resolve, reject) => {
+      const added = [];
+      const abort = () => { try { tx.abort(); } catch {} };
+      signal.addEventListener('abort', abort, {once:true});
+      tx.onabort = () => {
+        signal.removeEventListener('abort', abort);
+        reject(tx.error || new Error('Übernahme abgebrochen.'));
+      };
+      tx.oncomplete = () => {
+        signal.removeEventListener('abort', abort);
+        if (added.length) { writeLs(readLs().concat(added)); notify(); }
+        resolve(added.length);
+      };
+      const keys = store.getAllKeys();
+      keys.onsuccess = () => {
+        try {
+          check();
+          const seen = new Set(keys.result);
+          for (const doc of docs) {
+            if (seen.has(doc.id)) continue;
+            store.add(doc); added.push(doc); seen.add(doc.id);
+          }
+        } catch { abort(); }
+      };
+    });
+  }
+
   async function put(doc) {
     var clean = normalize(doc);
     if (!clean) return null;
@@ -268,6 +300,7 @@ var FederwerkMarkdownStore = (function () {
   return {
     init: init,
     list: list,
+    importCopies: importCopies,
     get: get,
     put: put,
     create: create,
