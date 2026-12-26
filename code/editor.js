@@ -28,7 +28,7 @@ require(['vs/editor/editor.main'], () => {
   const entries = new Map();
   const handles = new Map();
   let directoryHandle = null;
-  function addFile(name, source, handle = null) {
+  function addFile(name, source, handle = null, activate = true) {
     const ext = name.split('.').pop().toLowerCase();
     const language = ({py:'python',java:'java',js:'javascript',jsx:'javascript',ts:'typescript',tsx:'typescript',html:'html',htm:'html',css:'css',json:'json',md:'markdown',txt:'plaintext',xml:'xml',yml:'yaml',yaml:'yaml',sh:'shell',sql:'sql',rs:'rust',c:'c',h:'c',cpp:'cpp',hpp:'cpp',go:'go',rb:'ruby',php:'php',toml:'ini',ini:'ini',properties:'ini',kt:'kotlin',swift:'swift'})[ext];
     if (!language) return false;
@@ -45,7 +45,7 @@ require(['vs/editor/editor.main'], () => {
     if (oldTab) oldTab.remove();
     el('tabs').append(button);
     renderTree();
-    select(name, model);
+    if (activate) select(name, model);
     return true;
   }
   function select(name, model) {
@@ -59,8 +59,9 @@ require(['vs/editor/editor.main'], () => {
   for (const [language, example] of Object.entries(examples)) {
     let source = example;
     try { source = localStorage.getItem('federwerk.code.' + language) ?? example; } catch {}
-    addFile(language === 'python' ? 'main.py' : 'Main.java', source);
+    addFile(language === 'python' ? 'main.py' : 'Main.java', source, null, false);
   }
+  select('Main.java', files.get('Main.java'));
   el('status').textContent = 'Editor bereit';
   el('openFiles').onclick = () => el('filePicker').click();
   el('openFolder').onclick = async () => {
@@ -86,7 +87,7 @@ require(['vs/editor/editor.main'], () => {
         entries.set(path, { kind: 'file', openable: false });
         const file = await handle.getFile();
         const ext = name.split('.').pop().toLowerCase();
-        if (file.size <= 2 * 1024 * 1024 && ({py:1,java:1,js:1,jsx:1,ts:1,tsx:1,html:1,htm:1,css:1,json:1,md:1,txt:1,xml:1,yml:1,yaml:1,sh:1,sql:1,rs:1,c:1,h:1,cpp:1,hpp:1,go:1,rb:1,php:1,toml:1,ini:1,properties:1,kt:1,swift:1})[ext] && addFile(path, await file.text(), handle)) entries.set(path, { kind: 'file', openable: true });
+        if (file.size <= 2 * 1024 * 1024 && ({py:1,java:1,js:1,jsx:1,ts:1,tsx:1,html:1,htm:1,css:1,json:1,md:1,txt:1,xml:1,yml:1,yaml:1,sh:1,sql:1,rs:1,c:1,h:1,cpp:1,hpp:1,go:1,rb:1,php:1,toml:1,ini:1,properties:1,kt:1,swift:1})[ext] && addFile(path, await file.text(), handle, false)) entries.set(path, { kind: 'file', openable: true });
       }
     }
   }
@@ -101,12 +102,15 @@ require(['vs/editor/editor.main'], () => {
     }
   }
   async function importFiles(input) {
+    let active = null;
     for (const file of input.files) {
       if (file.size > 2 * 1024 * 1024) continue;
       const name = file.webkitRelativePath || file.name;
-      const opened = addFile(name, await file.text());
+      const opened = addFile(name, await file.text(), null, false);
       entries.set(name, { kind: 'file', openable: opened });
+      if (opened) active = name;
     }
+    if (active) select(active, files.get(active));
     input.value = '';
   }
   el('filePicker').onchange = event => importFiles(event.target);
