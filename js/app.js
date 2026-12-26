@@ -1478,14 +1478,20 @@ async function showDrawing(book, file) {
       drawingLoader = new Promise((resolve, reject) => {
         const script = document.createElement('script');
         script.src = 'js/excalidraw.bundle.js';
-        script.onload = resolve;
-        script.onerror = () => { drawingLoader = null; reject(new Error('Editor konnte nicht geladen werden.')); };
+        script.onload = () => {
+          if (typeof window.openDrawingEditor === 'function') resolve();
+          else { drawingLoader = null; script.remove(); reject(new Error('Editor wurde nicht initialisiert. Bitte erneut versuchen.')); }
+        };
+        script.onerror = () => { drawingLoader = null; script.remove(); reject(new Error('Editor konnte nicht geladen werden.')); };
         document.head.append(script);
       });
     }
     await drawingLoader;
     await window.openDrawingEditor(book, file, (scene, first) => {
-      if (first && !state.books.includes(book)) state.books.unshift(book);
+      if (first && !state.books.includes(book)) {
+        state.books.unshift(book);
+        rememberOpen(book);
+      }
       book.drawing = scene;
       book.updatedAt = Date.now();
       persistNow();
@@ -2210,6 +2216,7 @@ function renderLibrary() {
     + matches.map(({ book: b, match, snippet }, cardIndex) => {
     const office = isOfficeDoc(b);
     const deck = !office && isFlashDeck(b);
+    const drawingDoc = !!b.drawing;
     let preview = 'Leere Seiten – tippen zum Öffnen.';
     let metaLine = '';
     let typeBadge = '';
@@ -2222,6 +2229,10 @@ function renderLibrary() {
       preview = text ? esc(text.slice(0, 120)) : 'Leeres Dokument – tippen zum Schreiben.';
       metaLine = st.words + ' Wörter · ' + st.unit + ' · ' + new Date(b.updatedAt).toLocaleDateString('de-DE');
       typeBadge = '<span class="fw-office-badge" title="Office-Dokument (SPEC-40)">' + esc(OD ? OD.kindLabel(b.office.kind) : 'Office') + '</span>';
+    } else if (drawingDoc) {
+      preview = 'Excalidraw-Zeichnung – tippen zum Bearbeiten.';
+      metaLine = new Date(b.updatedAt).toLocaleDateString('de-DE');
+      typeBadge = '<span class="fw-office-badge">Excalidraw</span>';
     } else if (deck) {
       let stats = null;
       try {
@@ -2293,7 +2304,7 @@ function renderLibrary() {
         : (b.folderId || 'Unsortiert');
       folderBadge = '<button type="button" class="folder-badge" onclick="event.stopPropagation();setActiveFolder(\'' + jsArg(b.folderId || 'unsorted') + '\',event)" title="Nach Ordner filtern"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ' + esc(fname || 'Unsortiert') + '</button>';
     } catch { /* ignore */ }
-    return '<div class="notebook-cover' + (deck || office ? '' : ' ink-card') + '" onclick="openBookView(\'' + jsArg(b.id) + '\'' + pageArg + ')">'
+    return '<div class="notebook-cover' + (deck || office || drawingDoc ? '' : ' ink-card') + '" onclick="openBookView(\'' + jsArg(b.id) + '\'' + pageArg + ')">'
       + '<div class="notebook-spine"></div>'
       + '<div class="notebook-body">'
       + '<div class="notebook-title">' + esc(b.title) + badge + '</div>'
@@ -2305,9 +2316,9 @@ function renderLibrary() {
       + '<button type="button" class="notebook-menu-btn" onclick="event.stopPropagation(); toggleNotebookMenu(this)" aria-haspopup="menu" aria-expanded="false" aria-label="Aktionen für dieses Buch">⋯</button>'
       + '<div class="notebook-menu" role="menu" hidden>'
       + '<label onclick="event.stopPropagation()">Verschieben<select onchange="moveBookToFolder(\'' + jsArg(b.id) + '\',this.value,event)">' + folderOptionsHtml(b.folderId) + '</select></label>'
-      + (deck || office ? deckActions : '<button class="mini-button" onclick="openBookInSplit(\'' + jsArg(b.id) + '\',event)" title="Als zweites Dokument daneben öffnen (Split-Screen, ein Fenster)">Split</button>')
+      + (deck || office || drawingDoc ? deckActions : '<button class="mini-button" onclick="openBookInSplit(\'' + jsArg(b.id) + '\',event)" title="Als zweites Dokument daneben öffnen (Split-Screen, ein Fenster)">Split</button>')
       + '<button class="mini-button" onclick="exportBookJSON(\'' + jsArg(b.id) + '\',event)">Export</button>'
-      + (deck || office ? '' : '<button class="mini-button" onclick="exportGoodNotes(\'' + jsArg(b.id) + '\',event)" aria-label="Buch als GoodNotes-Datei exportieren">GoodNotes</button>')
+      + (deck || office || drawingDoc ? '' : '<button class="mini-button" onclick="exportGoodNotes(\'' + jsArg(b.id) + '\',event)" aria-label="Buch als GoodNotes-Datei exportieren">GoodNotes</button>')
       + '<button class="mini-button" onclick="duplicateBook(\'' + jsArg(b.id) + '\',event)">Duplizieren</button>'
       + '<button class="mini-button" onclick="deleteBook(\'' + jsArg(b.id) + '\',event)">Löschen</button>'
       + '</div>'
@@ -3798,7 +3809,7 @@ if (creationWheel) {
   creationWheel.addEventListener('click', event => {
     if (event.target === creationWheel || event.target.closest('button')) creationWheel.close();
   }, true);
-  $('libraryImport').accept = $('importFile').accept + ',' + $('inkPageFiles').accept;
+  $('libraryImport').accept = $('importFile').accept + ',' + $('inkPageFiles').accept + ',.excalidraw';
 }
 
 async function importLibraryFiles(input) {
