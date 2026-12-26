@@ -368,6 +368,11 @@ async function handleApi(req, res, u) {
     return sendJson(res,200,{id},{'Set-Cookie':auth.cookieHeader(session.token,90*86400)});
   }
   const user = requireUser(req);
+  if (p === '/api/p2p' && m === 'POST') {
+    const body = await readJson(req, 1024);
+    const token = auth.parseCookies(req.headers.cookie)[auth.COOKIE];
+    return sendJson(res, 200, require('./p2p').pair(token, body), { 'Cache-Control': 'no-store' });
+  }
   if (p==='/api/mobile/pair' && m==='POST') return sendJson(res,200,require('./mobile').pair(user.id));
   const mobile=/^\/api\/mobile\/(notes|craft_imports|ios_devices)(?:\/([^/]+))?$/.exec(p);
   const learn=p==='/api/learn/progress';

@@ -1,14 +1,11 @@
-/* Federwerk P2P-Sync – direkter Abgleich zwischen zwei Geräten ohne Cloud.
+/* Federwerk P2P-Sync – direkter Abgleich zwischen zwei Geräten mit Serveranmeldung.
  *
  * Transport 1 (Standard): WebRTC DataChannel im lokalen Netzwerk. Der
  * Signalisierungsweg ist bewusst manuell (Offer-/Antwort-Code kopieren), damit
  * kein Signalisierungsserver nötig ist. Es werden keine STUN/TURN-Server
  * verwendet; die Kandidaten sind lokale Host-Kandidaten (WLAN/Hotspot/LAN).
  *
- * Transport 2 (optional): Web Bluetooth (GATT). Ein kompatibler BLE-Peer muss
- * den untenstehenden Service mit Write- und Notify-Charakteristik bereitstellen.
- * Der zentrale Browser verbindet sich, abonniert Notifications und schickt
- * dieselben JSON-Nachrichten zeilenweise (UTF-8) über die Charakteristiken.
+ * Der Server bestätigt beide Sitzungen vor dem Austausch von Daten.
  *
  * Abgleich: Beide Seiten senden ihren Manifest (Ordner + Buch-ID/Titel/updatedAt).
  * Anschließend fordert jede Seite nur fehlende oder neuere Bücher an; der Peer
@@ -276,7 +273,9 @@
     catch { throw new Error('Beschädigtes Buch empfangen.'); }
     const s = state();
     if (!s) throw new Error('Lokale Bibliothek nicht verfügbar.');
-    const before = s.books.find(b => b && b.id === incoming.id);
+    if (incoming.id !== id || !session.requests.includes(id) || s.books.some(b => b.id === id && b._guestSession)) {
+      throw new Error('Unerwartetes Buch.');
+    }
     const res = mergeRemoteBook(s, incoming, session.folderMap);
     if (res.action === 'skipped') { session.stats.skipped++; return; }
     if (root.GrimoireStore && root.GrimoireStore.extractBook) {
@@ -328,7 +327,7 @@
           const book = s.books.find(b => b && b.id === id && !b._guestSession);
           if (!book) continue;
           try { await sendBook(session, book); }
-          catch (e) { session.stats.errors++; }
+          catch (e) { if (session.finished) throw e; session.stats.errors++; }
         }
       }
       session.replySent = true;
@@ -379,35 +378,130 @@
     }
   }
 
-  function attachDataChannel(ch) {
+  function certificate(desc) {
+    const lines = desc.sdp.split(/\r?\n/).filter(line => /^a=fingerprint:/i.test(line));
+    const match = /^a=fingerprint:sha-256 ((?:[\da-f]{2}:){31}[\da-f]{2})$/i.exec(lines[0]);
+    if (lines.length !== 1 || !match) throw new Error('Zertifikat fehlt.');
+    return match[1].replace(/:/g, '').toUpperCase();
+  }
+
+  function attachDataChannel(connection, ch) {
+    if (connection !== pc || channel || ch.label !== 'federwerk' || !ch.ordered) {
+      ch.close();
+      return;
+    }
     channel = ch;
-    ch.onopen = async () => {
-      const session = createSession({
-        type: 'webrtc',
-        send: async (msg) => {
-          if (!ch || ch.readyState !== 'open') throw new Error('Datenverbindung nicht offen.');
-          ch.send(JSON.stringify(msg));
-        },
+    let phase = 'opening', mine, peer, deadline = 0;
+    let pending = Promise.resolve();
+    const current = () => pc === connection && channel === ch && ch.readyState === 'open';
+    function reject() {
+      if (ch !== channel) return;
+      cleanupPeer();
+      setStatus('P2P beendet. Beide Geräte müssen online und im selben Konto angemeldet sein.');
+    }
+    async function authorize(action, extra = {}) {
+      // Never send pairing challenges to a configurable third-party API.
+      const base = root.FederwerkApi.cfg().base || location.origin;
+      if (base !== location.origin || !navigator.onLine) throw new Error('Anmeldung nicht verfügbar.');
+      const response = await fetch('/api/p2p', {
+        method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, mine, peer, ...extra }),
       });
-      try { await beginSession(session); }
-      catch (e) { setStatus('P2P-Fehler: ' + (e.message || e)); }
-    };
-    ch.onmessage = async (ev) => {
-      const session = activeSession;
-      if (!session) return;
-      let msg;
-      try { msg = JSON.parse(String(ev.data)); } catch { return; }
-      try { await handleMessage(session, msg); }
-      catch (e) { session.stats.errors++; setStatus('P2P-Fehler: ' + (e.message || e)); }
-    };
+      if (!response.ok) throw new Error('Paarung abgelehnt.');
+      const result = await response.json();
+      if (!current()) throw new Error('Verbindung beendet.');
+      if (action !== 'issue') {
+        const owner = localStorage.getItem('federwerkSyncOwnerV1');
+        if (!result?.ok || !result.userId || (owner && owner !== JSON.stringify([base, result.userId]))) {
+          throw new Error('Falsches Konto.');
+        }
+      }
+      if (action === 'check') deadline = performance.now() + 10000;
+      return result;
+    }
+    const session = createSession({
+      type: 'webrtc',
+      send: async msg => {
+        if (!current() || phase !== 'paired' || session.finished) throw new Error('Keine Paarung.');
+        if (msg.t !== 'chunk' || performance.now() >= deadline) {
+          try { await authorize('check'); }
+          catch (err) { reject(); throw err; }
+        }
+        ch.send(JSON.stringify(msg));
+      },
+    });
+    function enqueue(fn) {
+      pending = pending.then(async () => { if (current()) await fn(); }).catch(reject);
+    }
+    ch.onopen = () => enqueue(async () => {
+      activeSession = session;
+      setStatus('Prüfe beide Anmeldungen …');
+      session.timer = setTimeout(reject, 30000);
+      const ticket = await authorize('issue', {
+        role: connection.localDescription.type,
+        local: certificate(connection.localDescription),
+        remote: certificate(connection.remoteDescription),
+      });
+      mine = ticket?.challenge;
+      if (!/^[\w-]{43}$/.test(mine)) return reject();
+      phase = 'challenge';
+      ch.send(JSON.stringify({ t: 'challenge', value: mine }));
+    });
+    ch.onmessage = ev => enqueue(async () => {
+      const msg = JSON.parse(ev.data);
+      if (phase === 'challenge' && msg.t === 'challenge' && typeof msg.value === 'string' && /^[\w-]{43}$/.test(msg.value)) {
+        peer = msg.value;
+        await authorize('confirm');
+        phase = 'ready';
+        ch.send(JSON.stringify({ t: 'ready' }));
+        return;
+      }
+      if (phase === 'ready' && msg.t === 'ready') {
+        await authorize('check');
+        clearTimeout(session.timer);
+        phase = 'paired';
+        session.timer = setInterval(() => {
+          if (performance.now() >= deadline) return reject();
+          authorize('check').catch(reject);
+        }, 4000);
+        await beginSession(session);
+        return;
+      }
+      if (phase === 'done' && msg.t === 'ack') {
+        // Only the initiator closes, after the peer processed its last frame.
+        if (connection.localDescription.type === 'offer') cleanupPeer();
+        return;
+      }
+      if (phase !== 'paired' || session.finished) return reject();
+      if (!session.hello) {
+        if (msg.t !== 'hello' || msg.v !== 1 || 'account' in msg ||
+            !Array.isArray(msg.manifest) || !Array.isArray(msg.folders)) return reject();
+        session.hello = true;
+      } else if (!['req', 'bookStart', 'chunk', 'bookEnd', 'replyDone'].includes(msg.t)) return reject();
+      if (msg.t !== 'chunk' || performance.now() >= deadline) await authorize('check');
+      await handleMessage(session, msg);
+      if (session.finished && current()) {
+        phase = 'done';
+        clearInterval(session.timer);
+        session.timer = setTimeout(() => { if (current()) cleanupPeer(); }, 10000);
+        ch.send(JSON.stringify({ t: 'ack' }));
+      }
+    });
     ch.onclose = () => {
-      if (!activeSession || activeSession.finished) return;
-      setStatus('Verbindung geschlossen.');
+      if (channel !== ch) return;
+      if (!session.finished) setStatus('Verbindung geschlossen.');
+      cleanupPeer();
     };
-    ch.onerror = () => setStatus('Datenverbindung meldet einen Fehler.');
+    ch.onerror = reject;
   }
 
   function cleanupPeer() {
+    if (activeSession) {
+      clearInterval(activeSession.timer);
+      activeSession.finished = true;
+      activeSession = null;
+    }
     try { if (channel) channel.close(); } catch { /* ignore */ }
     try { if (pc) pc.close(); } catch { /* ignore */ }
     channel = null; pc = null;
@@ -429,6 +523,7 @@
   }
 
   function requireRtc() {
+    if (!root.navigator.onLine) throw new Error('P2P benötigt eine Online-Anmeldung.');
     if (typeof RTCPeerConnection === 'undefined') throw new Error('WebRTC wird von diesem Browser nicht unterstützt.');
   }
 
@@ -438,10 +533,10 @@
     const connection = new RTCPeerConnection({ iceServers: [] });
     pc = connection;
     const ch = connection.createDataChannel('federwerk', { ordered: true });
-    attachDataChannel(ch);
+    attachDataChannel(connection, ch);
     connection.onconnectionstatechange = () => {
       if (connection.connectionState === 'failed') setStatus('Verbindung fehlgeschlagen (gleiches WLAN/Hotspot?).');
-      else if (connection.connectionState === 'connected') setStatus('Verbunden – tausche Bibliotheken …');
+      else if (connection.connectionState === 'connected') setStatus('Verbunden – prüfe Paarung …');
     };
     const offer = await connection.createOffer();
     await connection.setLocalDescription(offer);
@@ -460,10 +555,10 @@
     if (desc.type !== 'offer') throw new Error('Hier wird ein Offer-Code von Gerät A erwartet.');
     const connection = new RTCPeerConnection({ iceServers: [] });
     pc = connection;
-    connection.ondatachannel = (ev) => attachDataChannel(ev.channel);
+    connection.ondatachannel = (ev) => attachDataChannel(connection, ev.channel);
     connection.onconnectionstatechange = () => {
       if (connection.connectionState === 'failed') setStatus('Verbindung fehlgeschlagen (gleiches WLAN/Hotspot?).');
-      else if (connection.connectionState === 'connected') setStatus('Verbunden – tausche Bibliotheken …');
+      else if (connection.connectionState === 'connected') setStatus('Verbunden – prüfe Paarung …');
     };
     await connection.setRemoteDescription({ type: 'offer', sdp: desc.sdp });
     const answer = await connection.createAnswer();
@@ -529,11 +624,18 @@
     const node = el('p2pOverlay');
     if (node) node.classList.remove('active');
     cleanupPeer();
-    if (activeSession) activeSession.finished = true;
-    activeSession = null;
   }
 
   if (typeof root.addEventListener === 'function') {
+    root.addEventListener('federwerk:account-change', () => {
+      if (pc) setStatus('P2P beendet. Anmeldung geändert.');
+      close();
+    });
+    root.addEventListener('offline', () => {
+      if (pc) setStatus('P2P beendet. Lokales Bearbeiten ist offline möglich.');
+      cleanupPeer();
+    });
+    root.addEventListener('pagehide', cleanupPeer);
     root.addEventListener('DOMContentLoaded', bindUi, { once: true });
   }
 
