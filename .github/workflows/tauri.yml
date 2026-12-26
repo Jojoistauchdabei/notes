@@ -123,6 +123,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+
+      - name: Frontend-Abhaengigkeiten installieren (inkl. Build-Werkzeuge)
+        run: npm ci --include=dev
 
       - name: Rust einrichten
         uses: dtolnay/rust-toolchain@stable
@@ -205,6 +209,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+
+      - name: Frontend-Abhaengigkeiten installieren (inkl. Build-Werkzeuge)
+        run: npm ci --include=dev
 
       - name: Java 17 einrichten
         uses: actions/setup-java@v5
@@ -358,6 +366,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+
+      - name: Frontend-Abhaengigkeiten installieren (inkl. Build-Werkzeuge)
+        run: npm ci --include=dev
 
       - name: "Rust einrichten (iOS-Ziele: Gerät + Simulator)"
         uses: dtolnay/rust-toolchain@stable
