@@ -213,8 +213,8 @@ describe('office/app.js-Anbindung', () => {
 
   it('Office-Karten bieten weder Split noch GoodNotes-Export', () => {
     // Beides setzt Handschriftseiten voraus, die ein Office-Dokument nicht hat.
-    assert.match(app, /\(deck \|\| office \? deckActions :/);
-    assert.match(app, /\(deck \|\| office \? '' :/);
+    assert.match(app, /\(deck \|\| office(?:\s*\|\| drawingDoc)? \? deckActions :/);
+    assert.match(app, /\(deck \|\| office(?:\s*\|\| drawingDoc)? \? '' :/);
   });
 
   it('die Karten-Vorschau nutzt den Klartext aus dem Modell', () => {

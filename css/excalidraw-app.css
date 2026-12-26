@@ -17,7 +17,8 @@
 @media (max-width: 560px) {
   .exc-toolbar { height: 50px; gap: 8px; padding: 0 8px; }
   .exc-toolbar strong { display: none; }
+  .exc-toolbar > button { flex-shrink: 0; min-height: 32px; padding: 0 6px; font-size: 12px; white-space: nowrap; }
   .exc-actions { gap: 5px; }
-  .exc-actions button { min-height: 32px; padding: 0 8px; font-size: 12px; }
+  .exc-actions button { min-height: 32px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
   #excalidrawRoot { height: calc(100dvh - 50px); }
 }
