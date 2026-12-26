@@ -10,7 +10,10 @@ test('untrusted lesson HTML is isolated with scripts but not host privileges', (
   assert.equal(attrs.get('sandbox'),'allow-scripts');
   assert.equal(attrs.get('referrerpolicy'),'no-referrer');
   assert.equal(attrs.get('title'),'<b>Quiz</b>');
-  assert.ok(frame.srcdoc.indexOf('Content-Security-Policy') < frame.srcdoc.indexOf(input));
+  assert.match(frame.srcdoc, /<iframe sandbox="allow-scripts"/);
+  assert.ok(frame.srcdoc.includes('&lt;h1&gt;Quiz&lt;/h1&gt;'));
+  assert.ok(!frame.srcdoc.includes(input));
+  assert.ok(frame.srcdoc.indexOf('Content-Security-Policy') < frame.srcdoc.indexOf('<iframe'));
   assert.match(frame.srcdoc,/connect-src 'none'/);
   assert.match(frame.srcdoc,/form-action 'none'/);
   assert.match(frame.srcdoc,/base-uri 'none'/);

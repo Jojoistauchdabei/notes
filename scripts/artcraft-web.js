@@ -46,6 +46,18 @@ module.exports = function install(dist) {
     fs.mkdirSync(target,{recursive:true});
     if (process.platform === 'win32') execFileSync('tar',['-xf', archive,'-C',target]);
     else execFileSync('unzip',['-oq', archive,'-d',target]);
-    fs.renameSync(path.join(target,name),path.join(target,app));
+    const appDir = path.join(target,app);
+    fs.renameSync(path.join(target,name),appDir);
+    // PhotoCraft 0.24.6's split WASM loader imports its wasm-bindgen
+    // snippet relative to app/, but the pinned upstream ZIP ships it only
+    // alongside the boot loader. Reuse the exact release's same-hash module.
+    if (app === 'photocraft' && version === '0.24.6') {
+      const snippet = 'snippets/eframe-d31a8450ea12dfc1/inline0.js';
+      const nestedSnippet = path.join(appDir, 'app', snippet);
+      if (!fs.existsSync(nestedSnippet)) {
+        fs.mkdirSync(path.dirname(nestedSnippet), {recursive:true});
+        fs.copyFileSync(path.join(appDir,snippet), nestedSnippet);
+      }
+    }
   }
 };

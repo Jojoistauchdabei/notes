@@ -23,8 +23,8 @@ with tempfile.TemporaryDirectory() as d:
             owner.goto(url,wait_until='domcontentloaded')
             owner.wait_for_function('window.FederwerkApi && window.state')
             owner.evaluate("async ()=>{await FederwerkApi.register('owner@example.org','test-password-123','Owner');}")
-            owner.locator('#createMenu summary').click()
-            owner.get_by_role('button',name='HTML-Webseite',exact=True).click()
+            owner.locator('#createMenu').click()
+            owner.locator('#creationWheel button',has_text='Webseite').click()
             inp=owner.get_by_role('textbox',name='HTML-Quelltext')
             html='<button id="quiz">1+1</button><output id="result"></output><script>document.getElementById("quiz").onclick=()=>{let x;try{parent.document.body;x="leak"}catch(e){x="blocked"}document.getElementById("result").textContent=x+"|2"}</script>'
             inp.fill(html)
@@ -43,10 +43,12 @@ with tempfile.TemporaryDirectory() as d:
             assert not reader.cookies() and '#guest=' not in guest.url
             assert guest.locator('iframe').count()==0
             guest.get_by_role('button',name='Isolierte Vorschau starten').click()
-            frame=guest.frame_locator('#guestWebPreview iframe')
+            outer=guest.frame_locator('#guestWebPreview > iframe')
+            expect(guest.locator('#guestWebPreview > iframe')).to_have_attribute('sandbox','allow-scripts')
+            expect(outer.locator('iframe[title="HTML-Dokument"]')).to_have_count(1)
+            frame=outer.frame_locator('iframe[title="HTML-Dokument"]')
             frame.locator('#quiz').click()
             expect(frame.locator('#result')).to_have_text('blocked|2')
-            assert guest.locator('#guestWebPreview iframe').get_attribute('sandbox')=='allow-scripts'
             assert guest.evaluate("async()=> (await fetch('/api/docs')).status") == 401
             assert not guest.get_by_text('Spätere private Änderung').count()
             print('PASS: isolated mobile guest opens frozen HTML snapshot, local script works, parent DOM/account denied',flush=True)
