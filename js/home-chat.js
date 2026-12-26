@@ -153,6 +153,17 @@
     root = document.createElement('section');
     root.className = 'fw-home-chat';
     root.id = 'fwHomeChat';
+    // Some mobile keyboards shrink only the visual viewport.
+    const viewport = window.visualViewport;
+    if (viewport) {
+      const fitChat = () => {
+        root.style.top = viewport.offsetTop + 'px';
+        root.style.height = viewport.height + 'px';
+      };
+      viewport.addEventListener('resize', fitChat);
+      viewport.addEventListener('scroll', fitChat);
+      fitChat();
+    }
     root.setAttribute('aria-label', 'Federwerk KI-Chat');
     root.innerHTML = `
       <button class="fw-home-chat__scrim" type="button" data-chat-close aria-label="Chat schließen"></button>
@@ -225,6 +236,8 @@
     chat.title = chat.messages.length === 1 ? text.slice(0, 42) : chat.title;
     chat.updated = Date.now();
     input.value = '';
+    input.dispatchEvent?.(new Event('input', { bubbles: true }));
+    input.focus({ preventScroll: true });
     state.draft = '';
     const stored = save(); render();
     root.querySelector('[data-chat-state]').textContent = stored ? 'Lokal gespeichert' : 'Speichern fehlgeschlagen';
