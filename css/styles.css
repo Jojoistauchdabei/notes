@@ -2687,15 +2687,14 @@ dialog.craft-host[open] { position:fixed; inset:0; margin:0; padding:0; border:0
 .craft-host iframe { display:block; flex:1; min-height:0; width:100%; border:none }
 /* In-app typing suggestions and correction history */
 #fw-autocorrect-bar {
-  position:fixed; z-index:9999; left:50%; bottom:calc(12px + env(safe-area-inset-bottom));
-  width:min(520px,calc(100vw - 24px)); max-height:45dvh; overflow:auto;
+  position:fixed; z-index:9999; left:0; top:0; box-sizing:border-box;
+  width:min(520px,calc(100vw - 16px)); max-height:45dvh; overflow:auto;
   padding:12px 14px; border:1px solid var(--border); border-radius:20px;
   background:var(--toolbar-bg,var(--surface)); color:var(--ink); box-shadow:var(--shadow);
   font-family:inherit; font-size:14px; line-height:1.4;
-  visibility:hidden; opacity:0; transform:translate(-50%,10px);
-  transition:opacity .15s,transform .15s,visibility .15s;
+  visibility:hidden; opacity:0; transition:opacity .15s,visibility .15s;
 }
-#fw-autocorrect-bar.visible { visibility:visible; opacity:1; transform:translate(-50%,0) }
+#fw-autocorrect-bar.visible { visibility:visible; opacity:1 }
 #fw-autocorrect-bar .fw-ac-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
 #fw-autocorrect-bar strong { margin-right:auto; font-weight:600 }
 #fw-autocorrect-bar :is(select,button) {

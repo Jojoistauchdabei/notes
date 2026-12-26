@@ -183,10 +183,15 @@
     root.querySelector('[data-chat-form]').addEventListener('submit', onSubmit);
     root.querySelector('[data-chat-input]').addEventListener('keydown', onKeydown);
     root.querySelector('[data-chat-input]').addEventListener('input', event => {
-      state.draft = event.target.value;
+      const input = event.target;
+      state.draft = input.value;
+      input.style.height = 'auto';
+      input.style.height = Math.min(input.scrollHeight, 120) + 'px';
       root.querySelector('[data-chat-state]').textContent = save() ? 'Entwurf lokal' : 'Speichern fehlgeschlagen';
     });
     root.querySelector('[data-chat-input]').value = state.draft || '';
+    const input = root.querySelector('[data-chat-input]');
+    if (input.dispatchEvent) input.dispatchEvent(new Event('input', { bubbles: true }));
     render();
   }
 
@@ -256,7 +261,7 @@
     if (!chat || !chat.messages.length) {
       conversation.innerHTML = `<div class="fw-home-chat__welcome"><div class="fw-home-chat__orb">${icon('spark')}</div><p class="fw-home-chat__eyebrow">Lernen beginnt mit einer Frage</p><h2>Wobei kann ich dir helfen?</h2><p class="fw-home-chat__welcome-copy">${provider.connected ? 'Beim Senden wird der verbundene Chatverlauf an OpenAI übermittelt.' : 'Deine Eingaben bleiben als lokaler Entwurf auf diesem Gerät.'}</p><div class="fw-home-chat__suggestions"><button type="button" data-suggestion="Erkläre mir ein schwieriges Thema einfach">${icon('spark')}Ein Thema einfach erklären</button><button type="button" data-suggestion="Hilf mir, einen Lernplan zu erstellen">${icon('chat')}Lernplan erstellen</button></div></div>`;
       conversation.querySelectorAll('[data-suggestion]').forEach(button => button.addEventListener('click', () => {
-        const input = root.querySelector('[data-chat-input]'); input.value = button.dataset.suggestion; input.focus();
+        const input = root.querySelector('[data-chat-input]'); input.value = button.dataset.suggestion; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); input.setSelectionRange(input.value.length, input.value.length);
       }));
     } else {
       conversation.innerHTML = `<div class="fw-home-chat__message-list">${chat.messages.map(message => `<article class="fw-home-chat__message fw-home-chat__message--${message.role}"><div class="fw-home-chat__message-avatar">${message.role === 'user' ? 'Du' : icon('spark')}</div><div class="fw-home-chat__message-body"><span class="fw-home-chat__message-author">${message.role === 'user' ? 'Du' : 'Federwerk KI'}</span><p>${esc(message.text).replace(/\n/g, '<br>')}</p></div></article>`).join('')}</div>`;
