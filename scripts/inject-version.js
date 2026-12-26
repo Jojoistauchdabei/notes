@@ -31,7 +31,9 @@ function patch(file, regex, replacement, label) {
   console.log(`${file}: ${label} → ${version}`);
 }
 
-// <span class="version-tag" …>v1.7.2 · BUILD …</span> → v1.7.5 (BUILD-Datum behalten)
+patch('index.html', /(<span id="settingsBuild">)[^<]*/, '$1v' + version, 'Einstellungen');
+
+// <span class="version-tag"  …>v1.7.2 · BUILD …</span> → v1.7.5 (BUILD-Datum behalten)
 patch(
   'index.html',
   /(<span class="version-tag"[^>]*>v)\d+\.\d+\.\d+/,

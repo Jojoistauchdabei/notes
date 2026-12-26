@@ -101,13 +101,14 @@ describe('Tauri-Releasegerüst', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fw-inject-'));
     const d = path.join(tmp, 'dist');
     fs.mkdirSync(d);
-    fs.writeFileSync(path.join(d, 'index.html'), '<span class="version-tag">v0.0.0 · BUILD x</span>');
+    fs.writeFileSync(path.join(d, 'index.html'), read('index.html'));
     fs.writeFileSync(path.join(d, 'manifest.webmanifest'), '{"version": "0.0.0"}');
     fs.writeFileSync(path.join(d, 'sw.js'), "const CACHE = 'federwerk-v0.0.0';");
     execFileSync('node', [path.join(root, 'scripts/inject-version.js')], {
       env: { ...process.env, VERSION: '9.9.9', DIST_DIR: d },
     });
-    assert.ok(fs.readFileSync(path.join(d, 'index.html'), 'utf8').includes('>v9.9.9 · BUILD x<'), 'version-tag gestempelt');
+    assert.ok(fs.readFileSync(path.join(d, 'index.html'), 'utf8').includes('>v9.9.9 · BUILD '), 'version-tag gestempelt');
+    assert.ok(fs.readFileSync(path.join(d, 'index.html'), 'utf8').includes('id="settingsBuild">v9.9.9</span>'));
     assert.equal(JSON.parse(fs.readFileSync(path.join(d, 'manifest.webmanifest'), 'utf8')).version, '9.9.9', 'manifest gestempelt');
     assert.ok(fs.readFileSync(path.join(d, 'sw.js'), 'utf8').includes("'federwerk-v9.9.9'"), 'sw-cache gestempelt');
     fs.rmSync(tmp, { recursive: true, force: true });

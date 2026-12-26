@@ -213,6 +213,20 @@ function bundlePage(htmlRel, prefix, required) {
     console.error(`build: CSS-Referenz in ${htmlRel} nicht gefunden.`);
     process.exit(1);
   }
+  if (htmlRel === 'index.html') {
+    let build = process.env.VERSION || (process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : '') || '';
+    if (!/^v?\d+\.\d+\.\d+$/.test(build)) {
+      try {
+        build = execFileSync('git', ['describe', '--tags', '--always', '--match', 'v[0-9]*', '--dirty'], {
+          cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']
+        }).trim();
+      } catch { build = ''; }
+    }
+    if (/^[0-9A-Za-z.+-]+$/.test(build)) {
+      const label = /^v?\d+\.\d+\.\d+$/.test(build) ? 'v' + build.replace(/^v/, '') : 'Build ' + build;
+      h = h.replace(/(<span id="settingsBuild">)[^<]*/, '$1' + label);
+    }
+  }
   fs.writeFileSync(p, h);
   return { bundleName, count: scriptSrcs.length };
 }
