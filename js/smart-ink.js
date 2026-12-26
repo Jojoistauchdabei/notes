@@ -9,8 +9,9 @@
   let profiles = [];
   let loadError = '';
   let selectedId = '';
-  let currentMode = 'glyph';
+  let currentMode = 'guide';
   let currentGlyph = 'a';
+  let guideTarget = '';
   let captured = [];
   let activePointer = null;
   let previewSeed = 'federwerk-preview';
@@ -27,20 +28,26 @@
       <header class="smart-ink-head"><div><span class="smart-ink-eyebrow">LOKAL AUF DIESEM GERÄT</span><h2 id="smartInkTitle">Smart Ink</h2></div><button type="button" class="mini-button" data-close aria-label="Smart Ink schließen">✕</button></header>
       <nav class="smart-ink-tabs" aria-label="Smart Ink Bereiche"><button type="button" data-tab="profiles">Profile &amp; Training</button><button type="button" data-tab="insert">In meiner Handschrift</button></nav>
       <section data-panel="profiles" class="smart-ink-panel">
-        <p class="smart-ink-privacy">Deine Schreibproben werden nur in diesem Browser gespeichert. Es werden keine Profil- oder Strichdaten synchronisiert oder an einen Server gesendet. Lege nur ein Profil für deine eigene Handschrift an.</p>
+        <p class="smart-ink-privacy">Deine Schreibproben werden nur in diesem Browser gespeichert. Eingefügte Striche gehören zur Notiz und werden mit ihr geteilt oder synchronisiert. Lege nur ein Profil für deine eigene Handschrift an.</p>
         <div class="smart-ink-profile-row"><label>Aktives Profil<select data-profile-select aria-label="Aktives Handschriftprofil"></select></label><button type="button" class="mini-button" data-delete-profile>Profil löschen</button></div>
+        <div data-confirm-delete hidden><p></p><button type="button" data-cancel-delete>Abbrechen</button> <button type="button" data-remove>Endgültig löschen</button></div>
         <div class="smart-ink-profile-row"><label>Profil umbenennen<input data-rename maxlength="60" placeholder="Neuer Profilname"></label><button type="button" class="mini-button" data-rename-profile>Umbenennen</button></div>
         <div class="smart-ink-status" data-storage-error role="status" aria-live="polite"></div>
         <div class="smart-ink-create"><label>Profilname<input data-profile-name maxlength="60" placeholder="z. B. Meine Handschrift"></label><label class="smart-ink-consent"><input type="checkbox" data-consent> Ich bestätige, dass ich meine eigene Handschrift aufnehme.</label><button type="button" data-create-profile>Eigenes Profil anlegen</button></div>
         <div data-training hidden>
           <div class="smart-ink-coverage" role="status" aria-live="polite"></div>
-          <p class="smart-ink-hint">Wähle ein Zeichen oder eine häufige Wortprobe, zeichne sie auf der Fläche und speichere sie. Mehrere Varianten pro Zeichen verbessern die Abwechslung. Eine Grundlinie hilft bei der Ausrichtung; Druck wird erfasst, sofern das Gerät ihn meldet.</p>
-          <div class="smart-ink-mode"><button type="button" data-mode="glyph" aria-pressed="true">Einzelzeichen</button><button type="button" data-mode="word" aria-pressed="false">Wortprobe</button></div>
+          <div class="smart-ink-mode"><button type="button" data-mode="guide">Übungssatz</button><button type="button" data-mode="glyph">Zeichen</button><button type="button" data-mode="word">Wort</button></div>
+          <div data-guide>
+            <strong data-lesson></strong>
+            <p class="smart-ink-hint">Schreibe jeweils den markierten Teil auf die Grundlinie. Verbundene Wörter bleiben als Ganzes erhalten. Für andere Texte übst du einzelne Zeichen.</p>
+            <div data-steps></div>
+            <button type="button" data-try hidden>Satz ausprobieren</button>
+          </div>
           <label data-glyph-label>Zu üben <select data-glyph-select aria-label="Zeichen zum Üben"></select></label>
           <label data-word-label hidden>Wortprobe <input data-word-input maxlength="40" placeholder="z. B. und"></label>
           <div class="smart-ink-sample-label" data-sample-label>Schreibe: <strong>a</strong></div>
           <canvas class="smart-ink-pad" data-training-canvas width="600" height="180" aria-label="Schreibprobe aufnehmen"></canvas>
-          <div class="smart-ink-training-actions"><button type="button" class="mini-button" data-clear-sample>Leeren</button><label class="smart-ink-replace"><input type="checkbox" data-replace-sample> Vorhandene Variante ersetzen</label><button type="button" data-save-sample>Probe speichern</button></div>
+          <div class="smart-ink-training-actions"><button type="button" class="mini-button" data-clear-sample>Leeren</button><label class="smart-ink-replace"><input type="checkbox" data-replace-sample> Letzte Variante ersetzen</label><button type="button" data-save-sample>Probe speichern</button></div>
           <div class="smart-ink-word-suggestions" data-word-suggestions hidden aria-label="Häufige Wortproben"></div>
           <div class="smart-ink-status" data-training-status role="status" aria-live="polite"></div>
           <div class="smart-ink-char-grid" data-char-grid aria-label="Gelehrte Zeichen"></div>
@@ -48,7 +55,7 @@
         </div>
       </section>
       <section data-panel="insert" class="smart-ink-panel" hidden>
-        <p class="smart-ink-hint" data-insert-empty hidden>Lege zuerst in den Einstellungen ein eigenes Profil an. Das Demo-Profil zeichnet keine persönliche Handschrift.</p>
+        <p class="smart-ink-hint" data-insert-empty hidden>Lege zuerst in den Einstellungen ein eigenes Profil an. </p>
         <div data-insert-controls>
           <label>Profil<select data-insert-profile aria-label="Profil für Einfügen"></select></label>
           <label>Text<textarea data-insert-text maxlength="5000" rows="5" placeholder="Text eingeben oder aus dem Zwischenspeicher einfügen."></textarea></label>
@@ -56,7 +63,7 @@
           <div class="smart-ink-options">
             <label>Größe <input type="range" data-size min="18" max="72" value="36"><output data-size-label>36</output></label>
             <label>Farbe <input type="color" data-color value="#172033"></label>
-            <label>Zeilenabstand <input type="range" data-line-gap min="1.2" max="2.4" step="0.1" value="1.6"><output data-line-label>1.6×</output></label>
+            <label>Zeilenabstand <input type="range" data-line-gap min="1.2" max="2.4" step="0.1" value="2.1"><output data-line-label>2.1×</output></label>
           </div>
           <div class="smart-ink-placement"><label>Position X <input type="number" data-x min="0" step="1" value="60"></label><label>Grundlinie Y <input type="number" data-y min="0" step="1" value="120"></label></div>
           <button type="button" data-preview>Vorschau erstellen</button>
@@ -102,6 +109,8 @@
   function profileId() { return crypto.randomUUID ? crypto.randomUUID() : 'profile-' + Date.now() + '-' + Math.random().toString(36).slice(2); }
   function updateProfileLists() {
     $('[data-storage-error]').textContent = loadError;
+    invalidatePreview();
+    $('[data-confirm-delete]').hidden = true;
     const fill = (select, current) => {
       select.replaceChildren();
       if (!profiles.length) {
@@ -122,6 +131,7 @@
     $('[data-insert-controls]').hidden = !available;
     $('[data-insert-no-profile]').hidden = available;
     $('[data-insert-empty]').hidden = available;
+    for (const row of dialog.querySelectorAll('.smart-ink-profile-row')) row.hidden = !available;
     if (available) renderTraining();
   }
   function renderTraining() {
@@ -130,7 +140,7 @@
     const stats = Core.coverage(profile);
     $('[data-training] .smart-ink-coverage').textContent =
       stats.learned + ' von ' + stats.total + ' Einzelzeichen · ' + stats.percent + ' % abgedeckt · ' +
-      stats.variants + ' Varianten · ' + Object.keys(profile.words).length + ' Wortproben';
+      stats.variants + ' Zeichenvarianten · ' + Object.keys(profile.words).length + ' Wortproben';
     const missing = Core.CHARS.filter(char => !profile.glyphs[char]?.length);
     const learned = Core.CHARS.filter(char => profile.glyphs[char]?.length);
     const grid = $('[data-char-grid]');
@@ -163,25 +173,67 @@
       glyphSelect.append(optgroup);
     }
     glyphSelect.value = currentGlyph;
+    syncTrainingMode();
+  }
+  function variants(target) {
+    const profile = selectedProfile();
+    const library = target.length === 1 ? profile.glyphs : profile.words;
+    return Object.hasOwn(library, target) ? library[target].length : 0;
+  }
+  function resetCapture() {
+    activePointer = null;
+    captured = [];
+    $('[data-replace-sample]').checked = false;
     paintTraining();
   }
+  function trainingTarget() {
+    if (currentMode === 'guide') return guideTarget;
+    if (currentMode === 'glyph') return currentGlyph;
+    return $('[data-word-input]').value.trim().normalize('NFC');
+  }
   function syncTrainingMode() {
-    const isGlyph = currentMode === 'glyph';
-    $('[data-glyph-label]').hidden = !isGlyph;
-    $('[data-word-label]').hidden = isGlyph;
-    $('[data-word-suggestions]').hidden = isGlyph;
+    resetCapture();
+    const guided = currentMode === 'guide';
+    $('[data-guide]').hidden = !guided;
+    glyphSelect.value = currentGlyph;
+    $('[data-glyph-label]').hidden = currentMode !== 'glyph';
+    $('[data-word-label]').hidden = $('[data-word-suggestions]').hidden = currentMode !== 'word';
     dialog.querySelectorAll('[data-mode]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.mode === currentMode)));
-    $('[data-sample-label]').innerHTML = isGlyph ? 'Schreibe: <strong></strong>' : 'Schreibe die Wortprobe genau wie angegeben.';
-    $('[data-sample-label] strong').textContent = currentGlyph;
-    if (!isGlyph) {
+
+    if (guided) {
+      const steps = $('[data-steps]');
+      steps.replaceChildren();
+      const missing = Core.STEPS.filter(step => !variants(step));
+      $('[data-lesson]').textContent = Core.LESSON + ' · ' + (Core.STEPS.length - missing.length) + '/' + Core.STEPS.length;
+      if (!guideTarget) guideTarget = missing[0] || Core.STEPS[0];
+      for (const step of Core.STEPS) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = step;
+        button.dataset.count = variants(step);
+        button.setAttribute('aria-current', String(step === guideTarget));
+        button.onclick = () => { guideTarget = step; syncTrainingMode(); };
+        steps.append(button);
+      }
+      $('[data-try]').hidden = !!missing.length;
+    } else if (currentMode === 'word') {
       const suggestions = $('[data-word-suggestions]');
       suggestions.replaceChildren();
       for (const word of ['und', 'ich', 'der', 'die', 'das', 'ist', 'für', 'mit']) {
         const button = document.createElement('button'); button.type = 'button'; button.textContent = word;
-        button.onclick = () => { $('[data-word-input]').value = word; };
+        button.onclick = () => { $('[data-word-input]').value = word; syncTrainingMode(); };
         suggestions.append(button);
       }
     }
+    const target = trainingTarget();
+    const label = $('[data-sample-label]');
+    label.textContent = target ? 'Schreibe ' : 'Gib ein Wort ein.';
+    if (target) {
+      const strong = document.createElement('strong');
+      strong.textContent = target;
+      label.append(strong, ' · Variante ' + Math.min(Core.MAX_SAMPLES, variants(target) + 1) + ' von bis zu ' + Core.MAX_SAMPLES);
+    }
+    trainingCanvas.width = target.length === 1 ? 300 : 600;
     paintTraining();
   }
   function paintTraining() {
@@ -209,16 +261,16 @@
   function pointFromEvent(event) {
     const rect = trainingCanvas.getBoundingClientRect();
     return {
-      x: (event.clientX - rect.left) * 600 / rect.width,
-      y: (event.clientY - rect.top) * 180 / rect.height,
+      x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * trainingCanvas.width,
+      y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) * 180,
       p: Number.isFinite(event.pressure) && event.pressure > 0 ? Math.min(1, event.pressure) : 0.5
     };
   }
   trainingCanvas.addEventListener('pointerdown', event => {
-    if (event.button !== undefined && event.button !== 0) return;
+    if (activePointer !== null || event.button !== 0) return;
     event.preventDefault();
     activePointer = event.pointerId;
-    trainingCanvas.setPointerCapture?.(event.pointerId);
+    try { trainingCanvas.setPointerCapture(event.pointerId); } catch { /* Zeiger bereits inaktiv */ }
     const stroke = { points: [pointFromEvent(event)] };
     captured.push(stroke); drawCaptureStroke(trainingContext, stroke);
   });
@@ -229,18 +281,23 @@
     drawCaptureStroke(trainingContext, captured[captured.length - 1]);
   });
   for (const type of ['pointerup', 'pointercancel']) trainingCanvas.addEventListener(type, event => {
-    if (activePointer === event.pointerId) activePointer = null;
+    if (activePointer !== event.pointerId) return;
+    activePointer = null;
+    if (type === 'pointercancel') { captured.pop(); paintTraining(); }
   });
   function createProfile() {
-    if (loadError) { $('[data-training-status]').textContent = loadError; return; }
+    if (loadError) { $('[data-storage-error]').textContent = loadError; return; }
     const name = $('[data-profile-name]').value.trim();
-    if (!name) { $('[data-training-status]').textContent = 'Gib dem Profil zuerst einen Namen.'; $('[data-profile-name]').focus(); return; }
-    if (!$('[data-consent]').checked) { $('[data-training-status]').textContent = 'Bestätige bitte, dass du deine eigene Handschrift aufnimmst.'; return; }
-    if (profiles.length >= MAX_PROFILES) { $('[data-training-status]').textContent = 'Maximal ' + MAX_PROFILES + ' lokale Profile möglich.'; return; }
+    if (!name) { $('[data-storage-error]').textContent = 'Gib dem Profil zuerst einen Namen.'; $('[data-profile-name]').focus(); return; }
+    if (!$('[data-consent]').checked) { $('[data-storage-error]').textContent = 'Bestätige bitte, dass du deine eigene Handschrift aufnimmst.'; return; }
+    if (profiles.length >= MAX_PROFILES) { $('[data-storage-error]').textContent = 'Maximal ' + MAX_PROFILES + ' lokale Profile möglich.'; return; }
     const profile = { version: 1, id: profileId(), name, createdAt: Date.now(), updatedAt: Date.now(), glyphs: {}, words: {} };
     profiles.push(profile); selectedId = profile.id;
-    try { store(); updateProfileLists(); $('[data-training-status]').textContent = 'Profil angelegt. Wähle nun ein Zeichen und nimm deine eigene Schreibprobe auf.'; }
-    catch (error) { profiles.pop(); selectedId = profiles[0]?.id || ''; $('[data-training-status]').textContent = error.message; }
+    try { store(); guideTarget = ''; currentMode = 'guide'; updateProfileLists();
+      $('[data-consent]').checked = false;
+      $('[data-profile-name]').value = '';
+      $('[data-training]').scrollIntoView({ block: 'start' }); $('[data-storage-error]').textContent = 'Profil angelegt.'; }
+    catch (error) { profiles.pop(); selectedId = profiles[0]?.id || ''; $('[data-storage-error]').textContent = error.message; }
   }
   function renameProfile() {
     const profile = selectedProfile(), name = $('[data-rename]').value.trim();
@@ -255,23 +312,28 @@
     const profile = selectedProfile();
     if (!profile) return;
     try {
-      const target = currentMode === 'glyph' ? currentGlyph : $('[data-word-input]').value.trim();
+      const target = trainingTarget();
       if (!target) throw new Error('Gib zuerst die Wortprobe ein.');
       if (currentMode === 'glyph' && Array.from(target).length !== 1) throw new Error('Wähle genau ein Zeichen.');
       if (currentMode === 'word' && (Array.from(target).length > 40 || /\s/.test(target))) throw new Error('Eine Wortprobe darf höchstens 40 Zeichen und keine Leerzeichen enthalten.');
+      if (captured.length && /[\p{L}\p{N}]/u.test(target) && captured.every(stroke => stroke.points.length === 1))
+        throw new Error('Schreibe die Probe mit einem Strich auf die Fläche.');
       const sample = Core.normalizeCapture(captured, BASELINE, X_HEIGHT);
-      const isGlyph = currentMode === 'glyph';
+      const isGlyph = currentMode === 'glyph' || (currentMode === 'guide' && target.length === 1);
+      if (!isGlyph && Object.hasOwn(Object.prototype, target)) throw new Error('Bitte wähle eine andere Wortprobe.');
       const bucket = isGlyph ? (profile.glyphs[target] ||= []) : (profile.words[target] ||= []);
       const previous = bucket.slice();
       if ($('[data-replace-sample]').checked && bucket.length) bucket[bucket.length - 1] = sample;
       else {
-        if (bucket.length >= Core.MAX_SAMPLES) throw new Error('Für dieses Zeichen gibt es bereits 8 Varianten. Aktiviere „Vorhandene Variante ersetzen“ oder trainiere ein anderes Zeichen.');
+        if (bucket.length >= Core.MAX_SAMPLES) throw new Error('Für dieses Zeichen gibt es bereits 8 Varianten. Aktiviere „Letzte Variante ersetzen“ oder trainiere ein anderes Zeichen.');
         bucket.push(sample);
       }
       profile.updatedAt = Date.now();
       try { Core.validateProfile(profile); store(); }
       catch (error) { if (previous.length) bucket.splice(0, bucket.length, ...previous); else isGlyph ? delete profile.glyphs[target] : delete profile.words[target]; throw error; }
-      captured = []; paintTraining(); renderTraining();
+      if (currentMode === 'guide') guideTarget = Core.STEPS.find(step => !variants(step)) || target;
+      invalidatePreview();
+      renderTraining();
       $('[data-replace-sample]').checked = false;
       $('[data-training-status]').textContent = 'Probe für „' + target + '“ gespeichert (' + bucket.length + ' Variante(n)).';
     } catch (error) { $('[data-training-status]').textContent = error.message; }
@@ -279,14 +341,24 @@
   function deleteProfile() {
     const profile = selectedProfile();
     if (!profile) return;
-    const confirm = window.FederwerkDialog?.confirm
-      ? window.FederwerkDialog.confirm('„' + profile.name + '“ und alle lokalen Schreibproben endgültig löschen?', { title: 'Profil löschen', okLabel: 'Löschen', danger: true })
-      : Promise.resolve(window.confirm('Profil „' + profile.name + '“ löschen?'));
-    confirm.then(ok => {
-      if (!ok) return;
-      profiles = profiles.filter(item => item.id !== profile.id); selectedId = profiles[0]?.id || '';
-      store(); updateProfileLists(); $('[data-training-status]').textContent = 'Profil und Schreibproben gelöscht.';
-    }).catch(error => { $('[data-training-status]').textContent = 'Löschen fehlgeschlagen: ' + error.message; });
+    $('[data-confirm-delete] p').textContent = '„' + profile.name + '“ und alle lokalen Proben löschen?';
+    $('[data-confirm-delete]').hidden = false;
+    $('[data-cancel-delete]').focus();
+  }
+  $('[data-cancel-delete]').onclick = () => { $('[data-confirm-delete]').hidden = true; };
+  $('[data-remove]').onclick = () => {
+    if ($('[data-confirm-delete]').hidden) return;
+    profiles = profiles.filter(item => item.id !== selectedId);
+    try {
+      store(); guideTarget = ''; resetCapture(); updateProfileLists();
+      $('[data-storage-error]').textContent = 'Profil und Schreibproben gelöscht.';
+    } catch (error) {
+      guideTarget = ''; load(); updateProfileLists(); $('[data-storage-error]').textContent = error.message;
+    }
+  };
+  function restricted() {
+    const context = window.FederwerkSmartInkHost?.context();
+    return context?.guest || context?.readonly || context?.book?._guestSession;
   }
   function getHost() {
     const host = window.FederwerkSmartInkHost;
@@ -298,14 +370,16 @@
     return context;
   }
   function openTraining() {
+    if (restricted()) return;
     lastTrigger = document.activeElement;
-    load(); updateProfileLists(); switchTab('profiles');
+    guideTarget = ''; load(); updateProfileLists(); switchTab('profiles');
     dialog.showModal();
     if (!profiles.length) $('[data-profile-name]').focus();
   }
   function openInsert() {
+    if (restricted()) return;
     lastTrigger = document.activeElement;
-    load(); updateProfileLists();
+    guideTarget = ''; load(); updateProfileLists();
     try {
       const context = getHost();
       $('[data-x]').value = Math.round(context.dimensions.width * 0.08);
@@ -323,7 +397,7 @@
   function switchTab(tab) {
     dialog.querySelectorAll('[data-panel]').forEach(panel => panel.hidden = panel.dataset.panel !== tab);
     dialog.querySelectorAll('[data-tab]').forEach(button => button.setAttribute('aria-current', String(button.dataset.tab === tab)));
-    if (tab === 'insert') updateProfileLists();
+    $('[data-confirm-delete]').hidden = true;
   }
   function preview() {
     try {
@@ -351,9 +425,10 @@
       previewCanvas.dataset.generatedWidth = String(generated.width);
       previewCanvas.dataset.generatedHeight = String(generated.height);
       $('[data-insert-status]').textContent =
-        generated.strokes.length + ' editierbare Striche · ' + generated.points + ' Punkte · Vorschau-Seed ' + previewSeed.slice(-8) +
+        generated.strokes.length + ' editierbare Striche · ' + generated.points + ' Punkte' +
         ' · ' + Math.round(Core.profileBytes(profile) / 1024) + ' KB Profil';
       $('[data-commit]').disabled = !generated.strokes.length;
+      previewCanvas.scrollIntoView({ block: 'center' });
     } catch (error) {
       previewStrokes = []; previewContext.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
       $('[data-insert-status]').textContent = error.message;
@@ -386,52 +461,64 @@
   function getChatAnswer() {
     const answer = window.FederwerkChat?.latestAnswer?.();
     if (!answer) { $('[data-insert-status]').textContent = 'Im aktuellen KI-Chat gibt es noch keine Antwort.'; return; }
+    invalidatePreview();
     $('[data-insert-text]').value = answer.slice(0, Core.MAX_TEXT);
     $('[data-insert-status]').textContent = 'Letzte KI-Antwort übernommen. Prüfe den Text und erstelle die Vorschau.';
     $('[data-insert-text]').focus();
   }
 
+  $('[data-mode="guide"]').onclick = () => { currentMode = 'guide'; syncTrainingMode(); };
+  $('[data-word-input]').oninput = syncTrainingMode;
+  $('[data-try]').onclick = () => {
+    const input = $('[data-insert-text]');
+    if (input.value && input.value !== Core.LESSON && !window.confirm('Bisherigen Entwurf durch den Übungssatz ersetzen?')) return;
+    invalidatePreview();
+    input.value = Core.LESSON;
+    switchTab('insert');
+    input.focus();
+  };
   $('[data-close]').onclick = () => dialog.close();
   $('[data-create-profile]').onclick = createProfile;
   $('[data-delete-profile]').onclick = deleteProfile;
   $('[data-rename-profile]').onclick = renameProfile;
   $('[data-save-sample]').onclick = addSample;
-  $('[data-clear-sample]').onclick = () => { captured = []; paintTraining(); $('[data-training-status]').textContent = 'Schreibfläche geleert.'; };
+  $('[data-clear-sample]').onclick = () => { resetCapture(); $('[data-training-status]').textContent = 'Schreibfläche geleert.'; };
   $('[data-mode="glyph"]').onclick = () => { currentMode = 'glyph'; syncTrainingMode(); };
   $('[data-mode="word"]').onclick = () => { currentMode = 'word'; syncTrainingMode(); };
   glyphSelect.onchange = () => { currentGlyph = glyphSelect.value; syncTrainingMode(); };
-  profileSelect.onchange = () => { selectedId = profileSelect.value; updateProfileLists(); };
+  profileSelect.onchange = () => { selectedId = profileSelect.value; guideTarget = ''; updateProfileLists(); };
   dialog.querySelectorAll('[data-tab]').forEach(button => button.onclick = () => switchTab(button.dataset.tab));
   $('[data-preview]').onclick = preview;
   $('[data-commit]').onclick = commit;
   $('[data-chat]').onclick = getChatAnswer;
   function invalidatePreview() {
+    previewContext.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
     if (!previewStrokes.length) return;
     previewStrokes = []; previewTarget = '';
-    previewContext.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
     $('[data-commit]').disabled = true;
     $('[data-insert-status]').textContent = 'Text oder Stil geändert. Erstelle eine neue Vorschau.';
   }
   for (const selector of ['[data-insert-text]', '[data-insert-profile]', '[data-size]', '[data-line-gap]', '[data-color]'])
     $(selector).addEventListener('input', invalidatePreview);
-  insertProfile.addEventListener('change', invalidatePreview);
+  insertProfile.addEventListener('change', () => { selectedId = insertProfile.value; guideTarget = ''; updateProfileLists(); });
   $('[data-size]').oninput = event => $('[data-size-label]').value = event.target.value;
   $('[data-line-gap]').oninput = event => $('[data-line-label]').value = event.target.value + '×';
   $('[data-paste]').onclick = async () => {
     try {
       if (!navigator.clipboard?.readText) throw new Error('Zwischenablagezugriff nicht verfügbar. Füge den Text mit Strg+V oder ⌘V ein.');
       $('[data-insert-text]').value = await navigator.clipboard.readText();
+      invalidatePreview();
       $('[data-insert-status]').textContent = 'Zwischenablage übernommen. Erstelle eine Vorschau.';
     } catch (error) { $('[data-insert-status]').textContent = error.message; }
   };
-  $('[data-go-training]').onclick = () => { dialog.close(); openTraining(); };
-  dialog.addEventListener('close', () => { previewStrokes = []; if (lastTrigger?.isConnected) lastTrigger.focus(); lastTrigger = null; });
+  $('[data-go-training]').onclick = () => { switchTab('profiles'); $('[data-profile-name]').focus(); };
+  dialog.addEventListener('close', () => { invalidatePreview(); resetCapture(); $('[data-consent]').checked = false; if (lastTrigger?.isConnected) lastTrigger.focus(); lastTrigger = null; });
 
   window.openSmartInkSettings = openTraining;
   window.openSmartInkInsert = openInsert;
   window.addEventListener('storage', event => {
-    if (event.key !== STORAGE_KEY) return;
-    load(); updateProfileLists();
+    if (!dialog.open || (event.key !== null && event.key !== STORAGE_KEY)) return;
+    guideTarget = ''; load(); updateProfileLists();
   });
-  paintTraining(); load();
+  paintTraining();
 })();

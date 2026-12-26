@@ -2,6 +2,8 @@
   width: min(760px, calc(100vw - 24px));
   max-width: 760px;
   max-height: min(92dvh, 900px);
+  margin: auto;
+  overflow: hidden;
   padding: 0;
   color: var(--text, #172033);
   background: var(--surface, #fffaf4);
@@ -10,7 +12,7 @@
   box-shadow: 0 24px 80px #17203355;
 }
 .smart-ink-dialog::backdrop { background: #17203380; backdrop-filter: blur(3px); }
-.smart-ink-shell { display: flex; flex-direction: column; max-height: min(92dvh, 900px); }
+.smart-ink-shell { display: flex; flex-direction: column; max-height: min(91dvh, 898px); }
 .smart-ink-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px 12px; border-bottom: 1px solid var(--border, #d9cfc3); }
 .smart-ink-head h2 { margin: 3px 0 0; font-size: 21px; }
 .smart-ink-eyebrow { color: var(--muted, #756c63); font-size: 10px; letter-spacing: .11em; }
@@ -29,7 +31,7 @@
 .smart-ink-create > label:first-child { flex: 1 1 220px; }
 .smart-ink-consent { display: flex !important; grid-template-columns: auto 1fr; align-items: center; max-width: 100%; }
 .smart-ink-consent input { margin: 0; }
-.smart-ink-dialog button:not(.mini-button) { min-height: 36px; border: 1px solid var(--accent, #80583e); border-radius: 9px; padding: 7px 12px; background: var(--accent, #80583e); color: #fff; font: inherit; cursor: pointer; }
+.smart-ink-dialog button:not(.mini-button) { min-height: 36px; border: 1px solid var(--accent, #80583e); border-radius: 9px; padding: 7px 12px; background: var(--accent, #80583e); color: var(--on-accent, #fff); font: inherit; cursor: pointer; }
 .smart-ink-dialog button:disabled { opacity: .5; cursor: not-allowed; }
 .smart-ink-coverage { margin: 14px 0 6px; font-weight: 650; font-size: 13px; }
 .smart-ink-mode { display: flex; gap: 8px; margin: 10px 0; }
@@ -49,8 +51,41 @@
 .smart-ink-footnote { margin-top: 8px; }
 @media (max-width: 560px) {
   .smart-ink-dialog { width: calc(100vw - 12px); max-height: 95dvh; border-radius: 14px; }
-  .smart-ink-shell { max-height: 95dvh; }
+  .smart-ink-shell { max-height: 94dvh; }
   .smart-ink-panel { padding: 12px; }
   .smart-ink-head { padding: 12px; }
   .smart-ink-tabs { padding-inline: 12px; }
+}
+.smart-ink-dialog [hidden] { display: none !important; }
+.smart-ink-dialog :is(label, input, select, textarea, button) { min-width: 0; max-width: 100%; }
+.smart-ink-dialog button { white-space: normal; overflow-wrap: anywhere; }
+.smart-ink-dialog .smart-ink-mode, .smart-ink-dialog [data-steps], .smart-ink-word-suggestions {
+  display: flex; gap: 6px; flex-wrap: wrap; margin-block: 10px;
+}
+.smart-ink-dialog :is(.smart-ink-tabs,.smart-ink-mode,[data-steps]) button {
+  font-size: 14px; padding: 7px 10px; min-height: 40px;
+}
+.smart-ink-dialog :is(.smart-ink-tabs,.smart-ink-mode,[data-steps]) button:is([aria-pressed=false],[aria-current=false]) {
+  color: inherit; background: transparent; border-color: var(--border, #d9cfc3);
+}
+.smart-ink-dialog [data-steps] button:not([data-count="0"])::after {
+  content: " ✓" attr(data-count); font-size: 11px;
+}
+.smart-ink-dialog [data-steps] button[aria-current=false]:not([data-count="0"]) {
+  color: #226248; background: #e6f4eb;
+}
+.smart-ink-sample-label strong { font-size: 21px; overflow-wrap: anywhere; }
+.smart-ink-pad { max-width: 600px; margin: auto; }
+.smart-ink-pad[width="300"] { max-width: 300px; }
+.smart-ink-dialog .smart-ink-replace { display: flex; align-items: center; }
+.smart-ink-status:empty { display: none; }
+.smart-ink-dialog [data-remove] { color: white; background: #a12c2c; border-color: #a12c2c; }
+@media (max-width: 560px) {
+  .smart-ink-dialog :is(.smart-ink-mode,.smart-ink-tabs) button { flex: 1 1 auto; font-size: 13px; padding-inline: 5px; }
+  .smart-ink-dialog .smart-ink-mode { flex-wrap: nowrap; }
+  .smart-ink-dialog .smart-ink-options > label { flex: 1 1 80px; }
+  .smart-ink-dialog .smart-ink-insert-actions button { width: 100%; }
+  .smart-ink-dialog .smart-ink-training-actions { align-items: center; }
+  .smart-ink-dialog .smart-ink-replace { order: 1; }
+  .smart-ink-dialog .smart-ink-insert-actions button, .smart-ink-dialog [data-commit] { font-size: 14px; }
 }
