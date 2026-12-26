@@ -130,8 +130,8 @@ function createAssistant() {
         input.selectionEnd = value.length;
         for (const listener of listeners.get('input') || []) listener({ target: input });
       },
-      key(key) {
-        const event = { target: input, key, prevented: false, preventDefault() { this.prevented = true; } };
+      key(key, modifiers = {}) {
+        const event = { target: input, key, ...modifiers, prevented: false, preventDefault() { this.prevented = true; } };
         for (const listener of listeners.get('keydown') || []) listener(event);
         return event;
       }
@@ -183,9 +183,8 @@ test('Space correction supports undo and increments the rejection count', async 
   const event = app.key(' ');
   assert.equal(event.prevented, true);
   assert.equal(app.input.value, 'Tastatur ');
-  app.key('Backspace');
-  app.type('Tastatur');
-  app.key('Backspace');
+  assert.equal(app.key('Backspace').prevented, true);
+  assert.equal(app.input.value, 'Tastertur');
   const state = JSON.parse(app.storage.get('fw-autocorrect-v1'));
   assert.equal(state.rejected.tastertur, 1);
 });
@@ -196,7 +195,28 @@ test('manually accepted correction supports undo and increments the rejection co
   const bar = app.body.children.find(element => element.id === 'fw-autocorrect-bar');
   bar.querySelector('.fw-ac-suggestions').children[0].onclick();
   assert.equal(app.input.value, 'Tastatur');
-  app.key('Backspace');
+  app.key('Control');
+  assert.equal(app.key('z', { ctrlKey: true }).prevented, true);
+  assert.equal(app.input.value, 'Tastertur');
   const state = JSON.parse(app.storage.get('fw-autocorrect-v1'));
   assert.equal(state.rejected.tastertur, 1);
+});
+
+test('clearing a sent draft dismisses suggestions even after switching languages', async () => {
+  const app = await createAssistant();
+  app.type('Tastertur');
+  const bar = app.body.children[0];
+  assert.ok(bar.classList.contains('visible'));
+  app.type('');
+  app.autocorrect.setLanguage('de');
+  assert.equal(bar.classList.contains('visible'), false);
+});
+
+test('moving the caret before Backspace leaves native deletion alone', async () => {
+  const app = await createAssistant();
+  app.type('Tastertur');
+  app.key(' ');
+  app.input.selectionStart = app.input.selectionEnd = 2;
+  assert.equal(app.key('Backspace').prevented, false);
+  assert.equal(JSON.parse(app.storage.get('fw-autocorrect-v1')).rejected.tastertur, undefined);
 });

@@ -21,7 +21,7 @@
       const before = n.textContent.slice(0, sel.anchorOffset), m = before.match(/[\p{L}'’-]+$/u);
       return m ? { word: m[0], start: sel.anchorOffset - m[0].length, end: sel.anchorOffset, node: n, rich: true } : null;
     }
-    const p = el.selectionStart; if (p == null) return null;
+    const p = el.selectionStart; if (p == null || p !== el.selectionEnd) return null;
     const before = el.value.slice(0, p), m = before.match(/[\p{L}'’-]+$/u);
     return m ? { word: m[0], start: p - m[0].length, end: p, rich: false } : null;
   };
@@ -106,6 +106,7 @@
   let lastApplied = null;
   function positionBar(el) {
     if (!bar || !el || !bar.classList.contains('visible')) return;
+    bar.style.display = '';
     const viewport = window.visualViewport;
     const leftEdge = viewport ? viewport.offsetLeft : 0;
     const topEdge = viewport ? viewport.offsetTop : 0;
@@ -122,16 +123,22 @@
       input.left + input.width / 2 - panel.width / 2,
       leftEdge + width - panel.width - margin
     ));
-    const above = input.top - panel.height - margin;
-    const below = input.bottom + margin;
-    const y = above >= topEdge + margin ? above
-      : below + panel.height <= topEdge + height - margin ? below
-        : Math.max(topEdge + margin, topEdge + height - panel.height - margin);
+    const roomAbove = input.top - topEdge - 2 * margin;
+    const roomBelow = topEdge + height - input.bottom - 2 * margin;
+    const useAbove = roomAbove >= panel.height || roomAbove >= roomBelow;
+    const room = useAbove ? roomAbove : roomBelow;
+    if (room < 48) {
+      bar.style.display = 'none';
+      return;
+    }
+    bar.style.maxHeight = Math.min(height - 16, room) + 'px';
+    const y = useAbove ? input.top - bar.getBoundingClientRect().height - margin : input.bottom + margin;
+
     bar.style.left = `${x}px`;
     bar.style.top = `${y}px`;
   }
   function repositionBar() {
-    if (active && bar && bar.classList.contains('visible')) positionBar(active.el);
+    if (active && bar && bar.classList.contains('visible')) window.requestAnimationFrame(() => { if (active) positionBar(active.el); });
   }
   window.addEventListener('resize', repositionBar);
   window.addEventListener('scroll', repositionBar, true);
@@ -172,7 +179,7 @@
     if (wordIsKnown) candidates = [];
     suggestions.innerHTML = '';
     const show = candidates.slice(0,3);
-    if (show.length) show.forEach(word => { const btn=document.createElement('button');btn.type='button';btn.className='fw-ac-chip';btn.textContent=word;btn.title='Vorschlag übernehmen';btn.onclick=()=>apply(word);suggestions.appendChild(btn); });
+    if (show.length) show.forEach(word => { const btn=document.createElement('button');btn.type='button';btn.className='fw-ac-chip';btn.textContent=word;btn.title='Vorschlag übernehmen';btn.onmousedown=e=>e.preventDefault();btn.onclick=()=>apply(word);suggestions.appendChild(btn); });
     else { b.classList.remove('visible'); return; }
     const rows = records().slice(0,3); history.innerHTML = rows.length ? '<span class="fw-ac-history-title">Lernverlauf</span>'+rows.map(r=>{const total=r.count+r.rejected, pct=total?Math.round(r.rejected/total*100):0;return '<div class="fw-ac-row"><span>'+escapeHtml(r.bad)+' → '+escapeHtml(r.good)+'</span><span class="fw-ac-meter"><i style="width:'+pct+'%"></i></span><small>'+r.rejected+'× zurück</small></div>';}).join('') : '';
     b.classList.add('visible');
@@ -180,39 +187,86 @@
   }
   function escapeHtml(s) { return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function markWord(word) { const k=fold(word); if(k.length>1) state.words[k]=(state.words[k]||0)+1; }
-  function apply(word) {
-    if (!active) return;
-    const {el,token}=active, old=token.word;
-    if (token.rich) { const r=document.createRange();r.setStart(token.node,token.start);r.setEnd(token.node,token.end);r.deleteContents();const n=document.createTextNode(word);r.insertNode(n);r.setStartAfter(n);r.collapse(true);const s=getSelection();s.removeAllRanges();s.addRange(r); }
-    else { el.setRangeText(word,token.start,token.end,'end'); }
-    const k=fold(old), previous=state.learned[k]; state.learned[k]={good:word,count:(previous?.count||0)+1}; markWord(word);save();
-    lastApplied = { el, key:k, word:fold(word), at:Date.now(), trailingSpaceBackspace:false, caret:el.isContentEditable?null:el.selectionStart };
-    el.dispatchEvent(new Event('input',{bubbles:true}));
+  function dismiss() {
+    active = lastApplied = null;
+    bar?.classList.remove('visible');
   }
-  document.addEventListener('input', e => { if(!isTarget(e.target))return;if(!state.enabled){if(bar)bar.classList.remove('visible');return;}const t=tokenAtCaret(e.target);if(t)render(e.target,t);else if(bar)bar.classList.remove('visible'); });
+
+  function replace(el, token, text) {
+    if (!token.rich) {
+      el.setRangeText(text, token.start, token.end, 'end');
+      return;
+    }
+    token.node.replaceData(token.start, token.end - token.start, text);
+    getSelection().collapse(token.node, token.start + text.length);
+  }
+
+  function apply(word, space = '', target = active) {
+    if (!target) return;
+    const { el, token } = target;
+    el.focus?.({ preventScroll: true });
+    const current = tokenAtCaret(el);
+    if (!current || current.start !== token.start || current.node !== token.node || current.word !== token.word) return dismiss();
+    const text = word + space;
+    replace(el, token, text);
+    const key = fold(token.word);
+    state.learned[key] = { good: word, count: (state.learned[key]?.count || 0) + 1 };
+    markWord(word);
+    save();
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    lastApplied = { el, key, token, text, at: Date.now() };
+  }
+
+  function undo(el, change) {
+    if (!change || change.el !== el || Date.now() - change.at > 10000) return false;
+    const { token, text, key } = change;
+    const end = token.start + text.length;
+    if (token.rich) {
+      const sel = getSelection();
+      if (!sel.isCollapsed || sel.anchorNode !== token.node || sel.anchorOffset !== end) return false;
+    } else if (el.selectionStart !== end || el.selectionEnd !== end) return false;
+    if ((token.rich ? token.node.data : el.value).slice(token.start, end) !== text) return false;
+    replace(el, { ...token, end }, token.word);
+    state.rejected[key] = (state.rejected[key] || 0) + 1;
+    save();
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+
+  document.addEventListener('focusout', e => {
+    if (isTarget(e.target) && !bar?.contains(e.relatedTarget)) dismiss();
+  });
+  document.addEventListener('input', e => {
+    if (!isTarget(e.target)) return;
+    dismiss();
+    const token = state.enabled && !e.isComposing && tokenAtCaret(e.target);
+    if (token) render(e.target, token);
+  });
   document.addEventListener('keydown', e => {
-    const el=e.target;if(!state.enabled||!isTarget(el))return;
-    const t=tokenAtCaret(el);
-    if (e.key===' ' && t) {
-      const k=fold(t.word), learned=state.learned[k], lang=state.language||'auto';
-      const d=lang==='de'?COMMON.de:lang==='en'?COMMON.en:{...COMMON.de,...COMMON.en};
-      const models=modelsForLanguage(lang);
-      const candidate=!isKnownWord(t.word,models) ? (learned?.good||d[k]) : null;
-      if(candidate){e.preventDefault();apply(candidate);if(el.isContentEditable){document.execCommand('insertText',false,' ');}else el.setRangeText(' ',el.selectionStart,el.selectionEnd,'end');if(lastApplied){lastApplied.trailingSpaceBackspace=true;if(!el.isContentEditable)lastApplied.caret=el.selectionStart;}return;}
-      markWord(t.word);
-      if(spell.de && spell.en && !modelKnows(spell.de,t.word) && !modelKnows(spell.en,t.word)) {
-        const guesses=dictionarySuggestions(t.word,[spell.de,spell.en]);
-        if(!guesses.length){spell.de.personal(t.word);spell.en.personal(t.word);}
-      }
+    const el = e.target;
+    if (!state.enabled || !isTarget(el) || e.defaultPrevented || e.isComposing) return;
+    if (e.key === 'Control' || e.key === 'Meta') return;
+    const change = lastApplied;
+    lastApplied = null;
+    if (e.key === 'Backspace' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === 'z')) {
+      if (undo(el, change)) e.preventDefault();
+      return;
+    }
+    if (e.key !== ' ') return;
+    const token = tokenAtCaret(el);
+    if (!token) return;
+    const key = fold(token.word);
+    const lang = state.language || 'auto';
+    const models = modelsForLanguage(lang);
+    const common = lang === 'auto' ? { ...COMMON.de, ...COMMON.en } : COMMON[lang];
+    const learned = state.learned[key]?.good;
+    const word = learned && isKnownWord(learned, models) ? learned : common[key];
+    if (typeof word === 'string' && !isKnownWord(token.word, models) && !(state.rejected[key] >= 2)) {
+      e.preventDefault();
+      apply(word, ' ', { el, token });
+    } else {
+      markWord(token.word);
       save();
     }
-    if (e.key==='Backspace' && t) {
-      const applied=lastApplied, row=applied && state.learned[applied.key];
-      if(applied && applied.el===el && applied.word===fold(t.word) && Date.now()-applied.at<10000 && row){state.rejected[applied.key]=(state.rejected[applied.key]||0)+1;save();lastApplied=null;if(active)render(el,t);}
-      else lastApplied = null;
-    } else if (e.key==='Backspace' && lastApplied && lastApplied.trailingSpaceBackspace && lastApplied.el===el && Date.now()-lastApplied.at<10000) {
-      lastApplied.trailingSpaceBackspace = false;
-      if(!el.isContentEditable && lastApplied.caret === el.selectionStart && el.value.charAt(el.selectionStart - 1) === ' ') lastApplied.caret--;
-    } else if (e.key !== ' ') lastApplied = null;
   });
 })();
