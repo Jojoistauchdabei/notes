@@ -52,7 +52,7 @@ patch(
 // const CACHE = 'federwerk-v1.7.0' → 'federwerk-v1.7.5'
 patch(
   'sw.js',
-  /(const CACHE\s*=\s*'federwerk-v)[\d.]+(')/,
+  /(const CACHE\s*=\s*'federwerk-v)[\d.]+((?:-scope\d+)?')/,
   `$1${version}$2`,
   'sw-cache'
 );

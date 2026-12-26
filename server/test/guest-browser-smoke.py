@@ -20,9 +20,11 @@ with tempfile.TemporaryDirectory() as d:
             owner=owner_ctx.new_page()
             owner.goto(url,wait_until='domcontentloaded')
             owner.wait_for_function('window.FederwerkLive && window.FederwerkApi && window.state')
-            owner.evaluate("async ()=>{await FederwerkApi.register('owner@example.org','test-password-123','Owner');}")
-            owner.locator('#createMenu summary').click()
-            owner.get_by_role('button',name='Notizbuch',exact=True).click()
+            with owner.expect_navigation(wait_until='load'):
+                owner.evaluate("() => { void FederwerkApi.register('owner@example.org','test-password-123','Owner'); }")
+            owner.evaluate("async () => { await window.federwerkReady; await FederwerkSync.syncNow(); }")
+            owner.locator('#createMenu').click()
+            owner.locator('#creationWheel button',has_text='Notizbuch').click()
             owner.wait_for_function('openBook() && currentPage()')
             orig=owner.evaluate('openBook().id')
             owner.evaluate("FederwerkLive.openDialog('host')")
@@ -47,7 +49,7 @@ with tempfile.TemporaryDirectory() as d:
             guest.locator("#liveOverlay").wait_for(state="hidden")
             canvas=guest.locator('#stage').bounding_box()
             assert canvas and canvas['width']>0
-            x,y=canvas['x']+canvas['width']*.45,canvas['y']+canvas['height']*.4
+            x,y=canvas['x']+canvas['width']*.45,canvas['y']+min(canvas['height'], guest.viewport_size['height']-canvas['y'])*.4
             guest.mouse.move(x,y);guest.mouse.down();guest.mouse.move(x+55,y+20,steps=6);guest.mouse.up()
             guest.wait_for_function('currentPage().strokes.length>=1')
             owner.wait_for_function("(bookId)=>state.books.find(b=>b.id===bookId).pages[0].strokes.length>=1",arg=orig,timeout=20000)
@@ -74,7 +76,7 @@ with tempfile.TemporaryDirectory() as d:
             reader.locator('#liveOverlay').wait_for(state='hidden')
             assert reader.evaluate('FederwerkLive.isReadonlyGuest()')
             n=reader.evaluate('currentPage().strokes.length')
-            box=reader.locator('#stage').bounding_box(); x,y=box['x']+box['width']*.45, box['y']+box['height']*.4
+            box=reader.locator('#stage').bounding_box(); x,y=box['x']+box['width']*.45, box['y']+min(box['height'], reader.viewport_size['height']-box['y'])*.4
             reader.mouse.move(x,y);reader.mouse.down();reader.mouse.move(x+50,y+25,steps=6);reader.mouse.up()
             assert reader.evaluate('currentPage().strokes.length')==n
             print('PASS: read guest sees content and canvas rejects a stroke',flush=True)

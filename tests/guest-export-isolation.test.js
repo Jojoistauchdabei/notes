@@ -14,7 +14,7 @@ test('temporary guest books are excluded from fallback persistence and whole-lib
   const guest={id:'guest',title:'Guest secret',pages:[{texts:[{html:'Private guest text'}]}],_guestSession:true};
   const state={books:[own,guest],folders:[],openBookId:'guest',openPageId:'guest-page'};
   let saved, exported;
-  const ctx=vm.createContext({state,LS_KEY:'test',localStorage:{setItem:(k,v)=>saved=JSON.parse(v)},
+  const ctx=vm.createContext({state,clearTimeout,saveTimer:null,LS_KEY:'test',localStorage:{setItem:(k,v)=>saved=JSON.parse(v)},
     contentRevision:()=>'', libraryRevision:'',syncSplitToState(){},ensureFoldersLocal(){},pushFoldersToMirror(){},
     setSaveStatus(){},withFormatMeta:v=>v,download:(name,text)=>exported=JSON.parse(text),alert:msg=>{throw new Error(msg);}});
   vm.runInContext(section('permanentBooks','persistSoon')+section('exportAllJSON','exportBookJSON'),ctx);

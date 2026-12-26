@@ -327,6 +327,10 @@ for (const rel of ['js/gnpdf-worker.js', 'js/vendor/handwriting-worker.js', 'js/
     'icons/icon-192.png',
     'icons/icon-512.png',
   ];
+  // The head loads these before the app bundle, even on the first offline reload.
+  for (const asset of ['js/themes.js', 'css/themes/papier.css', 'css/excalidraw.css', 'css/excalidraw-app.css']) {
+    if (fs.existsSync(path.join(dist, asset))) shell.push(asset);
+  }
   // Die Empfängerseite gehört zur Shell: eine Präsentation muss auch ohne Netz
   // starten können, sonst ist ausgerechnet beim Zeigen alles weg. Dasselbe gilt
   // für den Markdown-Editor – inklusive Parser und .wasm.

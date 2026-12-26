@@ -2,7 +2,9 @@
 (() => {
   'use strict';
   const Core = window.FederwerkSmartInkCore;
-  const STORAGE_KEY = 'federwerk.smartInk.v1';
+  const scope = window.FederwerkScope;
+  if (!scope?.prefix) return;
+  const STORAGE_KEY = scope.prefix + 'federwerk.smartInk.v1';
   const MAX_PROFILES = 12;
   const BASELINE = 132;
   const X_HEIGHT = 54;

@@ -21,9 +21,18 @@ with tempfile.TemporaryDirectory() as d:
             original=owner_ctx.new_page()
             original.goto(url,wait_until='domcontentloaded')
             original.wait_for_function('window.FederwerkApi && window.state')
-            original.evaluate("async ()=>{await FederwerkApi.register('owner@example.org','test-password-123','Owner');}")
-            original.locator('#createMenu summary').click()
-            original.get_by_role('button',name='Textdokument · WordCraft',exact=True).click()
+            with original.expect_navigation(wait_until='load'):
+                original.evaluate("() => { void FederwerkApi.register('owner@example.org','test-password-123','Owner'); }")
+            original.evaluate("async () => { await window.federwerkReady; await FederwerkSync.syncNow(); }")
+            # Shared plain text is a Writer action. New documents now open in ArtCraft.
+            original.wait_for_function('window.FederwerkScope?.id')
+            original.evaluate("""async () => {
+                await window.federwerkReady;
+                const book = FederwerkOfficeDoc.create('doc','QA');
+                window.state.books.unshift(book);
+                persistNow();
+                FederwerkOfficeWriter.openBook(book.id);
+            }""")
             original.locator('#officeBlocks [contenteditable=true]').first.fill('Ausgangstext')
             original.locator('.office-actions summary').click()
             original.get_by_role('button',name='Geteilte Textkopie (WordCraft)').click()
