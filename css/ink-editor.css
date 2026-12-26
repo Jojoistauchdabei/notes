@@ -258,3 +258,12 @@ body.split-on .ink-editor .split-pane.active {outline:2px solid #deba95}
 .p2p-grid textarea {width:100%;box-sizing:border-box;font:12px/1.4 ui-monospace,monospace;padding:8px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);resize:vertical}
 .p2p-bt-row {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
 .p2p-status {margin-top:10px;font-size:13px;min-height:20px;padding:8px 10px;border-radius:10px;background:var(--surface);border:1px solid var(--border)}
+
+.ink-editor .ink-rail .ink-rail-add {
+  color:#503421; background:#f7e5d1; border:1px solid #aa7954;
+  min-height:46px; flex:none; touch-action:manipulation;
+}
+.ink-editor .ink-rail .ink-rail-add:hover { background:#efd0ac }
+:root[data-scheme="dark"] .ink-rail .ink-rail-add { background:#503421; color:#fff3df; border-color:#cd9f77 }
+:root[data-scheme="dark"] .ink-rail .ink-rail-add:hover { background:#68462e }
+.ink-rail .ink-rail-add:focus-visible { outline:3px solid currentColor; outline-offset:2px }

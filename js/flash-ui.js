@@ -67,6 +67,15 @@
 
   /* ---------- Öffnen / Schließen ---------- */
 
+  var returnFocus;
+  function fitDeck() {
+    var viewport = window.visualViewport;
+    var overlay = $('flashOverlay');
+    if (!viewport || !overlay) return;
+    overlay.style.height = viewport.height + 'px';
+    overlay.style.top = viewport.offsetTop + 'px';
+    if (overlay.contains(document.activeElement)) document.activeElement.scrollIntoView({block:'nearest'});
+  }
   function openDeckView(id, ev) {
     if (ev) { try { ev.stopPropagation(); } catch (e) { /* ignore */ } }
     var s = S();
@@ -78,7 +87,12 @@
     listQuery = ''; listFilter = 'all'; listSort = 'due';
     pendingImg = { frontImg: null, backImg: null };
     var ov = $('flashOverlay');
+    returnFocus = document.activeElement;
     if (ov) ov.classList.add('active');
+    window.visualViewport?.addEventListener('resize', fitDeck);
+    window.visualViewport?.addEventListener('scroll', fitDeck);
+    fitDeck();
+    $('flashTabCards')?.focus();
     renderDeck();
   }
   function openDeckLearn(id, ev) {
@@ -95,6 +109,9 @@
   function closeDeckView() {
     var ov = $('flashOverlay');
     if (ov) ov.classList.remove('active');
+    window.visualViewport?.removeEventListener('resize', fitDeck);
+    window.visualViewport?.removeEventListener('scroll', fitDeck);
+    returnFocus?.focus();
     deckId = null;
     session = [];
     try { if (typeof renderLibrary === 'function') renderLibrary(); } catch (e) { /* ignore */ }
@@ -157,6 +174,7 @@
     resetForm();
     touch();
     renderDeck();
+    $('flashFront')?.focus();
   }
   async function deleteCard(id, ev) {
     if (ev) { try { ev.stopPropagation(); } catch (e) { /* ignore */ } }
@@ -363,11 +381,11 @@
     var s = FC().deckStats(b, Date.now());
     var ret = (s.retention == null) ? '–' : String(s.retention).replace('.', ',') + ' %';
     return '<div class="flash-stats">'
-      + '<span title="Karten gesamt">🂠 ' + s.total + '</span>'
+      + '<span title="Karten gesamt">' + s.total + ' gesamt</span>'
       + '<span title="Heute fällig" class="flash-due">⏰ ' + s.due + ' fällig</span>'
       + '<span title="Neue Karten">✨ ' + s.fresh + ' neu</span>'
       + '<span title="Gelernte Karten">📚 ' + s.learned + ' gelernt</span>'
-      + '<span title="Trefferquote">🎯 ' + ret + '</span>'
+      + '<span title="Trefferquote">Quote ' + ret + '</span>'
       + '</div>';
   }
 
@@ -449,7 +467,7 @@
       if (sEl) sEl.value = listSort;
     } catch (e2) { /* Controls optional */ }
     renderCardList();
-    if (foot) foot.innerHTML = '<span style="font-size:12px;opacity:.75">SM-2 plant Fälligkeiten · Bilder landen im lokalen Blob-Store · Export löst sie als dataURL auf.</span>';
+    if (foot) foot.innerHTML = '<span style="font-size:12px;opacity:.75">Strg oder ⌘ + Enter zum Speichern</span>';
   }
 
   /* ---------- Lernstand-Liste: Filter / Sortierung / Suche ---------- */
@@ -705,6 +723,20 @@
     try {
       var ov = $('flashOverlay');
       if (!ov || !ov.classList.contains('active')) return;
+      if (e.isComposing || e.defaultPrevented || !ov.contains(e.target)) return;
+      if (e.key === 'Escape') { e.preventDefault(); closeDeckView(); return; }
+      if (e.key === 'Tab') {
+        var items = Array.from(ov.querySelectorAll('button,input,textarea,select,a[href]'))
+          .filter(function (item) { return !item.disabled && item.getClientRects().length; });
+        var first = items[0], last = items[items.length - 1];
+        if (e.target === (e.shiftKey ? first : last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && e.target.matches('#flashFront,#flashBack')) {
+        e.preventDefault(); saveCard(); return;
+      }
       if (mode !== 'learn') return;
       if (/INPUT|TEXTAREA|SELECT/.test((e.target && e.target.tagName) || '')) return;
       if (e.code === 'Space') { e.preventDefault(); if (!flipped) flip(); }

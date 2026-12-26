@@ -691,7 +691,7 @@
 
         <section class="settings-section" aria-labelledby="setAbout">
           <h3 class="settings-title" id="setAbout">Über</h3>
-          <div class="settings-status">Federwerk v1.9.0 · Gedanken von deiner Hand.</div>
+          <div class="settings-status">Federwerk <span id="settingsBuild">Entwicklungsstand</span> · Gedanken von deiner Hand.</div>
           <div class="settings-actions">
             <a class="mini-button" href="agent.html" target="_blank" rel="noopener">KI-Agent / MCP</a>
             <a class="mini-button" href="docs/mcp.md" target="_blank" rel="noopener">MCP-Doku</a>
@@ -746,7 +746,7 @@
   </div>
 
   <!-- FLASH-OVERLAY: Karteikarten-Deck (Verwalten + SM-2-Lernmodus) -->
-  <div id="flashOverlay" class="editor-overlay" onclick="if (event.target === this) closeDeckView()">
+  <div id="flashOverlay" role="dialog" aria-modal="true" aria-labelledby="flashTitle" class="editor-overlay" onclick="if (event.target === this) closeDeckView()">
     <div class="editor-modal flash-modal">
       <div class="editor-header">
         <div class="editor-header-title" id="flashTitle">🂠 DECK</div>
