@@ -549,6 +549,22 @@
   </div>
 
   <!-- SERVER-OVERLAY: Anmeldung, Datei-Sync mit Speicheroptimierung -->
+  <dialog id="legacyDialog" aria-labelledby="legacyTitle">
+    <h2 id="legacyTitle">Alte Dokumente übernehmen</h2>
+    <p id="legacyTarget"></p>
+    <p>Nur auf einem eigenen Gerät fortfahren. Die Originale bleiben unverändert. Schließe vorher weitere Federwerk-Tabs.</p>
+    <label id="legacyKindLabel">Quelle
+      <select id="legacyKind"><option value="books">Bibliothek</option><option value="markdown">Markdown</option></select>
+    </label>
+    <div id="legacyList"></div>
+    <label id="legacyConsent" hidden><input type="checkbox" id="legacyCheck"> Die Auswahl gehört mir. Ich möchte sie in das angezeigte Ziel kopieren.</label>
+    <p role="status" id="legacyStatus"></p>
+    <div class="settings-actions">
+      <button type="button" class="mini-button" id="legacyCancel">Abbrechen</button>
+      <button type="button" class="mini-button" id="legacyNext">Vorschau laden</button>
+    </div>
+  </dialog>
+
   <!-- ===== Einstellungen & Konto =====
        Account, Darstellung, Sync und Liveshare an einem Ort. Der
        Liveshare- und Cloud-Status leben nur noch hier – nicht mehr in der
@@ -568,6 +584,7 @@
           <div class="settings-actions">
             <button type="button" class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.openSettings()">Anmelden / Konto verwalten</button>
             <button type="button" class="mini-button" onclick="window.FederwerkFilesUI && FederwerkFilesUI.logout()">Abmelden</button>
+            <button type="button" class="mini-button" id="legacyOpen">Alte Dokumente übernehmen</button>
           </div>
         </section>
 
@@ -1064,6 +1081,8 @@
   <script src="js/present.js"></script>
   <script src="js/sha256.js"></script>
   <script src="js/api.js"></script>
+  <script src="js/md-store.js"></script>
+  <script src="js/legacy-import.js"></script>
   <script src="js/timetable.js"></script>
   <script src="js/iserv.js"></script>
   <script src="js/appwrite-files.js"></script>

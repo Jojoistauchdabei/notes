@@ -31,7 +31,7 @@
   let saveTimer = null;
 
   const Store = {
-    init, saveSoon, saveNow,
+    init, saveSoon, saveNow, importCopies,
     putBlob, putDataUrl,
     url, dataUrl,
     inlineBook, extractBook,
@@ -391,6 +391,51 @@
   }
 
   /* ---------- State-Persistenz ---------- */
+  // The new books, their images and the retry markers commit together.
+  async function importCopies(state, {copies, blobs}, check, signal) {
+    const db = await openDb();
+    if (!db) throw new Error('Lokaler Speicher ist nicht verfügbar.');
+    check();
+    const tx = db.transaction([KV, BLOBS], 'readwrite');
+    const kv = tx.objectStore(KV), added = [], used = new Set();
+    return new Promise((resolve, reject) => {
+      let failure;
+      const abort = () => { try { tx.abort(); } catch {} };
+      signal.addEventListener('abort', abort, {once:true});
+      tx.onabort = () => {
+        signal.removeEventListener('abort', abort);
+        reject(failure || tx.error || new Error('Übernahme abgebrochen.'));
+      };
+      tx.oncomplete = () => {
+        signal.removeEventListener('abort', abort);
+        state.books.unshift(...added);
+        resolve(added.length);
+      };
+      const previous = kv.get(STATE_KEY);
+      const markers = kv.get('legacyImports');
+      markers.onsuccess = () => {
+        try {
+          check();
+          const seen = new Set(markers.result || []);
+          for (const {key,book} of copies) {
+            if (seen.has(key)) continue;
+            added.push(book); seen.add(key);
+            for (const ref of collectRefs(book)) if (isBlobRef(ref)) used.add(blobId(ref));
+          }
+          if (!added.length) return;
+          const saved = parseLegacy(previous.result);
+          if (previous.result != null && (!saved ||
+              persistJson({books:saved.books}) !== persistJson({books:state.books}))) {
+            throw new Error('Die Bibliothek hat sich geändert. Bitte neu laden und erneut prüfen.');
+          }
+          for (const id of used) tx.objectStore(BLOBS).add(blobs.get(id), id);
+          kv.put(persistJson({...state, books:[...added,...state.books]}), STATE_KEY);
+          kv.put([...seen], 'legacyImports');
+        } catch (e) { failure = e; abort(); }
+      };
+    });
+  }
+
   async function saveNow(state) {
     const json = persistJson(state); // ein Durchlauf statt drei
     await kvSet(STATE_KEY, json); // IDB (falls verfügbar)
