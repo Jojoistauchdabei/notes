@@ -3,6 +3,8 @@
   'use strict';
 
   const CHARS = Array.from('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZäöüÄÖÜß0123456789.,!?;:\'"()[]{}+-=*/%<>≤≥≠≈×÷±√π∑∞_#@&€$');
+  const LESSON = 'Mia zählt zwölf süße Äpfel: 7 + 5 = 12.';
+  const STEPS = Object.freeze(LESSON.match(/\p{L}+|[^\s]/gu));
   const MAX_TEXT = 5000;
   const MAX_POINTS = 50000;
   const MAX_SAMPLES = 8;
@@ -73,7 +75,7 @@
     if (!all.length || all.length > 5000) fail('Die Schreibprobe ist leer oder zu lang.');
     const xs = all.map(p => finite(p.x, 0, 600, 'x'));
     const minX = Math.min(...xs), maxX = Math.max(...xs);
-    if (maxX - minX < 3) fail('Die Probe ist zu klein. Zeichne das Zeichen bitte etwas größer.');
+    // Auch ein einzelner Punkt und senkrechte Striche sind gültige Proben.
     const em = finite(xHeight, 20, 100, 'x-Höhe');
     const by = finite(baseline, 40, 175, 'Grundlinie');
     const normalized = strokes.map(stroke => ({
@@ -115,7 +117,7 @@
   }
   function generate(profile, text, options) {
     validateProfile(profile);
-    const input = String(text == null ? '' : text);
+    const input = String(text == null ? '' : text).normalize('NFC').replace(/\r\n?/g, '\n');
     if (!input.trim()) fail('Bitte gib Text für die Vorschau ein.');
     if (input.length > MAX_TEXT) fail('Der Text darf höchstens ' + MAX_TEXT + ' Zeichen umfassen.');
     const opts = options || {};
@@ -132,16 +134,27 @@
     const missing = new Set();
     let x = 0, baseline = 0, points = 0;
     function advanceLine() { x = 0; baseline += lineGap; }
-    function place(sample, wordMode) {
-      const advance = sample.advance * em;
-      if (x > 0 && x + advance > maxWidth) advanceLine();
+    const widths = new WeakMap();
+    function prepare(choices, label) {
+      // Die gewählte Variante inklusive Skalierung vor dem Umbruch messen.
+      const sample = choices[Math.floor(rand() * choices.length)];
       const scale = em * (0.97 + rand() * 0.06);
-      const shift = (rand() - 0.5) * em * 0.035;
+      if (!widths.has(sample)) {
+        let right = 0;
+        for (const stroke of sample.strokes) for (const point of stroke.points) right = Math.max(right, point.x);
+        widths.set(sample, right);
+      }
+      const advance = Math.max(sample.advance, widths.get(sample)) * scale;
+      if (advance > maxWidth) fail('Probe „' + label + '“ ist zu breit. Verkleinere die Schrift.');
+      return { sample, scale, advance };
+    }
+    function place({ sample, scale, advance }) {
+      if (x + advance > maxWidth) advanceLine();
       for (const source of sample.strokes) {
         if (strokes.length >= 4000 || points + source.points.length > MAX_POINTS)
           fail('Der Text erzeugt zu viele Striche. Kürze den Text.');
         const pts = source.points.map(p => ({
-          x: +(x + p.x * scale + shift).toFixed(2),
+          x: +(x + p.x * scale).toFixed(2),
           y: +(baseline + p.y * scale).toFixed(2),
           p: +Math.max(0.1, Math.min(1, p.p)).toFixed(3)
         }));
@@ -149,30 +162,35 @@
         strokes.push({ color, size: em * 0.075, tool: 'pen', points: pts });
       }
       x += advance;
-      if (wordMode) x += em * 0.16;
     }
     const tokens = input.match(/\s+|[^\s]+/gu) || [];
     for (const token of tokens) {
       if (/^\s+$/.test(token)) {
         for (const char of token) {
-          if (char === '\n' || char === '\r') { if (char === '\n') advanceLine(); }
+          if (char === '\n') advanceLine();
           else if (char === '\t') x += em * 2.4;
           else x += em * 0.58;
         }
         continue;
       }
-      const wordSamples = words[token];
-      if (wordSamples?.length && wordSamples[0].advance * em <= maxWidth) {
-        place(wordSamples[Math.floor(rand() * wordSamples.length)], true);
-        continue;
+      // Wortproben auch vor Satzzeichen erhalten. Keine Buchstaben aus einer
+      // verbundenen Probe schneiden oder künstliche Anschlüsse zeichnen.
+      const run = [];
+      const parts = Object.hasOwn(words, token) && words[token].length
+        ? [token] : token.match(/\p{L}+|[^\p{L}]/gu);
+      for (const part of parts) {
+        if (Object.hasOwn(words, part) && words[part].length) {
+          run.push(prepare(words[part], part));
+        } else {
+          for (const char of part) {
+            if (!glyphs[char]?.length) missing.add(char);
+            else run.push(prepare(glyphs[char], char));
+          }
+        }
       }
-      for (const char of Array.from(token)) {
-        const choices = glyphs[char];
-        if (!choices?.length) { missing.add(char); continue; }
-        const sample = choices[Math.floor(rand() * choices.length)];
-        if (sample.advance * em > maxWidth) fail('Zeichen „' + char + '“ ist breiter als die verfügbare Zeile.');
-        place(sample, false);
-      }
+      const width = run.reduce((sum, item) => sum + item.advance, 0);
+      if (x && width <= maxWidth && x + width > maxWidth) advanceLine();
+      for (const item of run) place(item);
     }
     if (missing.size) fail('Nicht gelernt: ' + [...missing].join(' ') + '. Ergänze diese Zeichen in Einstellungen → Smart Ink.');
     if (points > MAX_POINTS || strokes.length > 4000) fail('Der Text erzeugt zu viele Striche. Kürze den Text.');
@@ -180,12 +198,12 @@
     const minY = allPoints.length ? Math.min(...allPoints.map(point => point.y)) : 0;
     const maxY = allPoints.length ? Math.max(...allPoints.map(point => point.y)) : em;
     const maxX = allPoints.length ? Math.max(...allPoints.map(point => point.x)) : em;
-    return { strokes, width: Math.max(em, x, maxX), height: Math.max(em, maxY - minY), minY, maxY, maxX, points, seed };
+    return { strokes, width: Math.max(em, maxX), height: Math.max(em, maxY - minY), minY, maxY, maxX, points, seed };
   }
   function profileBytes(profile) { return new TextEncoder().encode(JSON.stringify(profile)).byteLength; }
 
   const api = {
-    CHARS: Object.freeze(CHARS.slice()),
+    LESSON, STEPS, CHARS: Object.freeze(CHARS.slice()),
     MAX_TEXT, MAX_POINTS, MAX_SAMPLES, MAX_PROFILE_BYTES,
     validateProfile, validateSample, normalizeCapture, coverage, generate,
     profileBytes

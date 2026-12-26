@@ -87,3 +87,49 @@ test('Smart Ink: Styles und Skripte sind für Offline-Shell und Release-Bundle v
   }
   assert.ok(build.includes("'smart-ink'"), 'Smart Ink CSS wird für das Release gebündelt');
 });
+
+test('Übungssatz mit ganzen Wörtern, Satzzeichen und Rechnung benötigt keine zerlegten Buchstaben', () => {
+  const p = profile({});
+  assert.deepEqual(SmartInk.STEPS, ['Mia', 'zählt', 'zwölf', 'süße', 'Äpfel', ':', '7', '+', '5', '=', '1', '2', '.']);
+  for (const step of SmartInk.STEPS) {
+    const library = step.length === 1 ? p.glyphs : p.words;
+    library[step] = [sample(), sample(1.3, 0.1)];
+  }
+  const r = SmartInk.generate(p, SmartInk.LESSON);
+  assert.equal(r.strokes.length, SmartInk.STEPS.length);
+  assert.deepEqual(SmartInk.generate(p, SmartInk.LESSON.normalize('NFD')), r);
+  assert.throws(() => SmartInk.generate(p, 'Apfel'), /Nicht gelernt: A p f e l/);
+  assert.throws(() => SmartInk.generate(p, 'Äpfel!'), /Nicht gelernt: !/);
+  assert.throws(() => SmartInk.generate(p, 'constructor'), /Nicht gelernt/);
+  const snapshot = require('../js/liveshare.js').buildPageSnapshot({ strokes: r.strokes });
+  assert.equal(snapshot.strokes.length, r.strokes.length);
+  assert.doesNotMatch(JSON.stringify(snapshot), /profile-1|Meine Schrift|glyphs|words|advance|entry|exit|Äpfel/);
+});
+
+test('Einzelpunkte und senkrechte Striche bleiben separat und behalten ihren Druck', () => {
+  const dot = SmartInk.normalizeCapture([{ points: [{ x: 8, y: 132, p: 0.4 }] }], 132, 54);
+  const line = SmartInk.normalizeCapture([{ points: [{ x: 8, y: 78, p: 0.6 }, { x: 8, y: 132, p: 0.7 }] }], 132, 54);
+  const { strokes } = SmartInk.generate(profile({ '.': [dot], '1': [line] }), '1.');
+  assert.deepEqual(strokes.map(s => s.points.map(pt => pt.p)), [[0.6, 0.7], [0.4]]);
+  assert.ok(strokes[1].points[0].x > strokes[0].points[0].x);
+});
+
+test('Umbruch hält passende Wörter zusammen und berücksichtigt die tatsächliche Breite', () => {
+  const p = profile({ a: [sample(1)], b: [sample(1)] });
+  const result = SmartInk.generate(p, 'a ab    ', { em: 30, maxWidth: 85 });
+  const [a, b, c] = result.strokes.map(s => s.points[1]);
+  assert.ok(a.y < b.y);
+  assert.equal(b.y, c.y);
+  assert.equal(b.x > 0, true);
+  assert.ok(result.width <= 85);
+  assert.throws(() => SmartInk.generate(profile({}, { Mia: [sample(1, 4)] }), 'Mia', { em: 30, maxWidth: 85 }), /zu breit/);
+});
+
+test('Unterschiedliche Wortvarianten werden reproduzierbar und ohne zusätzliche Verbindungsstriche gesetzt', () => {
+  const p = profile({}, { süße: [sample(1), sample(1.2, 0.4)] });
+  const text = Array(30).fill('süße').join('\n');
+  const r = SmartInk.generate(p, text, { seed: 'Schule' });
+  assert.equal(r.strokes.length, 30);
+  assert.equal(new Set(r.strokes.map(s => s.points[0].x === 0)).size, 2);
+  assert.deepEqual(SmartInk.generate(p, text, { seed: 'Schule' }), r);
+});
