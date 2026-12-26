@@ -159,6 +159,10 @@ function requireUser(req) {
   const cookies = auth.parseCookies(req.headers.cookie);
   const user = auth.resolve(cookies[auth.COOKIE]);
   if (!user) throw Object.assign(new Error('Nicht angemeldet.'), { status: 401 });
+  const expected = req.headers['x-federwerk-account'];
+  if (expected !== undefined && expected !== user.id) {
+    throw Object.assign(new Error('Konto gewechselt.'), { status: 409 });
+  }
   return user;
 }
 
@@ -282,6 +286,7 @@ async function handleApi(req, res, u) {
   }
 
   if (p === '/api/auth/logout' && m === 'POST') {
+    if (req.headers['x-federwerk-account']) requireUser(req);
     const cookies = auth.parseCookies(req.headers.cookie);
     auth.logout(cookies[auth.COOKIE]);
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': auth.clearCookie() });
@@ -289,7 +294,7 @@ async function handleApi(req, res, u) {
 
   if (p === '/api/auth/me' && m === 'GET') {
     const user = requireUser(req);
-    return sendJson(res, 200, { user });
+    return sendJson(res, 200, { user }, { 'Cache-Control': 'no-store' });
   }
 
   // ---- Alles ab hier braucht eine Session ----
@@ -392,6 +397,11 @@ async function handleApi(req, res, u) {
   }
 
   // ---- IServ workspace ----
+  const noStore = { 'Cache-Control': 'no-store' };
+  if (p.startsWith('/api/iserv/') && u.searchParams.has('fwAccount') &&
+      u.searchParams.get('fwAccount') !== user.id) {
+    return sendJson(res, 409, {error:'Konto gewechselt.'}, noStore);
+  }
   if (p === '/api/iserv/matrix-session' && m === 'GET') {
     return sendJson(res, 200, require('./iserv.js').matrixSession(user.id), { ...noStore, 'Vary': 'Cookie' });
   }
@@ -414,7 +424,6 @@ async function handleApi(req, res, u) {
   if (iservRoute) {
     const iserv = require('./iserv.js');
     const action = iservRoute[1];
-    const noStore = { 'Cache-Control': 'no-store' };
     if (action === 'config' && m === 'GET') return sendJson(res, 200, { config: iserv.config(user.id) }, noStore);
     if (m === 'POST' && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
       return sendJson(res, 415, { error: 'JSON erforderlich.' }, noStore);

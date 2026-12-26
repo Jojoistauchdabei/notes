@@ -157,7 +157,7 @@
     if (!hasIdb()) return (dbPromise = Promise.resolve(null));
     dbPromise = new Promise((resolve) => {
       try {
-        const req = indexedDB.open(DB_NAME, DB_VER);
+        const req = indexedDB.open((globalThis.FederwerkScope?.prefix || "") + DB_NAME, DB_VER);
         req.onupgradeneeded = () => {
           const db = req.result;
           if (!db.objectStoreNames.contains(KV)) db.createObjectStore(KV);
@@ -394,7 +394,7 @@
   async function saveNow(state) {
     const json = persistJson(state); // ein Durchlauf statt drei
     await kvSet(STATE_KEY, json); // IDB (falls verfügbar)
-    try { localStorage.setItem(LS_KEY, json); } catch { /* Quota: IDB trägt */ }
+    try { (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, json); } catch { /* Quota: IDB trägt */ }
   }
   function saveSoon(state) {
     clearTimeout(saveTimer);
@@ -407,7 +407,7 @@
     const fromIdb = parseLegacy(await kvGet(STATE_KEY));
     if (fromIdb) return withDefaults(fromIdb);
     let legacy = null;
-    try { legacy = parseLegacy(localStorage.getItem(LS_KEY)); } catch { legacy = null; }
+    try { legacy = parseLegacy((globalThis.FederwerkScope?.storage || localStorage).getItem(LS_KEY)); } catch { legacy = null; }
     if (legacy) {
       const state = withDefaults(legacy);
       let migrated = 0;

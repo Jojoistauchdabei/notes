@@ -87,8 +87,19 @@ function upsert(userId, input) {
     e.status = 413;
     throw e;
   }
-  const now = Number((input && input.updatedAt)) || Date.now();
+  let now = Number((input && input.updatedAt)) || Date.now();
   const prev = d.prepare('SELECT created_at, updated_at FROM docs WHERE id = ?').get(id);
+
+  // Compare and write synchronously. An identical retry is already committed.
+  if (input.expectedUpdatedAt !== undefined) {
+    const current = prev && get(userId, id);
+    if (current && !current.deletedAt && current.content === content &&
+        current.title === input.title && current.folderId === (input.folderId || null)) return current;
+    if ((prev?.updated_at || 0) !== input.expectedUpdatedAt) {
+      throw Object.assign(new Error('Dokument wurde parallel geändert. Erneut synchronisieren.'), {status:409});
+    }
+    now = Math.max(now, (prev?.updated_at || 0) + 1);
+  }
 
   // Last-Write-Wins auf updated_at - und zwar VOLLSTAENDIG oder gar nicht.
   //

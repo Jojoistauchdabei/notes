@@ -384,3 +384,15 @@ test('files: identische Bytes sind erst nach eigenem Upload in beiden Konten les
   assert.throws(() => files.get(a, hash), {status:404});
   assert.deepStrictEqual(files.get(b, hash).buf, buf);
 });
+
+test('docs: paralleler Stand bleibt erhalten und identischer Retry ändert keine Revision', () => {
+  const {id} = auth.createUser('parallel@example.org', 'passwort123');
+  const first = {id:'book', expectedUpdatedAt:0, updatedAt:100, title:'A', content:'a'};
+  const a = docs.upsert(id, first);
+  const edit = {...first, expectedUpdatedAt:a.updatedAt, content:'b'};
+  const b = docs.upsert(id, edit);
+  assert.ok(b.updatedAt > a.updatedAt);
+  assert.deepStrictEqual(docs.upsert(id, {...edit, updatedAt:300}), b);
+  assert.throws(() => docs.upsert(id, {...edit, content:'c'}), {status:409});
+  assert.deepStrictEqual(docs.get(id, 'book'), b);
+});

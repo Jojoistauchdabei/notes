@@ -34,7 +34,7 @@ var FederwerkMarkdownStore = (function () {
     if (!useDb()) return (dbPromise = Promise.resolve(null));
     dbPromise = new Promise(function (resolve) {
       try {
-        var req = indexedDB.open(DB_NAME, DB_VER);
+        var req = indexedDB.open((globalThis.FederwerkScope?.prefix || "") + DB_NAME, DB_VER);
         req.onupgradeneeded = function () {
           var db = req.result;
           if (!db.objectStoreNames.contains(DOCS)) {
@@ -60,13 +60,13 @@ var FederwerkMarkdownStore = (function () {
   /* ---------- localStorage-Spiegel ---------- */
   function readLs() {
     try {
-      var raw = localStorage.getItem(LS_KEY);
+      var raw = (globalThis.FederwerkScope?.storage || localStorage).getItem(LS_KEY);
       var list = raw ? JSON.parse(raw) : [];
       return Array.isArray(list) ? list : [];
     } catch (e) { return []; }
   }
   function writeLs(list) {
-    try { localStorage.setItem(LS_KEY, JSON.stringify(list)); } catch (e) { /* voll: DB traegt */ }
+    try { (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, JSON.stringify(list)); } catch (e) { /* voll: DB traegt */ }
   }
 
   /* ---------- reine Helfer ---------- */
@@ -207,12 +207,12 @@ var FederwerkMarkdownStore = (function () {
   }
 
   function currentId() {
-    try { return localStorage.getItem(LS_CURRENT) || null; } catch (e) { return null; }
+    try { return (globalThis.FederwerkScope?.storage || localStorage).getItem(LS_CURRENT) || null; } catch (e) { return null; }
   }
   function setCurrentId(id) {
     try {
-      if (id) localStorage.setItem(LS_CURRENT, String(id));
-      else localStorage.removeItem(LS_CURRENT);
+      if (id) (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_CURRENT, String(id));
+      else (globalThis.FederwerkScope?.storage || localStorage).removeItem(LS_CURRENT);
     } catch (e) { /* ignore */ }
     notify();
   }

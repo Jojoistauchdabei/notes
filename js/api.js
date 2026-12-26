@@ -57,6 +57,23 @@
   /* Ein Aufruf. Wirft bei Fehlern ein Error mit .status, damit die Aufrufer
    * zwischen 401 (nicht angemeldet) und 500 (Server kaputt) unterscheiden
    * koennen - das alte rest() machte das genauso. */
+  const scope = globalThis.FederwerkScope;
+  function checkScope() {
+    if (scope && !scope.active()) throw new Error('Konto gewechselt.');
+  }
+  async function accountFetch(url, options) {
+    checkScope();
+    if (!scope) return fetch(url, options);
+    if (scope.base !== cfg().base) throw new Error('Server gewechselt. Bitte neu laden.');
+    const auth = url.startsWith(scope.base + '/api/auth/') || url === scope.base + '/api/health';
+    if (!auth && !scope.id) throw Object.assign(new Error('Nicht angemeldet.'), {status:401});
+    if (!auth || (scope.id && url.endsWith('/auth/logout'))) options.headers['X-Federwerk-Account'] = scope.id;
+    const r = await fetch(url, {...options, signal:scope.signal});
+    checkScope();
+    if (!auth && r.status === 401) void scope.leave();
+    return r;
+  }
+
   async function call(method, path, body, opts = {}) {
     const { base } = cfg();
     const headers = {};
@@ -69,11 +86,12 @@
     }
     for (const [k, v] of Object.entries(opts.headers || {})) headers[k] = v;
 
-    const r = await fetch(base + path, { method, headers, body: payload, credentials: 'same-origin' });
+    const r = await accountFetch(base + path, { method, headers, body: payload, credentials: 'same-origin' });
     if (r.status === 204 || r.status === 205) return null;
 
     const ct = r.headers.get('content-type') || '';
     const data = ct.includes('json') ? await r.json().catch(() => ({})) : await r.arrayBuffer();
+    checkScope();
     if (!r.ok) {
       const e = new Error((data && data.error) || ('HTTP ' + r.status));
       e.status = r.status;
@@ -93,7 +111,7 @@
       catch (e) {
         const status = Number(e && e.status);
         const retryable = !status || status >= 500 || status === 408 || status === 425 || status === 429;
-        if (!retryable || e.corrupt) throw e;
+        if (!retryable || e.corrupt || (scope && !scope.active())) throw e;
         await new Promise(resolve => setTimeout(resolve, pause));
         pause = Math.min(pause * 2, 30000);
       }
@@ -107,10 +125,11 @@
       if (body instanceof FormData) payload = body;
       else if (body !== undefined) { payload = JSON.stringify(body); headers['Content-Type'] = 'application/json'; }
       for (const [k, v] of Object.entries(opts.headers || {})) headers[k] = v;
-      const r = await fetch(base + path, { method, headers, body: payload, credentials: 'same-origin' });
+      const r = await accountFetch(base + path, { method, headers, body: payload, credentials: 'same-origin' });
       if (r.status === 204 || r.status === 205) return null;
       const ct = r.headers.get('content-type') || '';
       const data = ct.includes('json') ? await r.json() : await r.arrayBuffer();
+      checkScope();
       if (!r.ok) throw Object.assign(new Error((data && data.error) || ('HTTP ' + r.status)), { status: r.status, body: data });
       return data;
     });
@@ -119,12 +138,32 @@
   /* ---- Auth ---- */
 
   async function session() {
-    try { return (await call('GET', '/api/auth/me')).user; }
-    catch (e) { if (e && e.status === 401) return null; throw e; }
+    if (scope && !scope.id) return null;
+    try {
+      const user = (await call('GET', '/api/auth/me')).user;
+      if (scope && user.id !== scope.id) { void scope.leave(); return null; }
+      return user;
+    } catch (e) {
+      if (e?.status !== 401) throw e;
+      if (scope?.id) void scope.leave();
+      return null;
+    }
   }
-  const login = (email, password) => call('POST', '/api/auth/login', { email, password });
-  const register = (email, password, name) => call('POST', '/api/auth/register', { email, password, name });
-  const logout = () => call('POST', '/api/auth/logout');
+  async function authenticate(action, data) {
+    const result = await call('POST', '/api/auth/' + action, data);
+    if (scope && result.user?.id !== scope.id) scope.change(false, result.user.id);
+    return result;
+  }
+  const login = (email, password) => authenticate('login', { email, password });
+  const register = (email, password, name) => authenticate('register', { email, password, name });
+  async function logout() {
+    let pending = true;
+    try {
+      const result = await call('POST', '/api/auth/logout');
+      pending = false;
+      return result;
+    } finally { if (scope?.active()) scope.change(pending); }
+  }
 
   /* ---- Dokumente und Ordner ---- */
   const listDocs = async (since, limit, metadata = false) => {
@@ -160,11 +199,13 @@
   async function getFile(sha256) {
     return retrySync(async () => {
       const { base } = cfg();
-      const r = await fetch(base + '/api/files/' + encodeURIComponent(sha256), { credentials: 'same-origin' });
+      const r = await accountFetch(base + '/api/files/' + encodeURIComponent(sha256), { headers:{}, credentials: 'same-origin' });
       if (r.status === 404 || r.status === 410) throw Object.assign(new Error('Datei unbekannt.'), { status: r.status });
       if (r.status === 500) throw Object.assign(new Error('Datei auf dem Server beschaedigt.'), { status: 500, corrupt: true });
       if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status });
-      return { bytes: new Uint8Array(await r.arrayBuffer()), mime: r.headers.get('content-type') || '' };
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      checkScope();
+      return { bytes, mime: r.headers.get('content-type') || '' };
     });
   }
   const listFiles = async () => {
@@ -265,8 +306,11 @@
     const { base } = cfg();
     const url = base + '/api/events?channels=' + encodeURIComponent((channels || []).join(',')) +
                 (shareId ? '&share=' + encodeURIComponent(shareId) : '');
+    checkScope();
     const es = new EventSource(url, { withCredentials: true });
+    scope?.signal.addEventListener('abort', () => es.close(), {once:true});
     es.addEventListener('change', (ev) => {
+      if (scope && !scope.active()) return;
       try { onChange(JSON.parse(ev.data)); } catch { onChange({}); }
     });
     return {
