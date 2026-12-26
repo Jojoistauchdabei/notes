@@ -735,6 +735,10 @@ const server = http.createServer(async (req, res) => {
     return fail(res, e);
   }
 });
+// Node's default requestTimeout is five minutes. Large sync envelopes and
+// attachment uploads can take longer on slow connections, so never expire an
+// in-flight request solely because its body is still arriving.
+server.requestTimeout = 0;
 
 server.on('clientError', (err, socket) => {
   try { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch { /* ignore */ }
