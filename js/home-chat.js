@@ -133,13 +133,13 @@
 
   function load() {
     try {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      const saved = JSON.parse((globalThis.FederwerkScope?.storage || localStorage).getItem(STORAGE_KEY) || '{}');
       if (saved && Array.isArray(saved.chats)) state = saved;
     } catch (_) { /* Ignore damaged local drafts. */ }
   }
 
   function save() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); return true; }
+    try { (globalThis.FederwerkScope?.storage || localStorage).setItem(STORAGE_KEY, JSON.stringify(state)); return true; }
     catch (_) { return false; }
   }
 

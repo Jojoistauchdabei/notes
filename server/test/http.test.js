@@ -72,6 +72,13 @@ async function call(method, p, body, opts = {}) {
   r = await call('GET', '/api/auth/me');
   ok('me liefert den Nutzer', r.status === 200 && r.data.user.email === 'x@example.org');
 
+  r = await call('PUT', '/api/docs', {id:'stale',title:'old'}, {headers:{'X-Federwerk-Account':'other'}});
+  ok('Falscher Besitzer verhindert verspäteten Upload', r.status === 409);
+  r = await call('GET', '/api/docs/stale');
+  ok('Abgewiesener Upload hinterlässt kein Dokument', r.data.doc === null);
+  r = await call('GET', '/api/iserv/thumbnail?fwAccount=other');
+  ok('Fremde Thumbnail-Anforderung vor IServ abgewiesen', r.status === 409);
+
   r = await call('POST', '/api/auth/register', { email: 'kurz', password: 'kurz' });
   ok('schwaches Passwort abgelehnt', r.status === 400, 'status=' + r.status);
 

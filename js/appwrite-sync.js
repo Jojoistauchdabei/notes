@@ -49,7 +49,7 @@
   let lsBackend = null;
   function ls() {
     if (lsBackend) return lsBackend;
-    try { if (typeof localStorage !== 'undefined') return localStorage; } catch { /* ignore */ }
+    try { if (typeof localStorage !== 'undefined') return globalThis.FederwerkScope?.storage || localStorage; } catch { /* ignore */ }
     return null;
   }
   function lsGet(key, fallback) {
@@ -390,6 +390,7 @@
       });
     }
     return api().putDoc({
+      expectedUpdatedAt: data.expectedUpdatedAt,
       id: rowId,
       title: data.title || '',
       folderId: data.folderId || null,
@@ -627,11 +628,7 @@
         const r = remote[id].row;
         try {
           const env = await payloadToEnvelope(F, cfg, store, r);
-          const rh = env ? await F.sha256Hex(new TextEncoder().encode(JSON.stringify(hashableBook({
-            title: remote[id].title || '', folderId: remote[id].row.folderId || null,
-            pages: env.pages, office: env.office, kind: env.kind, cards: env.cards,
-            deckOptions: env.deckOptions, reviewLog: env.reviewLog,
-          })))) : 'unlesbar';
+          const rh = env ? await contentHashOf({...env, title:r.title, folderId:r.folderId}) : 'unlesbar';
           if (rh === localClean[id].hash) {
             touchMeta(id, { rowId: r.$id, hash: rh, remoteUpdatedAtMs: remote[id].updatedAtMs });
           } else {
@@ -664,6 +661,12 @@
           const env = await payloadToEnvelope(F, cfg, store, r);
           if (!env) throw new Error('Inhalt unlesbar');
           const b = byId[id];
+          // A lost acknowledgement can make both revisions look newer.
+          const remoteHash = await contentHashOf({...env, title:r.title, folderId:r.folderId});
+          if (remoteHash === await contentHashOf(b)) {
+            touchMeta(id, {rowId:r.$id, hash:remoteHash, remoteUpdatedAtMs:remote[id].updatedAtMs});
+            continue;
+          }
           const copy = JSON.parse(JSON.stringify(b));
           copy.id = 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
           delete copy.cloudRowId;
@@ -724,6 +727,7 @@
           const data = {
             userId,
             title: b.title || '',
+            expectedUpdatedAt: remote[id]?.updatedAtMs || 0,
             content: payload.content,
             contentFileId: payload.contentFileId,
             folderId: b.folderId || null,

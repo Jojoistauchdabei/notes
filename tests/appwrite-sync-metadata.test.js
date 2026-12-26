@@ -8,7 +8,7 @@ test('full sync lists metadata and fetches document contents only when pulling',
   const storage = new Map();
   const descriptors = Object.getOwnPropertyDescriptors(globalThis);
   const content = JSON.stringify({ v: 1, pages: [] });
-  let getDocCalls = 0;
+  let getDocCalls = 0, title = 'Remote', updatedAt = 1000;
   globalThis.localStorage = {
     getItem: key => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, value),
@@ -26,12 +26,12 @@ test('full sync lists metadata and fetches document contents only when pulling',
       listFolders: async () => [],
       listDocs: async (_since, _limit, metadata) => {
         assert.equal(metadata, true);
-        return [{ id: 'remote1', title: 'Remote', createdAt: 1000, updatedAt: 1000 }];
+        return [{ id: 'remote1', title, createdAt: 1000, updatedAt }];
       },
       getDoc: async id => {
         assert.equal(id, 'remote1');
         getDocCalls++;
-        return { id, title: 'Remote', createdAt: 1000, updatedAt: 1000, content };
+        return { id, title, createdAt: 1000, updatedAt, content };
       },
       putDoc: async doc => ({ ...doc }),
     },
@@ -44,6 +44,21 @@ test('full sync lists metadata and fetches document contents only when pulling',
     assert.deepEqual(result.errors, []);
     assert.equal(getDocCalls, 1);
     assert.equal(window.state.books[0].title, 'Remote');
+    // Simulate a successful write whose response never reached the client.
+    window.state.books[0].title = title = 'Identical retry';
+    updatedAt++;
+    const retry = await Sync.syncNow();
+    assert.deepEqual(retry.errors, []);
+    assert.deepEqual(retry.conflictCopies, []);
+    assert.equal(window.state.books.length, 1);
+    window.state.books[0].title = 'Local';
+    title = 'Parallel';
+    updatedAt++;
+    const conflict = await Sync.syncNow();
+    assert.equal(conflict.conflictCopies.length, 1);
+    assert.deepEqual(conflict.errors, []);
+    assert.ok(window.state.books.some(b => b.title === 'Parallel'));
+    assert.ok(window.state.books.some(b => b.title.startsWith('Local (Konflikt')));
   } finally {
     if (descriptors.localStorage) Object.defineProperty(globalThis, 'localStorage', descriptors.localStorage);
     else delete globalThis.localStorage;

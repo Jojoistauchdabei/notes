@@ -38,7 +38,7 @@
   let lsBackend = null;
   function ls() {
     if (lsBackend) return lsBackend;
-    try { if (typeof localStorage !== 'undefined') return localStorage; } catch { /* ignore */ }
+    try { if (typeof localStorage !== 'undefined') return globalThis.FederwerkScope?.storage || localStorage; } catch { /* ignore */ }
     return null;
   }
   function lsGet(key, fallback) {

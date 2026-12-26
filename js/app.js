@@ -1090,7 +1090,13 @@ function bindFlow() { bindFlowFor(0); bindFlowFor(1); }
 
 let undoStack = [], redoStack = [];
 let drawing = null, selectedBox = null, selectedImg = null;
-let saveTimer = null;
+let saveTimer = null, lastLibraryWrite;
+async function flushLibraryBeforeSwitch() {
+  await window.federwerkReady;
+  // A passive tab must not overwrite edits saved by the active tab on logout.
+  if (saveTimer || libraryRevision !== contentRevision()) persistNow('sync');
+  await lastLibraryWrite;
+}
 // SPEC-25: Scribble-Trail (Radierer) für Scribble-Erase
 let eraseTrail = null;
 
@@ -1205,19 +1211,19 @@ function pushFoldersToMirror() {
   try {
     if (typeof GrimoireFolders === 'undefined' || typeof localStorage === 'undefined') return;
     const mirror = GrimoireFolders.toMirror(state.folders || []);
-    const previous = JSON.parse(localStorage.getItem('federwerkFoldersV1') || '{}');
+    const previous = JSON.parse((globalThis.FederwerkScope?.storage || localStorage).getItem('federwerkFoldersV1') || '{}');
     for (const [id, value] of Object.entries(previous)) {
       if (value?.deleted && !mirror[id]) mirror[id] = value;
     }
     for (const id of removedFolders) mirror[id] = { deleted: true, updatedAtMs: Date.now() };
-    localStorage.setItem('federwerkFoldersV1', JSON.stringify(mirror));
+    (globalThis.FederwerkScope?.storage || localStorage).setItem('federwerkFoldersV1', JSON.stringify(mirror));
     removedFolders.clear();
   } catch { /* ignore */ }
 }
 function pullFoldersFromMirror() {
   try {
     if (typeof GrimoireFolders === 'undefined' || typeof localStorage === 'undefined') return false;
-    const raw = localStorage.getItem('federwerkFoldersV1');
+    const raw = (globalThis.FederwerkScope?.storage || localStorage).getItem('federwerkFoldersV1');
     if (!raw) return false;
     const merged = GrimoireFolders.mergeFolders(state.folders || [], JSON.parse(raw));
     if (JSON.stringify(merged) !== JSON.stringify(state.folders || [])) {
@@ -1230,7 +1236,7 @@ function pullFoldersFromMirror() {
 }
 function load() {
   try {
-    const raw = localStorage.getItem(LS_KEY);
+    const raw = (globalThis.FederwerkScope?.storage || localStorage).getItem(LS_KEY);
     if (raw) { const p = JSON.parse(raw); if (p && Array.isArray(p.books)) state = p; }
   } catch { /* ignore */ }
   ensureFoldersLocal();
@@ -1247,6 +1253,8 @@ function guestExportDenied(book) {
   return true;
 }
 function persistNow(origin) {
+  clearTimeout(saveTimer);
+  saveTimer = null;
   try {
     const next = contentRevision();
     if (origin !== 'sync' && libraryRevision !== next && typeof window !== 'undefined') {
@@ -1257,9 +1265,9 @@ function persistNow(origin) {
     ensureFoldersLocal();
     pushFoldersToMirror();
     if (typeof GrimoireStore !== 'undefined') {
-      GrimoireStore.saveNow(state).then(() => setSaveStatus('Lokal gespeichert'), () => setSaveStatus('⚠ Speichern fehlgeschlagen'));
+      lastLibraryWrite = GrimoireStore.saveNow(state).then(() => setSaveStatus('Lokal gespeichert'), () => setSaveStatus('⚠ Speichern fehlgeschlagen'));
     } else {
-      localStorage.setItem(LS_KEY, JSON.stringify(state, (k,v) => k === 'books' && Array.isArray(v) ? permanentBooks(v) : (k && k[0] === '_' ? undefined : v)));
+      (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, JSON.stringify(state, (k,v) => k === 'books' && Array.isArray(v) ? permanentBooks(v) : (k && k[0] === '_' ? undefined : v)));
       setSaveStatus('💾 gespeichert');
     }
   } catch {
@@ -2325,14 +2333,14 @@ function renderLibrary() {
 const openHistoryKey = 'federwerkRecentV1';
 function openHistory() {
   try {
-    const rows = JSON.parse(localStorage.getItem(openHistoryKey));
+    const rows = JSON.parse((globalThis.FederwerkScope?.storage || localStorage).getItem(openHistoryKey));
     return Array.isArray(rows) ? rows.filter(row => row && Number.isFinite(row.at)) : [];
   } catch { return []; }
 }
 function rememberOpen(book) {
   try {
     const rows = openHistory().filter(row => row.id !== book.id);
-    localStorage.setItem(openHistoryKey, JSON.stringify([{id:book.id, at:Date.now()}, ...rows].slice(0,40)));
+    (globalThis.FederwerkScope?.storage || localStorage).setItem(openHistoryKey, JSON.stringify([{id:book.id, at:Date.now()}, ...rows].slice(0,40)));
   } catch { /* History is optional. */ }
 }
 function displayDate(ms) {
