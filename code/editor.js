@@ -21,18 +21,22 @@ require(['vs/editor/editor.main'], () => {
     worker = null;
     el('status').textContent = message;
     el('stop').disabled = true;
-    el('run').disabled = false;
+    const activeName = [...files.entries()].find(([, model]) => model === editor.getModel())?.[0] || '';
+    el('run').disabled = !/\.(py|java)$/i.test(activeName);
   }
   const files = new Map();
+  const entries = new Map();
   const handles = new Map();
   let directoryHandle = null;
   function addFile(name, source, autoRun = false, handle = null) {
-    const language = /\.java$/i.test(name) ? 'java' : /\.py$/i.test(name) ? 'python' : null;
+    const ext = name.split('.').pop().toLowerCase();
+    const language = ({py:'python',java:'java',js:'javascript',jsx:'javascript',ts:'typescript',tsx:'typescript',html:'html',htm:'html',css:'css',json:'json',md:'markdown',txt:'plaintext',xml:'xml',yml:'yaml',yaml:'yaml',sh:'shell',sql:'sql',rs:'rust',c:'c',h:'c',cpp:'cpp',hpp:'cpp',go:'go',rb:'ruby',php:'php',toml:'ini',ini:'ini',properties:'ini',kt:'kotlin',swift:'swift'})[ext];
     if (!language) return false;
     let model = files.get(name);
     if (model) model.dispose();
     model = monaco.editor.createModel(source, language);
     files.set(name, model);
+    entries.set(name, { kind: 'file', openable: true });
     if (handle) handles.set(name, handle);
     model.onDidChangeContent(() => { if (files.get(name) === model) el('storage').textContent = 'Änderungen bereit zum Speichern'; });
     const button = document.createElement('button'); button.textContent = name.split('/').pop(); button.title = name;
@@ -50,7 +54,7 @@ require(['vs/editor/editor.main'], () => {
     el('tabs').querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', button.title === name ? 'true' : 'false'));
     el('storage').textContent = name;
     el('output').textContent = '';
-    el('run').disabled = false;
+    el('run').disabled = !/\.(py|java)$/i.test(name);
     editor.focus();
   }
   for (const [language, example] of Object.entries(examples)) {
@@ -63,7 +67,7 @@ require(['vs/editor/editor.main'], () => {
     if ('showDirectoryPicker' in window) {
       try {
         directoryHandle = await showDirectoryPicker({ mode: 'readwrite' });
-        handles.clear(); files.clear(); el('tabs').replaceChildren();
+        handles.clear(); files.clear(); entries.clear(); el('tabs').replaceChildren();
         await readDirectory(directoryHandle, '');
         renderTree();
         const first = [...files.keys()].find(name => /\.(py|java)$/i.test(name));
@@ -75,20 +79,31 @@ require(['vs/editor/editor.main'], () => {
   async function readDirectory(directory, prefix) {
     for await (const [name, handle] of directory.entries()) {
       const path = prefix ? prefix + '/' + name : name;
-      if (handle.kind === 'directory') await readDirectory(handle, path);
-      else if (/\.(py|java)$/i.test(name)) { const file = await handle.getFile(); addFile(path, await file.text(), false, handle); }
+      if (handle.kind === 'directory') { entries.set(path + '/', { kind: 'directory', openable: false }); await readDirectory(handle, path); }
+      else {
+        entries.set(path, { kind: 'file', openable: false });
+        const file = await handle.getFile();
+        const ext = name.split('.').pop().toLowerCase();
+        if (file.size <= 2 * 1024 * 1024 && ({py:1,java:1,js:1,jsx:1,ts:1,tsx:1,html:1,htm:1,css:1,json:1,md:1,txt:1,xml:1,yml:1,yaml:1,sh:1,sql:1,rs:1,c:1,h:1,cpp:1,hpp:1,go:1,rb:1,php:1,toml:1,ini:1,properties:1,kt:1,swift:1})[ext] && addFile(path, await file.text(), false, handle)) entries.set(path, { kind: 'file', openable: true });
+      }
     }
   }
   function renderTree() {
     const tree = el('tree'); tree.replaceChildren();
-    for (const [name, model] of files) {
-      const button = document.createElement('button'); button.textContent = name; button.onclick = () => select(name, model); tree.append(button);
+    for (const name of [...entries.keys()].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}))) {
+      const entry = entries.get(name), depth = name.split('/').length - 1;
+      const button = document.createElement('button'); button.textContent = (entry.kind === 'directory' ? '📁 ' : entry.openable ? '📄 ' : '▪ ') + name.split('/').filter(Boolean).pop();
+      button.style.paddingLeft = (8 + depth * 14) + 'px'; button.title = name;
+      if (entry.openable) button.onclick = () => select(name, files.get(name)); else button.disabled = true;
+      tree.append(button);
     }
   }
   async function importFiles(input) {
     for (const file of input.files) {
-      if (!/\.(py|java)$/i.test(file.name)) continue;
-      addFile(file.webkitRelativePath || file.name, await file.text(), true);
+      if (file.size > 2 * 1024 * 1024) continue;
+      const name = file.webkitRelativePath || file.name;
+      const opened = addFile(name, await file.text(), /\.(py|java)$/i.test(name));
+      entries.set(name, { kind: 'file', openable: opened });
     }
     input.value = '';
   }
