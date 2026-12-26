@@ -5,7 +5,7 @@
 <title>Code · Federwerk</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#181818;color:#ddd;font:14px system-ui;display:grid;height:100dvh;grid-template-rows:auto minmax(0,1fr) minmax(130px,28vh) auto}
+body{margin:0;background:#181818;color:#ddd;font:14px system-ui;display:grid;height:100dvh;grid-template-rows:auto minmax(0,1fr) minmax(130px,28vh) auto}.work{display:grid;grid-template-columns:240px minmax(0,1fr);min-height:0}#project{overflow:auto;background:#202020;border-right:1px solid #383838;padding:10px}#project h2{font-size:12px;color:#aaa;margin:4px 0 8px}#project button{display:block;width:100%;text-align:left;margin:2px 0;padding:5px 8px;background:transparent}#project button:hover{background:#333}#editor{min-width:0}
 header,footer,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 header{padding:10px 14px;border-bottom:1px solid #383838}
 a,button{color:inherit;text-decoration:none;font:inherit;cursor:pointer}
@@ -21,12 +21,12 @@ footer{padding:5px 14px;background:#174665;font-size:12px;justify-content:space-
 </style>
 <header>
 <a href="../index.html">← Federwerk</a>
-<nav aria-label="Dateien"><button id="python">main.py</button><button id="java">Main.java</button></nav>
+<nav id="tabs" aria-label="Geöffnete Dateien"></nav><button id="openFiles">Datei öffnen</button><button id="openFolder">Ordner öffnen</button><input id="filePicker" type="file" accept=".py,.java" multiple hidden><input id="folderPicker" type="file" webkitdirectory multiple hidden>
 <button id="run" disabled title="Strg + Enter">▶ Start</button>
 <button id="stop" disabled>■ Stopp</button>
 <button id="save" disabled>Download</button>
 </header>
-<div id="editor"></div>
+<div class="work"><aside id="project"><h2>PROJEKT</h2><div id="tree">Ordner öffnen</div></aside><div id="editor"></div></div>
 <section><strong>AUSGABE</strong><pre id="output">Nur vertrauten Code ausführen. Python kann auf Browserdaten und Netzwerk zugreifen.</pre></section>
 <footer><span id="status" role="status">Editor lädt …</span><span id="storage"></span><a href="java/legal/CORRESPONDING_SOURCE.md">TraceJVM · AGPLv3</a></footer>
 <script src="vs/loader.js"></script>
