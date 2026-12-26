@@ -29,6 +29,7 @@ const { server } = require('../index.js');
 let base = '';
 let cookie = '';
 let failed = 0;
+ok('Sync-Requests haben kein Zeitlimit', server.requestTimeout === 0, 'requestTimeout=' + server.requestTimeout);
 
 function ok(name, cond, extra) {
   if (cond) console.log(`  OK   ${name}`);
