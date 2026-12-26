@@ -24,6 +24,12 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
+  // Die eingebettete Code-IDE benoetigt eigene Navigationsdateien und
+  // darf bei einem fehlenden Netztreffer nicht auf die Notizbuch-Shell fallen.
+  if (url.pathname === '/code' || url.pathname.startsWith('/code/')) {
+    if (req.mode === 'navigate') e.respondWith(fetch(req));
+    return;
+  }
   // Navigationen: Netzwerk zuerst, offline auf die angefragte Seite und
   // erst dann auf die App-Shell zurueckfallen. Ohne den Zwischenschritt
   // landet /md.html (Markdown-Editor) offline im Notizbuch.
