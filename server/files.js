@@ -98,7 +98,10 @@ function put(userId, sha256, mime, buf) {
   const now = Date.now();
 
   if (existing) {
-    d.prepare('UPDATE files SET last_used_at = ? WHERE sha256 = ?').run(now, sha256);
+    // Gemeinsame Ablage, aber ein eigener Index pro Konto. Der Hash wurde oben geprüft.
+    d.prepare('INSERT INTO files (sha256, size, mime, tier, created_at, last_used_at) VALUES (?,?,?,?,?,?) ' +
+              'ON CONFLICT(sha256) DO UPDATE SET last_used_at = excluded.last_used_at')
+      .run(sha256, buf.length, mime || 'application/octet-stream', existing.tier, now, now);
     return { sha256, deduplicated: true, tier: existing.tier, size: buf.length };
   }
 

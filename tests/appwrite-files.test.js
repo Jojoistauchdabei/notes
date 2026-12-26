@@ -232,3 +232,19 @@ describe('appwrite-files/config-ls', () => {
     }
   });
 });
+
+it('bindet auch den eigenständigen Datei-Sync an den Bibliotheksbesitzer', async () => {
+  const values = new Map();
+  let user = 'alice', requests = 0;
+  const api = { cfg: () => ({base:'https://qa.invalid'}), session: async () => ({id:user}),
+    listFiles: async () => { requests++; return []; } };
+  const ctx = { window: { FederwerkApi:api }, localStorage: {
+    getItem:k=>values.get(k), setItem:(k,v)=>values.set(k,v)
+  }, module:{exports:{}} };
+  require('node:vm').runInNewContext(SRC, ctx);
+  const files = ctx.module.exports;
+  await files.syncNow();
+  user = 'bob';
+  await assert.rejects(files.syncNow(), /anderen Konto/);
+  assert.equal(requests, 1);
+});
