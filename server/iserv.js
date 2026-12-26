@@ -197,7 +197,43 @@ async function submitExercise(user, taskPath, attachment, comment='') {
  }invalidateCache(user,['tasks']);return {submitted:true};
 }
 
-async function thumbnail(user,rawRef){const c=read(user);if(!c)throw error(409,'IServ ist noch nicht verbunden.');let ref;try{const url=new URL(String(rawRef||''),c.server);if(url.origin!==c.server||!url.pathname.startsWith('/iserv/file/thumbnail/')||url.pathname.includes('..')||url.pathname.includes('\\'))throw new Error();ref=url.pathname+url.search}catch{throw error(400,'Ungültiger IServ-Vorschaubildpfad.')}const key=user+'|thumbnail|'+ref,hit=cache.get(key);if(hit&&Date.now()-hit.at<TTL)return hit.data;const generation=cacheEpoch(user),response=await fetch(c.server+ref,{headers:{cookie:c.cookie,accept:'image/avif,image/webp,image/png,image/jpeg'},redirect:'manual',signal:AbortSignal.timeout(15000)}).catch(()=>null);if(!response||!response.ok||[301,302,303,307,308].includes(response.status))throw error(502,'IServ-Vorschaubild konnte nicht geladen werden.');const mime=(response.headers.get('content-type')||'').split(';')[0].toLowerCase();if(!['image/avif','image/webp','image/png','image/jpeg'].includes(mime))throw error(415,'IServ hat kein Bild als Vorschau geliefert.');const bytes=await responseBytes(response,2*1024*1024,'Vorschaubild ist zu groß.');if(!bytes.length||bytes.length>2*1024*1024)throw error(413,'Vorschaubild ist zu groß.');const data={mime,bytes};cachePut(key,data,generation);return data}
+const pendingCovers=new Map();
+let coverQueue=Promise.resolve();
+function pdfCover(user,name){
+  if(!/^(Files|Groups|Wolke)\/.+\.pdf$/i.test(name)||name.length>1200)
+    throw error(400,'Ungültiger PDF-Pfad.');
+  const id=user+'|thumbnail|pdf:'+name,epoch=cacheEpoch(user);
+  const old=cache.get(id);
+  if(old&&Date.now()-old.at<TTL)return old.data;
+  const jobId=epoch+'|'+id;
+  if(pendingCovers.has(jobId))return pendingCovers.get(jobId);
+  if(pendingCovers.size>=64)throw error(429,'Zu viele gleichzeitige Vorschauen.');
+  const task=coverQueue.then(async()=>{
+    if(cacheEpoch(user)!==epoch)throw error(409,'Konto gewechselt.');
+    const {bytes}=await fileContent(user,name);
+    if(!bytes.subarray(0,1024).includes('%PDF-'))throw error(415,'Keine PDF-Datei.');
+    const image=await new Promise((resolve,reject)=>{
+      const child=require('node:child_process').execFile('pdftoppm',
+        ['-f','1','-l','1','-singlefile','-scale-to','360','-jpeg','-'],
+        {encoding:'buffer',timeout:8000,killSignal:'SIGKILL',maxBuffer:1024*1024,
+         env:{PATH:'/usr/bin:/bin',LANG:'C.UTF-8'}},
+        (err,output)=>{
+          if(err||output[0]!==255||output[1]!==216)return reject(error(415,'PDF-Vorschau nicht verfügbar.'));
+          resolve(output);
+        });
+      child.stdin.on('error',()=>{});
+      child.stdin.end(bytes);
+    });
+    if(cacheEpoch(user)!==epoch)throw error(409,'Konto gewechselt.');
+    const result={mime:'image/jpeg',bytes:image};
+    cachePut(id,result,epoch);
+    return result;
+  }).finally(()=>pendingCovers.delete(jobId));
+  pendingCovers.set(jobId,task);
+  coverQueue=task.catch(()=>{});
+  return task;
+}
+async function thumbnail(user,rawRef){if(rawRef?.startsWith('pdf:'))return pdfCover(user,rawRef.slice(4));const c=read(user);if(!c)throw error(409,'IServ ist noch nicht verbunden.');let ref;try{const url=new URL(String(rawRef||''),c.server);if(url.origin!==c.server||!url.pathname.startsWith('/iserv/file/thumbnail/')||url.pathname.includes('..')||url.pathname.includes('\\'))throw new Error();ref=url.pathname+url.search}catch{throw error(400,'Ungültiger IServ-Vorschaubildpfad.')}const key=user+'|thumbnail|'+ref,hit=cache.get(key);if(hit&&Date.now()-hit.at<TTL)return hit.data;const generation=cacheEpoch(user),response=await fetch(c.server+ref,{headers:{cookie:c.cookie,accept:'image/avif,image/webp,image/png,image/jpeg'},redirect:'manual',signal:AbortSignal.timeout(15000)}).catch(()=>null);if(!response||!response.ok||[301,302,303,307,308].includes(response.status))throw error(502,'IServ-Vorschaubild konnte nicht geladen werden.');const mime=(response.headers.get('content-type')||'').split(';')[0].toLowerCase();if(!['image/avif','image/webp','image/png','image/jpeg'].includes(mime))throw error(415,'IServ hat kein Bild als Vorschau geliefert.');const bytes=await responseBytes(response,2*1024*1024,'Vorschaubild ist zu groß.');if(!bytes.length||bytes.length>2*1024*1024)throw error(413,'Vorschaubild ist zu groß.');const data={mime,bytes};cachePut(key,data,generation);return data}
 
 async function preview(user, rawPath) {
  const c=read(user);if(!c)throw error(409,'IServ ist noch nicht verbunden.');
