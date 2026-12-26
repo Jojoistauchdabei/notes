@@ -14,8 +14,8 @@ function editorFixture(handoff = null) {
     return e;
   }
   const get = id => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); };
-  let model;
-  const editor = { setModel(m) { model = m; }, getModel() { return model; }, getValue() { return model.source; }, focus() {}, addCommand() {} };
+  let model; let modelSelections = 0;
+  const editor = { setModel(m) { modelSelections++; model = m; }, getModel() { return model; }, getValue() { return model.source; }, focus() {}, addCommand() {} };
   const amdRequire = (_, ready) => ready(); amdRequire.config = () => {};
   const location = new URL('http://127.0.0.1/code/index.html' + (handoff ? '?handoff=sample' : ''));
   vm.runInNewContext(source, { URL, URLSearchParams, location, window: {}, require: amdRequire,
@@ -24,10 +24,12 @@ function editorFixture(handoff = null) {
     monaco: { editor: { create() { return editor; }, createModel(source, language) { return { source, getLanguageId() { return language; }, onDidChangeContent() {}, dispose() {} }; } }, KeyMod: { CtrlCmd: 1 }, KeyCode: { Enter: 2 } },
     Worker: class { constructor() { workers.push(this); } terminate() { this.terminated = true; } postMessage(data) { this.data = data; } }
   });
-  return { get, workers, tab(name) { return get('tabs').childNodes.find(x => x.title === name); } };
+  return { get, workers, modelSelections, tab(name) { return get('tabs').childNodes.find(x => x.title === name); } };
 }
 
-test('Code editor indicates readiness, and opening Python/Java never automatically executes source', async () => {
+test('Code editor activates one startup model and opening files never automatically executes source', async () => {
+  const initial = editorFixture();
+  assert.equal(initial.modelSelections, 1);
   const { get, workers, tab } = editorFixture({ lang: 'python', name: 'handoff.py', source: 'print(1)' });
   assert.equal(get('status').textContent, 'Editor bereit');
   assert.ok(tab('handoff.py'));
