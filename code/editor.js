@@ -28,7 +28,7 @@ require(['vs/editor/editor.main'], () => {
   const entries = new Map();
   const handles = new Map();
   let directoryHandle = null;
-  function addFile(name, source, autoRun = false, handle = null) {
+  function addFile(name, source, handle = null) {
     const ext = name.split('.').pop().toLowerCase();
     const language = ({py:'python',java:'java',js:'javascript',jsx:'javascript',ts:'typescript',tsx:'typescript',html:'html',htm:'html',css:'css',json:'json',md:'markdown',txt:'plaintext',xml:'xml',yml:'yaml',yaml:'yaml',sh:'shell',sql:'sql',rs:'rust',c:'c',h:'c',cpp:'cpp',hpp:'cpp',go:'go',rb:'ruby',php:'php',toml:'ini',ini:'ini',properties:'ini',kt:'kotlin',swift:'swift'})[ext];
     if (!language) return false;
@@ -46,15 +46,14 @@ require(['vs/editor/editor.main'], () => {
     el('tabs').append(button);
     renderTree();
     select(name, model);
-    if (autoRun) el('run').click();
     return true;
   }
   function select(name, model) {
     editor.setModel(model);
     el('tabs').querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', button.title === name ? 'true' : 'false'));
     el('storage').textContent = name;
-    el('output').textContent = '';
-    el('run').disabled = !/\.(py|java)$/i.test(name);
+    if (!worker) el('output').textContent = '';
+    el('run').disabled = Boolean(worker) || !/\.(py|java)$/i.test(name);
     editor.focus();
   }
   for (const [language, example] of Object.entries(examples)) {
@@ -62,16 +61,19 @@ require(['vs/editor/editor.main'], () => {
     try { source = localStorage.getItem('federwerk.code.' + language) ?? example; } catch {}
     addFile(language === 'python' ? 'main.py' : 'Main.java', source);
   }
+  el('status').textContent = 'Editor bereit';
   el('openFiles').onclick = () => el('filePicker').click();
   el('openFolder').onclick = async () => {
     if ('showDirectoryPicker' in window) {
       try {
         directoryHandle = await showDirectoryPicker({ mode: 'readwrite' });
+        if (worker) finish('Abgebrochen');
+        for (const model of files.values()) model.dispose();
         handles.clear(); files.clear(); entries.clear(); el('tabs').replaceChildren();
         await readDirectory(directoryHandle, '');
         renderTree();
         const first = [...files.keys()].find(name => /\.(py|java)$/i.test(name));
-        if (first) { select(first, files.get(first)); el('run').click(); }
+        if (first) select(first, files.get(first));
         el('status').textContent = directoryHandle.name + ' geöffnet';
       } catch (error) { if (error.name !== 'AbortError') el('status').textContent = error.message; }
     } else el('folderPicker').click();
@@ -84,7 +86,7 @@ require(['vs/editor/editor.main'], () => {
         entries.set(path, { kind: 'file', openable: false });
         const file = await handle.getFile();
         const ext = name.split('.').pop().toLowerCase();
-        if (file.size <= 2 * 1024 * 1024 && ({py:1,java:1,js:1,jsx:1,ts:1,tsx:1,html:1,htm:1,css:1,json:1,md:1,txt:1,xml:1,yml:1,yaml:1,sh:1,sql:1,rs:1,c:1,h:1,cpp:1,hpp:1,go:1,rb:1,php:1,toml:1,ini:1,properties:1,kt:1,swift:1})[ext] && addFile(path, await file.text(), false, handle)) entries.set(path, { kind: 'file', openable: true });
+        if (file.size <= 2 * 1024 * 1024 && ({py:1,java:1,js:1,jsx:1,ts:1,tsx:1,html:1,htm:1,css:1,json:1,md:1,txt:1,xml:1,yml:1,yaml:1,sh:1,sql:1,rs:1,c:1,h:1,cpp:1,hpp:1,go:1,rb:1,php:1,toml:1,ini:1,properties:1,kt:1,swift:1})[ext] && addFile(path, await file.text(), handle)) entries.set(path, { kind: 'file', openable: true });
       }
     }
   }
@@ -102,7 +104,7 @@ require(['vs/editor/editor.main'], () => {
     for (const file of input.files) {
       if (file.size > 2 * 1024 * 1024) continue;
       const name = file.webkitRelativePath || file.name;
-      const opened = addFile(name, await file.text(), /\.(py|java)$/i.test(name));
+      const opened = addFile(name, await file.text());
       entries.set(name, { kind: 'file', openable: opened });
     }
     input.value = '';
@@ -124,18 +126,22 @@ require(['vs/editor/editor.main'], () => {
   };
   el('stop').onclick = () => finish('Abgebrochen');
   el('run').onclick = () => {
+    if (worker || el('run').disabled) return;
     const output = el('output');
     output.textContent = '';
     el('status').textContent = 'WASM startet · Programm läuft …';
     el('run').disabled = true;
     el('stop').disabled = false;
     try {
-      worker = new Worker('runner.js');
-      worker.onerror = event => {
+      const currentWorker = new Worker('runner.js');
+      worker = currentWorker;
+      currentWorker.onerror = event => {
+        if (worker !== currentWorker) return;
         output.textContent = event.message;
         finish('Fehler');
       };
-      worker.onmessage = ({ data }) => {
+      currentWorker.onmessage = ({ data }) => {
+        if (worker !== currentWorker) return;
         if (data.error) {
           output.append(data.error);
           finish('Fehler');
@@ -146,7 +152,7 @@ require(['vs/editor/editor.main'], () => {
           if (output.childNodes.length > 5000) finish('Ausgabelimit erreicht');
         }
       };
-      worker.postMessage({ source: editor.getValue(), language: editor.getModel().getLanguageId() });
+      currentWorker.postMessage({ source: editor.getValue(), language: editor.getModel().getLanguageId() });
     } catch (error) { finish(String(error)); }
   };
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => el('run').click());
@@ -154,7 +160,7 @@ require(['vs/editor/editor.main'], () => {
     try {
       const payload = JSON.parse(sessionStorage.getItem('federwerk-code-open-' + handoff) || 'null');
       sessionStorage.removeItem('federwerk-code-open-' + handoff);
-      if (payload && ['python','java'].includes(payload.lang)) addFile(payload.name || (payload.lang === 'python' ? 'main.py' : 'Main.java'), payload.source, true);
+      if (payload && ['python','java'].includes(payload.lang)) addFile(payload.name || (payload.lang === 'python' ? 'main.py' : 'Main.java'), payload.source);
     } catch (error) { el('status').textContent = 'Datei konnte nicht übernommen werden: ' + error.message; }
   }
 }, error => { el('status').textContent = String(error); });

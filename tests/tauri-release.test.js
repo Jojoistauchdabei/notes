@@ -70,6 +70,20 @@ describe('Tauri-Releasegerüst', () => {
     }
   });
 
+  it('Desktop-, Android- und iOS-Release installieren Build-Abhängigkeiten vor dem Frontend-Build', () => {
+    const wf = read('.github/workflows/tauri.yml');
+    const jobs = wf.split(/^  (?=[a-z][a-z-]*:\s*$)/m);
+    for (const platform of ['desktop', 'android', 'ios']) {
+      const job = jobs.find((block) => block.startsWith(platform + ':'));
+      assert.ok(job, `${platform}: Job vorhanden`);
+      const setup = job.indexOf('uses: actions/setup-node@');
+      const install = job.indexOf('run: npm ci --include=dev');
+      const build = job.indexOf('run: npm run release-web');
+      assert.ok(setup >= 0 && install > setup && build > install,
+        `${platform}: lockfile-gebundene Build-Abhängigkeiten vor release-web installieren`);
+    }
+  });
+
   it('dist/ ist Build-Artefakt: ignoriert, nicht eingecheckt, Web-ZIP im Release', () => {
     const ignore = read('.gitignore');
     assert.ok(/^dist\/$/m.test(ignore), '.gitignore ignoriert dist/');
