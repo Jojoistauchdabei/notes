@@ -5761,7 +5761,12 @@ document.addEventListener('keydown', e => {
 });
 
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  window.addEventListener('load', () => {
+    // The CDN can retain an unversioned script across multiple releases.
+    const build = document.getElementById('settingsBuild')?.textContent.trim();
+    const script = build ? 'sw.js?v=' + encodeURIComponent(build.replace(/^v(?=\d)/, '')) : 'sw.js';
+    navigator.serviceWorker.register(script, { updateViaCache: 'none' }).catch(() => {});
+  });
 }
 
 /* ---------- iPad Safe-Area: --header-h live nachmessen ----------
