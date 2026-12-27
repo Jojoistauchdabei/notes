@@ -27,10 +27,11 @@ ExecStart=/usr/bin/node /srv/federwerk/app/server/index.js
 Restart=on-failure
 RestartSec=5
 
-# 4 GB Services-LXC: IServ-Konten, Datei-Vorschauen und die App brauchen
-# mehr Headroom als die fruehere 320-MB-Grenze, besonders unter Cache-Last.
-MemoryMax=768M
-MemoryHigh=512M
+# 4 GB Services-LXC: Dokument-Sync kann bis zu 64 MB JSON pro Request
+# enthalten. Node haelt dabei mehrere temporaere Kopien; 512 MB MemoryHigh
+# hat den Prozess unter Last in anhaltenden Reclaim-Druck gebracht.
+MemoryMax=1536M
+MemoryHigh=1024M
 
 # Der Dienst braucht nur sein eigenes Verzeichnis und die Datenablage.
 NoNewPrivileges=yes

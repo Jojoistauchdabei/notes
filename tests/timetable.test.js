@@ -103,6 +103,7 @@ test('index.html enthaelt Stundenplan-UI (Einstellungen, Widget, Overlay)', () =
   assert.ok(html.includes('js/timetable.js'));
   assert.ok(html.includes('id="creditsSection"'));
   assert.ok(html.includes('data-gong-view="jetzt"'));
+  assert.ok(html.includes('data-nav="timetable"'));
   assert.ok(html.includes('Gong – https://github.com/LeviiiCraft/gong-untis-widget'));
   assert.ok(html.includes('id="i-calendar"'));
 });

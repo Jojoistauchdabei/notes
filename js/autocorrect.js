@@ -3,7 +3,7 @@
   'use strict';
   const KEY = 'fw-autocorrect-v1';
   const COMMON = {
-    de: { 'tastertur': 'Tastatur', 'tastertureingaben': 'Tastatureingaben', 'verbesserrungen': 'Verbesserungen', 'wörterbuch': 'Wörterbuch', 'jeweiligen': 'jeweiligen', 'schnelles': 'schnelles', 'schreiben': 'Schreiben' },
+    de: { 'tastertur': 'Tastatur', 'tastertureingaben': 'Tastatureingaben', 'verbesserrungen': 'Verbesserungen' },
     en: { 'teh': 'the', 'adn': 'and', 'recieve': 'receive', 'becuase': 'because', 'dont': "don't", 'im': "I'm", 'wont': "won't", 'thier': 'their' }
   };
   const targets = '#editorContent, #editorSource, #aiChatInput, [data-chat-input], [data-fw-autocorrect], textarea:not([readonly]):not([disabled]), input[type="text"]:not([readonly]):not([disabled]), [contenteditable="true"]';
@@ -59,6 +59,8 @@
       return row.word;
     });
   };
+  const modelsForLanguage = language => language === 'de' ? [spell.de] : language === 'en' ? [spell.en] : [spell.de, spell.en];
+  const isKnownWord = (word, models) => models.some(model => model && modelKnows(model, word));
   let dictionariesDone = false, dictionariesLoaded = false;
   const dictionaryWaiters = [];
   function settleDictionaries(ok) {
@@ -96,12 +98,47 @@
     bar.innerHTML = '<div class="fw-ac-head"><strong>Autokorrektur</strong><select aria-label="Sprache"><option value="auto">Deutsch + Englisch</option><option value="de">Deutsch</option><option value="en">Englisch</option></select><button type="button" class="fw-ac-close" aria-label="Leiste schließen">×</button></div><div class="fw-ac-suggestions"></div><div class="fw-ac-history"></div>';
     document.body.appendChild(bar);
     bar.querySelector('.fw-ac-close').onclick = () => { bar.classList.remove('visible'); };
-    bar.querySelector('select').onchange = e => { state.language = e.target.value; save(); };
+    bar.querySelector('select').onchange = e => setLanguage(e.target.value);
     bar.querySelector('select').value = state.language || 'auto';
     return bar;
   }
   let active = null;
   let lastApplied = null;
+  function positionBar(el) {
+    if (!bar || !el || !bar.classList.contains('visible')) return;
+    const viewport = window.visualViewport;
+    const leftEdge = viewport ? viewport.offsetLeft : 0;
+    const topEdge = viewport ? viewport.offsetTop : 0;
+    const width = viewport ? viewport.width : window.innerWidth;
+    const height = viewport ? viewport.height : window.innerHeight;
+    const barWidth = Math.max(0, Math.min(520, width - 16));
+    bar.style.width = `${barWidth}px`;
+    bar.style.maxHeight = `${Math.max(0, height - 16)}px`;
+    const chatForm = el.closest && el.closest('[data-chat-form]');
+    const input = (chatForm || el).getBoundingClientRect();
+    const panel = bar.getBoundingClientRect();
+    const margin = 8;
+    const x = Math.max(leftEdge + margin, Math.min(
+      input.left + input.width / 2 - panel.width / 2,
+      leftEdge + width - panel.width - margin
+    ));
+    const above = input.top - panel.height - margin;
+    const below = input.bottom + margin;
+    const y = above >= topEdge + margin ? above
+      : below + panel.height <= topEdge + height - margin ? below
+        : Math.max(topEdge + margin, topEdge + height - panel.height - margin);
+    bar.style.left = `${x}px`;
+    bar.style.top = `${y}px`;
+  }
+  function repositionBar() {
+    if (active && bar && bar.classList.contains('visible')) positionBar(active.el);
+  }
+  window.addEventListener('resize', repositionBar);
+  window.addEventListener('scroll', repositionBar, true);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', repositionBar);
+    window.visualViewport.addEventListener('scroll', repositionBar);
+  }
   function syncSettings() {
     const enabled=document.getElementById('settingsAutocorrectEnabled'), language=document.getElementById('settingsAutocorrectLanguage'), status=document.getElementById('settingsAutocorrectStatus');
     if(enabled)enabled.checked=state.enabled;
@@ -116,25 +153,30 @@
     const b = ensureBar(), suggestions = b.querySelector('.fw-ac-suggestions'), history = b.querySelector('.fw-ac-history');
     const key = fold(token.word), lang = b.querySelector('select').value;
     const dicts = lang === 'de' ? [COMMON.de] : lang === 'en' ? [COMMON.en] : [COMMON.de, COMMON.en];
+    const activeSpell = modelsForLanguage(lang);
+    const wordIsKnown = isKnownWord(token.word, activeSpell);
     let candidates = [];
-    const activeSpell = lang === 'de' ? [spell.de] : lang === 'en' ? [spell.en] : [spell.de,spell.en];
-    for (const d of dicts) if (d[key]) candidates.push(d[key]);
-    const learned=state.learned[key]?.good;
-    if (learned && !candidates.includes(learned) && (!activeSpell.some(Boolean)||activeSpell.some(model=>model&&modelKnows(model,learned)))) candidates.unshift(learned);
-    if (!candidates.length && activeSpell.some(model => model && !modelKnows(model,token.word))) {
-      candidates = dictionarySuggestions(token.word,activeSpell).filter(word=>fold(word)!==key);
+    if (!wordIsKnown) {
+      for (const d of dicts) if (d[key]) candidates.push(d[key]);
+      const learned=state.learned[key]?.good;
+      if (learned && !candidates.includes(learned) && (!activeSpell.some(Boolean)||activeSpell.some(model=>model&&modelKnows(model,learned)))) candidates.unshift(learned);
+      if (!candidates.length && activeSpell.every(Boolean)) {
+        candidates = dictionarySuggestions(token.word,activeSpell).filter(word=>fold(word)!==key);
+      }
     }
-    const known = state.words;
+    const knownWords = state.words;
     const dist = (a,c) => { let r=Array.from({length:c.length+1},(_,i)=>i); for(let i=1;i<=a.length;i++){const q=[i];for(let j=1;j<=c.length;j++)q[j]=Math.min(q[j-1]+1,r[j]+1,r[j-1]+(a[i-1]===c[j-1]?0:1));r=q;}return r[c.length]; };
-    if (candidates.length === 0 && key.length >= 4) {
-      candidates = Object.keys(known).filter(w => Math.abs(w.length-key.length)<=1 && dist(key,w)<=1 && w!==key).sort((a,c)=>(known[c]||0)-(known[a]||0)).slice(0,3);
+    if (!wordIsKnown && candidates.length === 0 && key.length >= 4) {
+      candidates = Object.keys(knownWords).filter(w => Math.abs(w.length-key.length)<=1 && dist(key,w)<=1 && w!==key).sort((a,c)=>(knownWords[c]||0)-(knownWords[a]||0)).slice(0,3);
     }
+    if (wordIsKnown) candidates = [];
     suggestions.innerHTML = '';
     const show = candidates.slice(0,3);
     if (show.length) show.forEach(word => { const btn=document.createElement('button');btn.type='button';btn.className='fw-ac-chip';btn.textContent=word;btn.title='Vorschlag übernehmen';btn.onclick=()=>apply(word);suggestions.appendChild(btn); });
-    else { const info=document.createElement('span');info.className='fw-ac-muted';info.textContent='Keine Vorschläge';suggestions.appendChild(info); }
+    else { b.classList.remove('visible'); return; }
     const rows = records().slice(0,3); history.innerHTML = rows.length ? '<span class="fw-ac-history-title">Lernverlauf</span>'+rows.map(r=>{const total=r.count+r.rejected, pct=total?Math.round(r.rejected/total*100):0;return '<div class="fw-ac-row"><span>'+escapeHtml(r.bad)+' → '+escapeHtml(r.good)+'</span><span class="fw-ac-meter"><i style="width:'+pct+'%"></i></span><small>'+r.rejected+'× zurück</small></div>';}).join('') : '';
     b.classList.add('visible');
+    positionBar(el);
   }
   function escapeHtml(s) { return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function markWord(word) { const k=fold(word); if(k.length>1) state.words[k]=(state.words[k]||0)+1; }
@@ -144,11 +186,9 @@
     if (token.rich) { const r=document.createRange();r.setStart(token.node,token.start);r.setEnd(token.node,token.end);r.deleteContents();const n=document.createTextNode(word);r.insertNode(n);r.setStartAfter(n);r.collapse(true);const s=getSelection();s.removeAllRanges();s.addRange(r); }
     else { el.setRangeText(word,token.start,token.end,'end'); }
     const k=fold(old), previous=state.learned[k]; state.learned[k]={good:word,count:(previous?.count||0)+1}; markWord(word);save();
-    lastApplied = { el, key:k, word:fold(word), at:Date.now() };
-    const next=tokenAtCaret(el); if(next)render(el,next);
+    lastApplied = { el, key:k, word:fold(word), at:Date.now(), trailingSpaceBackspace:false, caret:el.isContentEditable?null:el.selectionStart };
     el.dispatchEvent(new Event('input',{bubbles:true}));
   }
-  document.addEventListener('focusin', e => { if(state.enabled&&isTarget(e.target)){const t=tokenAtCaret(e.target);if(t)render(e.target,t);} });
   document.addEventListener('input', e => { if(!isTarget(e.target))return;if(!state.enabled){if(bar)bar.classList.remove('visible');return;}const t=tokenAtCaret(e.target);if(t)render(e.target,t);else if(bar)bar.classList.remove('visible'); });
   document.addEventListener('keydown', e => {
     const el=e.target;if(!state.enabled||!isTarget(el))return;
@@ -156,8 +196,9 @@
     if (e.key===' ' && t) {
       const k=fold(t.word), learned=state.learned[k], lang=state.language||'auto';
       const d=lang==='de'?COMMON.de:lang==='en'?COMMON.en:{...COMMON.de,...COMMON.en};
-      const candidate=learned?.good||d[k];
-      if(candidate){e.preventDefault();apply(candidate);if(el.isContentEditable){document.execCommand('insertText',false,' ');}else el.setRangeText(' ',el.selectionStart,el.selectionEnd,'end');return;}
+      const models=modelsForLanguage(lang);
+      const candidate=!isKnownWord(t.word,models) ? (learned?.good||d[k]) : null;
+      if(candidate){e.preventDefault();apply(candidate);if(el.isContentEditable){document.execCommand('insertText',false,' ');}else el.setRangeText(' ',el.selectionStart,el.selectionEnd,'end');if(lastApplied){lastApplied.trailingSpaceBackspace=true;if(!el.isContentEditable)lastApplied.caret=el.selectionStart;}return;}
       markWord(t.word);
       if(spell.de && spell.en && !modelKnows(spell.de,t.word) && !modelKnows(spell.en,t.word)) {
         const guesses=dictionarySuggestions(t.word,[spell.de,spell.en]);
@@ -168,6 +209,10 @@
     if (e.key==='Backspace' && t) {
       const applied=lastApplied, row=applied && state.learned[applied.key];
       if(applied && applied.el===el && applied.word===fold(t.word) && Date.now()-applied.at<10000 && row){state.rejected[applied.key]=(state.rejected[applied.key]||0)+1;save();lastApplied=null;if(active)render(el,t);}
-    } else lastApplied = null;
+      else lastApplied = null;
+    } else if (e.key==='Backspace' && lastApplied && lastApplied.trailingSpaceBackspace && lastApplied.el===el && Date.now()-lastApplied.at<10000) {
+      lastApplied.trailingSpaceBackspace = false;
+      if(!el.isContentEditable && lastApplied.caret === el.selectionStart && el.value.charAt(el.selectionStart - 1) === ' ') lastApplied.caret--;
+    } else if (e.key !== ' ') lastApplied = null;
   });
 })();

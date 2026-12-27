@@ -100,3 +100,15 @@ test('p2p: UI und Skripte sind in index.html verdrahtet', () => {
   assert.match(html, /<script src="js\/handwriting\.js"><\/script>/);
   assert.ok(!/dash-welcome/.test(html), 'Willkommensbereich ist entfernt');
 });
+
+test('p2p: Account-Identifikation und -Prüfung (nur gleicher Account)', () => {
+  assert.equal(P.accountIdOf({ id: 'u1', email: 'a@b.c' }), 'u1');
+  assert.equal(P.accountIdOf({}), null);
+  assert.equal(P.accountIdOf(null), null);
+  // Gleicher Account erlaubt, unterschiedliche oder gemischte Accounts verbieten.
+  assert.equal(P.sameAccount('u1', 'u1'), true);
+  assert.equal(P.sameAccount('u1', 'u2'), false);
+  assert.equal(P.sameAccount(null, null), true);
+  assert.equal(P.sameAccount(null, 'u1'), false);
+  assert.equal(P.sameAccount('u1', null), false);
+});

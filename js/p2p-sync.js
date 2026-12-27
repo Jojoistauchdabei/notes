@@ -14,6 +14,9 @@
  * Anschließend fordert jede Seite nur fehlende oder neuere Bücher an; der Peer
  * liefert sie in Chunks (DataChannel-Nachrichten bleiben klein). Ordner werden
  * über ihren Pfad gemergt und die folderId der Bücher auf lokale IDs gemappt.
+ *
+ * Nur Clients im selben Account (gleiche Anmeldung) tauschen Bibliotheken
+ * über P2P aus; ein Hello ohne account-Info bleibt im Gast-Modus erlaubt.
  */
 (function (root) {
   'use strict';
@@ -107,6 +110,14 @@
       });
     }
     return out;
+  }
+  /* Nur Clients im selben Account tauschen Bibliotheken ueber P2P aus. */
+  function accountIdOf(me) {
+    return (me && me.id) ? String(me.id) : null;
+  }
+  function sameAccount(a, b) {
+    if (!a || !b) return !a && !b;
+    return a === b;
   }
   function planRequests(localManifest, remoteManifest) {
     const local = Object.create(null);
@@ -219,6 +230,17 @@
     return (s && Array.isArray(s.books)) ? s : null;
   }
 
+  async function currentAccountId() {
+    try {
+      const api = root.FederwerkApi;
+      if (api && typeof api.session === 'function') {
+        const me = await api.session();
+        return accountIdOf(me);
+      }
+    } catch { /* API nicht verfuegbar oder nicht angemeldet */ }
+    return null;
+  }
+
   function createSession(transport) {
     return {
       transport,
@@ -246,8 +268,10 @@
     try {
       if (root.GrimoireFolders && root.GrimoireFolders.ensureFolders) root.GrimoireFolders.ensureFolders(s);
     } catch { /* ignore */ }
+    let account = null;
+    try { account = await currentAccountId(); } catch { /* ignore */ }
     await sendMessage(session, {
-      t: 'hello', v: 1,
+      t: 'hello', v: 1, account: account,
       folders: cleanFolders(s.folders),
       manifest: manifestOf(s.books),
     });
@@ -301,6 +325,14 @@
   async function handleMessage(session, msg) {
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
     if (msg.t === 'hello') {
+      // Nur Clients im selben Account tauschen Bibliotheken ueber P2P aus.
+      const remoteAccount = (typeof msg.account === 'string' && msg.account) ? msg.account : null;
+      let localAccount = null;
+      try { localAccount = await currentAccountId(); } catch { /* ignore */ }
+      if (!sameAccount(localAccount, remoteAccount)) {
+        setStatus('P2P nur zwischen Geräten im selben Account.');
+        return;
+      }
       const s = state();
       if (!s) return;
       const remoteFolders = Array.isArray(msg.folders) ? msg.folders : [];
@@ -543,6 +575,7 @@
     encodeSignal, decodeSignal,
     portableBook, manifestOf, planRequests, ensureRemoteFolders, mergeRemoteBook,
     safeFolderPath: folderSegments,
+    accountIdOf, sameAccount,
   };
   if (root) root.FederwerkP2P = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
