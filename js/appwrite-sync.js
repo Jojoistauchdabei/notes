@@ -173,6 +173,7 @@
     const pg = pages !== undefined ? pages : ((b && b.pages) || []);
     const bb = b || {};
     if (bb.office) return { v: 3, pages: pg, office: bb.office };
+    if (typeof bb.drawing === 'string' && bb.drawing) return { v: 3, pages: pg, drawing: bb.drawing };
     const hasDeckData = (Array.isArray(bb.cards) && bb.cards.length > 0)
       || (bb.deckOptions && typeof bb.deckOptions === 'object')
       || (Array.isArray(bb.reviewLog) && bb.reviewLog.length > 0);
@@ -193,6 +194,12 @@
     if (Array.isArray(p.pages)) out.pages = p.pages;
     else return out;
     if (p.office && ['doc','sheet','slides','web'].includes(p.office.kind)) out.office = p.office;
+    if (typeof p.drawing === 'string') {
+      try {
+        const scene = JSON.parse(p.drawing);
+        if (scene && scene.type === 'excalidraw' && Array.isArray(scene.elements)) out.drawing = p.drawing;
+      } catch { /* tolerate legacy or malformed drawing metadata */ }
+    }
     if (p.kind === 'flashcards' || p.kind === 'deck') out.kind = 'flashcards';
     else if (p.kind === 'pdf') out.kind = 'pdf';
     if (Array.isArray(p.cards)) out.cards = p.cards;
@@ -204,6 +211,9 @@
   // Decks – ein Notebook-Envelope löscht lokale Karten nie stillschweigend).
   function applyEnvelopeToBook(b, env) {
     if (env?.office) b.office = env.office;
+    // Legacy envelopes did not carry drawing data. Never erase a local scene
+    // simply because an older client uploaded a notebook-only envelope.
+    if (env?.drawing) b.drawing = env.drawing;
     b.kind = env && env.kind === 'flashcards' ? 'flashcards' : env?.kind === 'pdf' ? 'pdf' : 'notebook';
     if (b.kind === 'flashcards' && env) {
       b.cards = normDeckCards(env.cards);
@@ -218,6 +228,7 @@
     return {
       v: 2, title: b.title || '', folderId: b.folderId || null, pages: b.pages || [],
       office: b.office,
+      drawing: b.drawing,
       kind: deck ? 'flashcards' : b.kind === 'pdf' ? 'pdf' : 'notebook',
       cards: deck ? normDeckCards(b.cards) : [],
       deckOptions: deck ? normDeckOptions(b.deckOptions) : null,
@@ -629,7 +640,7 @@
           const env = await payloadToEnvelope(F, cfg, store, r);
           const rh = env ? await F.sha256Hex(new TextEncoder().encode(JSON.stringify(hashableBook({
             title: remote[id].title || '', folderId: remote[id].row.folderId || null,
-            pages: env.pages, office: env.office, kind: env.kind, cards: env.cards,
+            pages: env.pages, office: env.office, drawing: env.drawing, kind: env.kind, cards: env.cards,
             deckOptions: env.deckOptions, reviewLog: env.reviewLog,
           })))) : 'unlesbar';
           if (rh === localClean[id].hash) {

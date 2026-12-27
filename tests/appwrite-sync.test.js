@@ -241,3 +241,24 @@ describe('PDF workspace sync marker', () => {
     assert.notDeepEqual(S.hashableBook(book),S.hashableBook({...book,kind:'notebook'}));
   });
 });
+
+describe('appwrite-sync/Excalidraw-Szenen', () => {
+  const pages = [{id:'p',strokes:[],texts:[],images:[]}];
+  const scene = JSON.stringify({type:'excalidraw',version:2,elements:[{id:'e',type:'rectangle'}],appState:{},files:{}});
+  it('transportiert die gesamte Szene beim Download und erfasst Änderungen im Hash', () => {
+    const book = {title:'Zeichnung',pages,drawing:scene};
+    const env = S.parseEnvelope(S.bookContentJson(book));
+    const downloaded = S.applyEnvelopeToBook({title:book.title,pages:env.pages},env);
+    assert.equal(downloaded.drawing,scene);
+    assert.deepEqual(S.hashableBook(downloaded),S.hashableBook(book));
+    assert.notDeepEqual(S.hashableBook({...book,drawing:scene.replace('rectangle','ellipse')}),S.hashableBook(book));
+  });
+  it('alte und ungültige Remote-Payloads löschen keine lokale Zeichnung', () => {
+    const book = {title:'Zeichnung',pages,drawing:scene};
+    for (const payload of [{v:1,pages},{v:3,pages,drawing:'{broken'},{v:3,pages,drawing:'{}'}]) {
+      const env = S.parseEnvelope(JSON.stringify(payload));
+      assert.equal(env.drawing,undefined);
+      assert.equal(S.applyEnvelopeToBook(book,env).drawing,scene);
+    }
+  });
+});
