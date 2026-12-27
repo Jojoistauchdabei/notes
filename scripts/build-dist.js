@@ -90,7 +90,8 @@ fs.mkdirSync(path.join(dist, 'assets'), { recursive: true });
 // agent.html = /agent (KI-Agent-Seite), MCP_AI.md = /mcp (Anleitung fuer KI-Modelle)
 // present.html = Empfängerseite des Präsentationsmodus (SPEC-38), wird unten
 // wie index.html gebündelt – fehlt sie (alte Checkout/Fixture), kein Fehler.
-for (const file of ['index.html', 'agent.html', 'manifest.webmanifest', 'sw.js', 'llms.txt', 'FEDERWERK_FORMAT.md', 'MCP_AI.md', 'federwerk.schema.json']) {
+const infoAssets = ['datenschutz.html', 'support.html', 'css/info.css'];
+for (const file of ['index.html', 'agent.html', ...infoAssets, 'manifest.webmanifest', 'sw.js', 'llms.txt', 'FEDERWERK_FORMAT.md', 'MCP_AI.md', 'federwerk.schema.json']) {
   copy(file);
 }
 if (fs.existsSync(path.join(root, "code/index.html"))) {
@@ -317,6 +318,7 @@ for (const rel of ['js/gnpdf-worker.js', 'js/vendor/handwriting-worker.js', 'js/
     './',
     'index.html',
     'agent.html',
+    ...infoAssets,
     `css/${cssName}`,
     `js/${appPage.bundleName}`,
     'js/gnpdf-worker.js',
@@ -365,6 +367,7 @@ for (const rel of ['js/gnpdf-worker.js', 'js/vendor/handwriting-worker.js', 'js/
   const revalidate = [
     '/index.html',
     '/agent.html',
+    ...infoAssets.map(file => '/' + file),
     '/MCP_AI.md',
     '/sw.js',
     '/manifest.webmanifest',

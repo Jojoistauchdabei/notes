@@ -3,7 +3,7 @@
   "identifier": "org.ponnet.federwerk.source",
   "website": "https://github.com/Jojoistauchdabei/notes",
   "subtitle": "Federwerk – Handschriftliches Notizbuch",
-  "description": "Federwerk: Handschriftliches Notizbuch im Papier-Stil mit Stift, Marker, Texteditor, Bildern, Seiten und GoodNotes-Import. Offline-fähig, Daten bleiben lokal. Dieses Source-Manifest (apps.json) ist die offizielle Quelle für iOS-Installation und Auto-Updates der Federwerk-iOS-App über die GitHub Releases.",
+  "description": "Federwerk: Handschriftliches Notizbuch im Papier-Stil mit Stift, Marker, Texteditor, Bildern, Seiten und GoodNotes-Import. Offline nutzbar. Synchronisierung und Freigaben übertragen Daten an den Server. Dieses Source-Manifest (apps.json) ist die offizielle Quelle für iOS-Installation und Auto-Updates der Federwerk-iOS-App über die GitHub Releases.",
   "tintColor": "#2a1a0e",
   "iconURL": "https://raw.githubusercontent.com/Jojoistauchdabei/notes/main/icons/icon-512.png",
   "headerURL": "https://raw.githubusercontent.com/Jojoistauchdabei/notes/main/icons/icon-512.png",

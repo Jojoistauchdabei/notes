@@ -11,7 +11,8 @@ const path = require('path');
 const dist = process.env.DIST_DIR || path.join(__dirname, '..', 'dist');
 const pkgFile = process.env.PACKAGE_JSON || 'package.json';
 const version = (process.env.VERSION || JSON.parse(fs.readFileSync(pkgFile, 'utf8')).version).replace(/^v/, '');
-if (!/^\d+\.\d+\.\d+$/.test(version)) {
+const semverCore = /(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}/;
+if (!new RegExp(`^${semverCore.source}$`).test(version)) {
   console.error(`Ungültige Version '${version}' (erwartet MAJOR.MINOR.PATCH).`);
   process.exit(1);
 }
@@ -52,8 +53,8 @@ patch(
 // const CACHE = 'federwerk-v1.7.0' → 'federwerk-v1.7.5'
 patch(
   'sw.js',
-  /(const CACHE\s*=\s*'federwerk-v)[\d.]+((?:-scope\d+)?')/,
-  `$1${version}$2`,
+  new RegExp(String.raw`^(const CACHE[ \t]*=[ \t]*'federwerk-v)${semverCore.source}((?:-scope\d+(?:-icons\d+)?)?';[ \t]*)$`, 'm'),
+  (_, prefix, tail) => prefix + version + tail,
   'sw-cache'
 );
 

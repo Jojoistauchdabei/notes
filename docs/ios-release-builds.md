@@ -1,64 +1,42 @@
-# iOS-Release-Builds – automatisch auf GitHub Releases
+# Federwerk auf iPhone und iPad
 
-Automatisierte Pushes der **unsigned** iOS-Artefakte (iPad/iPhone) auf die
-GitHub Releases von Federwerk.
+Der iOS-Job in [tauri.yml](../.github/workflows/tauri.yml) baut den Webclient aus
+`dist/` in der Tauri-Hülle. Das separate Expo-Projekt unter `ios/` ist an diesem
+Release nicht beteiligt. Der Job läuft für veröffentlichte Releases, per manueller
+Tag-Auswahl und als Teil von Auto-Release.
 
-## Wie es funktioniert
+## GitHub Releases
 
-- Workflow: [tauri.yml](../.github/workflows/tauri.yml) → Job `ios`
-- Runner: `macos-15` (Apple Silicon; `macos-14` ist ausgelöst, `macos-26` ebenfalls verfügbar)
-- Build: `npx --yes @tauri-apps/cli ios build --no-sign`
-  (kein Signing, `--no-sign` – mit `--release` oder Debug-Modus: optional)
-- Assets auf dem Release: alle `*.ipa` / `*.xcarchive` aus `src-tauri/gen/apple/build`
-  werden per `gh release upload --clobber` an das Tag-Release gehängt.
-- Auslöser: `release: published`, `workflow_dispatch` (existierender Tag) und der
-  reuseable-Aufruf aus `auto-release.yml` – Release-Assets sind also automatisch da.
+Der macOS-26-Runner baut beide WASM-Module und prüft das iPhoneOS-SDK auf Version
+26 oder höher. Das App-Icon entsteht aus dem Federwerk-SVG mit dunkelbraunem
+Hintergrund. Tauri erzeugt mit `ios build --no-sign` unsignierte Artefakte.
+Archive bleiben als CI-Artefakt verfügbar. Für TestFlight und den App Store
+braucht das Projekt einen gesonderten signierten Build.
 
-## Warum nicht Docker?
+Liegt eine IPA vor, prüft der Job die ZIP-Struktur und lädt sie als
+`Federwerk.ipa` hoch. [ios-manifest.js](../scripts/ios-manifest.js) erzeugt aus
+[apps.json](../apps.json) ein Manifest für genau diesen Tag mit der tatsächlichen
+Dateigröße, Downloadadresse und dem Veröffentlichungszeitpunkt des Jobs.
+Die statischen Versionsdaten in der Vorlage sind keine aktuelle Release-Auskunft.
+Erst nach erfolgreichem IPA-Upload wird das Manifest veröffentlicht.
+Ohne IPA lässt der Job beide Uploads aus.
 
-Xcode und das iOS-SDK laufen **nur auf macOS** – der Job braucht ein
-macOS-Hostsystem (in der Praxis Apple Silicon). Auf diesem Linux-Host läuft die
-Swift/Rust/Xcode-Toolchain nicht, und Docker (x86_64/Linux) bietet keine
-verlässliche Umgebung, in der Xcode für iOS baut:
+[Update-Manifest des neuesten Releases](https://github.com/Jojoistauchdabei/notes/releases/latest/download/apps.json)
 
-- [dockur/macos](https://github.com/dockur/macos) bringt macOS in Docker
-  (QEMU/KVM) – aber Xcode ist Apple-Silicon/macOS-only, Nachinstallation
-  und der Abgleich mit den Release-Assets sind mehr Aufwand als die Standardlösung.
+## Abnahme vor der Store-Einreichung
 
-Für Macs: Self-Hosted-Runner auf Apple Silicon mit [Tart](https://tart.run)
-(z. B. [Tartelet](https://github.com/shapehq/tartelet), Runner-Images
-`tart clone ghcr.io/cirruslabs/macos-sequoia-xcode:16.3 …`), siehe
-[Joseph Duffy, Self-Hosting macOS GitHub Runners](https://josephduffy.co.uk/posts/self-hosting-macos-github-runners).
+- Signiertes Archiv mit eindeutiger Buildnummer validieren. Im archivierten
+  Produkt Icon, Berechtigungen und Datenschutzmanifest kontrollieren.
+- Auf iPhone und iPad mit frischer Installation und als Update testen.
+  Offline ein Buch erstellen, schreiben, App beenden, neu öffnen und exportieren.
+  Auf dem iPad Apple Pencil, Handballenerkennung, Split View und Rotation prüfen.
+- WorkOS-Anmeldung aus der nativen App über den Callback bis zur ersten
+  erfolgreichen Synchronisierung und Abmeldung prüfen. Nach einem Kontowechsel
+  dürfen keine Dokumente oder Entwürfe der vorherigen Sitzung sichtbar sein.
+- Datenschutzlink in der App und in App Store Connect, Supportseite, Angaben
+  zur Datenverarbeitung und gegebenenfalls Kontolöschung prüfen. Für die
+  App Review einen funktionierenden Zugang zu den Organisationsfunktionen bereitstellen.
+- Screenshots aus dem signierten Build aufnehmen und TestFlight-Abnahme protokollieren.
 
-## Artefaktnamen
-
-Assets land unter `Federwerk-<tag>-*` bzw. in der genauen Tauri-Ausgabe, z. B.:
-
-- `*.ipa` (unsigned, installierbar mit Alt-Klick auf Apple Silicon)
-- `*.xcarchive` (Archive zum Rückportieren, wenn später signing eingerichtet wird)
-
-## Sonstiges
-
-- Ohne unsigned erhält man die Dateien nur als CI-Artifacts
-  (`federwerk-unsigned-ios`), das Release-Upload ist bewusst optional
-  (`::warning::` statt Fehler).
-
-## Auto-Updates: `apps.json` (Source-Manifest)
-
-Für Auto-Updates der **iOS-App** (unsigned IPA via GitHub Releases) gibt es ein
-Source-Manifest im `LiveContainer`-Apps.json-Format:
-
-- Datei: [`apps.json`](../apps.json) im Repo-Root
-- Schema: `name`, `identifier`, `website`, `subtitle`, `description`, `tintColor`,
-  `iconURL`, `headerURL`, `apps[]`, `news[]`
-- Aktueller Eintrag: App-Version `1.9.62` → Download:
-  `https://github.com/Jojoistauchdabei/notes/releases/download/v1.9.62/Federwerk.ipa`
-
-- Der iOS-Job des Workflows hängt das Manifest nach erfolgreichem IPA-Upload per
-  `gh release upload <tag> apps.json --clobber` an das Release.
-- Clients (z. B. Source-Registry-Apps wie LiveContainer/iloader/SideStore) laden
-  das Manifest und holen sich Updates automatisch – analog zu
-  `LiveContainer/LiveContainer/releases/download/1.0/apps.json`.
-
-**Direkter Link (latest):** `https://github.com/Jojoistauchdabei/notes/releases/latest/download/apps.json`
-**Aktuelles Release-Manifest:** `https://github.com/Jojoistauchdabei/notes/releases/download/v1.9.62/apps.json`
+[Apple SDK-Vorgaben](https://developer.apple.com/support/upcoming-requirements/) ·
+[App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/)

@@ -195,3 +195,21 @@ describe('Tauri-Releasegerüst', () => {
     assert.ok(!bg.includes('#fff'), 'kein Weiß-Hintergrund');
   });
 });
+
+describe('iOS release manifest', () => {
+  const { manifestForRelease } = require('../scripts/ios-manifest');
+  const template = require('../apps.json');
+  it('uses the uploaded IPA size, tag and repository in both version formats', () => {
+    const tag = 'v2.3.4';
+    const result = manifestForRelease(template, tag, 'example/notes', 12345, '2026-12-27T00:00:00Z');
+    const app = result.apps[0];
+    for (const entry of [app, app.versions[0]]) {
+      assert.equal(entry.version, '2.3.4');
+      assert.equal(entry.size, 12345);
+      assert.equal(entry.downloadURL, 'https://github.com/example/notes/releases/download/v2.3.4/Federwerk.ipa');
+    }
+    assert.equal(result.news[0].url, 'https://github.com/example/notes/releases/tag/v2.3.4');
+    assert.throws(() => manifestForRelease(template, tag, 'example/notes', 0));
+    assert.throws(() => manifestForRelease(template, 'latest', 'example/notes', 1));
+  });
+});

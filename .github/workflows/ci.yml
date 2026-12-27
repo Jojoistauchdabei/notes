@@ -32,3 +32,10 @@ jobs:
 
       - name: Tests laufen lassen
         run: npm test
+
+      - name: Server und lokale HTTP-Schnittstellen testen
+        if: matrix.node == 24
+        run: |
+          npm run test:server
+          npm run test:http
+          npm run test:gc

@@ -220,3 +220,35 @@
 .timetable-widget-progress b {display:block;height:100%;width:0;border-radius:inherit;background:var(--accent,#c95f31)}
 .timetable-widget-open {flex:0 0 auto}
 @media (max-width:640px){.timetable-widget{align-items:flex-start}.timetable-widget-timer{align-items:flex-start;min-width:110px}.timetable-widget-open{margin-left:auto}}
+
+/* Erste Schritte und leere Suchergebnisse */
+#viewLibrary .library-start {
+  grid-column:1/-1;
+  padding:clamp(20px,4vw,48px) 16px;
+  color:#243653;
+  background:#fffbf4;
+  border:1px solid #e8dac7;
+  border-radius:20px;
+  opacity:1;
+  text-align:center;
+}
+.library-start>.ico {width:40px;height:40px;color:#51698c}
+.library-start h3 {font:600 clamp(20px,3vw,26px)/1.25 Georgia,serif;margin:12px 0 20px}
+.library-start>div {display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+#viewLibrary .library-start button {
+  min-height:44px;padding:10px 18px;font:inherit;font-weight:600;
+  background:transparent;color:inherit;border:1px solid currentColor;border-radius:12px;
+}
+#viewLibrary .library-start button:first-child {background:#243653;color:white;border-color:transparent}
+#viewLibrary .library-start button:focus-visible {outline:3px solid #6287bc;outline-offset:4px}
+#viewLibrary .library-start button:hover {box-shadow:0 2px 8px #24365335}
+:root[data-scheme="dark"] #viewLibrary .library-start {background:#242933;color:#eef3ff;border-color:#485366}
+:root[data-scheme="dark"] #viewLibrary .library-start>.ico {color:#b4c9eb}
+:root[data-scheme="dark"] #viewLibrary .library-start button:first-child {background:#c9dcff;color:#182941}
+
+.info-links { gap:0 20px; margin-top:8px }
+.info-links a {
+  display:inline-flex; align-items:center; min-height:44px;
+  color:inherit; font-size:14px; text-decoration:underline;
+  text-underline-offset:3px; overflow-wrap:anywhere; max-width:100%;
+}

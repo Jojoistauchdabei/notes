@@ -65,6 +65,9 @@ function makeFixture(eol, withPresent) {
     write('present.html', present);
     write('js/present-view.js', '/* js/present-view.js */' + eol + 'window.X_present_view = 1;');
   }
+  for (const file of ['datenschutz.html', 'support.html', 'css/info.css']) {
+    write(file, fs.readFileSync(path.join(root, file), 'utf8'));
+  }
   write('agent.html', '<!DOCTYPE html><title>Agent</title>');
   write('manifest.webmanifest', '{"name":"f","version":"1.2.3"}');
   write('sw.js', "const CACHE = 'federwerk-v1.2.3';\nconst ASSETS = ['.', 'index.html', 'agent.html'];\n");
@@ -125,7 +128,7 @@ function assertBuilt(dist, eol) {
   }
 
   const css = fs.readdirSync(path.join(dist, 'css'));
-  const cssFile = path.join(dist, 'css', css.find((f) => f.endsWith('.css')));
+  const cssFile = path.join(dist, 'css', css.find((f) => /^styles\.[0-9a-f]{10}\.css$/.test(f)));
   const cssText = fs.readFileSync(cssFile, 'utf8');
   assert.ok(!cssText.includes('altes_Papier.jpg'), 'ungehashte Bild-URL entfernt');
   assert.match(cssText, /url\('\.\.\/assets\/papier\.[0-9a-f]{10}\.jpg'\)/, 'gehashte Bild-URL im CSS');
@@ -153,6 +156,11 @@ function assertBuilt(dist, eol) {
   assert.ok(sw.includes('agent.html'), 'SW precacht agent.html (offline nutzbar)');
 
   const headers = fs.readFileSync(path.join(dist, '_headers'), 'utf8');
+  for (const file of ['datenschutz.html', 'support.html', 'css/info.css']) {
+    assert.ok(fs.existsSync(path.join(dist, file)), file);
+    assert.ok(sw.includes(file), file + ' im Offline-Cache');
+    assert.ok(headers.includes('/' + file + '\n  Cache-Control: public, max-age=0, must-revalidate'), file);
+  }
   assert.ok(headers.includes('/' + scripts[0]), 'immutable für Bundle');
   assert.ok(headers.includes('X-Content-Type-Options: nosniff'), 'Security-Header');
   assert.ok(headers.includes('X-Frame-Options: DENY'), 'X-Frame-Options');

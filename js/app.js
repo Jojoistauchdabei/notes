@@ -2142,6 +2142,30 @@ function renderLibrarySoon() {
   clearTimeout(librarySearchTimer);
   librarySearchTimer = setTimeout(() => { librarySearchTimer = 0; renderLibrary(); }, 150);
 }
+function clearLibraryQuery() {
+  clearTimeout(librarySearchTimer);
+  const input = $('librarySearch');
+  input.value = '';
+  renderLibrary();
+  input.focus();
+}
+
+function libraryEmptyState(searched, conflicts, folder) {
+  const title = searched ? 'Keine Treffer' : conflicts ? 'Keine Konfliktkopien' :
+    folder ? 'Dieser Ordner ist leer' : 'Noch keine Dateien';
+  const actions = searched
+    ? '<button type="button" onclick="clearLibraryQuery()">Suche leeren</button>'
+    : conflicts
+      ? '<button type="button" onclick="toggleConflictsOnly(event)">Filter entfernen</button>'
+      : `<button type="button" onclick="createNotebook()">Neues Notizbuch</button>
+         <button type="button" onclick="document.getElementById('libraryImport').click()">Importieren</button>`;
+  return `<section class="library-empty library-start">
+    <svg aria-hidden="true" class="ico"><use href="#${searched ? 'i-solid-search' : folder ? 'i-folder' : 'i-outline-file'}"/></svg>
+    <h3 role="status">${title}</h3>
+    <div>${actions}</div>
+  </section>`;
+}
+
 function renderLibrary() {
   ensureFoldersLocal();
   renderConflictBanner();
@@ -2251,10 +2275,7 @@ function renderLibrary() {
       renderDashboardRecent();
       return;
     }
-    const folderHint = (activeFolderId !== 'all')
-      ? 'Dieser Ordner ist leer. Über „Neu“ erstellst du hier ein Dokument.'
-      : 'Noch keine Dateien. Über „Neu“ kannst du ein Dokument erstellen.';
-    grid.innerHTML = hintsHtml + '<div class="library-empty">' + (searched ? 'Keine Treffer. Suche ändern oder leeren.' : esc(folderHint)) + '</div>';
+    grid.innerHTML = hintsHtml + libraryEmptyState(searched, conflictsOnly, activeFolderId !== 'all');
     renderDashboardRecent();
     return;
   }
@@ -2473,7 +2494,10 @@ function renderDashboardRecent() {
     card.onclick = () => openBookView(row.id);
     recent.append(card);
   }
-  if (!opened.length) recent.textContent = 'Hier erscheinen die Dokumente, die du auf diesem Gerät öffnest.';
+  if (!opened.length) {
+    if (!state.books.length) recent.innerHTML = libraryEmptyState(false, false, false);
+    else recent.textContent = 'Hier erscheinen die Dokumente, die du auf diesem Gerät öffnest.';
+  }
 }
 
 /* ---------- Notebook-Aktionen-Menue (Buchkarten) ----------
