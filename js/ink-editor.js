@@ -196,7 +196,48 @@ function bindInkDrag(panel, grip, rotate = false) {
   const penOptions = make('ink-options ink-pen-options no-print',view);
   penOptions.id = 'inkPenOptions';
   penOptions.hidden = true;
-  function showPenOptions(e) { closeMobileTimer(); panels.toggle(penOptions,e.currentTarget,e.detail === 0); }
+  let penAnchor;
+  function placePenOptions() {
+    if (penOptions.hidden || !penAnchor) return;
+    const r = penAnchor.getBoundingClientRect();
+    const clock = timer.getBoundingClientRect();
+    const v = window.visualViewport;
+    const gap = 8, left = (v?.offsetLeft || 0) + gap, top = (v?.offsetTop || 0) + gap;
+    const right = left + (v?.width || innerWidth) - gap * 2;
+    const bottom = top + (v?.height || innerHeight) - gap * 2;
+    const style = penOptions.style;
+    style.maxWidth = (right-left) + 'px';
+    style.maxHeight = (bottom-top) + 'px';
+    const w = penOptions.offsetWidth, h = penOptions.offsetHeight;
+    const x = (r.left+r.right-w)/2, y = (r.top+r.bottom-h)/2;
+    const positions = [[x,r.bottom+gap],[x,r.top-h-gap],[r.left-w-gap,y],[r.right+gap,y],
+      [clock.left-w-gap,r.bottom+gap],[clock.right+gap,r.bottom+gap],
+      [x,clock.bottom+gap],[x,clock.top-h-gap]];
+    let best = Infinity;
+    for (const [px,py] of positions) {
+      const a = Math.max(left,Math.min(right-w,px)), b = Math.max(top,Math.min(bottom-h,py));
+      const overlaps = box => box.width && box.height && a < box.right && a+w > box.left && b < box.bottom && b+h > box.top;
+      const score = (overlaps(clock) ? 100000 : 0) + (overlaps(r) ? 10000 : 0)
+        + Math.hypot(a-x,b-y);
+      if (score >= best) continue;
+      best = score;
+      style.left = a+'px';
+      style.top = b+'px';
+    }
+  }
+  function showPenOptions(e) {
+    closeMobileTimer();
+    penAnchor = e.currentTarget;
+    panels.toggle(penOptions,penAnchor,e.detail === 0);
+    placePenOptions();
+  }
+  window.addEventListener('resize',placePenOptions);
+  window.visualViewport?.addEventListener('resize',placePenOptions);
+  window.visualViewport?.addEventListener('scroll',placePenOptions);
+  const positionObserver = new MutationObserver(placePenOptions);
+  for (const control of [get('toolbar'),palette,timer]) {
+    positionObserver.observe(control,{attributes:true,attributeFilter:['style','class']});
+  }
   const more = button('Weitere Werkzeuge und Import', '•••',showOptions);
   const strokeOptions = button('Stiftstärke und Farben',icon('solid-pen'),showPenOptions);
   palette.append(strokeOptions);

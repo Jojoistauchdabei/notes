@@ -27,7 +27,23 @@ self.addEventListener('fetch', e => {
   // Die eingebettete Code-IDE benoetigt eigene Navigationsdateien und
   // darf bei einem fehlenden Netztreffer nicht auf die Notizbuch-Shell fallen.
   if (url.pathname === '/code' || url.pathname.startsWith('/code/')) {
-    if (req.mode === 'navigate') e.respondWith(fetch(req));
+    // Only public IDE assets. Never cache handoff URLs or authentication.
+    if (req.method === 'GET' && !url.search && !req.headers.has('authorization')) {
+      e.respondWith((async () => {
+        const cache = await caches.open(CACHE);
+        try {
+          const response = await fetch(req);
+          if (response.ok && response.type === 'basic') {
+            await cache.put(req, response.clone()).catch(() => {});
+          }
+          return response;
+        } catch (error) {
+          const hit = await cache.match(req);
+          if (hit) return hit;
+          throw error;
+        }
+      })());
+    }
     return;
   }
   // Navigationen: Netzwerk zuerst, offline auf die angefragte Seite und

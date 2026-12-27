@@ -27,18 +27,69 @@ require(['vs/editor/editor.main'], () => {
   const files = new Map();
   const entries = new Map();
   const handles = new Map();
+  // Same tab, server and account only. Never persist file handles or execute on restore.
+  const scope = window.FederwerkScope;
+  const draftKey = scope?.prefix + 'code-drafts-v1';
+  const dirty = new Set();
+  const original = new Map();
+  let selected = '', protectedLocally = false;
+  function describe() {
+    el('storage').textContent = selected + (dirty.has(selected) ? ' · Geändert' : '') +
+      (dirty.size ? (protectedLocally ? ' · Entwürfe in diesem Tab: ' : ' · Ungesichert: ') + dirty.size : '');
+    el('save').textContent = handles.has(selected) ? 'Speichern' : 'Download';
+    el('discard').disabled = !dirty.has(selected);
+    for (const tab of el('tabs').querySelectorAll('button')) {
+      tab.textContent = (dirty.has(tab.title) ? '● ' : '') + tab.title.split('/').pop();
+    }
+  }
+  function checkpoint() {
+    protectedLocally = false;
+    try {
+      if (scope?.active()) {
+        if (dirty.size) sessionStorage.setItem(draftKey, JSON.stringify({
+          selected, files: Array.from(dirty, name => [name, files.get(name).getValue(), original.get(name)])
+        }));
+        else sessionStorage.removeItem(draftKey);
+        protectedLocally = true;
+      }
+    } catch { /* Quota or disabled storage: keep the navigation guard active. */ }
+    describe();
+  }
+  window.addEventListener?.('beforeunload', event => {
+    if (dirty.size && !protectedLocally && (!scope || scope.active())) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
+  el('discard').onclick = () => {
+    if (dirty.has(selected) && confirm('Änderungen in ' + selected + ' verwerfen?')) {
+      files.get(selected).setValue(original.get(selected));
+    }
+  };
   let directoryHandle = null;
   function addFile(name, source, handle = null, activate = true) {
     const ext = name.split('.').pop().toLowerCase();
     const language = ({py:'python',java:'java',js:'javascript',jsx:'javascript',ts:'typescript',tsx:'typescript',html:'html',htm:'html',css:'css',json:'json',md:'markdown',txt:'plaintext',xml:'xml',yml:'yaml',yaml:'yaml',sh:'shell',sql:'sql',rs:'rust',c:'c',h:'c',cpp:'cpp',hpp:'cpp',go:'go',rb:'ruby',php:'php',toml:'ini',ini:'ini',properties:'ini',kt:'kotlin',swift:'swift'})[ext];
     if (!language) return false;
     let model = files.get(name);
+    if (dirty.has(name)) {
+      let i = 1;
+      while (files.has(i + '-' + name)) i++;
+      return addFile(i + '-' + name, source, handle, activate);
+    }
     if (model) model.dispose();
+    handles.delete(name);
+    original.set(name, source);
     model = monaco.editor.createModel(source, language);
     files.set(name, model);
     entries.set(name, { kind: 'file', openable: true });
     if (handle) handles.set(name, handle);
-    model.onDidChangeContent(() => { if (files.get(name) === model) el('storage').textContent = 'Änderungen bereit zum Speichern'; });
+    model.onDidChangeContent(() => {
+      if (files.get(name) !== model) return;
+      if (model.getValue() === original.get(name)) dirty.delete(name);
+      else dirty.add(name);
+      checkpoint();
+    });
     const button = document.createElement('button'); button.textContent = name.split('/').pop(); button.title = name;
     button.onclick = () => select(name, model);
     const oldTab = [...el('tabs').querySelectorAll('button')].find(item => item.title === name);
@@ -46,28 +97,44 @@ require(['vs/editor/editor.main'], () => {
     el('tabs').append(button);
     renderTree();
     if (activate) select(name, model);
-    return true;
+    return name;
   }
   function select(name, model) {
     editor.setModel(model);
     el('tabs').querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', button.title === name ? 'true' : 'false'));
-    el('storage').textContent = name;
+    selected = name;
+    describe();
     if (!worker) el('output').textContent = '';
     el('run').disabled = Boolean(worker) || !/\.(py|java)$/i.test(name);
     editor.focus();
   }
   for (const [language, example] of Object.entries(examples)) {
-    let source = example;
-    try { source = localStorage.getItem('federwerk.code.' + language) ?? example; } catch {}
-    addFile(language === 'python' ? 'main.py' : 'Main.java', source, null, false);
+    addFile(language === 'python' ? 'main.py' : 'Main.java', example, null, false);
   }
-  select('Main.java', files.get('Main.java'));
+  let initial = 'Main.java';
+  try {
+    const saved = scope?.active() && JSON.parse(sessionStorage.getItem(draftKey));
+    if (Array.isArray(saved?.files)) {
+      for (const row of saved.files) {
+        if (!Array.isArray(row) || row.length !== 3 || !row.every(x => typeof x === 'string')) continue;
+        const [name, text, base] = row;
+        if (!addFile(name, text, null, false)) continue;
+        original.set(name, base);
+        dirty.add(name);
+      }
+      if (dirty.size) initial = dirty.has(saved.selected) ? saved.selected : dirty.values().next().value;
+      protectedLocally = true;
+    }
+  } catch { /* No readable draft. */ }
+  select(initial, files.get(initial));
   el('status').textContent = 'Editor bereit';
   el('openFiles').onclick = () => el('filePicker').click();
   el('openFolder').onclick = async () => {
     if ('showDirectoryPicker' in window) {
       try {
         directoryHandle = await showDirectoryPicker({ mode: 'readwrite' });
+        if (dirty.size && !confirm('Alle geänderten Dateien verwerfen und Ordner öffnen?')) return;
+        dirty.clear(); original.clear(); checkpoint();
         if (worker) finish('Abgebrochen');
         for (const model of files.values()) model.dispose();
         handles.clear(); files.clear(); entries.clear(); el('tabs').replaceChildren();
@@ -107,8 +174,8 @@ require(['vs/editor/editor.main'], () => {
       if (file.size > 2 * 1024 * 1024) continue;
       const name = file.webkitRelativePath || file.name;
       const opened = addFile(name, await file.text(), null, false);
-      entries.set(name, { kind: 'file', openable: opened });
-      if (opened) active = name;
+      if (opened) active = opened;
+      else entries.set(name, { kind: 'file', openable: false });
     }
     if (active) select(active, files.get(active));
     input.value = '';
@@ -121,11 +188,27 @@ require(['vs/editor/editor.main'], () => {
   el('save').onclick = () => {
     const active = [...files.entries()].find(([, model]) => model === editor.getModel());
     const handle = active && handles.get(active[0]);
-    if (handle) { handle.createWritable().then(async writable => { await writable.write(editor.getValue()); await writable.close(); el('status').textContent = 'Gespeichert: ' + active[0]; }).catch(error => el('status').textContent = error.message); return; }
+    if (!active) return;
+    if (handle) {
+      const [name, model] = active;
+      const snapshot = model.getValue();
+      handle.createWritable().then(async writable => {
+        await writable.write(snapshot);
+        await writable.close();
+        if (files.get(name) !== model) return;
+        original.set(name, snapshot);
+        if (model.getValue() === snapshot) dirty.delete(name);
+        else dirty.add(name);
+        checkpoint();
+        el('status').textContent = 'Gespeichert: ' + name;
+      }).catch(error => el('status').textContent = error.message);
+      return;
+    }
     const link = document.createElement('a');
     link.download = active?.[0].split('/').pop() || 'main.txt';
     link.href = URL.createObjectURL(new Blob([editor.getValue()], { type: 'text/plain' }));
     link.click();
+    el('status').textContent = 'Download angefordert';
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
   el('stop').onclick = () => finish('Abgebrochen');

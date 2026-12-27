@@ -4,12 +4,12 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../code/editor.js'), 'utf8');
 
-function editorFixture(handoff = null) {
+function editorFixture(handoff = null, prefix = 'guest:', store = new Map()) {
   const elements = new Map(), workers = [];
   function element() {
     const e = { textContent: '', disabled: false, childNodes: [], style: {},
       setAttribute() {}, querySelectorAll() { return this.childNodes; },
-      append(child) { this.childNodes.push(child); if (typeof child === 'string') this.textContent += child; },
+      append(child) { if (typeof child === 'object') child.remove = () => { this.childNodes = this.childNodes.filter(x => x !== child); }; this.childNodes.push(child); if (typeof child === 'string') this.textContent += child; },
       replaceChildren() { this.childNodes = []; }, click() { if (!this.disabled) return this.onclick?.(); } };
     return e;
   }
@@ -18,13 +18,15 @@ function editorFixture(handoff = null) {
   const editor = { setModel(m) { modelSelections++; model = m; }, getModel() { return model; }, getValue() { return model.source; }, focus() {}, addCommand() {} };
   const amdRequire = (_, ready) => ready(); amdRequire.config = () => {};
   const location = new URL('http://127.0.0.1/code/index.html' + (handoff ? '?handoff=sample' : ''));
-  vm.runInNewContext(source, { URL, URLSearchParams, location, window: {}, require: amdRequire,
+  vm.runInNewContext(source, { URL, URLSearchParams, location, window: { FederwerkScope: {prefix, active: () => true}, addEventListener(type, fn) { if (type === 'beforeunload') editor.leave = fn; } }, require: amdRequire,
     document: { getElementById: get, createElement: element }, localStorage: { getItem() { return null; } },
-    sessionStorage: { getItem() { return JSON.stringify(handoff); }, removeItem() {} },
-    monaco: { editor: { create() { return editor; }, createModel(source, language) { return { source, getLanguageId() { return language; }, onDidChangeContent() {}, dispose() {} }; } }, KeyMod: { CtrlCmd: 1 }, KeyCode: { Enter: 2 } },
+    sessionStorage: { getItem(key) { return key.startsWith('federwerk-code-open-') ? JSON.stringify(handoff) : store.get(key); },
+      setItem(key, value) { store.set(key, value); }, removeItem(key) { store.delete(key); } },
+    monaco: { editor: { create() { return editor; }, createModel(source, language) { return { source, getLanguageId() { return language; }, getValue() { return this.source; }, setValue(value) { this.source = value; this.changed(); },
+      onDidChangeContent(fn) { this.changed = fn; }, dispose() {} }; } }, KeyMod: { CtrlCmd: 1 }, KeyCode: { Enter: 2 } },
     Worker: class { constructor() { workers.push(this); } terminate() { this.terminated = true; } postMessage(data) { this.data = data; } }
   });
-  return { get, workers, modelSelections, tab(name) { return get('tabs').childNodes.find(x => x.title === name); } };
+  return { editor, get, workers, modelSelections, tab(name) { return get('tabs').childNodes.find(x => x.title === name); } };
 }
 
 test('Code editor activates one startup model and opening files never automatically executes source', async () => {
@@ -59,4 +61,37 @@ test('switching files keeps one active worker; stale events cannot terminate a r
   workers[1].onmessage({ data: { done: true } });
   assert.equal(get('status').textContent, 'Fertig');
   assert.equal(workers[1].terminated, true);
+});
+
+test('drafts survive reload within the tab and account, without running code', () => {
+  const store = new Map();
+  for (const owner of ['guest:', 'A:', 'B:']) {
+    const page = editorFixture(null, owner, store);
+    page.tab('main.py').click();
+    assert.match(page.editor.getValue(), /Hallo aus Python/);
+    page.editor.getModel().setValue('print("' + owner + '")');
+    page.tab('Main.java').click();
+    assert.match(page.get('storage').textContent, /Entwürfe.*1/);
+  }
+  for (const owner of ['guest:', 'A:', 'B:']) {
+    const page = editorFixture(null, owner, store);
+    assert.equal(page.editor.getValue(), 'print("' + owner + '")');
+    assert.equal(page.workers.length, 0);
+    page.editor.getModel().setValue('print("Hallo aus Python!")\n');
+    assert.equal(store.has(owner + 'code-drafts-v1'), false);
+  }
+});
+
+test('blocked storage guards reload and import cannot overwrite dirty main.py', async () => {
+  const page = editorFixture(null, 'A:', {get() {}, set() { throw Error('quota'); }});
+  page.tab('main.py').click();
+  page.editor.getModel().setValue('draft');
+  let guarded = false;
+  page.editor.leave({preventDefault() { guarded = true; }});
+  assert.ok(guarded);
+  await page.get('filePicker').onchange({target:{files:[{name:'main.py',size:5,text:async ()=>'other'}]}});
+  assert.equal(page.editor.getValue(), 'other');
+  page.tab('main.py').click();
+  assert.equal(page.editor.getValue(), 'draft');
+  assert.equal(page.workers.length, 0);
 });

@@ -2811,3 +2811,36 @@ dialog.craft-host[open] { position:fixed; inset:0; margin:0; padding:0; border:0
 #legacyList input { flex: none; }
 #legacyDialog .settings-actions { justify-content: flex-end; }
 #legacyNext:not(:disabled) { background: #915022; color: white; }
+
+.craft-host header span { min-width:0 }
+.craft-recovery { margin:auto; max-width:32rem; padding:24px; text-align:center; line-height:1.55 }
+.craft-recovery button { min-height:44px }
+#flashBody .flash-dash {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:14px;
+  --mature:#258165; --young:#5688cc; --learning:#cb7734; --new:#9c91b4;
+}
+.flash-dash .flash-kpis { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px }
+.flash-dash :is(.flash-kpi,.flash-panel) {
+  padding:12px; background:var(--toolbar-bg); border:1px solid var(--border); border-radius:14px;
+  min-width:0; overflow-wrap:anywhere; font-size:13px;
+}
+.flash-dash .flash-kpi { display:grid; align-content:start; gap:5px }
+.flash-dash .flash-kpi b { font-size:21px; font-variant-numeric:tabular-nums }
+.flash-dash .flash-panel-title { font-size:15px; font-weight:650; margin-bottom:12px }
+.flash-dash .flash-bar { display:flex; height:10px; border-radius:8px; overflow:hidden; background:var(--border) }
+.flash-dash .flash-legend { display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:10px }
+.flash-dash .flash-dot { display:inline-block; width:9px; height:9px; margin-right:5px; border-radius:50% }
+.flash-dash :is(.flash-bar-mature,.flash-m-mature) { background:var(--mature) }
+.flash-dash :is(.flash-bar-young,.flash-m-young) { background:var(--young) }
+.flash-dash :is(.flash-bar-learning,.flash-m-learning) { background:var(--learning) }
+.flash-dash :is(.flash-bar-new,.flash-m-new) { background:var(--new) }
+.flash-dash .flash-days { display:grid; grid-template-columns:repeat(14,minmax(0,1fr)); gap:12px 2px }
+.flash-dash .flash-day { display:flex; flex-direction:column; justify-content:end; align-items:center; gap:4px; min-height:100px; font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums }
+.flash-dash .flash-day i { width:68%; background:var(--accent); border-radius:5px 5px 0 0 }
+.flash-dash .flash-day span { width:100%; text-align:center; border-top:1px solid var(--border); padding-top:5px }
+@media(max-width:720px) {
+  .flash-dash .flash-kpis { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .flash-dash .flash-days { grid-template-columns:repeat(7,minmax(0,1fr)) }
+  .flash-dash .flash-day { font-size:11px }
+  .flash-dash .flash-panel { padding:8px }
+}
