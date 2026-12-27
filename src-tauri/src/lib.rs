@@ -49,6 +49,53 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(app_context())
         .expect("Fehler beim Start von Federwerk");
+}
+
+// tauri-codegen 2.7.4 tracks every original file in an anonymous
+// const alongside its compressed payload. With the offline apps, rustc 1.101
+// serializes over 5 GB of metadata, overflowing Mach-O and COFF offsets.
+// Keep file tracking and the original bytes, but refer to each slice through
+// a static. The const alias keeps the generated PHF table promotable.
+fn app_context() -> tauri::Context<tauri::Wry> {
+    macro_rules! include_bytes {
+        ($path:literal) => {{
+            static DATA: &[u8] = ::std::include_bytes!($path);
+            const BYTES: &[u8] = DATA;
+            BYTES
+        }};
+    }
+    tauri::generate_context!()
+}
+
+#[cfg(all(test, feature = "custom-protocol"))]
+#[test]
+fn offline_assets_match_dist() {
+    let context = app_context();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dist");
+    let mut pending = vec![root.clone()];
+    let mut checked = 0;
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(&root).unwrap();
+            let bytes = context
+                .assets()
+                .get(&name.into())
+                .unwrap_or_else(|| panic!("Missing offline asset {}", name.display()));
+            assert!(
+                bytes.as_ref() == std::fs::read(&path).unwrap(),
+                "{}",
+                name.display()
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+    assert_eq!(checked, context.assets().iter().count());
 }
