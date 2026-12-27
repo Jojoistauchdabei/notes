@@ -218,12 +218,13 @@ async function copyWasm(kind, requiredOnly) {
   // all supported static hosts. Keep the SDK bundle lazy-loaded by the UI.
   const matrixOut = path.join(dist, 'js', 'vendor', 'iserv-matrix');
   fs.mkdirSync(matrixOut, { recursive: true });
-  execFileSync(path.join(root, 'node_modules', '.bin', 'esbuild'), [
-    path.join(root, 'js', 'iserv-matrix-entry.js'),
-    '--bundle', '--format=esm', '--platform=browser', '--target=es2022',
-    '--outfile=' + path.join(matrixOut, 'matrix-sdk.js'),
-    '--loader:.wasm=file',
-  ], { cwd: root, stdio: 'inherit' });
+  require('esbuild').buildSync({
+    absWorkingDir: root,
+    entryPoints: [path.join(root, 'js', 'iserv-matrix-entry.js')],
+    bundle: true, format: 'esm', platform: 'browser', target: 'es2022',
+    outfile: path.join(matrixOut, 'matrix-sdk.js'),
+    loader: { '.wasm': 'file' },
+  });
   const cryptoPkg = path.join(root, 'node_modules', '@matrix-org', 'matrix-sdk-crypto-wasm');
   fs.mkdirSync(path.join(matrixOut, 'pkg'), { recursive: true });
   fs.copyFileSync(path.join(cryptoPkg, 'pkg', 'matrix_sdk_crypto_wasm_bg.wasm'),

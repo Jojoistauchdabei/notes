@@ -33,15 +33,19 @@ function makeRoot() {
   // build.js emits the separately loaded Matrix SDK before it handles the
   // optional Office/Craft engines. Keep this isolated fixture independent of
   // the repository's installed node_modules while preserving that build step.
-  const bin = path.join(dir, 'node_modules', '.bin');
-  fs.mkdirSync(bin, { recursive: true });
-  const esbuild = path.join(bin, 'esbuild');
-  fs.writeFileSync(esbuild,
-    '#!/usr/bin/env node\n' +
-    'const fs=require("node:fs");\n' +
-    'const out=process.argv.find(x=>x.startsWith("--outfile="));\n' +
-    'if(out){fs.mkdirSync(require("node:path").dirname(out.slice(10)),{recursive:true});fs.writeFileSync(out.slice(10),"// fixture bundle\\n");}\n');
-  fs.chmodSync(esbuild, 0o755);
+  const esbuild = path.join(dir, 'node_modules', 'esbuild');
+  fs.mkdirSync(esbuild, { recursive: true });
+  fs.writeFileSync(path.join(esbuild, 'index.js'), `
+    exports.buildSync = options => {
+      const assert = require('node:assert/strict');
+      assert.equal(options.bundle, true);
+      assert.equal(options.format, 'esm');
+      assert.equal(options.platform, 'browser');
+      assert.equal(options.loader['.wasm'], 'file');
+      assert.equal(require('node:path').basename(options.outfile), 'matrix-sdk.js');
+      require('node:fs').writeFileSync(options.outfile, '// fixture bundle');
+    };
+  `);
   const crypto = path.join(dir, 'node_modules', '@matrix-org', 'matrix-sdk-crypto-wasm', 'pkg');
   fs.mkdirSync(crypto, { recursive: true });
   fs.writeFileSync(path.join(crypto, 'matrix_sdk_crypto_wasm_bg.wasm'), Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
