@@ -371,6 +371,49 @@ jobs:
       - name: Frontend-Abhaengigkeiten installieren (inkl. Build-Werkzeuge)
         run: npm ci --include=dev
 
+      # Vor dem Cache restaurieren: Der native Rust-Build enthält absolute
+      # Xcode-/SDK-Pfade in Build-Skript-Ausgaben. Ein Cache über verschiedene
+      # Runner-Images oder Xcode-Versionen hinweg verlinkt sonst gegen alte
+      # Pfade (clang_rt.ios nicht gefunden). Deshalb wird der Cache-Schlüssel
+      # über die tatsächlich aktive Toolchain partitioniert. Die Werte fließen
+      # in rust-cache env-vars ein; der neue prefix-key stellt zusätzlich sicher,
+      # dass der alte, unpartitionierte Cache nie als Fallback geladen wird.
+      - name: Xcode- und iOS-SDK-Probe (Cache-Partition)
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode_version="$(xcodebuild -version)"
+          xcode_release="$(printf '%s\n' "$xcode_version" | sed -n '1p')"
+          xcode_build="$(printf '%s\n' "$xcode_version" | sed -n 's/^Build version //p' | head -n1)"
+          xcode_developer_dir="$(xcode-select -p)"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          sdk_build="$(xcrun --sdk iphoneos --show-sdk-build-version)"
+          sdk_path="$(xcrun --sdk iphoneos --show-sdk-path)"
+          runner_os="${ImageOS:-$(sw_vers -productName)}"
+          runner_version="${ImageVersion:-$(sw_vers -buildVersion)}"
+          runner_image="$runner_os-$runner_version"
+          echo "$xcode_version"
+          echo "Developer-Verzeichnis $xcode_developer_dir"
+          echo "iPhoneOS SDK $sdk ($sdk_build) unter $sdk_path"
+          echo "Runner-Image $runner_image"
+          test -n "$xcode_release"
+          test -n "$xcode_build"
+          test -n "$xcode_developer_dir"
+          test -n "$sdk"
+          test -n "$sdk_build"
+          test -n "$sdk_path"
+          test -n "$runner_image"
+          test "${sdk%%.*}" -ge 26
+          {
+            echo "IOS_CACHE_XCODE_VERSION=$xcode_release"
+            echo "IOS_CACHE_XCODE_BUILD=$xcode_build"
+            echo "IOS_CACHE_XCODE_DEVELOPER_DIR=$xcode_developer_dir"
+            echo "IOS_CACHE_SDK_VERSION=$sdk"
+            echo "IOS_CACHE_SDK_BUILD=$sdk_build"
+            echo "IOS_CACHE_SDK_PATH=$sdk_path"
+            echo "IOS_CACHE_RUNNER_IMAGE=$runner_image"
+          } >> "$GITHUB_ENV"
+
       - name: "Rust einrichten (iOS-Ziele: Gerät + Simulator)"
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -380,7 +423,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          prefix-key: v0-rust-ios-toolchain
           shared-key: ios
+          env-vars: IOS_CACHE_XCODE_VERSION IOS_CACHE_XCODE_BUILD IOS_CACHE_XCODE_DEVELOPER_DIR IOS_CACHE_SDK_VERSION IOS_CACHE_SDK_BUILD IOS_CACHE_SDK_PATH IOS_CACHE_RUNNER_IMAGE
 
       - name: Office-WASM bauen (DOCX/XLSX/PPTX-Engine)
         uses: ./.github/actions/build-office-wasm
@@ -393,13 +438,6 @@ jobs:
           REQUIRE_OFFICE_WASM: "1"
           REQUIRE_CRAFT_WASM: "1"
         run: npm run release-web
-
-      - name: Xcode und iOS-SDK prüfen
-        run: |
-          xcodebuild -version
-          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
-          echo "iPhoneOS SDK $sdk"
-          test "${sdk%%.*}" -ge 26
 
       - name: Federwerk-Icons für iOS erzeugen
         run: |
@@ -415,9 +453,16 @@ jobs:
 
       - name: Unsigned-iOS-Artefakte einsammeln
         if: always()
+        shell: bash
         run: |
-          ls -la src-tauri/gen/apple/build 2>/dev/null || true
-          find src-tauri/gen/apple/build -maxdepth 3 \( -name '*.ipa' -o -name '*.xcarchive' \) -print
+          set -euo pipefail
+          build_dir="src-tauri/gen/apple/build"
+          if [ ! -d "$build_dir" ]; then
+            echo "Kein iOS-Buildverzeichnis vorhanden: $build_dir"
+            exit 0
+          fi
+          ls -la "$build_dir"
+          find "$build_dir" -maxdepth 3 \( -name '*.ipa' -o -name '*.xcarchive' \) -print
 
       - name: Unsigned-iOS-Artefakte hochladen
         uses: actions/upload-artifact@v4
@@ -430,13 +475,19 @@ jobs:
 
       - name: IPA und passendes Update-Manifest veröffentlichen
         if: success()
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          ipa=$(find src-tauri/gen/apple/build -type f -name '*.ipa' -print -quit)
+          set -euo pipefail
+          build_dir="src-tauri/gen/apple/build"
+          ipa=""
+          if [ -d "$build_dir" ]; then
+            ipa=$(find "$build_dir" -type f -name '*.ipa' -print -quit)
+          fi
           if [ -z "$ipa" ]; then
-            echo "::warning::Nur Archiv vorhanden. Kein IPA-Update veröffentlicht."
+            echo "::warning::Kein IPA im Build-Verzeichnis gefunden. Kein IPA-Update veröffentlicht."
             exit 0
           fi
           unzip -tq "$ipa"

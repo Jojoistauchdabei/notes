@@ -3,10 +3,48 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const root = path.join(__dirname, '..');
 const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+
+function iosJob(wf) {
+  const marker = '\n  ios:\n';
+  const start = wf.indexOf(marker);
+  assert.ok(start >= 0, 'ios-Job vorhanden');
+  const job = wf.slice(start + 1);
+  const next = job.slice(marker.length - 2).search(/^  [a-z][a-z-]*:\s*$/m);
+  return next < 0 ? job : job.slice(0, marker.length - 2 + next);
+}
+
+function stepBlock(job, name) {
+  const lines = job.split('\n');
+  const start = lines.findIndex((line) => line.trim() === `- name: ${name}`);
+  assert.ok(start >= 0, `Step fehlt: ${name}`);
+  let end = start + 1;
+  while (end < lines.length && !/^      - name: /.test(lines[end])) end++;
+  return lines.slice(start, end).join('\n');
+}
+
+function runScript(step) {
+  const lines = step.split('\n');
+  const start = lines.findIndex((line) => /^\s+run: \|\s*$/.test(line));
+  assert.ok(start >= 0, 'run-Skript vorhanden');
+  const indent = lines[start + 1].match(/^(\s*)/)[1].length;
+  const out = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim() === '') {
+      out.push('');
+      continue;
+    }
+    if (line.match(/^(\s*)/)[1].length < indent) break;
+    out.push(line.slice(indent));
+  }
+  return out.join('\n').replace(/\n+$/, '') + '\n';
+}
 
 describe('Tauri-Releasegerüst', () => {
   it('Versionen sind synchron (package.json, Manifest, tauri.conf.json, Cargo.toml)', () => {
@@ -176,6 +214,139 @@ describe('Tauri-Releasegerüst', () => {
     assert.ok(!perms.includes('process:'), 'keine Prozess-Rechte mobil');
     const def = JSON.parse(read('src-tauri/capabilities/default.json'));
     assert.ok((def.platforms || []).includes('linux'), 'default.json auf Desktop begrenzt');
+  });
+
+  it('iOS-Cache: Toolchain-/Image-Probe partitioniert vor dem rust-cache', () => {
+    const wf = read('.github/workflows/tauri.yml');
+    const job = iosJob(wf);
+    const probeName = 'Xcode- und iOS-SDK-Probe (Cache-Partition)';
+    const probe = stepBlock(job, probeName);
+    const cache = stepBlock(job, 'Rust-Build-Cache (iOS)');
+    assert.ok(job.indexOf(probe) < job.indexOf(cache), 'Probe läuft vor dem Cache-Restore');
+    assert.ok(job.indexOf(probe) < job.indexOf('uses: Swatinem/rust-cache@v2'));
+    assert.ok(probe.includes('xcodebuild -version'), 'fragt den aktiven Xcode ab');
+    assert.ok(probe.includes('xcode-select -p'), 'erfasst das aktive Developer-Verzeichnis');
+    assert.ok(probe.includes('xcrun --sdk iphoneos --show-sdk-version'), 'fragt das aktive SDK ab');
+    assert.ok(probe.includes('xcrun --sdk iphoneos --show-sdk-build-version'));
+    assert.ok(probe.includes('xcrun --sdk iphoneos --show-sdk-path'));
+    assert.ok(probe.includes('ImageOS') && probe.includes('ImageVersion'), 'erfasst das Runner-Image');
+    assert.ok(probe.includes('test "${sdk%%.*}" -ge 26'), 'behält die SDK-Mindestversion');
+    assert.ok(!probe.includes('/Applications/Xcode'), 'keine fest verdrahteten Xcode-Pfade');
+
+    const envLine = cache.match(/^\s+env-vars:\s*(.+)$/m);
+    assert.ok(envLine, 'rust-cache erhält env-vars');
+    assert.ok(cache.includes('prefix-key: v0-rust-ios-toolchain'), 'neuer Cache-Namensraum ohne Alt-Fallback');
+    assert.ok(cache.includes('shared-key: ios'));
+    const names = envLine[1].trim().split(/\s+/);
+    for (const key of [
+      'IOS_CACHE_XCODE_VERSION',
+      'IOS_CACHE_XCODE_BUILD',
+      'IOS_CACHE_XCODE_DEVELOPER_DIR',
+      'IOS_CACHE_SDK_VERSION',
+      'IOS_CACHE_SDK_BUILD',
+      'IOS_CACHE_SDK_PATH',
+      'IOS_CACHE_RUNNER_IMAGE',
+    ]) {
+      assert.ok(names.includes(key), `env-vars enthält ${key}`);
+      assert.ok(probe.includes(`echo "${key}=`), `Probe exportiert ${key}`);
+    }
+  });
+
+  it('iOS-Cache-Probe erzeugt je Toolchain/Image eigene Schlüsselwerte', () => {
+    const job = iosJob(read('.github/workflows/tauri.yml'));
+    const probe = runScript(stepBlock(job, 'Xcode- und iOS-SDK-Probe (Cache-Partition)'));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fw-ios-probe-'));
+    try {
+      const bin = path.join(tmp, 'bin');
+      fs.mkdirSync(bin);
+      const stub = (name, script) => {
+        const file = path.join(bin, name);
+        fs.writeFileSync(file, script, { mode: 0o755 });
+      };
+      stub('xcodebuild', '#!/bin/sh\nprintf \'%s\\n\' "$STUB_XCODE_VERSION"\n');
+      stub('xcode-select', '#!/bin/sh\necho "$STUB_XCODE_DEVELOPER_DIR"\n');
+      stub('sw_vers', '#!/bin/sh\ncase "$1" in -productName) echo macOS ;; -buildVersion) echo 99Z1 ;; esac\n');
+      stub('xcrun', [
+        '#!/bin/sh',
+        'case "$*" in',
+        '  *--show-sdk-build-version*) printf \'%s\\n\' "$STUB_SDK_BUILD" ;;',
+        '  *--show-sdk-version*) printf \'%s\\n\' "$STUB_SDK_VERSION" ;;',
+        '  *--show-sdk-path*) printf \'%s\\n\' "$STUB_SDK_PATH" ;;',
+        '  *) echo "unerwartete xcrun-Argumente: $*" >&2; exit 2 ;;',
+        'esac',
+      ].join('\n') + '\n');
+      const baseEnv = {
+        STUB_XCODE_VERSION: 'Xcode 26.6\nBuild version 17F100',
+        STUB_XCODE_DEVELOPER_DIR: '/Applications/Xcode_26.6.app/Contents/Developer',
+        STUB_SDK_VERSION: '26.5',
+        STUB_SDK_BUILD: '23F79',
+        STUB_SDK_PATH: '/Applications/Xcode_26.6.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk',
+        ImageOS: 'macos26',
+        ImageVersion: '20261201.1',
+      };
+      const probeRun = (overrides = {}) => {
+        const envFile = path.join(tmp, `gh-env-${Math.random().toString(16).slice(2)}`);
+        const res = spawnSync('bash', ['-c', probe], {
+          cwd: tmp,
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_ENV: envFile, ...baseEnv, ...overrides },
+          encoding: 'utf8',
+        });
+        const written = fs.existsSync(envFile) ? fs.readFileSync(envFile, 'utf8') : '';
+        return { ...res, written };
+      };
+      const first = probeRun();
+      assert.equal(first.status, 0, first.stderr);
+      assert.match(first.stdout, /iPhoneOS SDK 26\.5 \(23F79\)/);
+      assert.match(first.stderr || '', /^$/);
+      for (const expected of [
+        'IOS_CACHE_XCODE_VERSION=Xcode 26.6',
+        'IOS_CACHE_XCODE_BUILD=17F100',
+        'IOS_CACHE_XCODE_DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer',
+        'IOS_CACHE_SDK_VERSION=26.5',
+        'IOS_CACHE_SDK_BUILD=23F79',
+        `IOS_CACHE_SDK_PATH=${baseEnv.STUB_SDK_PATH}`,
+        'IOS_CACHE_RUNNER_IMAGE=macos26-20261201.1',
+      ]) {
+        assert.ok(first.written.split('\n').includes(expected), `exportiert ${expected}`);
+      }
+      const second = probeRun({
+        STUB_XCODE_VERSION: 'Xcode 26.7\nBuild version 17G200',
+        STUB_SDK_VERSION: '26.6',
+        STUB_SDK_BUILD: '23G90',
+        ImageVersion: '20261215.2',
+      });
+      assert.equal(second.status, 0, second.stderr);
+      assert.notEqual(second.written, first.written, 'andere Toolchain erzeugt andere Cache-Partition');
+      const oldSdk = probeRun({ STUB_SDK_VERSION: '25.4' });
+      assert.notEqual(oldSdk.status, 0, 'SDK < 26 wird weiterhin abgelehnt');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('iOS-Artefaktsuche ist bei fehlendem Build-Verzeichnis sicher', () => {
+    const job = iosJob(read('.github/workflows/tauri.yml'));
+    const collect = stepBlock(job, 'Unsigned-iOS-Artefakte einsammeln');
+    const upload = stepBlock(job, 'Unsigned-iOS-Artefakte hochladen');
+    const publish = stepBlock(job, 'IPA und passendes Update-Manifest veröffentlichen');
+    assert.match(upload, /if-no-files-found:\s*warn/, 'Upload warnt statt abzubrechen');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fw-ios-artifacts-'));
+    try {
+      fs.mkdirSync(path.join(tmp, 'runner-temp'));
+      const run = (step) => spawnSync('bash', ['-c', runScript(step)], {
+        cwd: tmp,
+        env: { ...process.env, RUNNER_TEMP: path.join(tmp, 'runner-temp'), TAG: 'v1.2.3' },
+        encoding: 'utf8',
+      });
+      const collectRes = run(collect);
+      assert.equal(collectRes.status, 0, collectRes.stderr);
+      assert.match(collectRes.stdout, /Kein iOS-Buildverzeichnis vorhanden/);
+      const publishRes = run(publish);
+      assert.equal(publishRes.status, 0, publishRes.stderr);
+      assert.match(publishRes.stdout + publishRes.stderr, /::warning::.*Kein IPA/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('Android trägt Federwerk-Logo (kein Tauri-Standard im APK)', () => {

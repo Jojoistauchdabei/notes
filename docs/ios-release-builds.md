@@ -8,10 +8,14 @@ Tag-Auswahl und als Teil von Auto-Release.
 ## GitHub Releases
 
 Der macOS-26-Runner baut beide WASM-Module und prüft das iPhoneOS-SDK auf Version
-26 oder höher. Das App-Icon entsteht aus dem Federwerk-SVG mit dunkelbraunem
-Hintergrund. Tauri erzeugt mit `ios build --no-sign` unsignierte Artefakte.
-Archive bleiben als CI-Artefakt verfügbar. Für TestFlight und den App Store
-braucht das Projekt einen gesonderten signierten Build.
+26 oder höher. Der Rust-Cache ist nach aktivem Xcode-Build, iPhoneOS-SDK und
+Runner-Image partitioniert, damit keine Build-Artefakte mit alten absoluten
+Toolchain-Pfaden übernommen werden. Das App-Icon entsteht aus dem Federwerk-SVG
+mit dunkelbraunem Hintergrund. Tauri erzeugt mit `ios build --no-sign`
+unsignierte Artefakte. Archive bleiben als CI-Artefakt verfügbar; fehlt das
+Build-Verzeichnis, wird die Artefaktsuche ohne Fehler übersprungen. Für
+TestFlight und den App Store braucht das Projekt einen gesonderten signierten
+Build.
 
 Liegt eine IPA vor, prüft der Job die ZIP-Struktur und lädt sie als
 `Federwerk.ipa` hoch. [ios-manifest.js](../scripts/ios-manifest.js) erzeugt aus
