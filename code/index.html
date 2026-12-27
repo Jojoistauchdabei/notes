@@ -18,17 +18,19 @@ section{border-top:1px solid #444;padding:12px 18px;display:flex;flex-direction:
 strong{font-size:11px;letter-spacing:1.5px}
 pre{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;margin-bottom:0}
 footer{padding:5px 14px;background:#174665;font-size:12px;justify-content:space-between}
+@media(max-width:640px){.work{grid-template-columns:minmax(0,1fr)}#project{display:none}header,footer{padding:5px;gap:4px}button{padding:6px;font-size:12px}#storage{overflow-wrap:anywhere}}
 </style>
 <header>
 <a href="../index.html">← Federwerk</a>
 <nav id="tabs" aria-label="Geöffnete Dateien"></nav><button id="openFiles">Datei öffnen</button><button id="openFolder">Ordner öffnen</button><input id="filePicker" type="file" multiple hidden><input id="folderPicker" type="file" webkitdirectory multiple hidden>
 <button id="run" disabled title="Strg + Enter">▶ Start</button>
 <button id="stop" disabled>■ Stopp</button>
-<button id="save" disabled>Download</button>
+<button id="discard" disabled>Verwerfen</button><button id="save" disabled>Download</button>
 </header>
 <div class="work"><aside id="project"><h2>PROJEKT</h2><div id="tree">Ordner öffnen</div></aside><div id="editor"></div></div>
 <section><strong>AUSGABE</strong><pre id="output">Nur vertrauten Code ausführen. Python kann auf Browserdaten und Netzwerk zugreifen.</pre></section>
 <footer><span id="status" role="status">Editor lädt …</span><span id="storage"></span><a href="java/legal/CORRESPONDING_SOURCE.md">TraceJVM · AGPLv3</a></footer>
+<script src="../js/account-scope.js"></script>
 <script src="vs/loader.js"></script>
 <script src="editor.js"></script>
 </html>

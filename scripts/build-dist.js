@@ -94,6 +94,7 @@ for (const file of ['index.html', 'agent.html', 'manifest.webmanifest', 'sw.js',
   copy(file);
 }
 if (fs.existsSync(path.join(root, "code/index.html"))) {
+  copy("js/account-scope.js");
   copy("code", { recursive: true });
   execFileSync(process.execPath, [path.join(__dirname, "build-code.mjs"), path.join(dist, "code")], { stdio: "inherit" });
 }

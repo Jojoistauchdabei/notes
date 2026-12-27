@@ -267,3 +267,8 @@ body.split-on .ink-editor .split-pane.active {outline:2px solid #deba95}
 :root[data-scheme="dark"] .ink-rail .ink-rail-add { background:#503421; color:#fff3df; border-color:#cd9f77 }
 :root[data-scheme="dark"] .ink-rail .ink-rail-add:hover { background:#68462e }
 .ink-rail .ink-rail-add:focus-visible { outline:3px solid currentColor; outline-offset:2px }
+#inkPenOptions { right:auto; box-sizing:border-box; overscroll-behavior:contain }
+:is(#inkPenOptions,.focus-timer-dialog) input[type=number] {
+  background:var(--field-bg); color:var(--ink); border:1px solid var(--border);
+  border-radius:10px; padding:8px; min-height:44px; font-size:16px;
+}

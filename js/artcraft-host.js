@@ -13,6 +13,38 @@ window.openArtCraft = async function (book) {
   const status = host.querySelector('span');
   let dirty = false, saving = 0, ready = false;
   const prefix = app + ':';
+  function startupFailure(message) {
+    clearTimeout(timeout);
+    status.textContent = 'WordCraft konnte nicht starten';
+    frame.remove();
+    const panel = document.createElement('section');
+    panel.className = 'craft-recovery';
+    const detail = document.createElement('p');
+    detail.textContent = message + ' Dein Dokument bleibt erhalten.';
+    const retry = document.createElement('button');
+    retry.textContent = 'Erneut versuchen';
+    retry.onclick = () => {
+      close(new Event('close'));
+      if (!host.isConnected) window.openArtCraft(book);
+    };
+    panel.append(detail, retry);
+    host.append(panel);
+    retry.focus();
+  }
+  async function graphicsAvailable() {
+    try {
+      const gl = document.createElement('canvas').getContext('webgl2');
+      if (gl && !gl.isContextLost()) {
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+        return true;
+      }
+    } catch { /* Try WebGPU separately. */ }
+    try {
+      return !!(navigator.gpu && document.createElement('canvas').getContext('webgpu')
+        && await navigator.gpu.requestAdapter());
+    } catch { return false; }
+  }
+  const graphicsHint = 'WordCraft benötigt WebGL 2 oder WebGPU. Aktiviere die Grafikbeschleunigung oder verwende einen anderen Browser.';
   function guard(e) {
     if (dirty || saving) { e.preventDefault(); e.returnValue = ''; }
   }
@@ -37,7 +69,11 @@ window.openArtCraft = async function (book) {
     if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
     const data = event.data;
     if (data?.type === prefix + 'failed') {
-      status.textContent = data.error || 'Editor konnte nicht starten.';
+      if (app === 'wordcraft' && !ready && !dirty && !saving) {
+        startupFailure(/webgl|wgpu|webgpu|surface/i.test(data.error) ? graphicsHint : 'Bitte prüfe die Verbindung und versuche es erneut.');
+        return;
+      }
+      status.textContent = app === 'wordcraft' ? 'Dokument konnte nicht geladen werden.' : data.error || 'Editor konnte nicht starten.';
     } else if (data?.type === prefix + 'ready' && !ready) {
       ready = true;
       clearTimeout(timeout);
@@ -86,6 +122,11 @@ window.openArtCraft = async function (book) {
   status.textContent = frame.title + ' lädt …';
   const timeout = setTimeout(() => { if (!ready) status.textContent = 'Editor lädt noch. Bitte Verbindung prüfen.'; },45000);
   try {
+    if (app === 'wordcraft' && !(await graphicsAvailable())) {
+      if (host.isConnected) startupFailure(graphicsHint);
+      return;
+    }
+    if (!host.isConnected) return;
     if (book.office.artcraftBytes) {
       bytes = Uint8Array.from(atob(book.office.artcraftBytes), c => c.charCodeAt(0));
     } else {
@@ -99,6 +140,10 @@ window.openArtCraft = async function (book) {
     frame.src = 'artcraft/' + app + '/index.html?host=parent';
   } catch (error) {
     clearTimeout(timeout);
+    if (app === 'wordcraft') {
+      if (host.isConnected) startupFailure('Die Datei konnte nicht geöffnet werden.');
+      return;
+    }
     status.textContent = 'Öffnen fehlgeschlagen · ' + error.message;
   }
 };

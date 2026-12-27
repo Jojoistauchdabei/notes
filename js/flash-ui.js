@@ -597,11 +597,11 @@
       + '<div class="flash-kpis">'
       + '<div class="flash-kpi" title="Karten im Deck"><b>' + s.total + '</b><span>Karten</span></div>'
       + '<div class="flash-kpi" title="Heute fällig"><b>' + s.due + '</b><span>fällig</span></div>'
-      + '<div class="flash-kpi" title="Lern-Streak in Tagen"><b>' + s.streak + '</b><span>Tage 🔥</span></div>'
-      + '<div class="flash-kpi" title="Bewertungen heute"><b>' + s.todayReviews + '</b><span>heute</span></div>'
+      + '<div class="flash-kpi" title="Lern-Streak in Tagen"><b>' + s.streak + '</b><span>Tage in Folge</span></div>'
+      + '<div class="flash-kpi" title="Bewertungen heute"><b>' + s.todayReviews + '</b><span>Bewertungen heute</span></div>'
       + '<div class="flash-kpi" title="Trefferquote heute"><b>' + todayAcc + '</b><span>Quote heute</span></div>'
       + '<div class="flash-kpi" title="Trefferquote über alle Bewertungen"><b>' + ret + '</b><span>Quote gesamt</span></div>'
-      + '<div class="flash-kpi" title="Bewertungen der letzten 7 Tage"><b>' + s.weekReviews + '</b><span>letzte 7 Tage</span></div>'
+      + '<div class="flash-kpi" title="Bewertungen der letzten 7 Tage"><b>' + s.weekReviews + '</b><span>Bewertungen in 7 Tagen</span></div>'
       + '<div class="flash-kpi" title="Schwierige Karten (viele Fehler / niedrige Ease)"><b>' + s.leeches + '</b><span>schwierig</span></div>'
       + '</div>'
       + '<div class="flash-panel">'
@@ -630,12 +630,12 @@
     var max = 1;
     rows.forEach(function (r) { if (r.total > max) max = r.total; });
     var bars = rows.map(function (r) {
-      var h = Math.max(4, Math.round((r.total / max) * 60));
+      var h = Math.round((r.total / max) * 60);
       var acc = r.total ? Math.round((r.correct / r.total) * 100) : 0;
       var d = new Date(r.day);
       var label = d.getDate() + '.' + (d.getMonth() + 1) + '.';
       return '<div class="flash-day" title="' + label + ': ' + r.total + ' Bewertungen, ' + acc + ' % richtig">'
-        + '<i style="height:' + h + 'px"></i><span>' + label + '</span></div>';
+        + '<b>' + r.total + '</b><i style="height:' + h + 'px"></i><span>' + label + '</span></div>';
     }).join('');
     return '<div class="flash-panel"><div class="flash-panel-title">Lernaktivität (14 Tage)</div>'
       + '<div class="flash-days">' + bars + '</div></div>';
