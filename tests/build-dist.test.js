@@ -226,3 +226,14 @@ describe('scripts/build-dist.js', () => {
     assert.ok(!headers.includes('present.html'));
   });
 });
+
+it('public contact links remain readable offline without a Cloudflare decoder', () => {
+  for (const page of ['support.html', 'datenschutz.html']) {
+    const html = fs.readFileSync(path.join(root, page), 'utf8');
+    const contacts = html.match(/<a href="mailto:[^"]+">[^<]+<\/a>/g);
+    assert.ok(contacts?.length, page);
+    for (const link of contacts) {
+      assert.ok(html.includes('<!--email_off-->' + link + '<!--/email_off-->'), page);
+    }
+  }
+});
