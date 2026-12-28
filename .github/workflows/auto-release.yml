@@ -8,7 +8,7 @@ name: Auto-Release – Test + Release
 #   die Version vorher in package.json erhöhen (+ `npm run sync-version`).
 # - Opt-out: Commit-Message mit „[skip release]" oder „[no release]".
 # Ablauf: Tests (Pflicht, sonst Stopp) → Tag + GitHub Release → Web-ZIP
-# → Tauri-Installer (als wiederverwendbarer Workflow im selben Lauf).
+# und parallel dazu Tauri-Installer (wiederverwendbarer Workflow, selber Lauf).
 # Es gibt bewusst KEINEN Cloudflare-Deploy mehr: die Web-App laeuft lokal im
 # LXC (Node-Server) und wird ueber den bestehenden Cloudflare-Tunnel
 # veroeffentlicht. Das Web-ZIP bleibt als portables Artefakt am Release.
@@ -118,30 +118,47 @@ jobs:
           gh release create "$VERSION" --title "$VERSION" --generate-notes --target "$GITHUB_SHA"
           echo "released=true" >> "$GITHUB_OUTPUT"
 
+  # Eigener Job: die Installer brauchen das Web-ZIP nicht und warten deshalb
+  # nicht mehr darauf - beide starten direkt nach Tests + Tag.
+  web-zip:
+    name: Web-ZIP
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Release-Tag auschecken
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.version }}
+
+      - name: Node einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
       - name: Office-WASM bauen (DOCX/XLSX/PPTX-Engine)
-        if: steps.gate.outputs.wanted == 'true'
         uses: ./.github/actions/build-office-wasm
 
       - name: Craft-WASM bauen (PSD/SVG/IDML-Engine)
-        if: steps.gate.outputs.wanted == 'true'
         uses: ./.github/actions/build-craft-wasm
 
       # REQUIRE_OFFICE_WASM=1: bricht ab, wenn das WASM fehlt. Lieber rot als
       # eine App ausliefern, die keine Office-Dateien lesen kann.
       - name: Deploy-Verzeichnis bauen + Version stempeln (nicht eingecheckt)
-        if: steps.gate.outputs.wanted == 'true'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.release.outputs.version }}
           REQUIRE_OFFICE_WASM: "1"
           REQUIRE_CRAFT_WASM: "1"
         run: npm run release-web
 
       - name: Web-ZIP bauen + an Release hängen (dist/ ist nicht eingecheckt)
-        if: steps.gate.outputs.wanted == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
+          VERSION="${{ needs.release.outputs.version }}"
           ZIP="Federwerk-${VERSION}-web.zip"
           python3 -c "import shutil; shutil.make_archive('Federwerk-${VERSION}-web', 'zip', root_dir='dist')"
           python3 -m zipfile -l "$ZIP"
