@@ -71,6 +71,11 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_agent TEXT NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
+
+CREATE TABLE IF NOT EXISTS account_deletion_requests (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  requested_at INTEGER NOT NULL
+) STRICT;
 `;
 
 /* Freigaben sind die eine Datenklasse, die per Definition NUTZERUEBERGREIFEND

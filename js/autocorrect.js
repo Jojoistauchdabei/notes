@@ -8,10 +8,10 @@
   };
   const targets = '#editorContent, #editorSource, #aiChatInput, [data-chat-input], [data-fw-autocorrect], textarea:not([readonly]):not([disabled]), input[type="text"]:not([readonly]):not([disabled]), [contenteditable="true"]';
   let state;
-  try { state = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { state = {}; }
+  try { state = JSON.parse((window.FederwerkScope?.storage || localStorage).getItem(KEY) || '{}'); } catch { state = {}; }
   state.learned ||= {}; state.rejected ||= {}; state.words ||= {};
   if (typeof state.enabled !== 'boolean') state.enabled = true;
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {} };
+  const save = () => { try { (window.FederwerkScope?.storage || localStorage).setItem(KEY, JSON.stringify(state)); } catch {} };
   const fold = s => String(s).toLocaleLowerCase();
   const isTarget = el => el && el.matches && el.matches(targets);
   const tokenAtCaret = el => {

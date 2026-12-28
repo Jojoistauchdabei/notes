@@ -14,6 +14,7 @@ type DbLike = {
 };
 
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS device_owner (slot INTEGER PRIMARY KEY, user_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notes (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,

@@ -373,6 +373,17 @@ async function handleApi(req, res, u) {
     return sendJson(res,200,{id},{'Set-Cookie':auth.cookieHeader(session.token,90*86400)});
   }
   const user = requireUser(req);
+  if (p === '/api/account/deletion-request' && m === 'POST') {
+    // Record intent only. The session, never the payload, selects the account.
+    if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
+      return sendJson(res, 415, {error:'JSON erforderlich.'});
+    const body = await readJson(req, 1024);
+    if (req.headers['x-federwerk-account'] !== user.id || body?.confirmAccountId !== user.id)
+      return sendJson(res, 400, {error:'Bitte das angemeldete Konto bestätigen.'});
+    db.auth().prepare('INSERT INTO account_deletion_requests (user_id, requested_at) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING')
+      .run(user.id, Date.now());
+    return sendJson(res, 202, {status:'pending'});
+  }
   if (p === '/api/p2p' && m === 'POST') {
     const body = await readJson(req, 1024);
     const token = auth.parseCookies(req.headers.cookie)[auth.COOKIE];

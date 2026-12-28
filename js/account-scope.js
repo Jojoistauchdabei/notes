@@ -64,7 +64,18 @@
       const r = await fetch(base + '/api/auth/logout', {
         method:'POST', headers:{'X-Federwerk-Account':owner}, signal:controller.signal
       });
-      if (active() && (r.ok || r.status === 401)) localStorage.removeItem(pending);
+      // A bundled shell or a proxy can also return HTTP 200 for an unknown API.
+      const revoked = r.ok && (await r.json())?.ok === true;
+      if (!active() || localStorage.getItem(pending) !== owner) return;
+      if (revoked || r.status === 401) localStorage.removeItem(pending);
+      // A federated return may have replaced A's cookie with B's while offline.
+      // Never retry without the owner header. Verify B before lifting A's lock.
+      if (r.status === 409) {
+        const me = await fetch(base + '/api/auth/me', {cache:'no-store', signal:controller.signal});
+        const nextId = me.ok && (await me.json()).user?.id;
+        if (typeof nextId === 'string' && nextId && nextId !== owner &&
+            active() && localStorage.getItem(pending) === owner) change(false, nextId);
+      }
     } catch { /* retry when connectivity returns */ }
   }
   addEventListener('online', finishLogout);

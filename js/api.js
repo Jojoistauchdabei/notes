@@ -157,9 +157,14 @@
   const login = (email, password) => authenticate('login', { email, password });
   const register = (email, password, name) => authenticate('register', { email, password, name });
   async function logout() {
+    // An anonymous page may be waiting for an owner-bound offline logout.
+    if (scope && !scope.id) return;
     let pending = true;
     try {
+      // Lock locally before waiting for a network that is known to be down.
+      if (scope && globalThis.navigator?.onLine === false) return;
       const result = await call('POST', '/api/auth/logout');
+      if (result?.ok !== true) throw new Error('Abmeldung nicht bestätigt.');
       pending = false;
       return result;
     } finally { if (scope?.active()) scope.change(pending); }

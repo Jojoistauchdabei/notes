@@ -1,6 +1,6 @@
-import { ScrollView, Text, TextInput, View, Switch, Button } from 'react-native';
+import { Alert, ScrollView, Text, TextInput, View, Switch, Button } from 'react-native';
 import { useEffect, useState } from 'react';
-import { API_URL, connectDevice } from '../services/backend';
+import { API_URL, connectDevice, currentAccount, requestAccountDeletion } from '../services/backend';
 import { syncNow } from '../services/sync';
 import { requestNotificationPermission, registerPushToken, getAllScheduledReminders } from '../services/reminders';
 
@@ -14,6 +14,22 @@ export default function SettingsScreen() {
     void requestNotificationPermission().then((ok) => setPushGranted(ok));
     void getAllScheduledReminders().then((items) => setScheduledCount(items.length));
   }, []);
+
+  const confirmDeletion = async () => {
+    try {
+      const {user} = await currentAccount();
+      Alert.alert('Kontolöschung beantragen',
+        `Die Löschung des Federwerk-Kontos ${user.email} und der zugehörigen Serverdaten beantragen? Die Anfrage löscht noch keine Daten.`, [
+          {text:'Abbrechen', style:'cancel'},
+          {text:'Anfrage senden', style:'destructive', onPress:async () => {
+            try {
+              await requestAccountDeletion(user.id);
+              Alert.alert('Löschanfrage eingegangen', 'Dein Konto ist noch aktiv.');
+            } catch { Alert.alert('Löschanfrage nicht bestätigt', 'Bitte Kopplung und Verbindung prüfen.'); }
+          }}
+        ]);
+    } catch { Alert.alert('Konto nicht erreichbar', 'Bitte Kopplung und Verbindung prüfen.'); }
+  };
 
   const doSync = async () => {
     const result = await syncNow();
@@ -37,6 +53,7 @@ export default function SettingsScreen() {
         catch(e){setSyncMsg(String(e));}
       }} />
       <Text style={{ color: '#7A7A7A', fontSize: 12, marginTop: 4 }}>{API_URL}</Text>
+      <Button title="Kontolöschung beantragen" onPress={confirmDeletion} />
 
       <Text style={{ fontWeight: '600', marginTop: 16 }}>Offline-Sync</Text>
       <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4, gap: 8 }}>

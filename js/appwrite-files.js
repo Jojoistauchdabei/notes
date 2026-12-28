@@ -694,6 +694,23 @@
           UI.closeSettings();
         } catch (e) { UI._msg('Registrierung fehlgeschlagen: ' + e.message, true); }
       },
+      async requestAccountDeletion(button) {
+        if (button.disabled) return;
+        button.disabled = true;
+        UI._msg('');
+        try {
+          const user = await Files.session();
+          if (!user?.id) throw new Error('Bitte erneut anmelden.');
+          const confirmed = await window.FederwerkDialog.confirm(
+            'Die Löschung des Federwerk-Kontos ' + user.email + ' und der zugehörigen Serverdaten beantragen? Die Anfrage löscht noch keine Daten.',
+            {title:'Kontolöschung beantragen', okLabel:'Anfrage senden', danger:true});
+          if (!confirmed) return;
+          const result = await api().call('POST', '/api/account/deletion-request', {confirmAccountId:user.id});
+          if (result?.status !== 'pending') throw new Error('Keine Bestätigung erhalten.');
+          UI._msg('Löschanfrage eingegangen. Dein Konto ist noch aktiv.');
+        } catch { UI._msg('Löschanfrage nicht bestätigt. Bitte Anmeldung und Verbindung prüfen.', true); }
+        finally { button.disabled = false; }
+      },
       async logout() {
         try { await Files.logout(); }
         catch { UI._msg('Abmeldung fehlgeschlagen. Verbindung prüfen.', true); return; }
