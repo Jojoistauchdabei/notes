@@ -19,6 +19,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'federwerk-http-'));
 process.env.FW_DATA_DIR = TMP;
 process.env.FW_FILES_DIR = path.join(TMP, 'files');
 process.env.FW_ARCHIVE_DIR = path.join(TMP, 'archive');
+process.env.FW_APP_DIR = path.join(TMP, 'app');
 process.env.FW_PORT = '0'; // freier Port
 process.env.FW_HOST = '127.0.0.1';
 fs.mkdirSync(process.env.FW_FILES_DIR, { recursive: true });
@@ -59,6 +60,14 @@ async function call(method, p, body, opts = {}) {
   let r = await call('GET', '/api/health');
   ok('health antwortet', r.status === 200 && r.data.ok === true, JSON.stringify(r.data));
   ok('Hash-Pruefung aktiv', r.data.filesVerified === true);
+
+  console.log('\n== Woerterbuecher ==');
+  fs.mkdirSync(path.join(TMP, 'app', 'dist'), { recursive: true });
+  for (const f of ['de.dic', 'de.aff']) {
+    fs.writeFileSync(path.join(TMP, 'app', 'dist', f), 'Wörter\n');
+    r = await call('GET', '/' + f);
+    ok(f + ' kommt als komprimierbarer Text', r.status === 200 && r.headers.get('content-type') === 'text/plain; charset=utf-8', r.headers.get('content-type'));
+  }
 
   console.log('\n== Auth ==');
   r = await call('GET', '/api/docs');
