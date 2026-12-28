@@ -66,12 +66,12 @@ self.addEventListener('fetch', e => {
         }).catch(() => {});
       }
       return res;
-    }).catch(() => caches.match(new Request(req.url), { ignoreSearch: true })
-      .then((hit) => hit || caches.match('index.html'))));
+    }).catch(() => caches.match(new Request(req.url), { cacheName: CACHE, ignoreSearch: true })
+      .then((hit) => hit || caches.match('index.html', { cacheName: CACHE }))));
     return;
   }
   // Statische Assets: Cache zuerst, im Hintergrund aktualisieren.
-  e.respondWith(caches.match(req).then((hit) => {
+  e.respondWith(caches.match(req, { cacheName: CACHE }).then((hit) => {
     const miss = fetch(req).then((res) => {
       if (res && res.ok) {
         const copy = res.clone();

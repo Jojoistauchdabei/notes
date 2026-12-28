@@ -137,3 +137,37 @@ test('opening a folder resets controls and selects a supported file even without
   assert.equal(page.editor.getValue(), 'demo.py');
   assert.equal(page.get('run').disabled, false);
 });
+
+test('a late folder read cannot replace the newer folder or its file handles', async () => {
+  let resume;
+  const delayed = new Promise(resolve => { resume = resolve; });
+  let started;
+  const reading = new Promise(resolve => { started = resolve; });
+  const folders = ['Old', 'New'];
+  const page = editorFixture(null, 'guest:', new Map(), async () => {
+    const name = folders.shift();
+    return { name, async *entries() {
+      yield ['demo.py', { kind: 'file', getFile: async () => ({ size: 3, text() {
+        if (name === 'New') return name;
+        started();
+        return delayed;
+      } }) }];
+    } };
+  });
+  const old = page.get('openFolder').click();
+  await reading;
+  await page.get('openFolder').click();
+  resume('Old');
+  await old;
+  assert.equal(page.editor.getValue(), 'New');
+  assert.equal(page.get('status').textContent, 'New geöffnet');
+});
+
+test('fallback folder picker shows unsupported files even when none can open', async () => {
+  const page = editorFixture();
+  await page.get('folderPicker').onchange({target:{files:[
+    {webkitRelativePath:'demo/data.xyz', size:3, text:async ()=>'abc'}
+  ]}});
+  const entry = page.get('tree').childNodes.find(item => item.title === 'demo/data.xyz');
+  assert.equal(entry?.disabled, true);
+});

@@ -231,13 +231,13 @@ it('pauses background requests during DNS failure and resumes after five minutes
   const scope='https://school.example|student';
   const context={
     syncAccount:scope,syncing:false,lastSync:0,addressUnavailable:false,generation:1,
-    document:{hidden:false},Date:{now:()=>now},roots:[],setStatus(){},redraw(){},notify(){},
+    document:{hidden:false,getElementById:()=>null},Date:{now:()=>now},roots:[],setStatus(){},redraw(){},notify(){},
     FederwerkApi:{
       async iservConfig(check){checks++;return {connected:true,server:'https://school.example',username:'student',addressAvailable:check&&checks>1}},
       async iservList(){lists++;throw new Error('test stops after request')}
     }
   };
-  vm.runInNewContext(source.slice(source.indexOf('async function syncWorkspace()'),source.indexOf('async function resetLocalAccount()')),context);
+  vm.runInNewContext(source.slice(source.indexOf('function showUnavailable(server)'),source.indexOf('async function resetLocalAccount()')),context);
   await context.syncWorkspace();
   now+=61000;
   await context.syncWorkspace();
@@ -246,5 +246,27 @@ it('pauses background requests during DNS failure and resumes after five minutes
   now+=239000;
   await context.syncWorkspace();
   assert.equal(lists,2);
+  assert.equal(context.addressUnavailable,false);
+});
+
+it('allows an explicit DNS retry during backoff but visibility events respect the delay',async()=>{
+  let retry,checks=0,message='';
+  const context={
+    syncAccount:'https://school.example|student',syncing:false,lastSync:0,addressUnavailable:false,generation:1,
+    document:{hidden:false,getElementById:()=>({append(button){retry=button}}),createElement:()=>({})},
+    Date:{now:()=>60000},roots:[],setStatus(text){message=text},redraw(){},notify(){},
+    FederwerkApi:{
+      async iservConfig(){return {connected:true,server:'https://school.example',username:'student',addressAvailable:++checks>1}},
+      async iservList(){throw new Error('test stops after request')}
+    }
+  };
+  vm.runInNewContext(source.slice(source.indexOf('function showUnavailable(server)'),source.indexOf('async function resetLocalAccount()')),context);
+  await context.syncWorkspace();
+  await context.syncWorkspace({type:'visibilitychange'});
+  assert.equal(checks,1);
+  assert.match(message,/nicht erreichbar/);
+  await retry.onclick();
+  assert.equal(checks,2);
+  assert.match(message,/wieder erreichbar/);
   assert.equal(context.addressUnavailable,false);
 });

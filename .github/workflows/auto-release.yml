@@ -85,13 +85,7 @@ jobs:
             VERSION="v$(node -p "require('./package.json').version")"
             echo "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
               || { echo "::error::Ungültige Version '$VERSION' in package.json (erwartet MAJOR.MINOR.PATCH)."; exit 1; }
-            # Tag belegt? → Patch hochzählen, bis der Tag frei ist.
-            i=0
-            while git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; do
-              VERSION="$(VERSION="$VERSION" node -e "const v=process.env.VERSION.slice(1).split('.').map(Number); v[2]++; console.log('v'+v.join('.'))")"
-              i=$((i+1))
-              [ "$i" -lt 100 ] || { echo "::error::Kein freier Patch-Tag in Reichweite gefunden."; exit 1; }
-            done
+            VERSION="$(node scripts/next-release.js "$VERSION")"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Release-Version: $VERSION"

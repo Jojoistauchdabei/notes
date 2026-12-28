@@ -17,6 +17,9 @@ it('synthetisches GoodNotes-Archiv erhält Geometrie, Farben, Text und Bild', as
   assert.equal(doc.title, 'Importprüfung');
   assert.equal(doc.pages.length, 1);
   assert.deepEqual(doc.stats, { shapes: 1, texts: 1, pdfBg: false, imgCount: 1 });
+  const [image] = doc.pages[0].images;
+  assert.equal(image.mime, 'image/png');
+  assert.deepEqual(image.bytes, members['attachments/' + image.ie.attachment]);
   const page = GoodNotes.mapPage(doc.pages[0]);
   assert.deepEqual(page.dim, { w: 612, h: 792 });
   assert.deepEqual(page.strokes.map(s => s.color), ['#03468f', '#007355']);

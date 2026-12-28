@@ -63,6 +63,11 @@ test('full sync lists metadata and fetches document contents only when pulling',
     assert.equal(recovered.downloaded, 1);
     assert.equal(recovered.deleted, 0);
     assert.equal(window.state.books[0].title, title);
+    // Losing the recovered local entry must not replay the old deletion.
+    window.state.books.pop();
+    const restored = await Sync.syncNow();
+    assert.equal(restored.deleted, 0);
+    assert.equal(restored.downloaded, 1);
     // Simulate a successful write whose response never reached the client.
     window.state.books[0].title = title = 'Identical retry';
     updatedAt++;

@@ -706,6 +706,7 @@
         } catch (e) { summary.errors.push('konflikt ' + id + ': ' + e.message); }
       }
       // --- Download (nur remote vorhanden) ---
+      const downloadedIds = new Set();
       for (const { id } of plan.download) {
         const r = remote[id].row;
         try {
@@ -725,6 +726,7 @@
           try {
             touchMeta(nb.id, { rowId: r.$id, hash: await contentHashOf(nb), remoteUpdatedAtMs: remote[id].updatedAtMs });
           } catch { touchMeta(nb.id, { rowId: r.$id, remoteUpdatedAtMs: remote[id].updatedAtMs }); }
+          downloadedIds.add(id);
           summary.downloaded++;
         } catch (e) { summary.errors.push('download ' + id + ': ' + e.message); }
       }
@@ -803,7 +805,7 @@
       saveRowMap(map);
       const pendingDeletes = lsGet(DELETIONS_KEY, {});
       for (const id of Object.keys(deleted)) {
-        if (deleted[id] === pendingDeletes[id] && (!remote[id] || remote[id].deletedAtMs || local[id])) delete pendingDeletes[id];
+        if (deleted[id] === pendingDeletes[id] && (!remote[id] || remote[id].deletedAtMs || local[id] || downloadedIds.has(id))) delete pendingDeletes[id];
       }
       lsSet(DELETIONS_KEY, pendingDeletes);
       // Leerer Plan = Remote ist identisch zu lokal. Nichts zu uebernehmen,

@@ -174,8 +174,23 @@
    }
    return [...new Map(list.map(row=>[row.key,row])).values()];
  }
- async function syncWorkspace(){
-   if(!syncAccount||syncing||document.hidden||Date.now()-lastSync<(addressUnavailable?300000:60000))return;
+ function showUnavailable(server){
+   setStatus('IServ-Adresse nicht erreichbar. Prüfe '+server+' in den Einstellungen. Neuer Versuch in fünf Minuten. ');
+   const status=document.getElementById('iservStatus');
+   if(!status)return;
+   const retry=document.createElement('button');
+   retry.type='button';
+   retry.className='mini-button';
+   retry.textContent='Jetzt erneut prüfen';
+   retry.onclick=async()=>{
+     if(syncing||!addressUnavailable)return;
+     retry.disabled=true;
+     try{await syncWorkspace(true)}finally{retry.disabled=false}
+   };
+   status.append(retry);
+ }
+ async function syncWorkspace(force=false){
+   if(!syncAccount||syncing||document.hidden||(force!==true&&Date.now()-lastSync<(addressUnavailable?300000:60000)))return;
    const epoch=generation,scope=syncAccount;
    syncing=true;lastSync=Date.now();
    try{
@@ -184,7 +199,7 @@
      if(!c.connected||c.server+'|'+c.username!==scope){await resetLocalAccount();await refreshConfig();return}
      if(c.addressAvailable===false){
        addressUnavailable=true;
-       setStatus('IServ-Adresse nicht erreichbar. Prüfe '+c.server+' in den Einstellungen. Neuer Versuch in fünf Minuten.');
+       showUnavailable(c.server);
        return;
      }
      if(addressUnavailable)setStatus('IServ-Adresse wieder erreichbar: '+c.server);
@@ -240,8 +255,8 @@
    await resetLocalAccount();
    await refreshConfig();
  });
- async function refreshConfig(){const epoch=matrixGeneration;try{const c=await FederwerkApi.iservConfig();if(epoch!==matrixGeneration)return;cacheScope=c.connected?c.server+'|'+c.username:'unconnected';serverBase=c.connected?c.server:'';setAccount(c);setStatus(c.connected?'Verbunden mit '+c.server+' · verschlüsselt mit deinem Federwerk-Konto synchronisiert.'+(c.messengerConnected?'':' · Messenger-Modul für dieses Konto nicht verfügbar'):'Noch nicht verbunden.');if(c.server)document.getElementById('iservServer').value=c.server;if(c.username)document.getElementById('iservUsername').value=c.username;}catch(e){setStatus(e.message)}}
- async function connect(){stopMatrixClient();viewRequest++;pendingAttachment=null;document.getElementById('iservOverlay')?.classList.remove('active');document.querySelectorAll('.iserv-picker').forEach(d=>{try{d.close()}catch{d.remove()}});setStatus('Verbinde mit IServ …');const otp=document.getElementById('iservTwoFactorCode');try{const c=await FederwerkApi.iservConnect({server:document.getElementById('iservServer').value.trim().replace(/^(?!https?:[/][/])/i,'https://'),username:document.getElementById('iservUsername').value,password:document.getElementById('iservPassword').value,twoFactorCode:otp?.value||''});document.getElementById('iservPassword').value='';document.getElementById('iservTwoFactorWrap')?.setAttribute('hidden','');(globalThis.FederwerkScope?.storage || localStorage).removeItem(CACHE);await previewCacheClear();cacheScope=c.server+'|'+c.username;serverBase=c.server;setAccount(c);setStatus('Verbunden mit '+c.server+(c.messengerConnected?'':' · Messenger nicht verfügbar'));open('folders')}catch(e){setStatus(e.message);if(otp&&/Zwei-Faktor|2-Faktor|Bestätigungscode/i.test(e.message)){document.getElementById('iservTwoFactorWrap')?.removeAttribute('hidden');otp.focus()}}finally{if(otp)otp.value=''}}
+ async function refreshConfig(){const epoch=matrixGeneration;try{const c=await FederwerkApi.iservConfig();if(epoch!==matrixGeneration)return;cacheScope=c.connected?c.server+'|'+c.username:'unconnected';serverBase=c.connected?c.server:'';setAccount(c);if(addressUnavailable)showUnavailable(c.server);else setStatus(c.connected?'Verbunden mit '+c.server+' · verschlüsselt mit deinem Federwerk-Konto synchronisiert.'+(c.messengerConnected?'':' · Messenger-Modul für dieses Konto nicht verfügbar'):'Noch nicht verbunden.');if(c.server)document.getElementById('iservServer').value=c.server;if(c.username)document.getElementById('iservUsername').value=c.username;}catch(e){setStatus(e.message)}}
+ async function connect(){stopMatrixClient();viewRequest++;pendingAttachment=null;document.getElementById('iservOverlay')?.classList.remove('active');document.querySelectorAll('.iserv-picker').forEach(d=>{try{d.close()}catch{d.remove()}});setStatus('Verbinde mit IServ …');const otp=document.getElementById('iservTwoFactorCode');try{const c=await FederwerkApi.iservConnect({server:document.getElementById('iservServer').value.trim().replace(/^(?!https?:[/][/])/i,'https://'),username:document.getElementById('iservUsername').value,password:document.getElementById('iservPassword').value,twoFactorCode:otp?.value||''});document.getElementById('iservPassword').value='';document.getElementById('iservTwoFactorWrap')?.setAttribute('hidden','');(globalThis.FederwerkScope?.storage || localStorage).removeItem(CACHE);await previewCacheClear();cacheScope=c.server+'|'+c.username;serverBase=c.server;setAccount(c);if(addressUnavailable){addressUnavailable=false;syncWorkspace(true)}setStatus('Verbunden mit '+c.server+(c.messengerConnected?'':' · Messenger nicht verfügbar'));open('folders')}catch(e){setStatus(e.message);if(otp&&/Zwei-Faktor|2-Faktor|Bestätigungscode/i.test(e.message)){document.getElementById('iservTwoFactorWrap')?.removeAttribute('hidden');otp.focus()}}finally{if(otp)otp.value=''}}
  async function disconnect(){stopMatrixClient();viewRequest++;serverBase='';pendingAttachment=null;document.getElementById('iservOverlay')?.classList.remove('active');document.getElementById('iservContent')?.replaceChildren();document.querySelectorAll('.iserv-picker').forEach(d=>{try{d.close()}catch{d.remove()}});cacheScope='unconnected';(globalThis.FederwerkScope?.storage || localStorage).removeItem(CACHE);await previewCacheClear();try{await FederwerkApi.iservDisconnect();setAccount(null);setStatus('IServ getrennt.')}catch(e){await refreshConfig();setStatus(e.message)}}
  function syncDocumentActionControls(){const enabled=documentActionsEnabled();document.querySelectorAll('[data-document-action]').forEach(x=>{x.hidden=!enabled;x.disabled=!enabled})}
  function setDocumentActions(v){(globalThis.FederwerkScope?.storage || localStorage).setItem(PREF,v?'1':'0');if(!v){pendingAttachment=null;document.querySelectorAll('[data-attachment-status]').forEach(x=>x.textContent='');document.querySelectorAll('.iserv-picker').forEach(d=>{try{d.close()}catch{d.remove()}})}syncDocumentActionControls()}

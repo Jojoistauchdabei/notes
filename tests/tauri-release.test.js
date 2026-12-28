@@ -140,7 +140,7 @@ describe('Tauri-Releasegerüst', () => {
     assert.ok(/^  push:/m.test(auto), 'Push-Trigger vorhanden');
     assert.ok(!auto.includes('[release]'), 'kein [release]-Marker mehr nötig');
     assert.ok(auto.includes('[skip release]'), 'Opt-out per [skip release]');
-    assert.ok(auto.includes('hochzählen') || auto.includes('v[2]++') || auto.includes('v[2]++;'), 'Auto-Patch-Bump bei belegtem Tag');
+    assert.ok(auto.includes('VERSION="$(node scripts/next-release.js "$VERSION")"'), 'Auto-Patch-Bump bei belegtem Tag');
   });
 
   it('Versions-Injektion: release-web stempelt dist/ (Anzeige, Manifest, SW-Cache)', () => {

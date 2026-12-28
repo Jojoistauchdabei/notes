@@ -130,34 +130,45 @@ require(['vs/editor/editor.main'], () => {
   select(initial, files.get(initial));
   el('status').textContent = 'Editor bereit';
   el('openFiles').onclick = () => el('filePicker').click();
+  let folderVersion = 0;
   el('openFolder').onclick = async () => {
     if ('showDirectoryPicker' in window) {
+      let version = folderVersion;
       try {
         const directoryHandle = await showDirectoryPicker({ mode: 'readwrite' });
+        if (version !== folderVersion) return;
         if (dirty.size && !confirm('Alle geänderten Dateien verwerfen und Ordner öffnen?')) return;
+        version = ++folderVersion;
         dirty.clear(); original.clear(); checkpoint();
         if (worker) finish('Abgebrochen');
         select('', null);
         for (const model of files.values()) model.dispose();
         handles.clear(); files.clear(); entries.clear(); el('tabs').replaceChildren();
         renderTree();
-        await readDirectory(directoryHandle, '');
+        await readDirectory(directoryHandle, '', version);
+        if (version !== folderVersion) return;
         renderTree();
         const first = [...files.keys()].find(name => /\.(py|java)$/i.test(name)) || files.keys().next().value;
         if (first) select(first, files.get(first));
         el('status').textContent = directoryHandle.name + (first ? ' geöffnet' : ' · Keine unterstützten Dateien');
-      } catch (error) { if (error.name !== 'AbortError') el('status').textContent = error.message; }
+      } catch (error) { if (version === folderVersion && error.name !== 'AbortError') el('status').textContent = error.message; }
     } else el('folderPicker').click();
   };
-  async function readDirectory(directory, prefix) {
+  async function readDirectory(directory, prefix, version) {
     for await (const [name, handle] of directory.entries()) {
+      if (version !== folderVersion) return;
       const path = prefix ? prefix + '/' + name : name;
-      if (handle.kind === 'directory') { entries.set(path + '/', { kind: 'directory', openable: false }); await readDirectory(handle, path); }
+      if (handle.kind === 'directory') { entries.set(path + '/', { kind: 'directory', openable: false }); await readDirectory(handle, path, version); }
       else {
         entries.set(path, { kind: 'file', openable: false });
         const file = await handle.getFile();
+        if (version !== folderVersion) return;
         const ext = name.split('.').pop().toLowerCase();
-        if (file.size <= 2 * 1024 * 1024 && ({py:1,java:1,js:1,jsx:1,ts:1,tsx:1,html:1,htm:1,css:1,json:1,md:1,txt:1,xml:1,yml:1,yaml:1,sh:1,sql:1,rs:1,c:1,h:1,cpp:1,hpp:1,go:1,rb:1,php:1,toml:1,ini:1,properties:1,kt:1,swift:1})[ext] && addFile(path, await file.text(), handle, false)) entries.set(path, { kind: 'file', openable: true });
+        if (file.size <= 2 * 1024 * 1024 && ({py:1,java:1,js:1,jsx:1,ts:1,tsx:1,html:1,htm:1,css:1,json:1,md:1,txt:1,xml:1,yml:1,yaml:1,sh:1,sql:1,rs:1,c:1,h:1,cpp:1,hpp:1,go:1,rb:1,php:1,toml:1,ini:1,properties:1,kt:1,swift:1})[ext]) {
+          const source = await file.text();
+          if (version !== folderVersion) return;
+          addFile(path, source, handle, false);
+        }
       }
     }
   }
@@ -172,14 +183,18 @@ require(['vs/editor/editor.main'], () => {
     }
   }
   async function importFiles(input) {
+    const version = folderVersion;
     let active = null;
     for (const file of input.files) {
       if (file.size > 2 * 1024 * 1024) continue;
       const name = file.webkitRelativePath || file.name;
-      const opened = addFile(name, await file.text(), null, false);
+      const source = await file.text();
+      if (version !== folderVersion) { input.value = ''; return; }
+      const opened = addFile(name, source, null, false);
       if (opened) active = opened;
       else entries.set(name, { kind: 'file', openable: false });
     }
+    renderTree();
     if (active) select(active, files.get(active));
     input.value = '';
   }

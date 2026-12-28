@@ -58,3 +58,30 @@ test('MCP and authenticated navigations bypass the offline cache', () => {
       respondWith() { assert.fail('Unexpected interception of ' + path); } });
   }
 });
+
+test('offline pages and assets only read the active shell when other caches survive activation', async () => {
+  const handlers = {}, origin = 'https://example.test';
+  const context = {
+    URL, Request, self: { location: { origin }, addEventListener(name, fn) { handlers[name] = fn; } },
+    async fetch() { throw new Error('offline'); },
+    caches: {
+      async match(key, options) {
+        if (options?.cacheName !== current) return 'unrelated cache';
+        const path = new URL(key.url || key, origin).pathname;
+        if (path === '/unknown') return undefined;
+        return path;
+      }
+    }
+  };
+  const current = vm.runInNewContext(source('sw.js') + '\nCACHE', context);
+  for (const [path, mode, expected] of [
+    ['/md.html?id=1', 'navigate', '/md.html'],
+    ['/unknown', 'navigate', '/index.html'],
+    ['/js/app.js', 'cors', '/js/app.js']
+  ]) {
+    let response;
+    handlers.fetch({ request: { url: origin + path, method: 'GET', mode, headers: new Headers() },
+      respondWith(task) { response = task; } });
+    assert.equal(await response, expected);
+  }
+});

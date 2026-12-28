@@ -1,0 +1,8 @@
+{
+  "name": "expo-uri-decoder-compat",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "uri-decoder-modern": "npm:decode-uri-component@0.5.1"
+  }
+}

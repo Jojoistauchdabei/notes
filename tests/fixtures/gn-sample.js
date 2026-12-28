@@ -3,7 +3,7 @@
 const GoodNotes = require('../../js/goodnotes.js');
 
 module.exports = function sample() {
-  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=';
   return GoodNotes.exportGoodNotes({
     title: 'Importprüfung',
     pages: [{
