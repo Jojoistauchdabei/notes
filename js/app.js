@@ -6053,9 +6053,23 @@ document.addEventListener('click', (e) => {
 
   const toggle = $('focusToggle');
   const clock = $('focusTime');
-  const timer = FederwerkFocusTimer.create();
+  // Same tab, same resolved account only. A guest invitation starts with
+  // a fresh memory-only timer; no timer data is placed in a shared notebook.
+  const scope = window.FederwerkScope;
+  let persistence = null;
+  try {
+    if (scope?.active() && !/(?:^|#)guest=/.test(location.hash))
+      persistence = {storage:sessionStorage, scope:scope.prefix,
+        active:() => scope.active() && !window.FederwerkLive?._state?.guestToken};
+  } catch { /* unavailable storage leaves the in-memory timer unchanged */ }
+  const timer = FederwerkFocusTimer.create(Date.now,persistence);
   let interval;
   function updateTimer() {
+    if (scope && !scope.active()) {
+      if (interval) { clearInterval(interval); interval = null; }
+      panel.hidden = true;
+      return;
+    }
     const state = timer.snapshot();
     const focusedInside = panel.contains(document.activeElement);
     panel.hidden = !state.running;
@@ -6071,13 +6085,13 @@ document.addEventListener('click', (e) => {
     toggle.textContent = state.running ? 'Ⅱ' : '▶';
     toggle.setAttribute('aria-label', state.running ? 'Timer pausieren' : 'Timer starten');
     if (!state.running && interval) { clearInterval(interval); interval = null; }
+    if (state.running && !interval) interval = setInterval(updateTimer,200);
     document.dispatchEvent(new CustomEvent('federwerk:timer-update',{detail:state}));
     return state;
   }
   toggle.onclick = () => {
     timer.toggle();
-    const state = updateTimer();
-    if (state.running && !interval) interval = setInterval(updateTimer,200);
+    updateTimer();
   };
   $('focusReset').onclick = () => { timer.reset(); updateTimer(); };
   const dialog = document.createElement('dialog');
@@ -6173,4 +6187,17 @@ document.addEventListener('click', (e) => {
     panel.style.left = `${clamp(rect.left, 0, Math.max(0, window.innerWidth - rect.width))}px`;
     panel.style.top = `${clamp(rect.top, 0, Math.max(0, window.innerHeight - rect.height))}px`;
   });
+  // Apply the restored state before the editor binds its mirrored controls.
+  // Expired countdowns stay stopped across reopens; the interval is unique.
+  scope?.signal?.addEventListener('abort', () => {
+    if (interval) { clearInterval(interval); interval = null; }
+    panel.hidden = true;
+  }, {once:true});
+  window.addEventListener('pageshow', () => {
+    if (!scope || scope.active()) updateTimer();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && (!scope || scope.active())) updateTimer();
+  });
+  updateTimer();
 })();
