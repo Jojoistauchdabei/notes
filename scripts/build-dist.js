@@ -98,6 +98,12 @@ if (fs.existsSync(path.join(root, "code/index.html"))) {
   copy("js/account-scope.js");
   copy("code", { recursive: true });
   execFileSync(process.execPath, [path.join(__dirname, "build-code.mjs"), path.join(dist, "code")], { stdio: "inherit" });
+  // Give each editor revision its own URL, including behind a caching proxy.
+  const editorPath = path.join(dist, 'code/editor.js');
+  const editorName = 'editor.' + hash10(fs.readFileSync(editorPath)) + '.js';
+  const codePage = path.join(dist, 'code/index.html');
+  fs.copyFileSync(editorPath, path.join(dist, 'code', editorName));
+  fs.writeFileSync(codePage, fs.readFileSync(codePage, 'utf8').replace('src="editor.js"', 'src="' + editorName + '"'));
 }
 if (fs.existsSync(path.join(root, 'present.html'))) copy('present.html');
 // md.html = Markdown-Editor (SPEC-39), ebenfalls gebündelt.
