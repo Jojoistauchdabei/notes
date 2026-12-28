@@ -140,6 +140,22 @@ async function requestMailFolders(user,c){const account=encodeURIComponent(mailA
 
 async function roomEncryptionState(c,roomId){const room=String(roomId||'');if(!/^![^\s:]+:.+$/.test(room)||room.length>200)return 'unknown';const url=c.server+'/_matrix/client/v3/rooms/'+encodeURIComponent(room)+'/state/m.room.encryption',response=await fetch(url,{headers:{authorization:'Bearer '+c.matrixToken,accept:'application/json'},redirect:'manual',signal:AbortSignal.timeout(10000)}).catch(()=>null);if(!response)return 'unknown';if(response.status===404)return 'unencrypted';if(!response.ok)return 'unknown';const state=await response.json().catch(()=>null);return typeof state?.algorithm==='string'?'encrypted':'unknown'}
 
+// Only the /sync fields that collect() and render() in js/iserv.js read; the full snapshot is about 1 MB per poll.
+function projectRooms(content,currentUserId){
+  const rooms=content.rooms,join=rooms?.join;
+  const project=r=>{
+    const state=r?.state?.events||[],unread=r?.unread_notifications;
+    const name=state.find(e=>e.type==='m.room.name'),other=name?.content?.name?null:state.find(e=>e.type==='m.room.member'&&e.state_key!==currentUserId&&e.content?.membership==='join');
+    return {
+      state:{events:[...(name?[{type:name.type,content:{name:name.content?.name}}]:[]),...(other?[{type:other.type,state_key:other.state_key,content:{membership:'join',displayname:other.content.displayname}}]:[])]},
+      timeline:{events:(r?.timeline?.events||[]).map(e=>({type:e.type,sender:e.sender,event_id:e.event_id,origin_server_ts:e.origin_server_ts,content:{body:e.content?.body}}))},
+      // A missing count means "alert" in the client, so it must not become 0.
+      ...(unread?{unread_notifications:{notification_count:unread.notification_count}}:{})
+    };
+  };
+  return {...(rooms?{rooms:join?{join:Object.fromEntries(Object.entries(join).map(([id,r])=>[id,project(r)]))}:{}}:{}),currentUserId};
+}
+
 async function request(user, area, query={}) {
   const c=read(user); if(!c)throw error(409,'IServ ist noch nicht verbunden.');
   if(area==='email'||area==='email-folders')await resolveMail(c);
@@ -166,7 +182,7 @@ async function request(user, area, query={}) {
   const taskPath=area==='tasks'?def.path+(qs.size?'?'+qs:''):null;const taskPage=taskPath?await fetchTaskPage(c,taskPath):null;const r=taskPage?.response||await fetch(c.server+def.path+(qs.size?'?'+qs:''),{headers,redirect:'manual',signal:AbortSignal.timeout(15000)}).catch(handleFetchFailure);
   if(!r)throw error(502,'IServ hat auf die Anfrage nicht geantwortet.');if([301,302,303,307,308].includes(r.status)||r.status===401||r.status===403)throw error(401,'IServ-Sitzung abgelaufen oder nicht berechtigt (HTTP '+r.status+'). Bitte erneut verbinden.');if(r.status>=400)throw error(502,'IServ-Daten nicht erreichbar (HTTP '+r.status+').');
   const contentType=r.headers.get('content-type')||'';let content;
-  if(contentType.includes('json'))content=await r.json();else content=(await r.text()).slice(0,2_000_000);if(area==='messages'&&!query.room&&content&&typeof content==='object')content={...content,currentUserId:c.matrixUserId||null};if(area==='messages'&&query.room&&content&&typeof content==='object')content={...content,roomEncryption:await roomEncryptionState(c,query.room)};
+  if(contentType.includes('json'))content=await r.json();else content=(await r.text()).slice(0,2_000_000);if(area==='messages'&&!query.room&&content&&typeof content==='object')content=projectRooms(content,c.matrixUserId||null);if(area==='messages'&&query.room&&content&&typeof content==='object')content={...content,roomEncryption:await roomEncryptionState(c,query.room)};
   if(area==='email'&&!query.uid&&content&&typeof content==='object'){const folders=await requestMailFolders(user,c);content={...content,mailboxes:folders.content.mailboxes||folders.content}}const data={area,contentType,content};cachePut(cacheKey,data,generation);return {...data,cached:false};
 }
 async function decodeAttachment(attachment) {
