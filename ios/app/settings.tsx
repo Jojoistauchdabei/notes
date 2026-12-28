@@ -1,10 +1,12 @@
 import { Alert, ScrollView, Text, TextInput, View, Switch, Button } from 'react-native';
 import { useEffect, useState } from 'react';
-import { API_URL, connectDevice, currentAccount, requestAccountDeletion } from '../services/backend';
+import { API_URL, connectDevice, logout, currentAccount, requestAccountDeletion } from '../services/backend';
+import { session } from '../services/sqlite';
 import { syncNow } from '../services/sync';
 import { requestNotificationPermission, registerPushToken, getAllScheduledReminders } from '../services/reminders';
 
 export default function SettingsScreen() {
+  const current = session();
   const [code,setCode]=useState('');
   const [syncMsg, setSyncMsg] = useState<string>('');
   const [pushGranted, setPushGranted] = useState<boolean | null>(null);
@@ -23,6 +25,7 @@ export default function SettingsScreen() {
           {text:'Abbrechen', style:'cancel'},
           {text:'Anfrage senden', style:'destructive', onPress:async () => {
             try {
+              if (current !== session()) return;
               await requestAccountDeletion(user.id);
               Alert.alert('Löschanfrage eingegangen', 'Dein Konto ist noch aktiv.');
             } catch { Alert.alert('Löschanfrage nicht bestätigt', 'Bitte Kopplung und Verbindung prüfen.'); }
@@ -53,23 +56,28 @@ export default function SettingsScreen() {
         catch(e){setSyncMsg(String(e));}
       }} />
       <Text style={{ color: '#7A7A7A', fontSize: 12, marginTop: 4 }}>{API_URL}</Text>
-      <Button title="Kontolöschung beantragen" onPress={confirmDeletion} />
+      {current.owner ? <>
+        <Button title="Abmelden" onPress={() => void logout()} />
+        <Button title="Kontolöschung beantragen" onPress={confirmDeletion} />
+      </> : <Text>Bitte koppeln, um auf dein Konto zuzugreifen.</Text>}
 
-      <Text style={{ fontWeight: '600', marginTop: 16 }}>Offline-Sync</Text>
-      <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4, gap: 8 }}>
-        <Switch value={Boolean(syncMsg)} onValueChange={() => undefined} />
-        <Text>Lokale Notizen synchronisieren (SQLite + Sync-Queue)</Text>
-      </View>
-      <Button title="Jetzt synchronisieren" onPress={doSync} />
-      {syncMsg && <Text style={{ color: '#7A7A7A', fontSize: 12, marginTop: 4 }}>{syncMsg}</Text>}
+      {syncMsg && <Text style={{ color: '#7A7A7A', marginTop: 4 }}>{syncMsg}</Text>}
+      {current.db && <>
+        <Text style={{ fontWeight: '600', marginTop: 16 }}>Offline-Sync</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4, gap: 8 }}>
+          <Switch value={Boolean(syncMsg)} onValueChange={() => undefined} />
+          <Text>Lokale Notizen synchronisieren (SQLite + Sync-Queue)</Text>
+        </View>
+        <Button title="Jetzt synchronisieren" onPress={doSync} />
 
-      <Text style={{ fontWeight: '600', marginTop: 16 }}>Push-Benachrichtigungen</Text>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <Switch value={pushGranted ?? false} onValueChange={() => undefined} />
-        <Text>Benachrichtigungen erlaubt: {String(pushGranted ?? '?')}</Text>
-      </View>
-      <Button title="Push-Token beim Backend registrieren" onPress={registerPushToken} />
-      <Text style={{ color: '#7A7A7A', fontSize: 12, marginTop: 4 }}>Geplante Erinnerungen: {scheduledCount}</Text>
+        <Text style={{ fontWeight: '600', marginTop: 16 }}>Push-Benachrichtigungen</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Switch value={pushGranted ?? false} onValueChange={() => undefined} />
+          <Text>Benachrichtigungen erlaubt: {String(pushGranted ?? '?')}</Text>
+        </View>
+        <Button title="Push-Token beim Backend registrieren" onPress={registerPushToken} />
+        <Text style={{ color: '#7A7A7A', fontSize: 12, marginTop: 4 }}>Geplante Erinnerungen: {scheduledCount}</Text>
+      </>}
     </ScrollView>
   );
 }

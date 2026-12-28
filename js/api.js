@@ -23,6 +23,7 @@
   const CFG_KEY = 'federwerkApiV1';
 
   function cfg() {
+    if (scope?.native) return {base:''};
     let base = '';
     try {
       const q = new URLSearchParams(location.search).get('api');

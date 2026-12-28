@@ -4,7 +4,18 @@
   function read(store, key) {
     try { return JSON.parse(store.getItem(key)); } catch { return null; }
   }
-  const base = String(new URLSearchParams(location.search).get('api') ||
+  // Keep the entire login (including the resulting HttpOnly session) on
+  // the service origin in this WebView. Never forward a shell URL or ?api.
+  const native = !!window.__TAURI_INTERNALS__ || location.protocol === 'tauri:' ||
+    location.hostname === 'tauri.localhost';
+  if (native) {
+    const link = document.querySelector('.aw-workos-login');
+    if (link) {
+      link.href = 'https://federwerk.ponnet.org/api/auth/workos/login';
+      link.referrerPolicy = 'no-referrer';
+    }
+  }
+  const base = native ? '' : String(new URLSearchParams(location.search).get('api') ||
     read(localStorage, 'federwerkApiV1')?.base || '').replace(/\/+$/, '');
   const server = base || location.origin;
   const marker = 'fw-session-v2:' + server;
@@ -83,5 +94,5 @@
   addEventListener('storage', () => { if (!active()) void leave(); });
   addEventListener('pageshow', e => { if (e.persisted || !active()) void leave(); });
   addEventListener('pagehide', e => { if (e.persisted) document.documentElement.style.visibility = 'hidden'; });
-  window.FederwerkScope = {id, base, prefix, storage, active, change, leave, signal:controller.signal};
+  window.FederwerkScope = {id, base, native, prefix, storage, active, change, leave, signal:controller.signal};
 })();

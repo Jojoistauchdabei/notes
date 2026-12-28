@@ -3,6 +3,7 @@ import * as FileSystem from 'expo-file-system';
 import { Button, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { session } from '../services/sqlite';
 import { enqueueNote } from '../services/sync';
 import {
   addExternalDisplayListener,
@@ -100,6 +101,7 @@ export default function PencilScreen() {
   };
 
   const save = async () => {
+    const expected = session();
     const exported: ExportImageResult | undefined = await pencilKitRef.current?.exportImage?.();
     let imageData: string | null = null;
     if (exported) {
@@ -119,8 +121,9 @@ export default function PencilScreen() {
       updated: now,
       starred: false,
     };
-    await enqueueNote(draft);
-    router.back();
+    if (expected !== session()) return;
+    await enqueueNote(draft, expected);
+    if (expected === session()) router.back();
   };
 
   // Pan/Zoom-Modus an/aus: beim Reinzoomen wird das Zeichnen kurz unterbrochen,

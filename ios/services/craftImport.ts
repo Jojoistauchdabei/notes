@@ -8,7 +8,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system';
 import { randomId } from '../utils/ui';
-import { run } from './sqlite';
+import { check, run, session } from './sqlite';
 import { enqueueCraftImport } from './sync';
 import type { CraftImport } from './types';
 
@@ -97,6 +97,7 @@ export function formatSize(bytes: number): string {
  * anlegen und zum Sync-Queue dazu. Liefert { ok, kind, title, size }. */
 export async function importCraftFile(): Promise<{ ok: boolean; kind?: string; title?: string; size?: number; error?: string }> {
   try {
+    const expected = session();
     const picked = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
     if (picked.canceled || !picked.assets?.length) return { ok: false, error: 'Keine Datei ausgewählt.' };
     const asset = picked.assets[0];
@@ -110,7 +111,7 @@ export async function importCraftFile(): Promise<{ ok: boolean; kind?: string; t
 
     const id = randomId();
     const dir = FileSystem.documentDirectory ?? FileSystem.cacheDirectory ?? 'file:///tmp/';
-    const dest = `${dir}craft-${fileName.replace(/[^A-Za-z0-9._-]/g, '_')}`.slice(0, 200);
+    const dest = `${dir}craft-${id}-${fileName.replace(/[^A-Za-z0-9._-]/g, '_')}`.slice(0, 200);
     await FileSystem.copyAsync({ from: asset.uri, to: dest }).catch(() => undefined);
 
     const entry: CraftImport = {
@@ -125,8 +126,9 @@ export async function importCraftFile(): Promise<{ ok: boolean; kind?: string; t
     await run(
       `INSERT INTO craft_imports (id, kind, title, file_uri, size, created, synced)
        VALUES (?, ?, ?, ?, ?, ?, 0)`,
-      [entry.id, entry.kind, entry.title, entry.file_uri, entry.size, entry.created],
+      [entry.id, entry.kind, entry.title, entry.file_uri, entry.size, entry.created], expected,
     );
+    check(expected);
     await enqueueCraftImport(entry);
     return { ok: true, kind: entry.kind, title: entry.title, size: entry.size };
   } catch (error) {
