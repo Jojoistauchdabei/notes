@@ -44,6 +44,25 @@ test('full sync lists metadata and fetches document contents only when pulling',
     assert.deepEqual(result.errors, []);
     assert.equal(getDocCalls, 1);
     assert.equal(window.state.books[0].title, 'Remote');
+    window.state.books.pop();
+    Sync.markDeleted('remote1');
+    const putDoc = window.FederwerkApi.putDoc;
+    let attempted;
+    window.FederwerkApi.putDoc = async doc => {
+      attempted = doc;
+      return { ...doc, deletedAt: null };
+    };
+    const refused = await Sync.syncNow();
+    assert.equal(attempted.expectedUpdatedAt, updatedAt);
+    assert.equal(refused.deleted, 0);
+    assert.equal(refused.errors.length, 1);
+    window.FederwerkApi.putDoc = putDoc;
+    title = 'Changed elsewhere';
+    updatedAt++;
+    const recovered = await Sync.syncNow();
+    assert.equal(recovered.downloaded, 1);
+    assert.equal(recovered.deleted, 0);
+    assert.equal(window.state.books[0].title, title);
     // Simulate a successful write whose response never reached the client.
     window.state.books[0].title = title = 'Identical retry';
     updatedAt++;

@@ -46,3 +46,15 @@ test('failed installation rejects and activation only retires older Federwerk sh
   assert.equal(claimed, true);
   assert.deepEqual(removed, ['federwerk-v0.1.0']);
 });
+
+test('MCP and authenticated navigations bypass the offline cache', () => {
+  const handlers = {}, origin = 'https://example.test';
+  vm.runInNewContext(source('sw.js'), {
+    URL, self: { location: { origin }, addEventListener(name, fn) { handlers[name] = fn; } }
+  });
+  for (const path of ['/mcp', '/mcp/tools', '/private']) {
+    const headers = new Headers(path === '/private' ? { Authorization: 'Bearer test' } : {});
+    handlers.fetch({ request: { url: origin + path, method: 'GET', mode: 'navigate', headers },
+      respondWith() { assert.fail('Unexpected interception of ' + path); } });
+  }
+});

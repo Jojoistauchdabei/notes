@@ -163,6 +163,11 @@ describe('appwrite-sync/plan', () => {
     const p = S.planRows({}, { a: R(5) }, { a: M(H1, 5) });
     assert.deepEqual(p.pushDelete, [{ id: 'a' }]);
   });
+  it('lokal gelöscht, remote inzwischen geändert -> neuere Fassung wiederherstellen', () => {
+    const p = S.planRows({}, { a: R(6) }, { a: M(H1, 5) });
+    assert.deepEqual(p.pushDelete, []);
+    assert.deepEqual(p.download, [{ id: 'a' }]);
+  });
   it('remote gelöscht, lokal unverändert -> localDelete', () => {
     const p = S.planRows({ a: L(H1, 10) }, { a: R(20, 30) }, { a: M(H1, 5) });
     assert.deepEqual(p.localDelete, [{ id: 'a' }]);

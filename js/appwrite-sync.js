@@ -255,7 +255,12 @@
         continue;
       }
       if (!l && r && !r.deletedAtMs && !m) { download.push({ id }); continue; }
-      if (!l && r && !r.deletedAtMs && m) { pushDelete.push({ id }); continue; }
+      if (!l && r && !r.deletedAtMs && m) {
+        // Only delete the revision that was actually seen on this device.
+        if (r.updatedAtMs !== m.remoteUpdatedAtMs) download.push({ id });
+        else pushDelete.push({ id });
+        continue;
+      }
       if (!l && (!r || r.deletedAtMs) && m) { metaDrop.push({ id }); continue; }
       if (!l && !r && m) { metaDrop.push({ id }); continue; }
       if (!l && !r) continue;
@@ -766,12 +771,14 @@
           const rowId = (map[id] && map[id].rowId) || rowIdForBook(id);
           const nowIso = msToIso(Date.now());
           const m = map[id] || {};
-          await upsertRow(cfg, 'notes', rowId, {
+          const saved = await upsertRow(cfg, 'notes', rowId, {
+            expectedUpdatedAt: remote[id].updatedAtMs,
             userId, title: '(gelöscht)', content: '', contentFileId: null, folderId: null,
             createdAt: m.createdAtMs ? msToIso(m.createdAtMs) : nowIso,
             updatedAt: nowIso, deletedAt: nowIso,
           }, userId);
-          touchMeta(id, { rowId, remoteUpdatedAtMs: isoToMs(nowIso) });
+          if (!saved?.deletedAt) throw new Error('Der Server hat die Löschung nicht bestätigt.');
+          touchMeta(id, { rowId, remoteUpdatedAtMs: saved.updatedAt });
           summary.deleted++;
         } catch (e) { summary.errors.push('tombstone ' + id + ': ' + e.message); }
       }

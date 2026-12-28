@@ -25,11 +25,14 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
+  // /mcp (KI-Doku) und /mcp/ (API) werden nicht gecacht: Doku soll frisch
+  // sein, die API ist ohnehin dynamisch (Bearer).
+  if (url.pathname === '/mcp' || url.pathname.startsWith('/mcp/') || req.headers.has('authorization')) return;
   // Die eingebettete Code-IDE benoetigt eigene Navigationsdateien und
   // darf bei einem fehlenden Netztreffer nicht auf die Notizbuch-Shell fallen.
   if (url.pathname === '/code' || url.pathname.startsWith('/code/')) {
     // Only public IDE assets. Never cache handoff URLs or authentication.
-    if (req.method === 'GET' && !url.search && !req.headers.has('authorization')) {
+    if (req.method === 'GET' && !url.search) {
       e.respondWith((async () => {
         const cache = await caches.open(CACHE);
         try {
@@ -55,11 +58,11 @@ self.addEventListener('fetch', e => {
       if (res && res.ok) {
         const copy = res.clone();
         caches.open(CACHE).then((c) => {
-          c.put(new Request(req.url), copy).catch(() => {});
           // Die Shell (und damit auch index.html) bleibt zusaetzlich gepflegt.
-          if (/\/(index\.html)?$/.test(url.pathname)) {
+          if (url.pathname === '/' || url.pathname === '/index.html') {
             c.put('index.html', copy.clone()).catch(() => {});
           }
+          c.put(new Request(req.url), copy).catch(() => {});
         }).catch(() => {});
       }
       return res;
@@ -68,9 +71,6 @@ self.addEventListener('fetch', e => {
     return;
   }
   // Statische Assets: Cache zuerst, im Hintergrund aktualisieren.
-  // /mcp (KI-Doku) und /mcp/ (API) werden nicht gecacht: Doku soll frisch
-  // sein, die API ist ohnehin dynamisch (Bearer).
-  if (url.pathname === '/mcp' || url.pathname.startsWith('/mcp/') || req.headers.has('authorization')) return;
   e.respondWith(caches.match(req).then((hit) => {
     const miss = fetch(req).then((res) => {
       if (res && res.ok) {

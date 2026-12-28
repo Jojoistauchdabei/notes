@@ -56,7 +56,8 @@ require(['vs/editor/editor.main'], () => {
     describe();
   }
   window.addEventListener?.('beforeunload', event => {
-    if (dirty.size && !protectedLocally && (!scope || scope.active())) {
+    // Session storage survives reloads but disappears when the tab closes.
+    if (dirty.size && (!scope || scope.active())) {
       event.preventDefault();
       event.returnValue = '';
     }
@@ -66,7 +67,6 @@ require(['vs/editor/editor.main'], () => {
       files.get(selected).setValue(original.get(selected));
     }
   };
-  let directoryHandle = null;
   function addFile(name, source, handle = null, activate = true) {
     const ext = name.split('.').pop().toLowerCase();
     const language = ({py:'python',java:'java',js:'javascript',jsx:'javascript',ts:'typescript',tsx:'typescript',html:'html',htm:'html',css:'css',json:'json',md:'markdown',txt:'plaintext',xml:'xml',yml:'yaml',yaml:'yaml',sh:'shell',sql:'sql',rs:'rust',c:'c',h:'c',cpp:'cpp',hpp:'cpp',go:'go',rb:'ruby',php:'php',toml:'ini',ini:'ini',properties:'ini',kt:'kotlin',swift:'swift'})[ext];
@@ -103,10 +103,11 @@ require(['vs/editor/editor.main'], () => {
     editor.setModel(model);
     el('tabs').querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', button.title === name ? 'true' : 'false'));
     selected = name;
+    el('save').disabled = !model;
     describe();
     if (!worker) el('output').textContent = '';
     el('run').disabled = Boolean(worker) || !/\.(py|java)$/i.test(name);
-    editor.focus();
+    if (model) editor.focus();
   }
   for (const [language, example] of Object.entries(examples)) {
     addFile(language === 'python' ? 'main.py' : 'Main.java', example, null, false);
@@ -132,17 +133,19 @@ require(['vs/editor/editor.main'], () => {
   el('openFolder').onclick = async () => {
     if ('showDirectoryPicker' in window) {
       try {
-        directoryHandle = await showDirectoryPicker({ mode: 'readwrite' });
+        const directoryHandle = await showDirectoryPicker({ mode: 'readwrite' });
         if (dirty.size && !confirm('Alle geänderten Dateien verwerfen und Ordner öffnen?')) return;
         dirty.clear(); original.clear(); checkpoint();
         if (worker) finish('Abgebrochen');
+        select('', null);
         for (const model of files.values()) model.dispose();
         handles.clear(); files.clear(); entries.clear(); el('tabs').replaceChildren();
+        renderTree();
         await readDirectory(directoryHandle, '');
         renderTree();
-        const first = [...files.keys()].find(name => /\.(py|java)$/i.test(name));
+        const first = [...files.keys()].find(name => /\.(py|java)$/i.test(name)) || files.keys().next().value;
         if (first) select(first, files.get(first));
-        el('status').textContent = directoryHandle.name + ' geöffnet';
+        el('status').textContent = directoryHandle.name + (first ? ' geöffnet' : ' · Keine unterstützten Dateien');
       } catch (error) { if (error.name !== 'AbortError') el('status').textContent = error.message; }
     } else el('folderPicker').click();
   };
@@ -184,7 +187,6 @@ require(['vs/editor/editor.main'], () => {
   el('folderPicker').onchange = event => importFiles(event.target);
   const params = new URLSearchParams(location.search);
   const handoff = params.get('handoff');
-  el('save').disabled = false;
   el('save').onclick = () => {
     const active = [...files.entries()].find(([, model]) => model === editor.getModel());
     const handle = active && handles.get(active[0]);

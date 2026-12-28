@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../code/editor.js'), 'utf8');
 
-function editorFixture(handoff = null, prefix = 'guest:', store = new Map()) {
+function editorFixture(handoff = null, prefix = 'guest:', store = new Map(), showDirectoryPicker) {
   const elements = new Map(), workers = [];
   function element() {
     const e = { textContent: '', disabled: false, childNodes: [], style: {},
@@ -18,7 +18,7 @@ function editorFixture(handoff = null, prefix = 'guest:', store = new Map()) {
   const editor = { setModel(m) { modelSelections++; model = m; }, getModel() { return model; }, getValue() { return model.source; }, focus() {}, addCommand() {} };
   const amdRequire = (_, ready) => ready(); amdRequire.config = () => {};
   const location = new URL('http://127.0.0.1/code/index.html' + (handoff ? '?handoff=sample' : ''));
-  vm.runInNewContext(source, { URL, URLSearchParams, location, window: { FederwerkScope: {prefix, active: () => true}, addEventListener(type, fn) { if (type === 'beforeunload') editor.leave = fn; } }, require: amdRequire,
+  vm.runInNewContext(source, { URL, URLSearchParams, location, showDirectoryPicker, window: { ...(showDirectoryPicker ? { showDirectoryPicker } : {}), FederwerkScope: {prefix, active: () => true}, addEventListener(type, fn) { if (type === 'beforeunload') editor.leave = fn; } }, require: amdRequire,
     document: { getElementById: get, createElement: element }, localStorage: { getItem() { return null; } },
     sessionStorage: { getItem(key) { return key.startsWith('federwerk-code-open-') ? JSON.stringify(handoff) : store.get(key); },
       setItem(key, value) { store.set(key, value); }, removeItem(key) { store.delete(key); } },
@@ -94,4 +94,46 @@ test('blocked storage guards reload and import cannot overwrite dirty main.py', 
   page.tab('main.py').click();
   assert.equal(page.editor.getValue(), 'draft');
   assert.equal(page.workers.length, 0);
+});
+
+test('closing a tab warns while a session draft has unsaved changes', () => {
+  const page = editorFixture();
+  const model = page.editor.getModel(), original = model.getValue();
+  let warnings = 0;
+  const event = { preventDefault() { warnings++; } };
+  model.setValue('draft');
+  assert.match(page.get('storage').textContent, /Entwürfe/);
+  page.editor.leave(event);
+  assert.equal(warnings, 1);
+  model.setValue(original);
+  page.editor.leave(event);
+  assert.equal(warnings, 1);
+});
+
+test('opening a folder resets controls and selects a supported file even without Python or Java', async () => {
+  let names = [];
+  const page = editorFixture(null, 'guest:', new Map(), async () => ({
+    name: 'Demo',
+    async *entries() {
+      for (const name of names) {
+        yield [name, { kind: 'file', getFile: async () => ({ size: 8, text: async () => name }) }];
+      }
+    }
+  }));
+  await page.get('openFolder').click();
+  assert.equal(page.editor.getModel(), null);
+  assert.equal(page.get('storage').textContent, '');
+  assert.equal(page.get('run').disabled, true);
+  assert.equal(page.get('save').disabled, true);
+  assert.equal(page.get('discard').disabled, true);
+  names = ['demo.js'];
+  await page.get('openFolder').click();
+  assert.equal(page.editor.getValue(), 'demo.js');
+  assert.equal(page.get('storage').textContent, 'demo.js');
+  assert.equal(page.get('run').disabled, true);
+  assert.equal(page.get('save').disabled, false);
+  names.push('demo.py');
+  await page.get('openFolder').click();
+  assert.equal(page.editor.getValue(), 'demo.py');
+  assert.equal(page.get('run').disabled, false);
 });

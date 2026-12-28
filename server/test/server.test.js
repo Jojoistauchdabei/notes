@@ -396,3 +396,13 @@ test('docs: paralleler Stand bleibt erhalten und identischer Retry ändert keine
   assert.throws(() => docs.upsert(id, {...edit, content:'c'}), {status:409});
   assert.deepStrictEqual(docs.get(id, 'book'), b);
 });
+
+test('docs: Löschung setzt die bekannte Revision voraus, auch bei leerem Dokument', () => {
+  const {id} = auth.createUser('delete-conflict@example.org', 'passwort123');
+  const first = docs.upsert(id, {id:'book', expectedUpdatedAt:0, updatedAt:100, title:'A', content:'a'});
+  const newer = docs.upsert(id, {id:'book', expectedUpdatedAt:first.updatedAt, updatedAt:200, title:'(gelöscht)', content:''});
+  const deletion = {id:'book', expectedUpdatedAt:first.updatedAt, updatedAt:300, deletedAt:300, title:'(gelöscht)', content:''};
+  assert.throws(() => docs.upsert(id, deletion), {status:409});
+  assert.deepStrictEqual(docs.get(id, 'book'), newer);
+  assert.equal(docs.upsert(id, {...deletion, expectedUpdatedAt:newer.updatedAt}).deletedAt, 300);
+});
