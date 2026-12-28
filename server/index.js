@@ -73,9 +73,11 @@ function send(res, status, body, headers) {
 const sendJson = (res, status, obj, headers) =>
   send(res, status, JSON.stringify(obj), Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, headers || {}));
 
-function fail(res, e) {
+function fail(req, res, e) {
   const status = e && e.status ? e.status : 500;
-  if (status >= 500) log('FEHLER', e && e.stack ? e.stack : String(e));
+  // Ausfall des Schulservers (Markierung aus iserv.js): eine Zeile ohne Query.
+  if (e && e.expected === true) log('AUSFALL', status, req.method, req.url.split('?')[0], e.message, `[${e.upstream}]`);
+  else if (status >= 500) log('FEHLER', e && e.stack ? e.stack : String(e));
   return sendJson(res, status, { error: (e && e.message) || 'Server-Fehler' });
 }
 
@@ -752,7 +754,7 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 404, { error: 'Nicht gefunden.' });
   } catch (e) {
     if (res.writableEnded) return undefined;
-    return fail(res, e);
+    return fail(req, res, e);
   }
 });
 // Node's default requestTimeout is five minutes. Large sync envelopes and
