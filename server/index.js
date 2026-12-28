@@ -17,7 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WorkOS } = require('@workos-inc/node');
-const { Readable } = require('stream');
+const { Readable, pipeline } = require('stream');
 
 const db = require('./db.js');
 const auth = require('./auth.js');
@@ -169,7 +169,45 @@ function requireUser(req) {
 
 /* ------------------------------------------------------------------ */
 
-function serveStatic(req, res, pathname) {
+// Groessere Dateien gehen ohne ETag raus: der erste Abruf wartet auf den Hash.
+const ETAG_MAX_BYTES = 64 * 1024 * 1024;
+const etags = new Map(); // Pfad -> { key, tag: Promise<string|null> }
+
+// ctime und inode gehoeren zum Schluessel: tar und rsync koennen die mtime
+// erhalten, dann saehe neuer Inhalt gleicher Groesse wie der alte aus.
+const statKey = (st) => [st.size, st.mtimeMs, st.ctimeMs, st.ino].join(':');
+
+async function hashFile(fh, key) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fh.createReadStream({ start: 0, autoClose: false })) hash.update(chunk);
+  // Waehrend des Lesens geaendert: dieser Hash beschreibt keinen Stand.
+  if (statKey(await fh.stat()) !== key) return null;
+  return `W/"${hash.digest('hex').slice(0, 32)}"`;
+}
+
+/* Inhalts-ETag, einmal je Dateistand berechnet; parallele Anfragen teilen
+ * sich das Promise. Nicht aus der mtime, die ist nach jedem Build neu. */
+function staticEtag(target, fh, st) {
+  if (st.size > ETAG_MAX_BYTES) return null;
+  const key = statKey(st);
+  const known = etags.get(target);
+  if (known && known.key === key) return known.tag;
+  const entry = { key, tag: hashFile(fh, key).catch(() => null) };
+  etags.set(target, entry);
+  entry.tag.then((tag) => {
+    // Eben erst geschrieben: ein weiterer Schreibvorgang koennte denselben
+    // Zeitstempel tragen, also diesen Hash nicht behalten.
+    if ((!tag || Date.now() - st.ctimeMs < 1000) && etags.get(target) === entry) etags.delete(target);
+  });
+  return entry.tag;
+}
+
+function etagMatches(header, tag) {
+  if (!header || !tag) return false;
+  return header.split(',').some((t) => t.trim() === '*' || t.trim().replace(/^W\//, '') === tag.slice(2));
+}
+
+async function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname);
   if (rel.endsWith('/')) rel += 'index.html';
   const target = path.normalize(path.join(STATIC_DIR, rel));
@@ -177,22 +215,41 @@ function serveStatic(req, res, pathname) {
   // STATIC_DIR liegt, ist kein Treffer. path.join allein reicht da nicht.
   if (!target.startsWith(STATIC_DIR + path.sep) && target !== STATIC_DIR) return false;
 
-  let st;
-  try { st = fs.statSync(target); } catch { return false; }
-  if (st.isDirectory()) return false;
+  // Hash und Antwort lesen denselben Deskriptor: ein Deploy dazwischen kann
+  // so keinen alten ETag mit neuem Inhalt verbinden.
+  let fh, st;
+  try {
+    if (!fs.statSync(target).isFile()) return false;
+    fh = await fs.promises.open(target);
+    st = await fh.stat();
+  } catch { if (fh) await fh.close(); return false; }
+  const etag = await staticEtag(target, fh, st);
 
   const ext = path.extname(target).toLowerCase();
   // Hash-Dateien (app.bundle.<hash>.js) sind unveraenderlich, die Shell nicht.
   // Falsch eingeteilt heisst hier: alte App haengt ewig im Cache.
   const immutable = /-[0-9a-f]{8,}\.[a-z0-9]+$/i.test(path.basename(target)) ||
                     /^(js|css)\//.test(rel.replace(/^\//, '')) && /[.-][0-9a-f]{8,}\./.test(path.basename(target));
+  // Bewusst kein Last-Modified: ohne max-age raten Browser daraus eine
+  // Frische-Dauer und bleiben auf der alten App haengen.
+  const headers = {
+    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'must-revalidate',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (etag) headers.ETag = etag;
+  if ((req.method === 'GET' || req.method === 'HEAD') && etagMatches(req.headers['if-none-match'], etag)) {
+    await fh.close();
+    res.writeHead(304, headers);
+    res.end();
+    return true;
+  }
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
     'Content-Length': st.size,
-    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'must-revalidate',
-    'X-Content-Type-Options': 'nosniff',
+    ...headers,
   });
-  fs.createReadStream(target).pipe(res);
+  // pipeline statt pipe: schliesst den Deskriptor auch bei Verbindungsabbruch.
+  pipeline(fh.createReadStream({ start: 0 }), res, () => {});
   return true;
 }
 
@@ -746,9 +803,9 @@ const server = http.createServer(async (req, res) => {
       if (r !== undefined && !res.writableEnded) return r;
       return undefined;
     }
-    if (serveStatic(req, res, u.pathname)) return undefined;
+    if (await serveStatic(req, res, u.pathname)) return undefined;
     // SPA-Fallback: alle uebrigen Pfade liefern die App-Shell.
-    if (!u.pathname.includes('.') && serveStatic(req, res, '/index.html')) return undefined;
+    if (!u.pathname.includes('.') && await serveStatic(req, res, '/index.html')) return undefined;
     return sendJson(res, 404, { error: 'Nicht gefunden.' });
   } catch (e) {
     if (res.writableEnded) return undefined;
