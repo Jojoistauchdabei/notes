@@ -1,7 +1,6 @@
 'use strict';
 /* Konformanz gegen echte GoodNotes-Datei (tmp/ex1.goodnotes, 1,1 MB).
-   Wird übersprungen, wenn die Datei fehlt (sie ist gitignoriert und
-   wird nicht redistribuiert). Erwartungswerte gegen den Python-
+   Zusätzlich zur synthetischen Datei, sofern lokal vorhanden. Erwartungswerte gegen den Python-
    Referenzparser (Kaih1825/parser-for-goodnotes) verifiziert. */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,11 +11,21 @@ const GoodNotes = require('../js/goodnotes.js');
 
 const SAMPLE = path.join(__dirname, '..', 'tmp', 'ex1.goodnotes');
 
-describe('ex1.goodnotes konformanz', async () => {
-  if (!fs.existsSync(SAMPLE)) {
-    it.skip('ex1.goodnotes fehlt (tmp/ ist gitignoriert)', () => {});
-    return;
-  }
+it('synthetisches GoodNotes-Archiv erhält Geometrie, Farben, Text und Bild', async () => {
+  const members = await GNZip.readZip(require('./fixtures/gn-sample')());
+  const doc = GoodNotes.parseDocument(members, 'fallback');
+  assert.equal(doc.title, 'Importprüfung');
+  assert.equal(doc.pages.length, 1);
+  assert.deepEqual(doc.stats, { shapes: 1, texts: 1, pdfBg: false, imgCount: 1 });
+  const page = GoodNotes.mapPage(doc.pages[0]);
+  assert.deepEqual(page.dim, { w: 612, h: 792 });
+  assert.deepEqual(page.strokes.map(s => s.color), ['#03468f', '#007355']);
+  assert.deepEqual(page.strokes[0].points, [{ x: 100, y: 200 }, { x: 150, y: 250 }, { x: 180, y: 300 }]);
+  assert.equal(page.strokes[1].closed, true);
+  assert.match(page.texts[0].html, /Grüße aus dem Importtest/);
+});
+
+if (fs.existsSync(SAMPLE)) describe('ex1.goodnotes konformanz', async () => {
   const members = await GNZip.readZip(new Uint8Array(fs.readFileSync(SAMPLE)));
   const doc = GoodNotes.parseDocument(members, 'ex1');
 

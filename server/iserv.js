@@ -31,6 +31,15 @@ function write(user, value) { fs.mkdirSync(STORE,{recursive:true,mode:0o700}); c
 function cleanBase(input) { let u; try { u=new URL(String(input||'')); } catch { throw error(400,'IServ-Adresse ist ungültig.'); } if((u.protocol!=='https:'&&!(process.env.FW_ISERV_ALLOW_LOCAL==='1'&&u.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(u.hostname)))||u.username||u.password||u.search||u.hash) throw error(400,'Bitte eine HTTPS-IServ-Adresse ohne Zugangsdaten angeben.'); return u.origin; }
 async function validateHost(base) { const h=new URL(base).hostname; if(process.env.FW_ISERV_ALLOW_LOCAL==='1'&&['127.0.0.1','localhost','::1'].includes(h))return; const records=await dns.lookup(h,{all:true}).catch(()=>[]); if(!records.length) throw error(400,'IServ-Server konnte nicht gefunden werden.'); for(const r of records){const a=r.address.toLowerCase(); if(a==='::1'||a==='::'||a.startsWith('127.')||a.startsWith('10.')||a.startsWith('192.168.')||/^172\.(1[6-9]|2\d|3[01])\./.test(a)||a.startsWith('169.254.')||a.startsWith('fc')||a.startsWith('fd')||a.startsWith('fe80:')) throw error(400,'Private IServ-Adressen sind nicht zugelassen.');} }
 function config(user) { const c=read(user); return c?{connected:true,messengerConnected:!!c.matrixToken,server:c.server,username:c.username,emailAddress:c.mailAccount||'',smtpHost:c.smtpHost||'',smtpPort:c.smtpPort||465}:{connected:false,messengerConnected:false}; }
+async function checkAddress(settings) {
+  if (!settings.connected) return settings;
+  try {
+    await validateHost(settings.server);
+    return {...settings, addressAvailable: true};
+  } catch {
+    return {...settings, addressAvailable: false};
+  }
+}
 function matrixSession(user) { const c=read(user); if(!c||!c.matrixToken||!c.matrixUserId)throw error(409,'IServ-Messenger ist nicht verbunden.'); return {baseUrl:c.server,userId:c.matrixUserId,accessToken:c.matrixToken}; }
 // IServ login names may differ from both mailbox addresses and DAV principals.
 const identities=new Map();
@@ -246,4 +255,4 @@ async function preview(user, rawPath) {
  let bytes;if(stored)bytes=stored;else if(isCloud)bytes=await cloudFileContent(c,cloudRelativePath(segments.join('/')),expected,max);else{const r=await fetch(upstream,{headers:{cookie:c.cookie,accept:expected+',application/octet-stream;q=0.8','X-ISERV-CSRF-PROTECTION':'yes pls',referer:c.server+'/iserv/file/'},redirect:'manual',signal:AbortSignal.timeout(20000)}).catch(()=>null);if(!r||!r.ok||[301,302,303,307,308].includes(r.status))throw error(502,'IServ-Datei konnte nicht geladen werden. Bitte IServ erneut verbinden und die Datei noch einmal öffnen.');const received=(r.headers.get('content-type')||'application/octet-stream').split(';')[0].toLowerCase();if(received==='text/html'||received==='application/xhtml+xml')throw error(502,'IServ hat statt der Datei eine Anmeldeseite geliefert. Bitte erneut verbinden.');if(!(ext==='excalidraw'&&['application/json','text/plain','application/x-excalidraw','application/vnd.excalidraw+json'].includes(received))&&received!=='application/octet-stream'&&received!==expected&&!(ext==='docx'&&received==='application/zip'))throw error(415,'Für diesen Dateityp gibt es keine Vorschau.');bytes=await responseBytes(r,max,'Vorschau ist zu groß.')}if(bytes.length>max)throw error(413,'Vorschau ist zu groß.');const data={mime:expected,size:bytes.length,data:bytes.toString('base64')};cachePut(k,data,generation);return {...data,cached:false};
 }
 
-module.exports={warmDocuments,config,matrixSession,disconnect,connect,request,preview,thumbnail,fileContent,emailAttachment,sendMessage,messageMedia,encryptedMessageMedia,sendEmail,submitExercise};
+module.exports={checkAddress,warmDocuments,config,matrixSession,disconnect,connect,request,preview,thumbnail,fileContent,emailAttachment,sendMessage,messageMedia,encryptedMessageMedia,sendEmail,submitExercise};

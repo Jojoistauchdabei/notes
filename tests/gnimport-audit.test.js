@@ -1,7 +1,5 @@
 'use strict';
-/* Audit des GoodNotes .goodnotes IMPORTs gegen echte Fixture (tmp/ex1.goodnotes).
-   READ-ONLY: verifiziert GNZip.readZip + GoodNotes.parseDocument + mapPage + runsToHtml.
-   Keine Logik-Aenderung. Wird uebersprungen, wenn die Fixture fehlt (gitignoriert). */
+/* Immer mit synthetischem Archiv, zusätzlich mit dem lokalen Original. */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -11,12 +9,10 @@ const GoodNotes = require('../js/goodnotes.js');
 
 const SAMPLE = path.join(__dirname, '..', 'tmp', 'ex1.goodnotes');
 
-describe('gnimport audit (ex1.goodnotes)', async () => {
-  if (!fs.existsSync(SAMPLE)) {
-    it.skip('ex1.goodnotes fehlt (tmp/ ist gitignoriert)', () => {});
-    return;
-  }
-  const raw = fs.readFileSync(SAMPLE);
+const samples = [['synthetisch', require('./fixtures/gn-sample')()]];
+if (fs.existsSync(SAMPLE)) samples.push(['ex1.goodnotes', fs.readFileSync(SAMPLE)]);
+
+for (const [name, raw] of samples) describe('gnimport audit (' + name + ')', async () => {
   const members = await GNZip.readZip(new Uint8Array(raw));
   const doc = GoodNotes.parseDocument(members, 'ex1');
 

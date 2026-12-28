@@ -281,7 +281,7 @@
   };
 
   /* ---- IServ workspace ---- */
-  const iservConfig = () => call('GET', '/api/iserv/config').then((j) => j.config);
+  const iservConfig = (checkAddress = false) => call('GET', '/api/iserv/config' + (checkAddress ? '?checkAddress=1' : '')).then((j) => j.config);
   const iservConnect = (input) => call('POST', '/api/iserv/connect', input).then((j) => j.config);
   const iservDisconnect = () => call('POST', '/api/iserv/disconnect');
   const iservList = (area, opts) => {

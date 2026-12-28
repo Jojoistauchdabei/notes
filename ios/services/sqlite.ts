@@ -71,8 +71,7 @@ export async function run(sql: string, params: any[] = []): Promise<void> {
 export async function query<T = any[]>(sql: string, params: any[] = []): Promise<T[]> {
   await init();
   const d = db!;
-  const fn = d.getAllAsync ?? d.getAllSync ?? (() => []);
-  const rows = await fn.call(d,sql, params);
+  const rows = d.getAllAsync ? await d.getAllAsync(sql, params) : d.getAllSync?.(sql, params);
   return (Array.isArray(rows) ? rows : []) as T[];
 }
 

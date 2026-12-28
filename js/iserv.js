@@ -17,13 +17,13 @@
  function cacheDrop(area){try{const x=JSON.parse((globalThis.FederwerkScope?.storage || localStorage).getItem(CACHE)||'{}');for(const k of Object.keys(x))if(k.startsWith(cacheScope+'|'+area+'|'))delete x[k];(globalThis.FederwerkScope?.storage || localStorage).setItem(CACHE,JSON.stringify(x))}catch{}}
  function setStatus(s){for(const id of ['iservStatus','iservModalStatus']){const el=document.getElementById(id);if(el)el.textContent=s}}
  function folderToolbar(){const rootName=current==='wolke'?'Wolke':folderId===btoa('Groups')||folderTrail[0]?.id===btoa('Groups')?'Groups':'Meine Dateien';return '<div class=\"iserv-folder-toolbar\">'+(folderId?'<button type=\"button\" class=\"mini-button\" data-folder-up>← Zurück</button>':'')+'<button type=\"button\" class=\"mini-button\" data-folder-root>'+rootName+'</button>'+(folderTrail.length?folderTrail.map(x=>' <span>›</span> '+escape(x.name)).join(''):'')+(folderId?' <span>›</span> <strong>'+escape(folderName)+'</strong>':'')+'</div>'}
- let thumbnailScope='',syncAccount='', generation=0, syncing=false, lastSync=0, activityRows=[], counts={};
+ let thumbnailScope='',syncAccount='', generation=0, syncing=false, addressUnavailable=false, lastSync=0, activityRows=[], counts={};
  const roots=[['Home','folders','Files'],['Wolke','wolke','Wolke'],['Groups','folders','Groups']];
  function redraw(){if(typeof renderDashboardRecent==='function')renderDashboardRecent()}
  function setAccount(c){
    const next=c?.connected?c.server+'|'+c.username:'';
    if(next===syncAccount)return;
-   generation++;thumbnailScope=Math.random().toString(36).slice(2);syncAccount=next;syncing=false;lastSync=0;activityRows=[];counts={};
+   generation++;thumbnailScope=Math.random().toString(36).slice(2);syncAccount=next;syncing=false;addressUnavailable=false;lastSync=0;activityRows=[];counts={};
    document.getElementById('iservNotice')?.remove();
    locationTrail=[];
    if(typeof libraryMode!=='undefined'&&libraryMode==='iserv')libraryPage('folders');
@@ -175,13 +175,20 @@
    return [...new Map(list.map(row=>[row.key,row])).values()];
  }
  async function syncWorkspace(){
-   if(!syncAccount||syncing||document.hidden||Date.now()-lastSync<60000)return;
+   if(!syncAccount||syncing||document.hidden||Date.now()-lastSync<(addressUnavailable?300000:60000))return;
    const epoch=generation,scope=syncAccount;
    syncing=true;lastSync=Date.now();
    try{
-     const c=await FederwerkApi.iservConfig();
+     const c=await FederwerkApi.iservConfig(true);
      if(epoch!==generation)return;
      if(!c.connected||c.server+'|'+c.username!==scope){await resetLocalAccount();await refreshConfig();return}
+     if(c.addressAvailable===false){
+       addressUnavailable=true;
+       setStatus('IServ-Adresse nicht erreichbar. Prüfe '+c.server+' in den Einstellungen. Neuer Versuch in fünf Minuten.');
+       return;
+     }
+     if(addressUnavailable)setStatus('IServ-Adresse wieder erreichbar: '+c.server);
+     addressUnavailable=false;
      const alerts=[];
      await Promise.allSettled([
        ...roots.map(async ([name,area,path])=>{

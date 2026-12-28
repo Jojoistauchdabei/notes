@@ -225,3 +225,26 @@ describe('IServ-Chatwechsel während der Versandvorbereitung',()=>{
     assert.equal(message.value,'Neue Nachricht');
   });
 });
+
+it('pauses background requests during DNS failure and resumes after five minutes', async()=>{
+  let now=60000,checks=0,lists=0;
+  const scope='https://school.example|student';
+  const context={
+    syncAccount:scope,syncing:false,lastSync:0,addressUnavailable:false,generation:1,
+    document:{hidden:false},Date:{now:()=>now},roots:[],setStatus(){},redraw(){},notify(){},
+    FederwerkApi:{
+      async iservConfig(check){checks++;return {connected:true,server:'https://school.example',username:'student',addressAvailable:check&&checks>1}},
+      async iservList(){lists++;throw new Error('test stops after request')}
+    }
+  };
+  vm.runInNewContext(source.slice(source.indexOf('async function syncWorkspace()'),source.indexOf('async function resetLocalAccount()')),context);
+  await context.syncWorkspace();
+  now+=61000;
+  await context.syncWorkspace();
+  assert.equal(checks,1);
+  assert.equal(lists,0);
+  now+=239000;
+  await context.syncWorkspace();
+  assert.equal(lists,2);
+  assert.equal(context.addressUnavailable,false);
+});

@@ -424,7 +424,11 @@ async function handleApi(req, res, u) {
   if (iservRoute) {
     const iserv = require('./iserv.js');
     const action = iservRoute[1];
-    if (action === 'config' && m === 'GET') return sendJson(res, 200, { config: iserv.config(user.id) }, noStore);
+    if (action === 'config' && m === 'GET') {
+      const config = iserv.config(user.id);
+      return sendJson(res, 200, { config: u.searchParams.get('checkAddress') === '1'
+        ? await iserv.checkAddress(config) : config }, noStore);
+    }
     if (m === 'POST' && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
       return sendJson(res, 415, { error: 'JSON erforderlich.' }, noStore);
     if (action === 'connect' && m === 'POST') return sendJson(res, 200, { config: await iserv.connect(user.id, await readJson(req, 16 * 1024)) }, noStore);

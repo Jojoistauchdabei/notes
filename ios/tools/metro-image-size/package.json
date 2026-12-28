@@ -1,0 +1,8 @@
+{
+  "name": "metro-image-size-compat",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "image-size-modern": "npm:image-size@2.4.0"
+  }
+}
