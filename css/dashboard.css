@@ -238,3 +238,48 @@
   color:inherit; font-size:14px; text-decoration:underline;
   text-underline-offset:3px; overflow-wrap:anywhere; max-width:100%;
 }
+
+/* Verschieben: Ziehen, Dialog und Rückmeldung (js/move.js) */
+:is([data-book-id],[data-folder-id],.page-thumb[data-pid]) {-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.page-rail .page-thumb[data-pid] {position:relative}
+.is-dragging-item,.is-dragging-item * {cursor:grabbing!important}
+.is-moving {opacity:.35}
+.move-ghost {position:fixed!important;left:0;top:0;margin:0;z-index:3000;pointer-events:none;opacity:.88;filter:drop-shadow(0 10px 16px #0004)}
+.move-ghost:has(.page-thumb) {opacity:.55}
+.move-ghost .thumb-move {display:none}
+.move-ghost>* {width:100%!important;height:100%!important;margin:0!important;box-sizing:border-box}
+#viewLibrary .drop-into,#moveTray.drop-into {outline:3px solid var(--accent,#c95f31);outline-offset:3px}
+#viewLibrary .drop-into {border-radius:12px}
+.page-thumb.drop-before::before,.page-thumb.drop-after::after {content:"";position:absolute;left:4px;right:4px;height:4px;border-radius:4px;background:var(--accent,#c95f31);z-index:1}
+.page-thumb.drop-before::before {top:-4px}
+.page-thumb.drop-after::after {bottom:-4px}
+.page-thumb .thumb-move {position:absolute;right:8px;top:12px;width:32px;height:32px;padding:0;border:1px solid var(--border,#eadbc8);border-radius:10px;background:var(--surface,#fffdf9);color:var(--ink,#543826);font:700 18px/1 system-ui;cursor:pointer;opacity:0}
+.page-thumb:is(:hover,:focus-within,.selected) .thumb-move {opacity:1}
+@media(hover:none){.page-thumb .thumb-move {opacity:1}}
+#moveTray,#moveToast {position:fixed;left:50%;translate:-50% 0;bottom:calc(20px + env(safe-area-inset-bottom));z-index:2900;max-width:calc(100vw - 24px);box-sizing:border-box;width:max-content;border-radius:16px;background:#fffdf9;color:var(--ink,#3b2a1a);border:1px solid var(--border,#eadbc8);box-shadow:0 8px 28px #0003;font-size:15px}
+#moveTray {padding:20px 28px;border:2px dashed var(--accent,#c95f31);font-weight:600;text-align:center}
+#moveToast {display:flex;align-items:center;gap:12px;padding:8px 8px 8px 18px;min-height:44px}
+#moveToast[hidden] {display:none}
+#moveToast span {overflow-wrap:anywhere;min-width:0}
+#moveToast button {flex:none;min-height:40px;padding:0 14px;border:0;border-radius:11px;background:var(--accent,#c95f31);color:var(--on-accent,#fff);font:600 14px/1 inherit;font-family:inherit;cursor:pointer}
+#moveDialog {margin:auto;width:min(94vw,430px);max-height:min(85dvh,640px);padding:18px;box-sizing:border-box;border:1px solid var(--border,#eadbc8);border-radius:20px;background:#fffdf9;color:var(--ink,#3b2a1a);font-size:15px}
+:root[data-scheme="dark"] :is(#moveDialog,#moveTray,#moveToast) {background:#29251f}
+#moveDialog[open] {display:flex;flex-direction:column;gap:12px}
+#moveDialog::backdrop {background:#10152080}
+#moveDialog header {display:flex;align-items:center;gap:12px}
+#moveDialog :is(h3,h4) {margin:0;overflow-wrap:anywhere;min-width:0}
+#moveDialog h3 {flex:1;font-size:18px}
+#moveDialog :is(button,input) {min-height:44px;box-sizing:border-box;font:inherit;color:inherit;border:1px solid var(--border,#eadbc8);border-radius:12px;background:transparent;box-shadow:none;padding:6px 12px}
+#moveDialog button {cursor:pointer}
+#moveDialog button:not(:disabled):hover {background:color-mix(in srgb,var(--accent,#c95f31) 14%,transparent)}
+#moveDialog button:disabled {opacity:.5;cursor:default}
+#moveDialog .move-close {width:44px;padding:0;font-size:24px;border:0}
+.move-list {display:flex;flex-direction:column;overflow:auto;min-height:44px}
+#moveDialog .move-list button {display:flex;align-items:center;gap:10px;flex:none;width:100%;border:0;text-align:left;padding-left:calc(10px + var(--depth,0) * 20px)}
+#moveDialog .move-list button[hidden] {display:none}
+.move-list .ico {width:20px;height:20px;flex:none}
+.move-list span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.move-list small {opacity:.7;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.move-quick {display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.move-position {display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0}
+#moveDialog .move-position input {width:76px;margin:0 4px}

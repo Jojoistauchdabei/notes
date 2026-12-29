@@ -40,6 +40,7 @@
   <link rel="stylesheet" href="css/ink-editor.css">
   <link rel="stylesheet" href="css/smart-ink.css">
   <link rel="stylesheet" href="css/dark.css">
+  <link rel="stylesheet" href="css/epic.css">
   <!-- Theme-System: laeuft synchron VOR dem ersten Paint und setzt
        data-theme/data-scheme, damit die Seite nicht kurz im Standard-Theme
        aufblitzt. Das data-boot-Attribut ist wichtig: build-dist.js bündelt
@@ -117,13 +118,16 @@
         <details class="app-menu" id="appMenu">
           <summary class="app-menu-btn" title="Menü" aria-label="Menü">⋯</summary>
           <div class="app-menu-body">
-            <button type="button" class="app-menu-item btn-export" onclick="exportAllJSON()">⬇ Export JSON</button>
-            <button type="button" class="app-menu-item btn-import" onclick="document.getElementById('importFile').click()">⬆ Import JSON</button>
-            <button type="button" class="app-menu-item btn-import" onclick="document.getElementById('gnFile').click()">📥 GoodNotes / Ordner</button>
-            <button type="button" class="app-menu-item" onclick="FederwerkP2P && FederwerkP2P.open()">📡 P2P-Sync</button>
-            <button type="button" class="app-menu-item btn-import" onclick="location.href='md.html'" title="Markdown-Editor: Live-Vorschau mit markdown-wasm">✎ Markdown</button>
-            <button type="button" class="app-menu-item btn-import" onclick="createDrawing()" title="Excalidraw-Zeichnungen öffnen und bearbeiten">▱ Excalidraw</button>
-            <button type="button" class="app-menu-item btn-print" onclick="window.print()">🖨 Druck / PDF</button>
+            <button type="button" class="app-menu-item" onclick="FederwerkUX.openPalette()"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>Suchen &amp; Befehle<kbd data-fx-mod>Strg K</kbd></button>
+            <button type="button" class="app-menu-item" onclick="FederwerkUX.openShortcuts()"><svg class="ico" aria-hidden="true"><use href="#i-help"/></svg>Tastenkürzel<kbd>?</kbd></button>
+            <hr class="app-menu-sep">
+            <button type="button" class="app-menu-item btn-export" onclick="exportAllJSON()"><svg class="ico" aria-hidden="true"><use href="#i-file-down"/></svg>Export JSON</button>
+            <button type="button" class="app-menu-item btn-import" onclick="document.getElementById('importFile').click()"><svg class="ico" aria-hidden="true"><use href="#i-file-plus"/></svg>Import JSON</button>
+            <button type="button" class="app-menu-item btn-import" onclick="document.getElementById('gnFile').click()"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>GoodNotes / Ordner</button>
+            <button type="button" class="app-menu-item" onclick="FederwerkP2P && FederwerkP2P.open()"><svg class="ico" aria-hidden="true"><use href="#i-broadcast"/></svg>P2P-Sync</button>
+            <button type="button" class="app-menu-item btn-import" onclick="location.href='md.html'" title="Markdown-Editor: Live-Vorschau mit markdown-wasm"><svg class="ico" aria-hidden="true"><use href="#i-pen-square"/></svg>Markdown</button>
+            <button type="button" class="app-menu-item btn-import" onclick="createDrawing()" title="Excalidraw-Zeichnungen öffnen und bearbeiten"><svg class="ico" aria-hidden="true"><use href="#i-brush"/></svg>Excalidraw</button>
+            <button type="button" class="app-menu-item btn-print" onclick="window.print()"><svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg>Druck / PDF</button>
             <span class="version-tag" aria-hidden="true">v1.9.0 · BUILD 20.09.2026-1</span>
           </div>
         </details>
@@ -133,17 +137,17 @@
     <input id="libraryImport" type="file" multiple hidden onchange="importLibraryFiles(this)">
     <dialog id="creationWheel" aria-label="Neu erstellen">
       <button class="wheel-close" aria-label="Schließen" autofocus>+</button>
-      <button onclick="createNotebook()"><i>📓</i>Notizbuch</button>
-      <button onclick="createFolderUI()"><i>📁</i><span id="newFolderAction">Ordner</span></button>
-      <button onclick="createOfficeDoc('doc')"><i>📝</i>Text</button>
-      <button onclick="createOfficeDoc('sheet')"><i>📊</i>Tabelle</button>
-      <button onclick="createOfficeDoc('slides')"><i>📽️</i>Präsentation</button>
-      <button onclick="createOfficeDoc('web')"><i>🌐</i>Webseite</button>
-      <button onclick="createFlashDeck()"><i>🗂️</i>Karteikarten</button>
-      <button onclick="createDrawing()"><i>✏️</i>Excalidraw</button>
-      <button onclick="openCraftOverlay()"><i>🎨</i>ArtCraft</button>
-      <button onclick="location.href='code/index.html'"><i>⌨️</i>Code</button>
-      <button onclick="document.getElementById('libraryImport').click()"><i>📥</i>Import</button>
+      <button onclick="createNotebook()"><i style="--hue:24"><svg class="ico" aria-hidden="true"><use href="#i-solid-pen"/></svg></i>Notizbuch</button>
+      <button onclick="createFolderUI()"><i style="--hue:38"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg></i><span id="newFolderAction">Ordner</span></button>
+      <button onclick="createOfficeDoc('doc')"><i style="--hue:214"><svg class="ico" aria-hidden="true"><use href="#i-solid-doc"/></svg></i>Text</button>
+      <button onclick="createOfficeDoc('sheet')"><i style="--hue:142"><svg class="ico" aria-hidden="true"><use href="#i-solid-calc"/></svg></i>Tabelle</button>
+      <button onclick="createOfficeDoc('slides')"><i style="--hue:4"><svg class="ico" aria-hidden="true"><use href="#i-solid-slides"/></svg></i>Präsentation</button>
+      <button onclick="createOfficeDoc('web')"><i style="--hue:262"><svg class="ico" aria-hidden="true"><use href="#i-solid-monitor"/></svg></i>Webseite</button>
+      <button onclick="createFlashDeck()"><i style="--hue:42"><svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg></i>Karteikarten</button>
+      <button onclick="createDrawing()"><i style="--hue:334"><svg class="ico" aria-hidden="true"><use href="#i-brush"/></svg></i>Excalidraw</button>
+      <button onclick="openCraftOverlay()"><i style="--hue:290"><svg class="ico" aria-hidden="true"><use href="#i-solid-image"/></svg></i>ArtCraft</button>
+      <button onclick="location.href='code/index.html'"><i style="--hue:190"><svg class="ico" aria-hidden="true"><use href="#i-text"/></svg></i>Code</button>
+      <button onclick="document.getElementById('libraryImport').click()"><i style="--hue:170"><svg class="ico" aria-hidden="true"><use href="#i-file-down"/></svg></i>Import</button>
     </dialog>
     <input id="importFile" type="file" accept=".json,application/json" multiple onchange="importAllJSON(event)" style="display:none" aria-hidden="true">
     <input id="pdfWorkspaceFile" type="file" accept=".pdf,application/pdf" onchange="importPdfWorkspace(event)" hidden aria-hidden="true">
@@ -256,11 +260,13 @@
             <div class="dash-section-head"><h2 id="libraryHeading">Deine Arbeitsbereiche</h2>
               <div class="library-actions">
                 <button id="folderRename" hidden>Umbenennen</button>
+                <button id="folderMove" hidden>Verschieben</button>
                 <button id="folderDelete" hidden>Löschen</button>
                 <button id="createMenu" aria-haspopup="dialog" aria-controls="creationWheel" onclick="openCreationWheel(this)">+ Neu</button>
               </div>
             </div>
             <nav id="folderTrail" aria-label="Ordnerpfad"></nav>
+            <div id="libraryTools" class="library-tools" hidden></div>
             <div class="library-grid" id="libraryGrid"></div>
             <aside class="dashboard-timer" aria-label="Fokus-Timer" hidden>
               <h3><button type="button" class="dashboard-timer-grip" aria-label="Timer verschieben – Pfeiltasten, Enter zum Zurücksetzen" title="Timer verschieben; Doppelklick zum Zurücksetzen"><svg class="ico" aria-hidden="true"><use href="#i-grip"/></svg>Timer</button></h3><button type="button" class="focus-time-edit" aria-label="Timer einstellen"><strong id="focusTime">25:00</strong></button>
@@ -1008,6 +1014,8 @@
   <script src="js/focus-timer.js"></script>
   <script src="js/gn-folder.js"></script>
   <script src="js/app.js"></script>
+  <script src="js/move.js"></script>
+  <script src="js/ux.js"></script>
   <script src="js/flash-ui.js"></script>
   <script src="js/presentflow.js"></script>
   <script src="js/present.js"></script>

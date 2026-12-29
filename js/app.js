@@ -1529,15 +1529,11 @@ function moveBookToFolder(bookId, folderId, ev) {
   if (GrimoireFolders.moveBook(state.books, bookId, folderId || null, state.folders)) { persistNow(); renderLibrary(); }
 }
 function folderDepth(id) { return Math.max(0, GrimoireFolders.getPath(state.folders, id).length - 1); }
-function folderOptionsHtml(selectedId) {
-  const opts = ['<option value="">Unsortiert</option>'].concat(
-    GrimoireFolders.sortTree(state.folders.slice()).map(f => {
-      const depth = folderDepth(f.id);
-      const indent = depth ? new Array(depth + 1).join('— ') : '';
-      return '<option value="' + esc(f.id) + '"' + (f.id === selectedId ? ' selected' : '') + '>' + esc('📁 ' + indent + (f.name || '')) + '</option>';
-    })
-  );
-  return opts.join('');
+function refreshFoldersFromMirror() {
+  try {
+    if (pullFoldersFromMirror()) { persistSoon(); renderLibrary(); return true; }
+  } catch { /* ignore */ }
+  return false;
 }
 function renameBook(v) { const b = openBook(); if (!b) return; b.title = v || 'Unbenannt'; touchBook(); persistSoon(); syncPaneChrome(activePaneIdx()); syncBookSelects(); }
 /* ---------- Papier-Vorlagen (js/paper-templates.js, Buch-weit) ----------
@@ -1792,6 +1788,7 @@ function renderLibrary() {
   const grid = $('libraryGrid');
   if (!grid) return;
   if (libraryMode === 'iserv') {
+    renderLibraryTools([], false);
     renderDashboardRecent();
     $('folderTrail').replaceChildren();
     FederwerkIserv.renderWorkspace(grid, $('folderTrail'), rawQ);
@@ -1850,13 +1847,18 @@ function renderLibrary() {
   const counts = GrimoireFolders.countSubtree(state.books, state.folders);
   const folderCards = childFolders.map(f => {
     const n = counts.byId[f.id] || 0;
-    return '<button type="button" class="explorer-folder-card" style="--folder-tint:' + folderTint(f.id) + '" ondblclick="openFolderFromLibrary(\'' + jsArg(f.id) + '\',event)" onclick="setActiveFolder(\'' + jsArg(f.id) + '\',event)" title="Ordner öffnen">'
+    return '<button type="button" class="explorer-folder-card" data-folder-id="' + esc(f.id) + '" style="--folder-tint:' + folderTint(f.id) + '" ondblclick="openFolderFromLibrary(\'' + jsArg(f.id) + '\',event)" onclick="setActiveFolder(\'' + jsArg(f.id) + '\',event)" title="Ordner öffnen – ziehen zum Verschieben">'
       + '<span class="explorer-folder-icon" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg></span>'
       + '<span class="explorer-folder-name">' + esc(f.name || 'Ordner') + '</span>'
       + '<span class="explorer-folder-count">' + n + ' Dokument' + (n === 1 ? '' : 'e') + '</span>'
       + '</button>';
   }).join('');
   if (!searched && !conflictsOnly && activeFolderId === 'all' && libraryMode !== 'files') matches = [];
+  // Filter nach Dokumentart und Sortierung (Leiste ueber dem Raster).
+  if (!matches.some(m => bookKind(m.book) === libraryKind)) libraryKind = 'all';
+  renderLibraryTools(matches, searched);
+  if (libraryKind !== 'all') matches = matches.filter(m => bookKind(m.book) === libraryKind);
+  if (!searched) matches = sortLibraryMatches(matches, librarySort);
   if (!matches.length) {
     grid.innerHTML = hintsHtml + (folderCards
       ? '<div class="explorer-section-label">Ordner</div><div class="explorer-folder-grid">' + folderCards + '</div>'
@@ -1881,13 +1883,11 @@ function renderLibrary() {
       const OD = FederwerkOfficeDoc;
       const text = OD.plainText(b);
       const st = OD.stats(b);
-      preview = text ? esc(text.slice(0, 120)) : 'Leeres Dokument – tippen zum Schreiben.';
-      metaLine = st.words + ' Wörter · ' + st.unit + ' · ' + new Date(b.updatedAt).toLocaleDateString('de-DE');
-      typeBadge = '<span class="fw-office-badge" title="Office-Dokument (SPEC-40)">' + esc(OD.kindLabel(b.office.kind)) + '</span>';
+      preview = bookArtHtml(b);
+      metaLine = st.words + ' Wörter · ' + new Date(b.updatedAt).toLocaleDateString('de-DE');
     } else if (drawingDoc) {
-      preview = 'Excalidraw-Zeichnung – tippen zum Bearbeiten.';
+      preview = bookArtHtml(b);
       metaLine = new Date(b.updatedAt).toLocaleDateString('de-DE');
-      typeBadge = '<span class="fw-office-badge">Excalidraw</span>';
     } else if (deck) {
       const stats = FederwerkFlashcards.deckStats(b, Date.now());
       const n = Array.isArray(b.cards) ? b.cards.length : 0;
@@ -1895,12 +1895,9 @@ function renderLibrary() {
       const { mature, young, learning, new: fresh } = stats.maturity;
       const progressTotal = Math.max(1, mature + young + learning + fresh);
       const donePct = Math.round(((mature + young) / progressTotal) * 100);
-      const c0 = (b.cards || [])[0];
-      const first = c0 ? FederwerkFlashcards.stripTags(c0.front).slice(0, 120) : '';
-      preview = first ? esc(first) : (n ? 'Tippen zum Lernen.' : 'Noch keine Karten – tippen zum Anlegen.');
-      metaLine = n + ' Karte(n) · ' + due + ' fällig · ' + learned + ' gelernt · ' + new Date(b.updatedAt).toLocaleDateString('de-DE');
-      typeBadge = '<span style="display:inline-block;font-size:11px;border:1px solid currentColor;border-radius:999px;padding:0 8px;margin-left:8px;opacity:.9" title="Karteikarten-Deck mit SM-2-Lernsystem">Deck</span>';
-      deckProgress = n ? '<div class="deck-progress" title="Reif ' + mature + ' · Jung ' + young + ' · Lernend ' + learning + ' · Neu ' + fresh + '">'
+      preview = bookArtHtml(b);
+      metaLine = n + (n === 1 ? ' Karte' : ' Karten') + ' · ' + due + ' fällig';
+      deckProgress = n ? '<div class="deck-progress" title="' + donePct + ' % gefestigt · ' + learned + ' gelernt · Reif ' + mature + ' · Jung ' + young + ' · Lernend ' + learning + ' · Neu ' + fresh + '">'
         + '<i class="deck-bar-mature" style="width:' + Math.round((mature / progressTotal) * 100) + '%"></i>'
         + '<i class="deck-bar-young" style="width:' + Math.round((young / progressTotal) * 100) + '%"></i>'
         + '<i class="deck-bar-learning" style="width:' + Math.round((learning / progressTotal) * 100) + '%"></i>'
@@ -1911,16 +1908,9 @@ function renderLibrary() {
         + '<button class="mini-button" onclick="openDeckView(\'' + b.id + '\',event)" title="Karten verwalten">Karten</button>'
         + '<button class="mini-button" onclick="openDeckStats(\'' + b.id + '\',event)" title="Auswertungen und Lernfortschritt">Auswertung</button>';
     } else {
-      const pages = b.pages || [];
-      const count = pages.length;
-      const ink = pages.find(page => page.strokes?.length);
-      const text = pages.find(page => page.texts?.length)?.texts[0];
-      const hue = [154, 216, 26, 272, 347][Array.from(String(b.id)).reduce((n,c) => n+c.charCodeAt(0),0) % 5];
+      const count = (b.pages || []).length;
       metaLine = count + (count === 1 ? ' Seite' : ' Seiten') + ' · ' + new Date(b.updatedAt).toLocaleDateString('de-DE');
-      const paper = ink ? '<canvas data-card-index="' + cardIndex + '"></canvas>'
-        : text ? '<span>' + esc(stripHtml(text.html).slice(0,160)) + '</span>'
-        : '<svg class="ico"><use href="#i-pages"/></svg>';
-      preview = '<div class="book-art" aria-hidden="true" style="--hue:' + hue + '"><div class="book-sheet">' + paper + '</div></div>';
+      preview = bookArtHtml(b);
     }
     const needles = (queryLang
       ? parsed.terms.filter(t => !t.negated && t.field === 'text' && t.value).map(t => t.value)
@@ -1939,9 +1929,14 @@ function renderLibrary() {
     }
     const snippetHtml = (q && snippet && match !== 'title')
       ? '<div style="font-size:12px;opacity:.75;margin-top:2px">' + esc(snippet) + '</div>' : '';
-    const fname = GrimoireFolders.folderName(state.folders, b.folderId);
-    const folderBadge = '<button type="button" class="folder-badge" onclick="event.stopPropagation();setActiveFolder(\'' + jsArg(b.folderId || 'unsorted') + '\',event)" title="Nach Ordner filtern"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ' + esc(fname || 'Unsortiert') + '</button>';
-    return '<div class="notebook-cover' + (deck || office || drawingDoc ? '' : ' ink-card') + '" onclick="openBookView(\'' + jsArg(b.id) + '\'' + pageArg + ')">'
+    let folderBadge = '';
+    try {
+      const fname = (typeof GrimoireFolders !== 'undefined')
+        ? GrimoireFolders.folderName(state.folders, b.folderId)
+        : (b.folderId || 'Unsortiert');
+      folderBadge = '<button type="button" class="folder-badge" onclick="event.stopPropagation();setActiveFolder(\'' + jsArg(b.folderId || 'unsorted') + '\',event)" title="Nach Ordner filtern"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ' + esc(fname || 'Unsortiert') + '</button>';
+    } catch { /* ignore */ }
+    return '<div class="notebook-cover ink-card" data-kind="' + bookKind(b) + '" style="--i:' + Math.min(cardIndex, 14) + '" data-book-id="' + esc(b.id) + '" onclick="openBookView(\'' + jsArg(b.id) + '\'' + pageArg + ')">'
       + '<div class="notebook-spine"></div>'
       + '<div class="notebook-body">'
       + '<div class="notebook-title">' + esc(b.title) + badge + '</div>'
@@ -1952,7 +1947,7 @@ function renderLibrary() {
       + '<div class="notebook-menu-anchor">'
       + '<button type="button" class="notebook-menu-btn" onclick="event.stopPropagation(); toggleNotebookMenu(this)" aria-haspopup="menu" aria-expanded="false" aria-label="Aktionen für dieses Buch">⋯</button>'
       + '<div class="notebook-menu" role="menu" hidden>'
-      + '<label onclick="event.stopPropagation()">Verschieben<select onchange="moveBookToFolder(\'' + jsArg(b.id) + '\',this.value,event)">' + folderOptionsHtml(b.folderId) + '</select></label>'
+      + '<button class="mini-button" onclick="FederwerkMove.pickForBook(\'' + jsArg(b.id) + '\',event)">Verschieben …</button>'
       + (deck || office || drawingDoc ? deckActions : '<button class="mini-button" onclick="openBookInSplit(\'' + jsArg(b.id) + '\',event)" title="Als zweites Dokument daneben öffnen (Split-Screen, ein Fenster)">Split</button>')
       + '<button class="mini-button" onclick="exportBookJSON(\'' + jsArg(b.id) + '\',event)">Export</button>'
       + (deck || office || drawingDoc ? '' : '<button class="mini-button" onclick="exportGoodNotes(\'' + jsArg(b.id) + '\',event)" aria-label="Buch als GoodNotes-Datei exportieren">GoodNotes</button>')
@@ -1962,12 +1957,121 @@ function renderLibrary() {
       + '</div>'
       + '</div></div>';
   }).join('');
-  for (const canvas of grid.querySelectorAll('canvas[data-card-index]')) {
-    const book = matches[Number(canvas.dataset.cardIndex)].book;
-    const page = book.pages.find(p => p.strokes?.length);
+  paintBookArts(grid);
+  renderDashboardRecent();
+}
+
+/* ---------- Dokument-Cover (Bibliothek + Startseite) ----------
+ * Jede Dokumentart bekommt dasselbe Kartenlayout mit eigenem Cover:
+ * Notizbuch = Buch mit Tinte/Text, Office = Blatt/Raster/Folie/Browser,
+ * Deck = Kartenstapel, Zeichnung = Formen. Die Art steht als data-kind
+ * am Cover, damit CSS (css/epic.css) sie unterscheiden kann. */
+const BOOK_KIND_LABELS = { doc: 'Text', sheet: 'Tabelle', slides: 'Präsentation', web: 'Webseite', deck: 'Karteikarten', drawing: 'Zeichnung', notebook: 'Notizbuch' };
+const BOOK_KIND_HUES = { doc: 214, sheet: 142, slides: 24, web: 262, deck: 42, drawing: 334 };
+const BOOK_KIND_ICONS = { doc: 'i-solid-doc', sheet: 'i-solid-calc', slides: 'i-solid-slides', web: 'i-solid-monitor', deck: 'i-copy', drawing: 'i-brush', notebook: 'i-solid-pen' };
+function bookKind(b) {
+  if (!b) return 'notebook';
+  if (isOfficeDoc(b)) return b.office.kind || 'doc';
+  if (b.drawing) return 'drawing';
+  return isFlashDeck(b) ? 'deck' : 'notebook';
+}
+function bookArtHtml(b) {
+  const kind = bookKind(b);
+  const chip = kind === 'notebook' ? '' : '<span class="book-kind"><svg class="ico" aria-hidden="true"><use href="#' + BOOK_KIND_ICONS[kind] + '"/></svg>' + BOOK_KIND_LABELS[kind] + '</span>';
+  if (kind === 'notebook') {
+    const pages = b.pages || [];
+    const ink = pages.some(page => page.strokes?.length);
+    const text = pages.find(page => page.texts?.length)?.texts[0];
+    const hue = [154, 216, 26, 272, 347][Array.from(String(b.id)).reduce((n,c) => n+c.charCodeAt(0),0) % 5];
+    const paper = ink ? '<canvas data-art-book="' + esc(b.id) + '"></canvas>'
+      : text ? '<span>' + esc(stripHtml(text.html).slice(0,160)) + '</span>'
+      : '<svg class="ico"><use href="#i-pages"/></svg>';
+    return '<div class="book-art" aria-hidden="true" style="--hue:' + hue + '"><div class="book-sheet">' + paper + '</div></div>';
+  }
+  let inner = '';
+  if (kind === 'deck') {
+    let first = '';
+    try {
+      const c0 = (b.cards || [])[0];
+      const FC = (typeof FederwerkFlashcards !== 'undefined') ? FederwerkFlashcards : null;
+      if (c0) first = FC ? FC.stripTags(c0.front) : String(c0.front || '');
+    } catch { first = ''; }
+    inner = '<i></i><i></i><div class="doc-sheet"><span>' + (first ? esc(first.slice(0, 90)) : 'Noch keine Karten') + '</span></div>';
+  } else if (kind === 'drawing') {
+    inner = '<div class="doc-sheet"><svg viewBox="0 0 120 80" aria-hidden="true"><rect x="12" y="14" width="42" height="30" rx="5"/><circle cx="86" cy="30" r="17"/><path d="M20 66c14-12 24 8 38-4s20-6 42-2"/></svg></div>';
+  } else {
+    let text = '';
+    try { text = (typeof FederwerkOfficeDoc !== 'undefined') ? FederwerkOfficeDoc.plainText(b) : ''; } catch { text = ''; }
+    inner = '<div class="doc-sheet">' + (kind === 'web' ? '<b></b>' : '') + '<span>' + esc(String(text || '').slice(0, 150)) + '</span></div>';
+  }
+  return '<div class="book-art doc-art" data-kind="' + kind + '" aria-hidden="true" style="--hue:' + BOOK_KIND_HUES[kind] + '">' + chip + inner + '</div>';
+}
+function paintBookArts(root) {
+  if (!root || !root.querySelectorAll) return;
+  for (const canvas of root.querySelectorAll('canvas[data-art-book]')) {
+    const book = state.books.find(b => b.id === canvas.dataset.artBook);
+    const page = book && book.pages.find(p => p.strokes?.length);
     if (page) paintThumbCanvas(canvas, page, book);
   }
-  renderDashboardRecent();
+}
+/* ---------- Bibliothek filtern und sortieren ----------
+ * Art-Filter gilt nur fuer die aktuelle Sitzung, die Sortierung merkt sich
+ * das Geraet. Bei aktiver Suche bleibt die Reihenfolge der Trefferguete. */
+const BOOK_KIND_PLURALS = { notebook: 'Notizbücher', doc: 'Texte', sheet: 'Tabellen', slides: 'Präsentationen', web: 'Webseiten', deck: 'Karteikarten', drawing: 'Zeichnungen' };
+const LIBRARY_SORTS = { recent: 'Zuletzt geändert', name: 'Name A–Z', kind: 'Art' };
+let libraryKind = 'all';
+let librarySort = 'recent';
+try {
+  const saved = localStorage.getItem('fw-library-sort');
+  if (saved && LIBRARY_SORTS[saved]) librarySort = saved;
+} catch { /* Privatmodus: Standard bleibt */ }
+function setLibraryKind(kind) { libraryKind = kind || 'all'; renderLibrary(); }
+function setLibrarySort(sort) {
+  if (!LIBRARY_SORTS[sort]) return;
+  librarySort = sort;
+  try { localStorage.setItem('fw-library-sort', sort); } catch { /* nur Sitzung */ }
+  renderLibrary();
+}
+function sortLibraryMatches(matches, sort) {
+  const title = m => String(m.book.title || '');
+  const byName = (a, b) => title(a).localeCompare(title(b), 'de', { numeric: true, sensitivity: 'base' });
+  const byRecent = (a, b) => (Number(b.book.updatedAt) || 0) - (Number(a.book.updatedAt) || 0);
+  const order = Object.keys(BOOK_KIND_PLURALS);
+  const rows = matches.slice();
+  if (sort === 'name') return rows.sort(byName);
+  if (sort === 'kind') return rows.sort((a, b) => order.indexOf(bookKind(a.book)) - order.indexOf(bookKind(b.book)) || byName(a, b));
+  return rows.sort(byRecent);
+}
+function renderLibraryTools(matches, searched) {
+  const el = $('libraryTools');
+  if (!el) return;
+  if (matches.length < 2) { el.hidden = true; el.replaceChildren(); return; }
+  const counts = {};
+  for (const m of matches) { const kind = bookKind(m.book); counts[kind] = (counts[kind] || 0) + 1; }
+  const kinds = Object.keys(BOOK_KIND_PLURALS).filter(kind => counts[kind]);
+  const chip = (kind, label, n) => '<button type="button" class="library-chip" aria-pressed="' + (libraryKind === kind) + '" onclick="setLibraryKind(\'' + kind + '\')">'
+    + (kind === 'all' ? '' : '<svg class="ico" aria-hidden="true"><use href="#' + BOOK_KIND_ICONS[kind] + '"/></svg>') + label + '<span>' + n + '</span></button>';
+  el.hidden = false;
+  el.innerHTML = '<div class="library-chips" role="group" aria-label="Nach Art filtern">'
+    + (kinds.length > 1 ? chip('all', 'Alle', matches.length) + kinds.map(kind => chip(kind, BOOK_KIND_PLURALS[kind], counts[kind])).join('') : '')
+    + '</div>'
+    + (searched ? '' : '<label class="library-sort"><span>Sortieren</span><select id="librarySort" aria-label="Sortierung" onchange="setLibrarySort(this.value)">'
+      + Object.keys(LIBRARY_SORTS).map(key => '<option value="' + key + '"' + (key === librarySort ? ' selected' : '') + '>' + LIBRARY_SORTS[key] + '</option>').join('')
+      + '</select></label>');
+}
+/* Relative Zeit fuer Aktivitaet und zuletzt genutzte Dokumente. */
+function relTime(ms, now) {
+  const diff = (now || Date.now()) - ms;
+  if (!(diff >= 0)) return displayDate(ms);
+  const min = Math.floor(diff / 60000);
+  if (min < 1) return 'gerade eben';
+  if (min < 60) return 'vor ' + min + ' Min.';
+  const h = Math.floor(min / 60);
+  if (h < 24) return 'vor ' + h + ' Std.';
+  const d = Math.floor(h / 24);
+  if (d === 1) return 'gestern';
+  if (d < 7) return 'vor ' + d + ' Tagen';
+  return new Date(ms).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
 const openHistoryKey = 'federwerkRecentV1';
@@ -2011,12 +2115,14 @@ function renderDashboardRecent() {
     for (const item of [{id:'all',name:'Arbeitsbereiche'}, ...GrimoireFolders.getPath(state.folders, activeFolderId)]) {
       const button = document.createElement('button');
       button.textContent = item.name;
+      button.dataset.dropFolder = item.id === 'all' ? '' : item.id;
       button.onclick = () => { $('librarySearch').value = ''; libraryMode = 'folders'; setActiveFolder(item.id); };
       if (trail.childNodes.length) trail.append(' / ');
       trail.append(button);
     }
   }
-  $('folderRename').hidden = $('folderDelete').hidden = !folder;
+  $('folderRename').hidden = $('folderMove').hidden = $('folderDelete').hidden = !folder;
+  $('folderMove').onclick = e => FederwerkMove.pickForFolder(activeFolderId, e);
   $('folderRename').onclick = () => promptRenameFolder(activeFolderId);
   $('folderDelete').onclick = () => deleteFolderUI(activeFolderId);
   $('newFolderAction').textContent = folder ? 'Unterordner' : 'Ordner';
@@ -2044,28 +2150,42 @@ function renderDashboardRecent() {
   for (const row of entries.slice(0, mode === 'activity' ? entries.length : 3)) {
     const button = document.createElement('button');
     button.className = 'activity-row';
-    button.textContent = row.area ? row.title : books.get(row.id).title || 'Ohne Titel';
+    const kind = row.area ? 'iserv' : bookKind(books.get(row.id));
+    button.dataset.kind = kind;
+    const mark = document.createElement('i');
+    mark.className = 'activity-mark';
+    mark.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#' + (BOOK_KIND_ICONS[kind] || 'i-chat') + '"/></svg>';
+    const name = document.createElement('span');
+    name.textContent = row.area ? row.title : books.get(row.id).title || 'Ohne Titel';
     const detail = document.createElement('small');
-    detail.textContent = row.label + ' · ' + displayDate(row.at);
-    button.append(detail);
+    detail.textContent = row.label + ' · ' + relTime(row.at);
+    detail.title = displayDate(row.at);
+    name.append(detail);
+    button.append(mark, name);
     button.onclick = () => row.area ? FederwerkIserv.visit(row) : openBookView(row.id);
     target.append(button);
   }
   if (!entries.length) target.textContent = 'Noch keine Aktivität.';
-  for (const row of opened.slice(0,4)) {
+  // Noch nichts auf diesem Geraet geoeffnet: die zuletzt bearbeiteten
+  // Dokumente zeigen, statt die Startseite leer zu lassen.
+  const fresh = opened.length ? opened
+    : state.books.filter(b => Number(b.updatedAt) > 0).map(b => ({id:b.id, at:Number(b.updatedAt)})).sort((a,b) => b.at-a.at);
+  const recentHead = recent.parentElement?.querySelector('h2');
+  if (recentHead) recentHead.textContent = opened.length || !fresh.length ? 'Zuletzt geöffnet' : 'Zuletzt bearbeitet';
+  for (const [i, row] of fresh.slice(0,4).entries()) {
     const book = books.get(row.id);
     const card = document.createElement('button');
     card.className = 'dash-recent-card';
-    const preview = book.office?.blocks?.[0]?.html || book.pages?.[0]?.texts?.[0]?.html || '';
-    const icon = isFlashDeck(book) ? 'i-copy' : isOfficeDoc(book) ? 'i-outline-file' : 'i-solid-pen';
-    card.innerHTML = '<div class="dash-document-preview"><svg class="ico"><use href="#'+icon+'"/></svg><span>'+esc(stripHtml(preview).slice(0,80))+'</span></div><b>'+esc(book.title || 'Ohne Titel')+'</b><small>'+displayDate(row.at)+'</small>';
+    card.dataset.bookId = book.id;
+    card.dataset.kind = bookKind(book);
+    card.style.setProperty('--i', i);
+    card.innerHTML = bookArtHtml(book)+'<b>'+esc(book.title || 'Ohne Titel')+'</b><small title="'+esc(displayDate(row.at))+'">'+esc(BOOK_KIND_LABELS[bookKind(book)])+' · '+esc(relTime(row.at))+'</small>';
     card.onclick = () => openBookView(row.id);
     recent.append(card);
   }
-  if (!opened.length) {
-    if (!state.books.length) recent.innerHTML = libraryEmptyState(false, false, false);
-    else recent.textContent = 'Hier erscheinen die Dokumente, die du auf diesem Gerät öffnest.';
-  }
+  paintBookArts(recent);
+  if (!fresh.length) recent.innerHTML = libraryEmptyState(false, false, false);
+  try { document.dispatchEvent(new CustomEvent('federwerk:library', { detail: { page: mode } })); } catch { /* nur Anzeige */ }
 }
 
 /* ---------- Notebook-Aktionen-Menue (Buchkarten) ----------
@@ -3558,9 +3678,17 @@ function renderRailFor(idx) {
     label.className = 'thumb-label';
     label.textContent = String(i + 1);
     d.tabIndex = 0; d.setAttribute('role','button'); d.setAttribute('aria-label','Seite ' + (i+1));
-    d.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); d.click(); } };
+    d.onkeydown = e => { if (e.target !== d) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); d.click(); } };
     d.appendChild(c); d.appendChild(label);
-    d.title = 'Zum Seiteninhalt scrollen';
+    const mv = document.createElement('button');
+    mv.type = 'button';
+    mv.className = 'thumb-move';
+    mv.textContent = '⋮';
+    mv.title = 'Seite verschieben …';
+    mv.setAttribute('aria-label', 'Seite ' + (i + 1) + ' verschieben');
+    mv.onclick = e => FederwerkMove.pickForPage(idx, p.id, e);
+    d.appendChild(mv);
+    d.title = 'Seite öffnen – ziehen zum Verschieben (Alt+Pfeiltasten)';
     d.onclick = () => { setActivePane(idx, true); gotoPageInPane(p.id, idx); };
     rail.appendChild(d);
   });
