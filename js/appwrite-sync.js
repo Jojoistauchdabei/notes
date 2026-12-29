@@ -170,6 +170,9 @@
   }
   // Envelope eines Buchs (pages optional überschrieben, z. B. nach Ref-Rewrite).
   function bookEnvelope(b, pages) {
+    if (b?.conflictSource) {
+      return { ...bookEnvelope({ ...b, conflictSource: null }, pages), conflictSource: b.conflictSource };
+    }
     const pg = pages !== undefined ? pages : ((b && b.pages) || []);
     const bb = b || {};
     if (bb.office) return { v: 3, pages: pg, office: bb.office };
@@ -193,6 +196,7 @@
     if (!p || typeof p !== 'object') return out;
     if (Array.isArray(p.pages)) out.pages = p.pages;
     else return out;
+    if (typeof p.conflictSource === 'string' && p.conflictSource) out.conflictSource = p.conflictSource;
     if (p.office && ['doc','sheet','slides','web'].includes(p.office.kind)) out.office = p.office;
     if (typeof p.drawing === 'string') {
       try {
@@ -210,6 +214,8 @@
   // Übernimmt Remote-Envelope ins lokale Buch (kind immer, Deckfelder nur bei
   // Decks – ein Notebook-Envelope löscht lokale Karten nie stillschweigend).
   function applyEnvelopeToBook(b, env) {
+    if (env?.conflictSource) b.conflictSource = env.conflictSource;
+    else delete b.conflictSource;
     if (env?.office) b.office = env.office;
     // Legacy envelopes did not carry drawing data. Never erase a local scene
     // simply because an older client uploaded a notebook-only envelope.
@@ -227,6 +233,7 @@
     const deck = isDeckBook(b);
     return {
       v: 2, title: b.title || '', folderId: b.folderId || null, pages: b.pages || [],
+      conflictSource: b.conflictSource,
       office: b.office,
       drawing: b.drawing,
       kind: deck ? 'flashcards' : b.kind === 'pdf' ? 'pdf' : 'notebook',
@@ -262,11 +269,11 @@
         continue;
       }
       if (!l && (!r || r.deletedAtMs) && m) { metaDrop.push({ id }); continue; }
-      if (!l && !r && m) { metaDrop.push({ id }); continue; }
-      if (!l && !r) continue;
+      // A retained tombstone for an unknown file requires no local action.
+      if (!l) continue;
       // beide Seiten vorhanden
       if (r.deletedAtMs) {
-        if (m && m.hash !== undefined && m.hash !== l.hash) push.push({ id, reason: 'revive' });
+        if (!m || m.hash === undefined || m.hash !== l.hash) push.push({ id, reason: 'revive' });
         else localDelete.push({ id });
         continue;
       }
@@ -286,7 +293,7 @@
     return `${title || 'Notizen'} (Konflikt ${d})`;
   }
   function isConflictTitle(title) {
-    return /\(Konflikt /.test(String(title || ''));
+    return /\(Konflikt [^)]*\)\s*$/.test(String(title || ''));
   }
   // Registry unbestätigter Konflikt-Kopien (localStorage, rein + testbar).
   // Die Kopie selbst bleibt ein normales Buch; die Registry merkt nur vor,
@@ -321,7 +328,7 @@
     const out = [];
     for (const b of books || []) {
       if (!b || !b.id) continue;
-      if (ids.has(b.id) || isConflictTitle(b.title)) out.push(b);
+      if (!b._guestSession && (b.conflictSource || ids.has(b.id) || isConflictTitle(b.title))) out.push(b);
     }
     return out;
   }
@@ -488,6 +495,37 @@
     await Promise.all(jobs);
     return out;
   }
+  // Lokale Bild-Refs, deren Daten auf diesem Gerät fehlen.
+  function missingRefs(pages, hashed) {
+    const out = new Set();
+    const visit = v => { if (typeof v === 'string' && v.startsWith('blob:') && !hashed[v]) out.add(v); };
+    for (const p of pages || []) {
+      visit(p.bg);
+      for (const im of p.images || []) if (im) visit(im.src);
+    }
+    return out;
+  }
+  // Fehlende Bilder durch das Bild an derselben Stelle (Seiten-/Bild-ID) der
+  // Vergleichsfassung ersetzen (in place). Liefert die ersetzten Stellen.
+  function healRefs(pages, basePages, missing) {
+    const healed = [];
+    const base = new Map((basePages || []).map(p => [p.id, p]));
+    const heal = (obj, key, from) => {
+      if (!missing.has(obj[key]) || typeof from !== 'string' || !from || from === obj[key]) return;
+      if (from.startsWith('blob:') && missing.has(from)) return;
+      healed.push({ ref: obj[key], from });
+      obj[key] = from;
+    };
+    for (const p of pages || []) {
+      const q = p.id && base.get(p.id);
+      if (!q) continue;
+      heal(p, 'bg', q.bg);
+      for (const im of p.images || []) {
+        if (im && im.id) heal(im, 'src', (q.images || []).find(x => x && x.id === im.id)?.src);
+      }
+    }
+    return healed;
+  }
   // Stellt sicher, dass alle Hashes im Bucket liegen (Dedupe via 409).
   async function ensureUploaded(F, cfg, hashed) {
     for (const h of Object.keys(hashed)) {
@@ -533,6 +571,7 @@
     if (row.content === undefined && row.$id) {
       const full = await api().getDoc(row.$id);
       if (!full) return null;
+      if (full.deletedAt || toRow(full).updatedAt !== row.updatedAt) throw new Error('Cloud-Version während des Abgleichs geändert.');
       row = Object.assign({}, row, toRow(full));
     }
     let json = row.content || '';
@@ -562,10 +601,38 @@
     return env ? env.pages : null;
   }
 
+  // Align by stable page IDs. Missing pages represent additions or deletions.
+  function conflictPages(cloud, local) {
+    if ([cloud, local].some(b => !b || b.office || b.drawing || isDeckBook(b)
+      || !Array.isArray(b.pages) || b.pages.some(p => !p?.id)
+      || new Set(b.pages.map(p => p.id)).size !== b.pages.length)) return [];
+    const index = b => new Map(b.pages.map(p => [p.id, p]));
+    const a = index(cloud), b = index(local);
+    return [...new Set([...a.keys(), ...b.keys()])].map(id => ({
+      cloud: a.get(id), local: b.get(id),
+      changed: JSON.stringify(a.get(id)) !== JSON.stringify(b.get(id))
+    }));
+  }
+
+  function mergePages(rows, choices, newId) {
+    const pages = [];
+    rows.forEach(({cloud, local, changed}, i) => {
+      const choice = changed ? choices[i] : 'cloud';
+      if (choice === 'both' && cloud && local) pages.push(cloud, {...local, id:newId()});
+      else if (choice === 'cloud' || choice === 'local') {
+        const page = choice === 'cloud' ? cloud : local;
+        if (page) pages.push(page);
+      } else throw new Error('Bitte jede Änderung prüfen.');
+    });
+    if (!pages.length) throw new Error('Mindestens eine Seite behalten.');
+    return pages;
+  }
+
   const Sync = {
+    conflictPages, mergePages,
     ROWMAP_KEY, LASTPULL_KEY, FOLDERS_KEY, OFFLOAD_BYTES, Q,
     msToIso, isoToMs, rowIdForBook, isAwFileRef, hashFromAwRef,
-    rewriteRefs, bookContentJson, parseContentJson, folderHash,
+    rewriteRefs, missingRefs, healRefs, bookContentJson, parseContentJson, folderHash,
     isDeckBook, bookEnvelope, parseEnvelope, applyEnvelopeToBook, hashableBook,
     normDeckCards, normDeckOptions, normReviewLog,
     planRows, makeConflictTitle, rowToNoteMeta,
@@ -602,7 +669,7 @@
       for (const b of books) byId[b.id] = b;
       let map = loadRowMap();
       const lastPull = loadLastPull();
-      const summary = { pushed: 0, pulled: 0, downloaded: 0, conflicts: [], conflictCopies: [], deleted: 0, errors: [] };
+      const summary = { pushed: 0, pulled: 0, downloaded: 0, conflicts: [], conflictCopies: [], deleted: 0, missingImages: [], errors: [] };
 
       // --- Vollständigen Remote-Bestand holen ---
       // Eine reine Delta-Abfrage kann nicht zwischen „unverändert“ und
@@ -634,7 +701,7 @@
       // Content-Hash aller lokalen Bücher (Buchzahl klein, Hash schnell).
       for (const b of books) {
         try { local[b.id].hash = await contentHashOf(b); }
-        catch (e) { summary.errors.push('hash ' + b.id + ': ' + e.message); local[b.id].hash = 'err'; }
+        catch (e) { summary.errors.push('hash ' + b.id + ': ' + e.message); return summary; }
       }
       const localClean = {};
       for (const k of Object.keys(local)) if (local[k]) localClean[k] = local[k];
@@ -646,6 +713,11 @@
       // The server retains deletion markers. Absence alone is never a delete.
       plan.localDelete = plan.localDelete.filter(({id}) => remote[id]?.deletedAtMs);
       const touchMeta = (id, patch) => { map[id] = Object.assign({}, map[id], patch); };
+
+      const checkCurrent = id => {
+        if (!getBooks(true).includes(byId[id]) || (byId[id].updatedAt || 0) !== localClean[id].updatedAtMs)
+          throw new Error('Während des Abgleichs geändert.');
+      };
 
       // --- Adopt: beidseitig ohne Meta -> Inhalt vergleichen ---
       for (const { id } of plan.adopt) {
@@ -667,7 +739,8 @@
           const env = await payloadToEnvelope(F, cfg, store, r);
           if (!env) throw new Error('Inhalt unlesbar');
           const b = byId[id];
-          if ((b.updatedAt || 0) !== localClean[id].updatedAtMs) throw new Error('Während des Abgleichs geändert.');
+          checkCurrent(id);
+          if (b.conflictSource && !env.conflictSource) resolveConflictCopy(id);
           b.title = r.title || b.title;
           b.folderId = r.folderId || null;
           b.pages = env.pages;
@@ -687,13 +760,28 @@
           const b = byId[id];
           // A lost acknowledgement can make both revisions look newer.
           const remoteHash = await contentHashOf({...env, title:r.title, folderId:r.folderId});
-          if (remoteHash === await contentHashOf(b)) {
+          checkCurrent(id);
+          if (remoteHash === localClean[id].hash) {
             touchMeta(id, {rowId:r.$id, hash:remoteHash, remoteUpdatedAtMs:remote[id].updatedAtMs});
             continue;
           }
           const copy = JSON.parse(JSON.stringify(b));
+          // Images missing only on this device are not an edit.
+          const usable = await hashRefsInPages([...copy.pages, ...env.pages], store, F);
+          if (healRefs(copy.pages, env.pages, missingRefs([...copy.pages, ...env.pages], usable)).length) {
+            const healedHash = await contentHashOf(copy);
+            checkCurrent(id);
+            if (healedHash === remoteHash) {
+              b.pages = env.pages;
+              b.updatedAt = remote[id].updatedAtMs;
+              touchMeta(id, {rowId:r.$id, hash:remoteHash, remoteUpdatedAtMs:remote[id].updatedAtMs});
+              summary.pulled++;
+              continue;
+            }
+          }
           copy.id = 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
           delete copy.cloudRowId;
+          copy.conflictSource = r.$id;
           copy.title = makeConflictTitle(b.title, Date.now());
           allBooks.unshift(copy);
           books.unshift(copy);
@@ -701,6 +789,7 @@
           // Registry fürs Konflikt-Badge (aktive Nutzerwarnung statt stiller Kopie).
           try { recordConflictCopies([{ id: copy.id, title: copy.title, at: Date.now(), sourceId: id }]); } catch { /* Anzeige-Only */ }
           plan.push.push({ id: copy.id, reason: 'conflict-copy' });
+          if (b.conflictSource && !env.conflictSource) resolveConflictCopy(id);
           b.title = r.title || b.title;
           b.folderId = r.folderId || null;
           b.pages = env.pages;
@@ -745,23 +834,40 @@
         say(`Lade hoch (${reason}) …`);
         try {
           const rowId = (byId[id] && byId[id].cloudRowId) || (map[id] && map[id].rowId) || rowIdForBook(id);
-          const hashed = await hashRefsInPages(b.pages, store, F);
+          if (localClean[id]) checkCurrent(id);
+          const outgoing = JSON.parse(JSON.stringify(b));
+          const hashed = await hashRefsInPages(outgoing.pages, store, F);
           await ensureUploaded(F, cfg, hashed);
-          const payload = await contentToPayload(F, cfg, b, hashed);
+          const sentHash = await contentHashOf(outgoing);
+          // A missing local image must never replace the uploaded one.
+          const missing = missingRefs(outgoing.pages, hashed);
+          let healed = [];
+          if (missing.size) {
+            const base = remote[id] && !remote[id].deletedAtMs ? await api().getDoc(rowId) : null;
+            if (base) {
+              if (base.updatedAt !== remote[id].updatedAtMs) throw new Error('Cloud-Version während des Abgleichs geändert.');
+              const uploaded = parseContentJson(base.content) || [];
+              for (const p of uploaded) {
+                if (!isAwFileRef(p.bg)) p.bg = null;
+                for (const im of p.images || []) if (im && !isAwFileRef(im.src)) im.src = null;
+              }
+              healed = healRefs(outgoing.pages, uploaded, missing);
+            }
+          }
+          const payload = await contentToPayload(F, cfg, outgoing, hashed);
           const nowIso = msToIso(Date.now());
           const m = map[id] || {};
           const data = {
             userId,
-            title: b.title || '',
+            title: outgoing.title || '',
             expectedUpdatedAt: remote[id]?.updatedAtMs || 0,
             content: payload.content,
             contentFileId: payload.contentFileId,
-            folderId: b.folderId || null,
+            folderId: outgoing.folderId || null,
             createdAt: m.createdAtMs ? msToIso(m.createdAtMs) : nowIso,
             updatedAt: nowIso,
             deletedAt: null,
           };
-          const sentHash = localClean[id]?.hash || await contentHashOf(b);
           const saved = await upsertRow(cfg, 'notes', rowId, data, userId);
           if (saved.content !== data.content || saved.deletedAt || saved.title !== data.title) {
             throw new Error('Der Server hat bereits eine neuere Version.');
@@ -773,8 +879,22 @@
             createdAtMs: m.createdAtMs || Date.now(),
           });
           summary.pushed++;
+          if (healed.length) {
+            // Show the cloud image here as well, unless the local one reappeared.
+            const refs = await materializeRefs(F, cfg, store, [...new Set(healed.map(h => hashFromAwRef(h.from)))]);
+            if (healed.every(h => refs[hashFromAwRef(h.from)])) {
+              const pages = rewriteRefs(outgoing.pages, refs, 'pull').pages;
+              const stillMissing = missingRefs(b.pages, await hashRefsInPages(b.pages, store, F));
+              healRefs(b.pages, pages, stillMissing);
+              touchMeta(id, { hash: await contentHashOf({ ...outgoing, pages }) });
+            }
+          }
+          const lost = missingRefs(outgoing.pages, hashed).size;
+          if (lost) summary.missingImages.push({ id, title: outgoing.title || 'Unbenannt', count: lost });
         } catch (e) { summary.errors.push('push ' + id + ': ' + e.message); }
       }
+      // Keep remote backups until all replacement uploads have succeeded.
+      if (summary.errors.length) plan.pushDelete = [];
       // --- Push-Delete (lokal gelöscht -> Tombstone) ---
       for (const { id } of plan.pushDelete) {
         try {
@@ -794,6 +914,8 @@
       }
       // --- Lokal löschen (remote gelöscht) ---
       for (const { id } of plan.localDelete) {
+        try { checkCurrent(id); }
+        catch (e) { summary.errors.push('delete ' + id + ': ' + e.message); continue; }
         const ix = books.findIndex(b => b.id === id);
         if (ix >= 0) {
           const originalIx = allBooks.indexOf(books[ix]);
@@ -1006,6 +1128,8 @@
           if (r.conflicts.length) s += ` | ⚠ Konflikt: ${r.conflicts.join(', ')} (als Kopie behalten – siehe Badge in der Bibliothek)`;
           if (r.deleted) s += ` | 🗑 ${r.deleted} gelöscht`;
           if (r.errors.length) s += ` | ⚠ ${r.errors.length} Fehler`;
+          if (r.missingImages.length) s += ` | ⚠ Bilder fehlen in ${r.missingImages.length} Datei(en)`;
+          for (const m of r.missingImages) UI._log(`„${m.title}“: ${m.count} Bild(er) fehlen auf diesem Gerät und in der Cloud.`);
           for (const e of r.errors) UI._log(e);
           UI._say(s);
           emitStatus({ state: r.errors.length ? 'error' : 'success', error: r.errors[0], result: r, at: Date.now() });

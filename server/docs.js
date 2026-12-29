@@ -109,7 +109,8 @@ function upsert(userId, input) {
   // title/content trotzdem ueberschrieben, stuende am Ende ein Dokument mit
   // NEUERER Zeit und AELTEREM Inhalt da - genau die Sorte Zustand, die man
   // Wochen spaeter nicht mehr erklaeren kann.
-  if (prev && input && input.updatedAt && Number(input.updatedAt) < prev.updated_at) {
+  // Only legacy clients without a revision rely on client clock ordering.
+  if (prev && input.expectedUpdatedAt === undefined && input.updatedAt && Number(input.updatedAt) < prev.updated_at) {
     return get(userId, id);
   }
 

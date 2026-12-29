@@ -2844,3 +2844,26 @@ dialog.craft-host[open] { position:fixed; inset:0; margin:0; padding:0; border:0
   .flash-dash .flash-day { font-size:11px }
   .flash-dash .flash-panel { padding:8px }
 }
+
+.conflict-review {
+  width: min(94vw, 40rem);
+  max-height: 85dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border, #8886);
+  border-radius: 16px;
+  padding: 20px;
+  background: var(--panel, Canvas);
+  color: var(--text, CanvasText);
+}
+.conflict-review::backdrop { background: #10152080; }
+.conflict-review > button { float: right; }
+.conflict-review select { width: 100%; padding: 8px; font: inherit; }
+.conflict-review fieldset { min-width: 0; margin: 12px 0; border: 1px solid #8886; border-radius: 8px; }
+.conflict-review > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.conflict-review [role=alert] { color: var(--danger, #bc4829); }
+.conflict-review details { margin: 10px 0; }
+.conflict-review summary { cursor: pointer; }
+.conflict-review pre { max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.conflict-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.conflict-versions canvas { display: block; max-width: 100%; margin-top: 6px; }
