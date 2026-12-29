@@ -255,6 +255,87 @@ describe('app/history seitenoperationen', () => {
   });
 });
 
+describe('app/history über mehrere Seiten', () => {
+  const plain = v => JSON.parse(JSON.stringify(v));
+  function setup(splitView) {
+    const ctx = loadApp(), t = T(ctx), b = freshBook(ctx, [{}, {}, {}]);
+    if (splitView) {
+      ctx.syncPaneChrome = ctx.applySplitLayout = ctx.syncToolbar = () => {};
+      t.split.enabled = true;
+      t.split.panes[1] = { bookId: b.id, pageId: 'p3' };
+    }
+    const draw = (pageId, id) => {
+      ctx.setActivePageId(pageId);
+      ctx.snapshot();
+      b.pages.find(p => p.id === pageId).strokes.push({ id });
+    };
+    return { ctx, t, b, draw, ids: () => b.pages.map(p => p.strokes.map(s => s.id).join('')).join('|') };
+  }
+
+  it('Undo und Redo treffen jede Seite, egal welche gerade offen ist', () => {
+    const { ctx, t, b, draw, ids } = setup();
+    const states = [plain(b.pages)], drawn = ['p1', 'p2', 'p1', 'p3'];
+    drawn.forEach((id, i) => { draw(id, String(i)); states.push(plain(b.pages)); });
+    for (let round = 0; round < 3; round++) {
+      for (let i = drawn.length; i > 0; i--) {
+        ctx.setActivePageId('p' + (i % 3 + 1));
+        ctx.undo();
+        assert.deepEqual(plain(b.pages), states[i - 1]);
+        assert.equal(t.split.panes[0].pageId, drawn[i - 1], 'die betroffene Seite wird gezeigt');
+      }
+      for (let i = 0; i < drawn.length; i++) {
+        ctx.setActivePageId('p' + (i % 3 + 1));
+        ctx.redo();
+        assert.deepEqual(plain(b.pages), states[i + 1]);
+        assert.equal(t.split.panes[0].pageId, drawn[i]);
+      }
+    }
+    assert.equal(ids(), '02|1|3');
+  });
+
+  it('Seitenaktionen dazwischen bleiben in der Reihenfolge', () => {
+    const { ctx, b, draw } = setup();
+    const states = [plain(b.pages)], step = run => { run(); states.push(plain(b.pages)); };
+    step(() => draw('p1', 'a'));
+    step(() => ctx.addPage());
+    step(() => draw('p3', 'b'));
+    step(() => draw('p1', 'c'));
+    for (const want of states.slice(0, -1).reverse()) { ctx.undo(); assert.deepEqual(plain(b.pages), want); }
+    for (const want of states.slice(1)) { ctx.redo(); assert.deepEqual(plain(b.pages), want); }
+  });
+
+  it('Split: jeder Bereich nimmt nur seine Striche zurück und stellt sie wieder her', () => {
+    const { ctx, draw, ids } = setup(true);
+    draw('p1', 'a'); draw('p2', 'b');
+    ctx.setActivePane(1, true);
+    draw('p3', 'x');
+    ctx.setActivePane(0, true);
+    ctx.undo(); ctx.undo();
+    assert.equal(ids(), '||x');
+    ctx.redo(); ctx.redo();
+    assert.equal(ids(), 'a|b|x');
+    ctx.setActivePane(1, true);
+    ctx.undo();
+    assert.equal(ids(), 'a|b|');
+    ctx.redo();
+    assert.equal(ids(), 'a|b|x');
+  });
+
+  it('Split: Undo für eine entfernte Seite überschreibt später keine andere', () => {
+    const { ctx, b, draw, ids } = setup(true);
+    ctx.setActivePane(1, true);
+    draw('p3', 'x');
+    b.pages.pop(); // links gelöscht
+    ctx.setActivePageId('p1');
+    ctx.undo();
+    ctx.setActivePane(0, true);
+    draw('p1', 'neu');
+    ctx.setActivePane(1, true);
+    ctx.redo();
+    assert.equal(ids(), 'neu|');
+  });
+});
+
 describe('app/drag element bleibt angehängt', () => {
   let ctx;
   beforeEach(() => { ctx = loadApp(); });

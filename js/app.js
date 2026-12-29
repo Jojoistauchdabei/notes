@@ -2307,8 +2307,14 @@ function moveHistory(from, to) {
   const b = openBook(); if (!b || b.id !== s.bookId) return;
   if (s.change) return replayPageChange(from, to, s, b);
   // Die Gegen-Aufzeichnung traegt die Seiten-ID, die VOR dem Rueckgang aktiv
-  // war – historyState() liest sie selbst. Damit holt ein Undo die Seite aus
-  // der Historie und ein Redo die davor: Seitenwechsel sind Teil des Zustands,
+  // war – historyState() liest sie selbst. Gehoert der Eintrag zu einer einzelnen
+  // Seite, muss sie dafuer offen sein: Sonst hielte die Gegen-Aufzeichnung eine
+  // andere Seite fest, und Redo verloere den Strich.
+  if (s.page) {
+    if (!b.pages.some(p => p.id === s.pageId)) { from.pop(); window.refreshInkEditor?.(); return; }
+    setActivePageId(s.pageId);
+  }
+  // Bei Seitenaktionen ist auch der Seitenwechsel Teil des Zustands,
   // den die Historie aufzeichnet (u.a. abgesichert in tests/app-history.test.js).
   if (s.transfer) return FederwerkMove.replayTransfer(from, to, s, from === undoStack);
   if (s.order) FederwerkMove.dismissMoveToast(entry);
