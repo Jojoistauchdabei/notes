@@ -1,0 +1,283 @@
+/// Laufzeit der Oberflaeche: ein Bauteil haelt Zustand und zuletzt gezeigten Baum in
+/// Blood; JavaScript kennt nur ein Handle.
+///
+/// Ablauf: Ereignis -> `update` (Zustand, Auftraege) -> `view` -> `diff` -> DOM.
+/// Auftraege (`Fx`) sind alles, was nur der Browser kann: fetch, Speicher, Uhr. Ihr
+/// Ergebnis kommt als gewoehnliches Ereignis zurueck.
+namespace federapp.ui
+
+/// Ein Ereignis: `msg` aus der Ansicht oder einem Auftrag, `data` je nach Art.
+pub struct Event { pub msg: str, pub data: std.json.Value }
+
+pub fn Event.text(e: Event, key: str) -> str {
+    match e.data.get_view(key) { .Some(v) => v.as_str() ?? "", .None => "" }
+}
+pub fn Event.flag(e: Event, key: str) -> bool {
+    match e.data.get_view(key) { .Some(v) => v.as_bool() ?? false, .None => false }
+}
+pub fn Event.num(e: Event, key: str) -> Option<f64> {
+    match e.data.get_view(key) { .Some(v) => v.as_f64(), .None => .None }
+}
+
+/// Elemente einer Liste, je als eigenes Ereignis lesbar; fehlende Listen sind leer.
+pub fn Event.rows(e: Event, key: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    let .Some(list) = e.data.get_view(key) else { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(v) { out.push(Event { msg: "", data: v.to_owned() }) }
+    }
+    out
+}
+
+/// Auftrag an den Browser: Name eines Handlers in `host/`, Argumente, Antwortnachricht.
+@derive(std.Json)
+pub struct Fx { pub run: str, pub args: std.json.Value, pub reply: str }
+
+/// Auftrag ohne Antwort mit fertigem Argument.
+pub fn tell(mut fx: Vec<Fx>, run: str, move args: std.json.Value) { fx.push(Fx { run: run.clone(), args, reply: "" }) }
+pub fn string(s: str) -> std.json.Value { .Str { value: s.clone() } }
+pub fn list(move items: Vec<std.json.Value>) -> std.json.Value { .List { items: items.items } }
+pub fn object(move pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs { o.push(p.0, p.1) }
+    o.finish()
+}
+pub fn fx(run: str, move args: std.json.Value, reply: str) -> Fx { Fx { run: run.clone(), args, reply: reply.clone() } }
+pub fn str_of(s: str) -> std.json.Value { .Str(s.clone()) }
+pub fn bool_of(b: bool) -> std.json.Value { .Bool(b) }
+/// Zahl wie `JSON.stringify`: ganze Zahlen ohne `.0`.
+pub fn num_of(n: f64) -> std.json.Value {
+    if n.floor() == n && n < 9000000000000000.0 && n > -9000000000000000.0 { return std.json.Value.from_i64(n.to_i64()) }
+    std.json.Value.from_f64(n)
+}
+/// JSON-Objekt aus Paaren.
+pub fn obj(move pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs { o.push(p.0, p.1.clone()) }
+    o.finish()
+}
+
+pub trait Component {
+    fn update(mut s: Self, e: Event, mut fx: Vec<Fx>)
+    fn view(s: Self) -> federapp.dom.Elem
+}
+
+/// Alle Bauteile. Neue hier eintragen; der Name steht in `host/dom.js` beim Einhaengen.
+pub enum Any {
+    VoiceRec(federapp.voice_rec.State),
+    SmartInk(federapp.smart_ink.State),
+    VoiceView(federapp.voice_view.State),
+    SyncStatus(federapp.sync_status.State),
+    LiveDialog(federapp.live_view.Dialog),
+    LiveBar(federapp.live_view.Bar),
+    LiveCursors(federapp.live_view.Cursors),
+    P2pDialog(federapp.p2p_view.Dialog),
+    P2pSession(federapp.p2p.Session),
+    PresentScreen(federapp.present.Screen),
+    MdOutline(federapp.md_editor.Outline),
+    MdDocs(federapp.md_editor.Docs),
+    MdPage(federapp.md_editor.Page),
+    PresentControl(federapp.present.Control),
+    Dialog(federapp.dialog.State),
+    Update(federapp.updater.State),
+    DesktopUpdate(federapp.updater.Desktop),
+    FocusTimer(federapp.focus_timer.Panel),
+    FocusSettings(federapp.focus_timer.Settings),
+    HomeChat(federapp.home_chat.State),
+    Sections(federapp.ux.Sections),
+    Fixed(federapp.ux.Fixed),
+    Hero(federapp.ux.Hero),
+    Palette(federapp.ux.Palette),
+    Toasts(federapp.ux.Toasts),
+    Attachments(federapp.chat_attachments.State),
+    AiChat(federapp.ai_chat.State),
+    Timetable(federapp.timetable_ui.State),
+    Flash(federapp.flash_ui.State),
+    Learn(federapp.learn_ui.State),
+    IservPicker(federapp.iserv_picker.State),
+    IservWorkspace(federapp.iserv_workspace.State),
+    Iserv(federapp.iserv_ui.State),
+    IservNotice(federapp.iserv_ui.Notice),
+    LibraryGrid(federapp.library.Grid),
+    LibraryTools(federapp.library.Tools),
+    LibraryRecent(federapp.library.Recents),
+    LibraryActivity(federapp.library.Activity),
+    PageRail(federapp.app_views.Rail),
+    CraftApps(federapp.app_views.Apps),
+}
+
+priv fn create(name: str) -> Option<Any> {
+    match name {
+        "sync-status" => .Some(.SyncStatus(federapp.sync_status.State {})),
+        "voice-view" => .Some(.VoiceView(federapp.voice_view.State {})),
+        "smart-ink" => .Some(.SmartInk(federapp.smart_ink.State {})),
+        "voice-rec" => .Some(.VoiceRec(federapp.voice_rec.State {})),
+        "live-dialog" => .Some(.LiveDialog(federapp.live_view.Dialog {})),
+        "live-bar" => .Some(.LiveBar(federapp.live_view.Bar {})),
+        "live-cursors" => .Some(.LiveCursors(federapp.live_view.Cursors {})),
+        "p2p-dialog" => .Some(.P2pDialog(federapp.p2p_view.Dialog {})),
+        "p2p-session" => .Some(.P2pSession(federapp.p2p.Session {})),
+        "present-control" => .Some(.PresentControl(federapp.present.Control {})),
+        "present-screen" => .Some(.PresentScreen(federapp.present.Screen {})),
+        "md-page" => .Some(.MdPage(federapp.md_editor.Page {})),
+        "md-docs" => .Some(.MdDocs(federapp.md_editor.Docs {})),
+        "md-outline" => .Some(.MdOutline(federapp.md_editor.Outline {})),
+        "dialog" => .Some(.Dialog(federapp.dialog.State {})),
+        "update" => .Some(.Update(federapp.updater.State {})),
+        "desktop-update" => .Some(.DesktopUpdate(federapp.updater.Desktop {})),
+        "focus-timer" => .Some(.FocusTimer(federapp.focus_timer.Panel {})),
+        "focus-settings" => .Some(.FocusSettings(federapp.focus_timer.Settings {})),
+        "home-chat" => .Some(.HomeChat(federapp.home_chat.State {})),
+        "ai-chat" => .Some(.AiChat(federapp.ai_chat.State {})),
+        "chat-attachments" => .Some(.Attachments(federapp.chat_attachments.State {})),
+        "toasts" => .Some(.Toasts(federapp.ux.Toasts {})),
+        "palette" => .Some(.Palette(federapp.ux.Palette {})),
+        "hero" => .Some(.Hero(federapp.ux.Hero {})),
+        "ux-fixed" => .Some(.Fixed(federapp.ux.Fixed {})),
+        "settings-nav" => .Some(.Sections(federapp.ux.Sections {})),
+        "iserv-notice" => .Some(.IservNotice(federapp.iserv_ui.Notice {})),
+        "iserv" => .Some(.Iserv(federapp.iserv_ui.State {})),
+        "iserv-workspace" => .Some(.IservWorkspace(federapp.iserv_workspace.State {})),
+        "iserv-picker" => .Some(.IservPicker(federapp.iserv_picker.State {})),
+        "learn" => .Some(.Learn(federapp.learn_ui.State {})),
+        "flash" => .Some(.Flash(federapp.flash_ui.State {})),
+        "timetable" => .Some(.Timetable(federapp.timetable_ui.State {})),
+        "library-grid" => .Some(.LibraryGrid(federapp.library.Grid {})),
+        "library-tools" => .Some(.LibraryTools(federapp.library.Tools {})),
+        "library-recent" => .Some(.LibraryRecent(federapp.library.Recents {})),
+        "library-activity" => .Some(.LibraryActivity(federapp.library.Activity {})),
+        "page-rail" => .Some(.PageRail(federapp.app_views.Rail {})),
+        "craft-apps" => .Some(.CraftApps(federapp.app_views.Apps {})),
+        _ => .None,
+    }
+}
+priv fn Any.update(move a: Any, e: Event, mut fx: Vec<Fx>) -> Any {
+    match move a {
+        .SyncStatus(s) => { Component.update(mut s, e, mut fx); .SyncStatus(s) },
+        .VoiceRec(s) => { Component.update(mut s, e, mut fx); .VoiceRec(s) },
+        .SmartInk(s) => { Component.update(mut s, e, mut fx); .SmartInk(s) },
+        .VoiceView(s) => { Component.update(mut s, e, mut fx); .VoiceView(s) },
+        .LiveDialog(s) => { Component.update(mut s, e, mut fx); .LiveDialog(s) },
+        .LiveBar(s) => { Component.update(mut s, e, mut fx); .LiveBar(s) },
+        .LiveCursors(s) => { Component.update(mut s, e, mut fx); .LiveCursors(s) },
+        .P2pDialog(s) => { Component.update(mut s, e, mut fx); .P2pDialog(s) },
+        .P2pSession(s) => { Component.update(mut s, e, mut fx); .P2pSession(s) },
+        .PresentScreen(s) => { Component.update(mut s, e, mut fx); .PresentScreen(s) },
+        .MdOutline(s) => { Component.update(mut s, e, mut fx); .MdOutline(s) },
+        .MdDocs(s) => { Component.update(mut s, e, mut fx); .MdDocs(s) },
+        .MdPage(s) => { Component.update(mut s, e, mut fx); .MdPage(s) },
+        .PresentControl(s) => { Component.update(mut s, e, mut fx); .PresentControl(s) },
+        .Dialog(s) => { Component.update(mut s, e, mut fx); .Dialog(s) },
+        .Update(s) => { Component.update(mut s, e, mut fx); .Update(s) },
+        .DesktopUpdate(s) => { Component.update(mut s, e, mut fx); .DesktopUpdate(s) },
+        .FocusTimer(s) => { Component.update(mut s, e, mut fx); .FocusTimer(s) },
+        .FocusSettings(s) => { Component.update(mut s, e, mut fx); .FocusSettings(s) },
+        .HomeChat(s) => { Component.update(mut s, e, mut fx); .HomeChat(s) },
+        .Sections(s) => { Component.update(mut s, e, mut fx); .Sections(s) },
+        .Fixed(s) => { Component.update(mut s, e, mut fx); .Fixed(s) },
+        .Hero(s) => { Component.update(mut s, e, mut fx); .Hero(s) },
+        .Palette(s) => { Component.update(mut s, e, mut fx); .Palette(s) },
+        .Toasts(s) => { Component.update(mut s, e, mut fx); .Toasts(s) },
+        .Attachments(s) => { Component.update(mut s, e, mut fx); .Attachments(s) },
+        .AiChat(s) => { Component.update(mut s, e, mut fx); .AiChat(s) },
+        .IservNotice(s) => { Component.update(mut s, e, mut fx); .IservNotice(s) },
+        .Iserv(s) => { Component.update(mut s, e, mut fx); .Iserv(s) },
+        .IservWorkspace(s) => { Component.update(mut s, e, mut fx); .IservWorkspace(s) },
+        .IservPicker(s) => { Component.update(mut s, e, mut fx); .IservPicker(s) },
+        .Learn(s) => { Component.update(mut s, e, mut fx); .Learn(s) },
+        .Flash(s) => { Component.update(mut s, e, mut fx); .Flash(s) },
+        .Timetable(s) => { Component.update(mut s, e, mut fx); .Timetable(s) },
+        .LibraryGrid(s) => { Component.update(mut s, e, mut fx); .LibraryGrid(s) },
+        .LibraryTools(s) => { Component.update(mut s, e, mut fx); .LibraryTools(s) },
+        .LibraryRecent(s) => { Component.update(mut s, e, mut fx); .LibraryRecent(s) },
+        .LibraryActivity(s) => { Component.update(mut s, e, mut fx); .LibraryActivity(s) },
+        .PageRail(s) => { Component.update(mut s, e, mut fx); .PageRail(s) },
+        .CraftApps(s) => { Component.update(mut s, e, mut fx); .CraftApps(s) },
+    }
+}
+priv fn Any.view(a: Any) -> federapp.dom.Elem {
+    match a {
+        .SyncStatus(s) => Component.view(s),
+        .VoiceRec(s) => Component.view(s),
+        .SmartInk(s) => Component.view(s),
+        .VoiceView(s) => Component.view(s),
+        .LiveDialog(s) => Component.view(s),
+        .LiveBar(s) => Component.view(s),
+        .LiveCursors(s) => Component.view(s),
+        .P2pDialog(s) => Component.view(s),
+        .P2pSession(s) => Component.view(s),
+        .PresentScreen(s) => Component.view(s),
+        .MdOutline(s) => Component.view(s),
+        .MdDocs(s) => Component.view(s),
+        .MdPage(s) => Component.view(s),
+        .PresentControl(s) => Component.view(s),
+        .Dialog(s) => Component.view(s),
+        .Update(s) => Component.view(s),
+        .DesktopUpdate(s) => Component.view(s),
+        .FocusTimer(s) => Component.view(s),
+        .FocusSettings(s) => Component.view(s),
+        .HomeChat(s) => Component.view(s),
+        .Sections(s) => Component.view(s),
+        .Fixed(s) => Component.view(s),
+        .Hero(s) => Component.view(s),
+        .Palette(s) => Component.view(s),
+        .Toasts(s) => Component.view(s),
+        .Attachments(s) => Component.view(s),
+        .AiChat(s) => Component.view(s),
+        .IservNotice(s) => Component.view(s),
+        .Iserv(s) => Component.view(s),
+        .IservWorkspace(s) => Component.view(s),
+        .IservPicker(s) => Component.view(s),
+        .Learn(s) => Component.view(s),
+        .Flash(s) => Component.view(s),
+        .Timetable(s) => Component.view(s),
+        .LibraryGrid(s) => Component.view(s),
+        .LibraryTools(s) => Component.view(s),
+        .LibraryRecent(s) => Component.view(s),
+        .LibraryActivity(s) => Component.view(s),
+        .PageRail(s) => Component.view(s),
+        .CraftApps(s) => Component.view(s),
+    }
+}
+
+/// `state` ist nur waehrend `update` leer.
+priv struct Live { state: Option<Any>, shown: federapp.dom.Elem }
+
+/// `name` -> Handle als Text.
+pub fn open(name: str, mut out: std.bytes.Bytes) -> bool {
+    let state = create(name) ?? return false
+    match std.hot.try_box_new(Live { state: .Some(state), shown: federapp.dom.Elem { tag: "" } }) {
+        .Ok(h) => { out.push_u64(h); true },
+        .Err(_) => false,
+    }
+}
+
+/// `{"h":"…","msg":"…","data":…}` -> `{"ops":[…],"fx":[…]}`.
+pub fn step(input: str, mut out: std.bytes.Bytes) -> bool {
+    let v = try { std.json.Value.parse(input)? } catch { _ => return false }
+    let ev = Event { msg: "", data: v }
+    let h = std.num.parse_u64(ev.text("h")) ?? return false
+    let data = ev.data.get("data") ?? std.json.Value.Null
+    let e = Event { msg: ev.text("msg"), data }
+    let done = std.hot.try_with_box_mut<Live, str>(h) { mut live =>
+        let fx: Vec<Fx> = []
+        let taken = std.mem.replace<Option<Any>>(mut live.state, .None)
+        let .Some(before) = move taken else { return "{\"ops\":[],\"fx\":[]}" }
+        let after = Any.update(move before, e, mut fx)
+        let next = after.view()
+        live.state = .Some(after)
+        let ops = federapp.dom.diff(live.shown, next)
+        live.shown = next
+        "{\"ops\":$ops,\"fx\":${std.json.encode(fx)}}"
+    }
+    match done {
+        .Some(s) => { out.push_str(s); true },
+        .None => false,
+    }
+}
+
+pub fn close(input: str) -> bool {
+    let h = std.num.parse_u64(input) ?? return false
+    let _ = std.hot.try_box_drop<Live>(h)
+    true
+}

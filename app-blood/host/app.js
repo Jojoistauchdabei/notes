@@ -73,24 +73,10 @@ function liveConflictCopies() {
 }
 function renderConflictBanner() {
   try {
-    const bar = (typeof document !== 'undefined') ? document.getElementById('conflictBanner') : null;
-    if (!bar) return;
-    const copies = liveConflictCopies();
-    if (!copies.length) {
-      bar.style.display = 'none';
-      bar.innerHTML = '';
-      if (conflictsOnly) conflictsOnly = false;
-      return;
-    }
-    bar.style.display = 'flex';
-    const n = copies.length;
-    const label = n === 1 ? '1 Konflikt-Kopie' : n + ' Konflikt-Kopien';
-    bar.innerHTML =
-      '<span class="conflict-banner-dot" aria-hidden="true"></span>' +
-      '<span>⚠ ' + esc(label) + ' – Sync-Konflikt, lokale Version als Kopie behalten.</span>' +
-      '<span style="flex:1"></span>' +
-      '<button type="button" class="mini-button' + (conflictsOnly ? ' picked' : '') + '" onclick="toggleConflictsOnly(event)" aria-label="Konflikt-Kopien anzeigen">Anzeigen</button>' +
-      '<button type="button" class="mini-button" onclick="showConflictResolver()">Vergleichen und lösen</button>';
+    if (typeof document === 'undefined') return;
+    const count = liveConflictCopies().length;
+    if (!count) conflictsOnly = false;
+    FederwerkAppConflicts.banner(count, conflictsOnly, { filter: () => toggleConflictsOnly(), review: () => showConflictResolver() });
   } catch { /* Anzeige-Only */ }
 }
 function toggleConflictsOnly(ev) {
@@ -108,117 +94,31 @@ function showConflictResolver(selected) {
     (copy.conflictSource ? (b.cloudRowId || b.id) === copy.conflictSource : b.id === entry?.sourceId));
   const snapshot = () => JSON.stringify([copy, source].map(b => b && sync.hashableBook(b)));
   const before = snapshot();
-  const dialog = document.createElement('dialog');
-  dialog.className = 'conflict-review';
-  dialog.setAttribute('aria-label', 'Sync-Konflikt lösen');
-  dialog.addEventListener('close', () => dialog.remove(), {once:true});
-  const add = (parent, tag, text) => {
-    const el = document.createElement(tag);
-    el.textContent = text;
-    parent.append(el);
-    return el;
-  };
-  const button = (parent, label, action) => {
-    const el = add(parent, 'button', label);
-    el.type = 'button';
-    el.className = 'mini-button';
-    el.onclick = action;
-  };
-  button(dialog, 'Schließen', () => dialog.close());
-  add(dialog, 'h2', 'Konflikt lösen');
-  const picker = add(dialog, 'select', '');
-  picker.setAttribute('aria-label', 'Konflikt auswählen');
-  copies.forEach(b => { add(picker, 'option', b.title).selected = b === copy; });
-  picker.onchange = () => { dialog.close(); showConflictResolver(copies[picker.selectedIndex]); };
-  const title = copy.title.replace(/\s*\(Konflikt [^)]*\)\s*$/, '').trim() || 'Notizen';
-  const describe = b => b.office?.kind || (b.drawing ? 'Zeichnung' :
-    b.cards?.length ? b.cards.length + ' Karten' : b.pages.length + ' Seiten');
-  add(dialog, 'p', 'Lokal · ' + title + ' · ' + describe(copy));
-  add(dialog, 'p', source ? 'Cloud · ' + source.title + ' · ' + describe(source)
-    : 'Original nicht zugeordnet. Die Kopie kann als eigene Datei erhalten bleiben.');
-  const rows = sync.conflictPages(source, copy);
-  function details(parent, local, cloud) {
-    const box = add(parent, 'details', '');
-    add(box, 'summary', 'Inhalte im Detail vergleichen');
-    box.ontoggle = () => {
-      if (!box.open || box.childElementCount > 1) return;
-      for (const [label, value] of [['Lokal', local], ['Cloud', cloud]]) {
-        add(box, 'strong', label);
-        add(box, 'pre', value ? JSON.stringify(value, null, 2) : 'Fehlt');
+  FederwerkAppConflicts.review({ copies, copy, source, rows: sync.conflictPages(source, copy), sync, uid }, {
+    running: () => !!window.FederwerkSyncUI?.running,
+    stale: () => !state.books.includes(copy) || (!!source && !state.books.includes(source)) || before !== snapshot(),
+    switchTo: i => showConflictResolver(copies[i]),
+    paint: paintThumbCanvas,
+    apply(mode, title, pages) {
+      if (mode === 'keep') {
+        copy.title = title + ' (Kopie)';
+        delete copy.conflictSource;
+        copy.updatedAt = Date.now();
+        sync.resolveConflictCopy(copy.id);
+        persistNow();
+        renderLibrary();
+        return;
       }
-    };
-  }
-  if (source && !rows.length) details(dialog, sync.hashableBook(copy), sync.hashableBook(source));
-  const inputs = [];
-  const preview = p => p ? [p.title, ...(p.texts || []).map(t => t.text || t.content),
-    (p.strokes || []).length + ' Striche', (p.images || []).length + ' Bilder'].filter(Boolean).join(' · ') : 'Fehlt';
-  const canMerge = rows.some(r => r.changed);
-  if (canMerge) {
-    add(dialog, 'p', 'Unveränderte Seiten bleiben erhalten. Die Reihenfolge und der Titel folgen der Cloud. Zusätzliche lokale Seiten kommen ans Ende.');
-    rows.forEach((row, i) => {
-      if (!row.changed) return;
-      const group = add(dialog, 'fieldset', '');
-      add(group, 'legend', 'Seite ' + (i + 1));
-      const versions = add(group, 'div', '');
-      versions.className = 'conflict-versions';
-      for (const [label, page, book] of [['Lokal', row.local, copy], ['Cloud', row.cloud, source]]) {
-        const side = add(versions, 'div', '');
-        add(side, 'strong', label);
-        if (page?.strokes?.length) paintThumbCanvas(add(side, 'canvas', ''), page, book);
-        add(side, 'p', preview(page));
-      }
-      details(group, row.local, row.cloud);
-      const select = inputs[i] = add(group, 'select', '');
-      select.setAttribute('aria-label', 'Version für Seite ' + (i + 1));
-      add(select, 'option', 'Version wählen …').value = '';
-      add(select, 'option', row.local ? 'Lokal' : 'Seite entfernen').value = 'local';
-      add(select, 'option', row.cloud ? 'Cloud' : 'Seite entfernen').value = 'cloud';
-      if (row.local && row.cloud) add(select, 'option', 'Beide Seiten').value = 'both';
-    });
-  }
-  const status = add(dialog, 'p', '');
-  status.setAttribute('role', 'alert');
-  const actions = add(dialog, 'div', '');
-  function apply(mode) {
-    if (window.FederwerkSyncUI?.running) {
-      status.textContent = 'Sync läuft. Bitte danach erneut anwenden.';
-      return;
-    }
-    if (!state.books.includes(copy) || (source && !state.books.includes(source)) || before !== snapshot()) {
-      status.textContent = 'Die Dateien haben sich geändert. Bitte den Vergleich neu öffnen.';
-      return;
-    }
-    if (mode === 'keep') {
-      copy.title = title + ' (Kopie)';
-      delete copy.conflictSource;
-      copy.updatedAt = Date.now();
-      sync.resolveConflictCopy(copy.id);
-      persistNow();
-      renderLibrary();
-    } else {
-      if (mode === 'merge') {
-        try { source.pages = sync.mergePages(rows, inputs.map(el => el.value), uid); }
-        catch (err) { status.textContent = err.message; return; }
-      }
+      if (mode === 'merge') { source.pages = pages; source.updatedAt = Date.now(); }
       if (mode === 'local') {
         const replacement = {...copy, id:source.id, cloudRowId:source.cloudRowId, title};
         delete replacement.conflictSource;
         state.books[state.books.indexOf(source)] = replacement;
         replacement.updatedAt = Date.now();
-      } else if (mode === 'merge') source.updatedAt = Date.now();
+      }
       removeLibraryBook(copy);
-    }
-    dialog.close();
-  }
-  if (source) {
-    add(dialog, 'small', 'Bei Übernahme oder Zusammenführung wird die Konfliktkopie gelöscht. Die Auswahl für einzelne Seiten gilt nur für „Zusammenführen“.');
-    if (canMerge) button(actions, 'Zusammenführen', () => apply('merge'));
-    button(actions, 'Lokal übernehmen', () => apply('local'));
-    button(actions, 'Cloud übernehmen', () => apply('cloud'));
-  }
-  button(actions, source ? 'Beide behalten' : 'Als eigene Datei behalten', () => apply('keep'));
-  document.body.append(dialog);
-  dialog.showModal();
+    },
+  });
 }
 
 let tool = 'pen', penColor = '#292738', penSize = 3;
@@ -1467,53 +1367,44 @@ function openFolderFromLibrary(id, ev) {
   if (ev) ev.stopPropagation();
   setActiveFolder(id, null);
 }
+const folderDialogs = FederwerkAppFolders({
+  create(name, parentId) {
+    try {
+      const f = GrimoireFolders.createFolder(state.folders, name, parentId);
+      if (!f) return;
+      persistNow();
+      $('librarySearch').value = '';
+      libraryMode = 'folders';
+      setActiveFolderId(f.id);
+      renderLibrary();
+    } catch { alert('Ordner konnte nicht angelegt werden.'); }
+  },
+  rename(id, name) {
+    GrimoireFolders.renameFolder(state.folders, id, name);
+    persistNow(); renderLibrary();
+  },
+  remove(id) {
+    const before = state.folders.map(folder => folder.id);
+    const assigned = state.books.filter(book => book.folderId);
+    GrimoireFolders.deleteFolder(state, id);
+    for (const fid of before) if (!state.folders.some(folder => folder.id === fid)) removedFolders.add(fid);
+    for (const book of assigned) if (!book.folderId) book.updatedAt = Date.now();
+    persistNow(); renderLibrary();
+  },
+});
+const folderById = id => (state.folders || []).find(x => x && x.id === id);
 async function createFolderUI(parentId) {
   if (parentId === undefined && activeFolderId !== 'unsorted' && activeFolderId !== 'all') parentId = activeFolderId;
-  const pid = (typeof parentId === 'string' && parentId) ? parentId : null;
-  let pname = '';
-  if (pid) {
-    const pf = (state.folders || []).find(x => x && x.id === pid);
-    if (!pf) return;
-    pname = ' in „' + (pf.name || '') + '“';
-  }
-  let name = await FederwerkDialog.prompt('Neuer Ordner' + pname + ' – Name:', '', { title: 'Neuer Ordner', maxLength: 60 });
-  if (name === null) return;
-  name = String(name || '').trim();
-  if (!name) return;
-  try {
-    const f = GrimoireFolders.createFolder(state.folders, name, pid);
-    if (!f) return;
-    persistNow();
-    $('librarySearch').value = '';
-    libraryMode = 'folders';
-    setActiveFolderId(f.id);
-    renderLibrary();
-  } catch (e) { alert('Ordner konnte nicht angelegt werden.'); }
+  await folderDialogs.create(typeof parentId === 'string' && parentId ? folderById(parentId) : null);
 }
 async function promptRenameFolder(id) {
-  const f = (state.folders || []).find(x => x && x.id === id);
-  if (!f) return;
-  let name = await FederwerkDialog.prompt('Ordner umbenennen:', f.name || '', { title: 'Ordner umbenennen', maxLength: 60 });
-  if (name === null) return;
-  name = String(name || '').trim();
-  if (!name) return;
-  GrimoireFolders.renameFolder(state.folders, id, name);
-  persistNow(); renderLibrary();
+  const f = folderById(id);
+  if (f) await folderDialogs.rename(f);
 }
 async function deleteFolderUI(id, ev) {
   if (ev) ev.stopPropagation();
-  const f = (state.folders || []).find(x => x && x.id === id);
-  if (!f) return;
-  const n = GrimoireFolders.getDescendants(state.folders, id).length;
-  const extra = n ? ' (inkl. ' + n + ' Unterordner)' : '';
-  const ok = await FederwerkDialog.confirm('Ordner „' + (f.name || '') + '“' + extra + ' löschen? Bücher bleiben erhalten (werden zu „Unsortiert“).', { title: 'Ordner löschen', danger: true }).catch(() => false);
-  if (!ok) return;
-  const before = state.folders.map(folder => folder.id);
-  const assigned = state.books.filter(book => book.folderId);
-  GrimoireFolders.deleteFolder(state, id);
-  for (const fid of before) if (!state.folders.some(folder => folder.id === fid)) removedFolders.add(fid);
-  for (const book of assigned) if (!book.folderId) book.updatedAt = Date.now();
-  persistNow(); renderLibrary();
+  const f = folderById(id);
+  if (f) await folderDialogs.remove(f, GrimoireFolders.getDescendants(state.folders, id).length);
 }
 function moveFolderUI(id, newParentId, ev) {
   if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } }
@@ -1659,82 +1550,11 @@ function setSplitRatio(r) {
   return v;
 }
 function syncBookSelects() {
-  ['bookSelect', 'bookSelectB'].forEach((id, i) => {
-    const sel = $(id); if (!sel) return;
-    if (document.activeElement === sel) return; // offenes Dropdown nicht zerlegen
-    const cur = paneBookId(i);
-    sel.innerHTML = state.books.map(b => '<option value="' + esc(b.id) + '"' + (b.id === cur ? ' selected' : '') + '>' + esc(b.title || 'Unbenannt') + '</option>').join('')
-      || '<option value="">– keine Bücher –</option>';
-    sel.value = cur || '';
-  });
+  for (const i of [0, 1]) FederwerkAppSplit.books(i, state.books, paneBookId(i));
 }
-function syncPaneChrome(i) {
-  const b = paneBook(i);
-  const t = $(i === 1 ? 'bookTitleB' : 'bookTitle');
-  const ps = $(i === 1 ? 'paperSelectB' : 'paperSelect');
-  if (t && document.activeElement !== t) t.value = b ? (b.title || '') : '';
-  if (ps) {
-    // Optionen aus dem Vorlagen-Katalog (Single Source of Truth: js/paper-templates.js)
-    if (!ps.dataset.paperBuilt) {
-      ps.innerHTML = FederwerkPaper.groups().map(g =>
-        '<optgroup label="' + esc(g.label) + '">' + g.items.map(o =>
-          '<option value="' + esc(o.id) + '">' + esc(o.name) + '</option>').join('') + '</optgroup>'
-      ).join('');
-      ps.dataset.paperBuilt = '1';
-    }
-    ps.value = FederwerkPaper.normalizeId((b && b.paper) || '');
-  }
-  // Seitenformat-Select: eigenes Format (Preset/Custom) oder Buchvorlage (auto).
-  // Ohne eigenes size folgt die Seite der Vorlage -> '__auto' zeigen.
-  const fs = $(i === 1 ? 'pageFormatB' : 'pageFormat');
-  if (fs && document.activeElement !== fs) {
-    try {
-      const p = panePage(i);
-      const own = PagesImport.sanitizePageSize(p && p.size);
-      let customOpt = fs.querySelector('option[data-custom="1"]');
-      if (!own) {
-        if (customOpt) customOpt.remove();
-        fs.value = '__auto';
-      } else {
-        const m = PagesImport.matchPageFormat(own);
-        if (!m) {
-          const label = 'Bildformat ' + own.w + '×' + own.h;
-          if (!customOpt) {
-            customOpt = document.createElement('option');
-            customOpt.setAttribute('data-custom', '1');
-            fs.insertBefore(customOpt, fs.firstChild);
-          }
-          customOpt.value = '__custom';
-          customOpt.textContent = label;
-          fs.value = '__custom';
-        } else {
-          if (customOpt) customOpt.remove();
-          fs.value = m;
-        }
-      }
-    } catch { /* Format-Select optional */ }
-  }
-}
+function syncPaneChrome(i) { FederwerkAppSplit.chrome(i, paneBook(i), panePage(i)); }
 function applySplitLayout() {
-  const on = splitEnabled();
-  document.body.classList.toggle('split-on', on);
-  const p0 = $('pane0'), p1 = $('pane1'), div = $('splitDivider');
-  const tgl = $('splitToggle'), swp = $('splitSwap'), cls = $('splitClose'), rw = $('splitRatioWrap');
-  if (p1) p1.style.display = on ? '' : 'none';
-  if (div) div.style.display = on ? '' : 'none';
-  if (swp) swp.style.display = on ? '' : 'none';
-  if (cls) cls.style.display = on ? '' : 'none';
-  if (rw) rw.style.display = on ? '' : 'none';
-  if (tgl) tgl.classList.toggle('picked', on);
-  const ratio = (split && typeof split.ratio === 'number') ? split.ratio : 0.5;
-  if (p0) p0.style.flexGrow = String(Math.round(ratio * 100));
-  if (p1) p1.style.flexGrow = String(Math.round((1 - ratio) * 100));
-  const ratioInput = $('splitRatio');
-  if (ratioInput) ratioInput.value = String(Math.round(ratio * 100));
-  [0, 1].forEach(i => {
-    const el = $(i === 1 ? 'pane1' : 'pane0');
-    if (el) el.classList.toggle('active', activePaneIdx() === i && (i === 0 || on));
-  });
+  FederwerkAppSplit.layout(split, splitEnabled(), activePaneIdx());
   syncBookSelects();
   syncPaneChrome(0); syncPaneChrome(1);
 }
@@ -4287,21 +4107,8 @@ function exportPagePNG() {
 function restoreSplitFromState() {
   try {
     if (state.split) split = GrimoireSplit.restore(state.split);
-    // Ungültige Buch-IDs (gelöscht) auf vorhandene Bücher zurücksetzen
-    const valid = id => state.books.some(b => b.id === id);
-    [0, 1].forEach(i => {
-      const p = split.panes && split.panes[i];
-      if (!p) return;
-      if (p.bookId && !valid(p.bookId)) { p.bookId = null; p.pageId = null; }
-      if (p.bookId) {
-        const b = state.books.find(x => x.id === p.bookId);
-        if (b && !b.pages.some(x => x.id === p.pageId)) p.pageId = b.pages[0] && b.pages[0].id;
-      }
-    });
-    if (!split.panes[0] || !split.panes[0].bookId) {
-      split.panes[0] = { bookId: state.openBookId, pageId: state.openPageId };
-    }
-    if (!splitEnabled()) split.active = 0;
+    // Geloeschte Buecher und Seiten fallen weg.
+    FederwerkAppSplit.repair(split, state.books, state.openBookId, state.openPageId);
     paneUI = [
       { undo: [], redo: [], selBox: null, selImg: null },
       { undo: [], redo: [], selBox: null, selImg: null },
@@ -4317,16 +4124,7 @@ function bindSplitDivider() {
   if (!div || !cont || div._splitDragBound) return;
   div._splitDragBound = true;
   let dragging = false;
-  const ratioFromEvent = (ev) => {
-    const r = cont.getBoundingClientRect();
-    if (!r.width) return null;
-    const vertical = window.innerWidth <= 860;
-    if (vertical) {
-      if (!r.height) return null;
-      return (ev.clientY - r.top) / r.height;
-    }
-    return (ev.clientX - r.left) / r.width;
-  };
+  const ratioFromEvent = (ev) => FederwerkAppSplit.divider(ev, cont.getBoundingClientRect());
   const move = (ev) => {
     if (!dragging) return;
     const v = ratioFromEvent(ev);
@@ -4479,140 +4277,18 @@ window.federwerkReady = (async function boot() {
 })();
 
 /* ---------- Graph-View (SPEC-09 light, V1) ---------- */
-// V1-Limit (dokumentiert): statisches Radial-/Kreis-Layout, kein Force-Layout,
-// kein Pan/Zoom, keine Filter-/Gruppen-Farben. Knoten = Bücher (Radius nach
-// In-Degree), Kanten = [[Wikilink]]-Treffer (s. js/graph.js, DOM-frei).
-const GRAPH_W = 800, GRAPH_H = 500;
-let graphMode = 'global';
-let graphLayout = []; // [{x, y, r, node}] in GRAPH_W x GRAPH_H-Koordinaten
-
-function openGraphOverlay() {
-  const o = $('graphOverlay'); if (!o) return;
-  const sel = $('graphBookSelect');
-  if (sel) {
-    sel.innerHTML = state.books.map(b => '<option value="' + esc(b.title) + '">' + esc(b.title) + '</option>').join('');
-    const cur = openBook();
-    const want = cur ? cur.title : (state.books[0] && state.books[0].title);
-    if (want != null) sel.value = want;
-  }
-  o.classList.add('active');
-  renderGraph();
-}
-function closeGraphOverlay() {
-  const o = $('graphOverlay');
-  if (o) o.classList.remove('active');
-}
-function setGraphMode(m) {
-  graphMode = (m === 'local') ? 'local' : 'global';
-  renderGraph();
-}
-function graphNodeAt(ev) {
-  const canvas = $('graphCanvas'); if (!canvas || !graphLayout.length) return null;
-  const r = canvas.getBoundingClientRect();
-  if (!r.width || !r.height) return null;
-  return FederwerkAppCore.graphHit(graphLayout, (ev.clientX - r.left) / r.width * GRAPH_W, (ev.clientY - r.top) / r.height * GRAPH_H);
-}
+// Knoten = Bücher, Kanten = [[Wikilinks]]; Lage und Texte in Blood, Malen in host/app-graph.js.
+const graphView = FederwerkAppGraph({ books: () => state.books, current: () => openBook() });
+function openGraphOverlay() { graphView.open(); }
+function closeGraphOverlay() { graphView.close(); }
+function setGraphMode(m) { graphView.mode(m); }
+function graphNodeAt(ev) { return graphView.nodeAt(ev); }
 function onGraphClick(ev) {
   const n = graphNodeAt(ev);
   if (n && n.bookId) { closeGraphOverlay(); openBookView(n.bookId); }
 }
-function onGraphHover(ev) {
-  const canvas = $('graphCanvas'), tip = $('graphTip');
-  const n = graphNodeAt(ev);
-  if (canvas) {
-    canvas.style.cursor = n ? 'pointer' : 'default';
-    canvas.title = n ? n.title + ' – klicken zum Öffnen' : '';
-  }
-  if (tip) {
-    if (n && canvas) {
-      const r = canvas.getBoundingClientRect();
-      tip.style.display = 'block';
-      tip.textContent = n.title;
-      tip.style.left = (ev.clientX - r.left + 12) + 'px';
-      tip.style.top = (ev.clientY - r.top + 12) + 'px';
-    } else {
-      tip.style.display = 'none';
-    }
-  }
-}
-function renderGraph() {
-  const canvas = $('graphCanvas'), info = $('graphInfo');
-  if (!canvas) return;
-  const setInfo = t => { if (info) info.textContent = t; };
-  if (typeof GrimoireGraph === 'undefined') { setInfo('Graph-Modul nicht geladen.'); return; }
-  const full = GrimoireGraph.buildGraph(state.books);
-  const bG = $('graphModeGlobal'), bL = $('graphModeLocal'), dw = $('graphDepthWrap');
-  if (bG) bG.classList.toggle('picked', graphMode === 'global');
-  if (bL) bL.classList.toggle('picked', graphMode === 'local');
-  const depthEl = $('graphDepth');
-  const depth = depthEl ? (Math.min(2, Math.max(1, +depthEl.value || 1))) : 1;
-  const dl = $('graphDepthLabel');
-  if (dl) dl.textContent = String(depth);
-  if (dw) dw.style.display = graphMode === 'local' ? '' : 'none';
-  let g = full;
-  if (graphMode === 'local') {
-    const sel = $('graphBookSelect');
-    const title = sel ? sel.value : ((openBook() && openBook().title) || '');
-    g = GrimoireGraph.localGraph(full, title || '', depth);
-  }
-  const centerId = g.center;
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = GRAPH_W * dpr; canvas.height = GRAPH_H * dpr;
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, GRAPH_W, GRAPH_H);
-  let cssText = '#2a1a0e';
-  try {
-    const v = getComputedStyle(document.documentElement).getPropertyValue('--text');
-    if (v && v.trim()) cssText = v.trim();
-  } catch { /* Fallback */ }
-  setInfo(g.nodes.length + ' Knoten · ' + g.edges.length + ' Kanten' +
-    (graphMode === 'local' ? ' · lokal (Tiefe ' + depth + ')' : ' · global'));
-  graphLayout = [];
-  if (!g.nodes.length) {
-    ctx.fillStyle = cssText; ctx.font = '16px serif'; ctx.textAlign = 'center';
-    ctx.fillText(
-      graphMode === 'local' ? 'Kein Startbuch / keine Nachbarn – Buch wählen oder [[Links]] anlegen.' : 'Keine Bücher – lege zuerst ein Buch an.',
-      GRAPH_W / 2, GRAPH_H / 2);
-    return;
-  }
-  // Global ein Kreis, lokal Ringe um die Mitte; Radius nach eingehenden Links.
-  const placed = FederwerkAppCore.graphLayout(g, graphMode === 'local');
-  const pos = {};
-  for (const l of placed) if (!Number.isNaN(l.x)) pos[l.node.id] = l;
-  // Kanten (Selbstlink = kleiner Loop über dem Knoten)
-  ctx.strokeStyle = '#c9a87c'; ctx.lineWidth = 1.5;
-  g.edges.forEach(e => {
-    const a = pos[e.from], b = pos[e.to];
-    if (!a || !b) return;
-    ctx.beginPath();
-    if (e.from === e.to) {
-      ctx.arc(a.x, a.y - a.r - 9, 10, 0, 7);
-    } else {
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-    }
-    ctx.stroke();
-  });
-  // Knoten + Labels
-  ctx.textAlign = 'center';
-  g.nodes.forEach(n => {
-    const p = pos[n.id]; if (!p) return;
-    const r = p.r;
-    graphLayout.push({ x: p.x, y: p.y, r, node: n });
-    ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 7);
-    ctx.fillStyle = (graphMode === 'local' && n.id === centerId) ? '#654321' : '#8b5a2b';
-    ctx.fill();
-    ctx.strokeStyle = '#e5d5c0'; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = cssText; ctx.font = '12px serif';
-    const label = n.title.length > 18 ? n.title.slice(0, 17) + '…' : n.title;
-    ctx.fillText(label, p.x, p.y + r + 14);
-  });
-  if (g.nodes.length === 1 && !g.edges.length) {
-    ctx.fillStyle = cssText; ctx.font = '13px serif'; ctx.textAlign = 'center';
-    ctx.fillText('Noch keine [[Links]] – lege Wikilinks zwischen Büchern an.', GRAPH_W / 2, 24);
-  }
-}
+function onGraphHover(ev) { graphView.hover(ev); }
+function renderGraph() { graphView.draw(); }
 document.addEventListener('keydown', e => {
   const o = $('graphOverlay');
   if (!o || !o.classList.contains('active')) return;
@@ -4835,39 +4511,21 @@ if ('serviceWorker' in navigator) {
  * Eine Seite fuer Account, Darstellung, Sync und Liveshare. Die Inhalte
  * (Login, Sync, Live) kommen aus den vorhandenen Modulen – hier wird nur
  * geoeffnet, geschlossen und der aktive Helligkeits-Knopf markiert. */
-function openSettingsPage() {
-  const ov = document.getElementById('settingsOverlay');
-  if (!ov) return;
-  ov.classList.add('active');
-  syncSettingsPage();
-  try { if (window.FederwerkTimetable) window.FederwerkTimetable.onSettingsOpen(); } catch { /* optional */ }
-  try { if (window.FederwerkFilesUI) window.FederwerkFilesUI.refresh(true); } catch { /* optional */ }
-}
+function openSettingsPage() { FederwerkAppSettings.open(); }
 function openIservSettings() {
   document.getElementById("iservOverlay")?.classList.remove("active");
   openSettingsPage();
   document.getElementById('setIserv')?.closest('.settings-section')?.scrollIntoView({ block: 'start' });
   document.getElementById('iservServer')?.focus({ preventScroll: true });
 }
-function closeSettingsPage() {
-  const ov = document.getElementById('settingsOverlay');
-  if (ov) ov.classList.remove('active');
-}
-function syncSettingsPage() {
-  const ov = document.getElementById('settingsOverlay');
-  if (!ov) return;
-  const sch = document.documentElement.getAttribute('data-scheme') || 'auto';
-  ov.querySelectorAll('[data-settings-scheme]').forEach((b) => {
-    b.classList.toggle('picked', b.getAttribute('data-settings-scheme') === sch);
-  });
-  try { if (window.FWAutoCorrect) window.FWAutoCorrect.syncSettings(); } catch { /* optional */ }
-}
+function closeSettingsPage() { FederwerkAppSettings.close(); }
+function syncSettingsPage() { FederwerkAppSettings.sync(); }
 function setSettingsScheme(s) {
   try { if (window.FederwerkThemes) window.FederwerkThemes.setScheme(s); } catch { /* optional */ }
   syncSettingsPage();
 }
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeSettingsPage();
+  FederwerkAppSettings.key(e);
 });
 
 /* ---------- Bibliothek: Suche und Plus-FAB ----------

@@ -1,0 +1,243 @@
+/// Geteilte Ansicht: Zustandsuebergaenge wie `js/split.js` und die Leisten beider Bereiche.
+///
+/// Das Objekt selbst bleibt in JavaScript, weil die App seine Felder ueberall direkt liest;
+/// jede Aenderung rechnet `step`.
+namespace federapp.app_split
+
+@derive(std.Json)
+pub struct Pane { bookId: Option<str> = .None, pageId: Option<str> = .None }
+@derive(std.Json)
+pub struct Split { enabled: bool, active: u64, ratio: f64, panes: Vec<Pane> }
+@derive(std.Json)
+struct Ask {
+    what: str,
+    split: Split,
+    idx: u64,
+    book: Option<str>,
+    page: Option<str>,
+    ratio: Option<f64>,
+}
+
+/// Leer zaehlt wie nicht vorhanden (`x || null`).
+priv fn some(x: Option<str>) -> Option<str> { if x is .Some(s) && !s.is_empty() { .Some(s.clone()) } else { .None } }
+priv fn clamp(r: Option<f64>) -> f64 {
+    let v = r ?? return 0.5
+    if !std.f64.is_finite(v) { return 0.5 }
+    (0.8f64).minimum((0.2f64).maximum(v))
+}
+priv fn side(i: u64) -> u64 { if i == 1 { 1 } else { 0 } }
+
+priv fn change(mut s: Split, q: Ask) {
+    match q.what {
+        "active" => s.active = side(q.idx),
+        "doc" => s.panes[side(q.idx)] = Pane { bookId: some(q.book), pageId: some(q.page) },
+        "on" => {
+            s.enabled = true
+            if some(q.book) is .Some(b) { s.panes[1] = Pane { bookId: .Some(b.clone()), pageId: some(q.page) } }
+            else if some(s.panes[1].bookId) is .None { s.panes[1] = s.panes[0].clone() }
+        },
+        "off" => {
+            s.panes[0] = s.panes[side(q.idx)].clone()
+            s.panes[1] = Pane {}
+            s.enabled = false
+            s.active = 0
+        },
+        "swap" => {
+            let left = s.panes[0].clone()
+            s.panes[0] = s.panes[1].clone()
+            s.panes[1] = left
+            s.active = if s.active == 1 { 0 } else { 1 }
+        },
+        "ratio" => s.ratio = clamp(q.ratio),
+        // Gespeicherter Stand: Felder hat die Huelle schon auf ihre Art geprueft.
+        "restore" => {
+            s.ratio = clamp(q.ratio)
+            if !s.enabled { s.active = 0 }
+        },
+        _ => {},
+    }
+}
+/// Operation 654.
+pub fn step(input: str) -> Option<str> {
+    let q = std.json.decode<Ask>(input) ?? return .None
+    if q.split.panes.len() != 2 { return .None }
+    let s = Split { enabled: q.split.enabled, active: q.split.active, ratio: q.split.ratio, panes: q.split.panes.clone() }
+    change(mut s, q)
+    .Some(std.json.encode(s))
+}
+
+/// Operation 655, Anteil des linken Bereichs aus der Zeigerlage; NaN = noch kein Mass.
+/// Eingabe: x, y, links, oben, Breite, Hoehe, Fensterbreite. Schmal liegen die Bereiche uebereinander.
+pub fn divider(b: [u8]) -> f64 {
+    let v = federapp.app_history.first(b, 7)
+    if v[4] == 0.0 { return std.f64.NAN }
+    if v[6] <= 860.0 { return if v[5] == 0.0 { std.f64.NAN } else { (v[1] - v[3]) / v[5] } }
+    (v[0] - v[2]) / v[4]
+}
+
+/// Was der Stand nach dem Laden noch zeigt: geloeschte Buecher und Seiten fallen weg.
+@derive(std.Json)
+struct Known { bookId: Option<str>, pageId: Option<str>, book: bool, page: bool, first: Option<str> }
+@derive(std.Json)
+struct Loaded { enabled: bool, active: u64, panes: Vec<Known>, openBook: Option<str>, openPage: Option<str> }
+@derive(std.Json)
+struct Fixed { active: u64, panes: Vec<Pane> }
+/// Operation 656.
+pub fn repair(input: str) -> Option<str> {
+    let q = std.json.decode<Loaded>(input) ?? return .None
+    let panes: Vec<Pane> = []
+    for p in q.panes {
+        panes.push(
+            if some(p.bookId) is .None { Pane { bookId: p.bookId.clone(), pageId: p.pageId.clone() } }
+            else if !p.book { Pane {} }
+            else { Pane { bookId: p.bookId.clone(), pageId: if p.page { p.pageId.clone() } else { p.first.clone() } } },
+        )
+    }
+    if panes.len() != 2 { return .None }
+    if some(panes[0].bookId) is .None { panes[0] = Pane { bookId: q.openBook.clone(), pageId: q.openPage.clone() } }
+    .Some(std.json.encode(Fixed { active: if q.enabled { q.active } else { 0 }, panes }))
+}
+
+// ---------- Rahmen ----------
+
+pub struct Frame { on: bool = false, active: u64 = 0, ratio: f64 = 0.5 }
+
+priv fn slot(selector: str, move attrs: Vec<(str, str)>) -> federapp.dom.Node { federapp.dom.el(selector, attrs, []) }
+priv fn yes(b: bool) -> str { if b { "true" } else { "false" } }
+/// `Math.round`: halbe nach oben.
+priv fn percent(x: f64) -> str { "${(x * 100.0 + 0.5).floor().to_i64()}" }
+
+impl federapp.ui.Component for Frame {
+    fn update(mut s: Frame, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let _ = fx.len()
+        if e.msg != "show" { return }
+        s.on = e.flag("on")
+        s.active = side((e.num("active") ?? 0.0).to_u64())
+        s.ratio = e.num("ratio") ?? 0.5
+    }
+    fn view(s: Frame) -> federapp.dom.Elem {
+        let hide = if s.on { "" } else { "display: none;" }
+        let grow = "flex-grow: ${percent(1.0 - s.ratio)};"
+        federapp.dom.Elem { tag: "div", kids: [
+            slot("body", [("class:split-on", yes(s.on))]),
+            slot("#pane0", [("class:active", yes(s.active == 0)), ("style", "flex-grow: ${percent(s.ratio)};")]),
+            slot("#pane1", [("class:active", yes(s.active == 1 && s.on)), ("style", if s.on { grow } else { "display: none; $grow" })]),
+            slot("#splitDivider", [("style", hide.clone())]),
+            slot("#splitSwap", [("style", hide.clone())]),
+            slot("#splitClose", [("style", hide.clone())]),
+            slot("#splitRatioWrap", [("style", "${hide}align-items: center; gap: 6px; margin: 0px;")]),
+            slot("#splitToggle", [("class:picked", yes(s.on))]),
+            slot("#splitRatio", [("value", percent(s.ratio))]),
+        ] }
+    }
+}
+
+// ---------- Kopfleiste eines Bereichs ----------
+
+@derive(std.Json)
+struct Choice { id: str, name: str }
+@derive(std.Json)
+struct Group { label: str, items: Vec<Choice> }
+@derive(std.Json)
+struct Format { id: str, width: f64, height: f64 }
+
+/// `books`, `title`, `format` fehlen, solange der Nutzer das Feld gerade benutzt.
+pub struct Doc {
+    suffix: str = "",
+    papers: Vec<Group> = [],
+    formats: Vec<Choice> = [],
+    books: Vec<Choice> = [],
+    book: str = "",
+    title: str = "",
+    paper: str = "",
+    /// Kennung einer Vorgabe, `__auto` = Buchvorlage, `__custom` = eigenes Mass.
+    format: str = "__auto",
+    custom: str = "",
+}
+@derive(std.Json)
+struct Init { suffix: str, papers: Vec<Group>, formats: Vec<Choice> }
+@derive(std.Json)
+struct Size { w: f64, h: f64, known: Option<str> }
+
+priv fn read<T: std.Json>(e: federapp.ui.Event, key: str) -> Option<T> {
+    let v = e.data.get_view(key) ?? return .None
+    if v.is_null() { return .None }
+    let x = std.json.decode<T>(v.encode()) ?? return .None
+    .Some(x)
+}
+priv fn option(id: str, name: str) -> federapp.dom.Node { federapp.dom.el("option", [("value", id.clone())], [federapp.dom.text(name)]).key(id) }
+
+impl federapp.ui.Component for Doc {
+    fn update(mut s: Doc, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let _ = fx.len()
+        match e.msg {
+            "" => {
+                let i = std.json.decode<Init>(e.data.encode()) ?? return
+                s.suffix = i.suffix
+                s.papers = i.papers
+                s.formats = i.formats
+            },
+            "books" => {
+                if read<Vec<Choice>>(e, "books") is .Some(list) { s.books = list; s.book = e.text("book") }
+            },
+            "show" => {
+                s.title = e.text("title")
+                s.paper = e.text("paper")
+                if e.flag("formatBusy") { return }
+                match read<Size>(e, "size") {
+                    .None => { s.format = "__auto"; s.custom = "" },
+                    .Some(z) => match z.known {
+                        .Some(k) => { s.format = k.clone(); s.custom = "" },
+                        .None => {
+                            s.format = "__custom"
+                            s.custom = "Bildformat ${federapp.value.number(z.w)}×${federapp.value.number(z.h)}"
+                        },
+                    },
+                }
+            },
+            _ => {},
+        }
+    }
+    fn view(s: Doc) -> federapp.dom.Elem {
+        let books: Vec<federapp.dom.Node> = []
+        for b in s.books { books.push(option(b.id, if b.name.is_empty() { "Unbenannt" } else { b.name })) }
+        if books.is_empty() { books.push(option("", "– keine Bücher –")) }
+        let papers: Vec<federapp.dom.Node> = []
+        for g in s.papers {
+            let kids: Vec<federapp.dom.Node> = []
+            for p in g.items { kids.push(option(p.id, p.name)) }
+            papers.push(federapp.dom.el("optgroup", [("label", g.label.clone())], kids).key(g.label))
+        }
+        let formats: Vec<federapp.dom.Node> = []
+        if !s.custom.is_empty() { formats.push(federapp.dom.el("option", [("data-custom", "1"), ("value", "__custom")], [federapp.dom.text(s.custom)]).key("__custom")) }
+        for f in s.formats { formats.push(option(f.id, f.name)) }
+        federapp.dom.Elem { tag: "div", kids: [
+            federapp.dom.el("#bookSelect${s.suffix}", [("value", s.book.clone())], books),
+            federapp.dom.el("#bookTitle${s.suffix}", [("value", s.title.clone())], []),
+            federapp.dom.el("#paperSelect${s.suffix}", [("value", s.paper.clone())], papers),
+            federapp.dom.el("#pageFormat${s.suffix}", [("value", s.format.clone())], formats),
+        ] }
+    }
+}
+
+test "Uebergaenge wie im Original" {
+    let base = Split { enabled: false, active: 0, ratio: 0.5, panes: [Pane { bookId: .Some("a"), pageId: .Some("1") }, Pane {}] }
+    let ask = Ask { what: "on", split: Split { enabled: false, active: 0, ratio: 0.5, panes: [] }, idx: 0, book: .None, page: .None, ratio: .None }
+    change(mut base, ask)
+    assert base.enabled && base.panes[1].bookId == .Some("a")
+    ask.what = "doc"
+    ask.idx = 1
+    ask.book = .Some("b")
+    change(mut base, ask)
+    ask.what = "swap"
+    change(mut base, ask)
+    assert base.active == 1 && base.panes[0].bookId == .Some("b")
+    ask.what = "off"
+    change(mut base, ask)
+    assert !base.enabled && base.panes[0].bookId == .Some("a") && base.panes[1].bookId is .None
+    assert clamp(.Some(0.1)) == 0.2 && clamp(.Some(std.f64.NAN)) == 0.5 && clamp(.None) == 0.5
+}
+test "geloeschte Seite und geloeschtes Buch" {
+    let r = repair(r#"{"enabled":false,"active":1,"panes":[{"bookId":"x","pageId":"1","book":false,"page":false,"first":null},{"bookId":"b","pageId":"weg","book":true,"page":false,"first":"p1"}],"openBook":"o","openPage":"q"}"#) ?? ""
+    assert r == r#"{"active":0,"panes":[{"bookId":"o","pageId":"q"},{"bookId":"b","pageId":"p1"}]}"#
+}

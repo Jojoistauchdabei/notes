@@ -1,0 +1,52 @@
+/// Ordner anlegen, umbenennen, loeschen: Fragen, Pruefungen und Reihenfolge. Die Antwort
+/// traegt immer mit, wozu sie gehoert; mehrere Vorgaenge stoeren sich deshalb nicht.
+namespace federapp.app_folders_ui
+
+pub struct State {}
+
+priv fn s(v: str) -> std.json.Value { federapp.ui.str_of(v) }
+priv fn ask(mut fx: Vec<federapp.ui.Fx>, what: str, id: str, text: str, given: str, title: str) {
+    fx.push(federapp.ui.fx("folder-prompt", federapp.ui.obj([("what", s(what)), ("id", s(id)), ("text", s(text)), ("given", s(given)), ("title", s(title)), ("max", federapp.ui.num_of(60.0))]), "named"))
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut st: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        st = State {}
+        match e.msg {
+            // Ohne Angabe im gerade offenen Ordner; den kennt die Huelle samt Namen.
+            "create" => {
+                if e.flag("missing") { return }
+                let parent = e.text("parent")
+                let where = if parent.is_empty() { "" } else { " in „${e.text("name")}“" }
+                ask(mut fx, "create", parent, "Neuer Ordner$where – Name:", "", "Neuer Ordner")
+            },
+            "rename" => ask(mut fx, "rename", e.text("id"), "Ordner umbenennen:", e.text("name"), "Ordner umbenennen"),
+            "named" => {
+                let name = federapp.text.trim(e.text("name"))
+                if name.is_empty() { return }
+                federapp.ui.tell(mut fx, "folder-${e.text("what")}", federapp.ui.obj([("id", s(e.text("id"))), ("name", s(name))]))
+            },
+            "delete" => {
+                let n = (e.num("inside") ?? 0.0).to_u64()
+                let extra = if n > 0 { " (inkl. $n Unterordner)" } else { "" }
+                let text = "Ordner „${e.text("name")}“$extra löschen? Bücher bleiben erhalten (werden zu „Unsortiert“)."
+                fx.push(federapp.ui.fx("folder-confirm", federapp.ui.obj([("id", s(e.text("id"))), ("text", s(text)), ("title", s("Ordner löschen"))]), "confirmed"))
+            },
+            "confirmed" => if e.flag("ok") { federapp.ui.tell(mut fx, "folder-delete", federapp.ui.obj([("id", s(e.text("id")))])) },
+            _ => {},
+        }
+    }
+    fn view(st: State) -> federapp.dom.Elem {
+        let _ = st
+        federapp.dom.Elem { tag: "div" }
+    }
+}
+
+test "leerer Name legt nichts an" {
+    let st = State {}
+    let fx: Vec<federapp.ui.Fx> = []
+    federapp.ui.Component.update(mut st, federapp.ui.Event { msg: "named", data: std.json.Value.parse(r#"{"what":"create","id":"","name":"  \u00a0 "}"#)? }, mut fx)
+    assert fx.is_empty()
+    federapp.ui.Component.update(mut st, federapp.ui.Event { msg: "named", data: std.json.Value.parse(r#"{"what":"create","id":"p","name":" Schule "}"#)? }, mut fx)
+    assert fx[0].run == "folder-create" && fx[0].args.encode() == r#"{"id":"p","name":"Schule"}"#
+}

@@ -104,6 +104,14 @@ pub enum Any {
     LibraryActivity(federapp.library.Activity),
     PageRail(federapp.app_views.Rail),
     CraftApps(federapp.app_views.Apps),
+    AppSettings(federapp.app_settings.State),
+    SplitFrame(federapp.app_split.Frame),
+    SplitDoc(federapp.app_split.Doc),
+    FolderDialogs(federapp.app_folders_ui.State),
+    ConflictBanner(federapp.app_conflicts.Banner),
+    ConflictReview(federapp.app_conflicts.Review),
+    GraphPanel(federapp.app_graph.Panel),
+    GraphTip(federapp.app_graph.Tip),
 }
 
 priv fn create(name: str) -> Option<Any> {
@@ -148,6 +156,14 @@ priv fn create(name: str) -> Option<Any> {
         "library-activity" => .Some(.LibraryActivity(federapp.library.Activity {})),
         "page-rail" => .Some(.PageRail(federapp.app_views.Rail {})),
         "craft-apps" => .Some(.CraftApps(federapp.app_views.Apps {})),
+        "app-settings" => .Some(.AppSettings(federapp.app_settings.State {})),
+        "split-frame" => .Some(.SplitFrame(federapp.app_split.Frame {})),
+        "split-doc" => .Some(.SplitDoc(federapp.app_split.Doc {})),
+        "folder-dialogs" => .Some(.FolderDialogs(federapp.app_folders_ui.State {})),
+        "conflict-banner" => .Some(.ConflictBanner(federapp.app_conflicts.Banner {})),
+        "conflict-review" => .Some(.ConflictReview(federapp.app_conflicts.Review {})),
+        "graph-panel" => .Some(.GraphPanel(federapp.app_graph.Panel {})),
+        "graph-tip" => .Some(.GraphTip(federapp.app_graph.Tip {})),
         _ => .None,
     }
 }
@@ -193,6 +209,14 @@ priv fn Any.update(move a: Any, e: Event, mut fx: Vec<Fx>) -> Any {
         .LibraryActivity(s) => { Component.update(mut s, e, mut fx); .LibraryActivity(s) },
         .PageRail(s) => { Component.update(mut s, e, mut fx); .PageRail(s) },
         .CraftApps(s) => { Component.update(mut s, e, mut fx); .CraftApps(s) },
+        .AppSettings(s) => { Component.update(mut s, e, mut fx); .AppSettings(s) },
+        .SplitFrame(s) => { Component.update(mut s, e, mut fx); .SplitFrame(s) },
+        .SplitDoc(s) => { Component.update(mut s, e, mut fx); .SplitDoc(s) },
+        .FolderDialogs(s) => { Component.update(mut s, e, mut fx); .FolderDialogs(s) },
+        .ConflictBanner(s) => { Component.update(mut s, e, mut fx); .ConflictBanner(s) },
+        .ConflictReview(s) => { Component.update(mut s, e, mut fx); .ConflictReview(s) },
+        .GraphPanel(s) => { Component.update(mut s, e, mut fx); .GraphPanel(s) },
+        .GraphTip(s) => { Component.update(mut s, e, mut fx); .GraphTip(s) },
     }
 }
 priv fn Any.view(a: Any) -> federapp.dom.Elem {
@@ -237,6 +261,14 @@ priv fn Any.view(a: Any) -> federapp.dom.Elem {
         .LibraryActivity(s) => Component.view(s),
         .PageRail(s) => Component.view(s),
         .CraftApps(s) => Component.view(s),
+        .AppSettings(s) => Component.view(s),
+        .SplitFrame(s) => Component.view(s),
+        .SplitDoc(s) => Component.view(s),
+        .FolderDialogs(s) => Component.view(s),
+        .ConflictBanner(s) => Component.view(s),
+        .ConflictReview(s) => Component.view(s),
+        .GraphPanel(s) => Component.view(s),
+        .GraphTip(s) => Component.view(s),
     }
 }
 

@@ -1,0 +1,47 @@
+/// Einstellungsseite: offen oder zu und welche Helligkeit markiert ist. Die Abschnitte selbst
+/// gehoeren anderen Modulen; sie werden beim Oeffnen nur angestossen.
+namespace federapp.app_settings
+
+pub struct State { open: bool = false, scheme: str = "" }
+
+priv fn place(selector: str, class: str, on: bool) -> federapp.dom.Node {
+    federapp.dom.el(selector, [("class:$class", if on { "true" } else { "false" })], [])
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "open" => {
+                s.open = true
+                s.scheme = e.text("scheme")
+                federapp.ui.tell(mut fx, "settings-shown", .Null)
+                federapp.ui.tell(mut fx, "settings-opened", .Null)
+            },
+            "sync" => {
+                s.scheme = e.text("scheme")
+                federapp.ui.tell(mut fx, "settings-shown", .Null)
+            },
+            "close" => s.open = false,
+            "key" => if e.text("key") == "Escape" { s.open = false },
+            _ => {},
+        }
+    }
+    fn view(s: State) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = [place("#settingsOverlay", "active", s.open)]
+        for name in ["auto", "light", "dark"] { kids.push(place("#settingsOverlay [data-settings-scheme=\"$name\"]", "picked", s.scheme == name)) }
+        federapp.dom.Elem { tag: "div", kids }
+    }
+}
+
+test "nur Escape schliesst" {
+    let s = State {}
+    let fx: Vec<federapp.ui.Fx> = []
+    let ev = event("open", r#"{"scheme":"dark"}"#)
+    federapp.ui.Component.update(mut s, ev, mut fx)
+    assert s.open && fx.len() == 2
+    federapp.ui.Component.update(mut s, event("key", r#"{"key":"a"}"#), mut fx)
+    assert s.open
+    federapp.ui.Component.update(mut s, event("key", r#"{"key":"Escape"}"#), mut fx)
+    assert !s.open
+}
+priv fn event(msg: str, data: str) -> federapp.ui.Event { federapp.ui.Event { msg: msg.clone(), data: std.json.Value.parse(data) ?? .Null } }

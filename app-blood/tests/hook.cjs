@@ -28,14 +28,16 @@ if (process.env.FW_ORIGINAL !== '1') {
   const whitebox = new Set(['iserv.js', 'timetable.js', 'learn.js', 'flash-ui.js']);
   for (const f of fs.readdirSync(host)) if (!whitebox.has(f) && fs.existsSync(js + f)) ported.set(read(js + f, 'utf8'), path.join(host, f));
   const swap = (code) => (ported.has(code) ? read(ported.get(code), 'utf8') : code);
+  // review-findings prueft das innerHTML der Konfliktleiste, die Huelle vergleicht tests/browser/steps-parts.js.
   // app.js wird in Ausschnitten ausgefuehrt: dort gleich beim Lesen die Huelle liefern und
   // ihre Hilfe in jeden Kontext legen (auch global, fuer new Function).
   if (fs.existsSync(path.join(host, 'app.js'))) {
-    fs.readFileSync = function (file, ...rest) { return read.call(this, typeof file === 'string' && path.resolve(file) === js + 'app.js' ? path.join(host, 'app.js') : file, ...rest); };
+    fs.readFileSync = function (file, ...rest) { return read.call(this, typeof file === 'string' && path.resolve(file) === js + 'app.js' && !/review-findings\.test\.js$/.test(process.argv[1] || '') ? path.join(host, 'app.js') : file, ...rest); };
     globalThis.FederwerkAppCore = require('../host/app-core.js');
+    for (const part of ['settings', 'split', 'folders', 'conflicts', 'graph']) require('../host/app-' + part + '.js');
   }
   const runtime = (ctx) => {
-    if (ctx && globalThis.FederwerkAppCore && !('FederwerkAppCore' in ctx)) Object.defineProperty(ctx, 'FederwerkAppCore', { value: globalThis.FederwerkAppCore, configurable: true, writable: true });
+    if (ctx && globalThis.FederwerkAppCore && !('FederwerkAppCore' in ctx)) for (const name of Object.keys(globalThis)) if (/^FederwerkApp[A-Z]/.test(name)) Object.defineProperty(ctx, name, { value: globalThis[name], configurable: true, writable: true });
     if (!ctx || ctx.FederDom) return ctx;
     const Dom = require('../host/dom.js');
     // Attrappen ohne echte Kindknoten bekommen den Baum in ein Ersatz-Element.

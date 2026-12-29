@@ -1,0 +1,105 @@
+/// Graph-Ansicht: Steuerung, Beschriftungen und Hinweise. Die Lage der Knoten rechnet
+/// `federapp.app_layout`, gemalt wird in der Huelle.
+namespace federapp.app_graph
+
+pub struct Panel {
+    open: bool = false,
+    local: bool = false,
+    depth: u64 = 1,
+    titles: Vec<str> = [],
+    chosen: str = "",
+    info: str = "",
+}
+@derive(std.Json)
+struct Built { titles: Vec<str>, edges: u64 }
+
+priv fn slot(selector: str, move attrs: Vec<(str, str)>, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el(selector, attrs, kids) }
+priv fn yes(b: bool) -> str { if b { "true" } else { "false" } }
+
+/// Hoechstens 18 Zeichen, gezaehlt wie in JavaScript.
+priv fn label(title: str) -> str {
+    if federapp.text.units16(title, title.len()) > 18 { "${federapp.text.head16(title, 17)}…" } else { title.clone() }
+}
+/// Hinweis statt oder neben den Knoten: (Text, Schriftgrad, Hoehe).
+priv fn notice(local: bool, nodes: u64, edges: u64) -> (str, u64, u64) {
+    if nodes == 0 {
+        return (if local { "Kein Startbuch / keine Nachbarn – Buch wählen oder [[Links]] anlegen." } else { "Keine Bücher – lege zuerst ein Buch an." }, 16, 250)
+    }
+    if nodes == 1 && edges == 0 { return ("Noch keine [[Links]] – lege Wikilinks zwischen Büchern an.", 13, 24) }
+    ("", 0, 0)
+}
+
+impl federapp.ui.Component for Panel {
+    fn update(mut s: Panel, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "open" => {
+                s.open = true
+                s.titles = std.json.decode<Vec<str>>((e.data.get("titles") ?? .Null).encode()) ?? []
+                s.chosen = e.text("chosen")
+            },
+            "close" => s.open = false,
+            "mode" => s.local = e.text("mode") == "local",
+            // `+wert || 1`, begrenzt auf 1 bis 2.
+            "draw" => {
+                let d = e.num("depth") ?? 1.0
+                s.depth = if d >= 2.0 { 2 } else { 1 }
+                s.chosen = e.text("chosen")
+                fx.push(federapp.ui.fx("graph-build", federapp.ui.obj([("local", federapp.ui.bool_of(s.local)), ("title", federapp.ui.str_of(s.chosen)), ("depth", federapp.ui.num_of(s.depth.to_f64()))]), "built"))
+            },
+            "built" => {
+                let g = std.json.decode<Built>(e.data.encode()) ?? return
+                let n = g.titles.len()
+                s.info = "$n Knoten · ${g.edges} Kanten${if s.local { " · lokal (Tiefe ${s.depth})" } else { " · global" }}"
+                let labels: Vec<std.json.Value> = []
+                for t in g.titles { labels.push(federapp.ui.str_of(label(t))) }
+                let hint = notice(s.local, n, g.edges)
+                federapp.ui.tell(mut fx, "graph-paint", federapp.ui.object([("local", federapp.ui.bool_of(s.local)), ("labels", federapp.ui.list(labels)), ("notice", federapp.ui.str_of(hint.0)), ("size", federapp.ui.num_of(hint.1.to_f64())), ("y", federapp.ui.num_of(hint.2.to_f64()))]))
+            },
+            _ => {},
+        }
+    }
+    fn view(s: Panel) -> federapp.dom.Elem {
+        let books: Vec<federapp.dom.Node> = []
+        for t in s.titles { books.push(federapp.dom.el("option", [("value", t.clone())], [federapp.dom.text(t)])) }
+        let select: Vec<(str, str)> = [("value", s.chosen.clone())]
+        federapp.dom.Elem { tag: "div", kids: [
+            slot("#graphOverlay", [("class:active", yes(s.open))], []),
+            slot("#graphModeGlobal", [("class:picked", yes(!s.local))], []),
+            slot("#graphModeLocal", [("class:picked", yes(s.local))], []),
+            slot("#graphDepthWrap", [("style", if s.local { "align-items: center; gap: 6px;" } else { "align-items: center; gap: 6px; display: none;" })], []),
+            slot("#graphDepthLabel", [], [federapp.dom.text("${s.depth}")]),
+            slot("#graphInfo", [], [federapp.dom.text(s.info)]),
+            slot("#graphBookSelect", select, books),
+        ] }
+    }
+}
+
+/// Eigenes Bauteil: beim Zeigen darf nicht jedes Mal die Buecherliste verglichen werden.
+pub struct Tip { title: Option<str> = .None, x: str = "", y: str = "" }
+impl federapp.ui.Component for Tip {
+    fn update(mut s: Tip, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let _ = fx.len()
+        if e.msg == "leave" || !e.flag("hit") { s.title = .None; return }
+        s.title = .Some(e.text("title"))
+        s.x = federapp.value.number((e.num("x") ?? 0.0) + 12.0)
+        s.y = federapp.value.number((e.num("y") ?? 0.0) + 12.0)
+    }
+    fn view(s: Tip) -> federapp.dom.Elem {
+        let box = "position: absolute; pointer-events: none; background: var(--surface-strong); border: 1px solid var(--border); padding: 2px 8px; font-size: 13px; z-index: 5;"
+        let text = s.title ?? ""
+        let hit = s.title is .Some(_)
+        let title = if hit { "$text – klicken zum Öffnen" } else { "" }
+        let at = if s.x.is_empty() { "" } else { " left: ${s.x}px; top: ${s.y}px;" }
+        let tip = "display: ${if hit { "block" } else { "none" }}; $box$at"
+        federapp.dom.Elem { tag: "div", kids: [
+            slot("#graphCanvas", [("style", if hit { "cursor: pointer;" } else { "cursor: default;" }), ("title", title)], []),
+            slot("#graphTip", [("style", tip)], [federapp.dom.text(text)]),
+        ] }
+    }
+}
+
+test "Beschriftung und Hinweise" {
+    assert label("Achtzehn Zeichen ok") == "Achtzehn Zeichen …"
+    assert label("kurz") == "kurz"
+    assert notice(true, 0, 0).2 == 250 && notice(false, 1, 0).1 == 13 && notice(false, 1, 1).0.is_empty()
+}

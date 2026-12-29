@@ -1,0 +1,205 @@
+/// Sync-Konflikte: Leiste in der Bibliothek und Dialog zum Vergleichen und Loesen.
+/// Buecher und Seiten bleiben in der Huelle; hierher kommen nur Beschreibungen.
+namespace federapp.app_conflicts
+
+priv fn t(s: str) -> federapp.dom.Node { federapp.dom.text(s) }
+priv fn el(tag: str, move attrs: Vec<(str, str)>, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el(tag, attrs, kids) }
+
+// ---------- Leiste ----------
+
+pub struct Banner { count: u64 = 0, only: bool = false }
+
+impl federapp.ui.Component for Banner {
+    fn update(mut s: Banner, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "show" => { s.count = (e.num("count") ?? 0.0).to_u64(); s.only = e.flag("only") },
+            "only" => {
+                federapp.ui.tell(mut fx, "stop", .Null)
+                federapp.ui.tell(mut fx, "conflict-filter", .Null)
+            },
+            "review" => federapp.ui.tell(mut fx, "conflict-review", .Null),
+            _ => {},
+        }
+    }
+    fn view(s: Banner) -> federapp.dom.Elem {
+        if s.count == 0 { return federapp.dom.Elem { tag: "div", kids: [el("#conflictBanner", [("style", "display: none;")], [])] } }
+        let label = if s.count == 1 { "1 Konflikt-Kopie" } else { "${s.count} Konflikt-Kopien" }
+        federapp.dom.Elem { tag: "div", kids: [el("#conflictBanner", [("style", "display: flex;")], [
+            el("span", [("class", "conflict-banner-dot"), ("aria-hidden", "true")], []),
+            el("span", [], [t("⚠ $label – Sync-Konflikt, lokale Version als Kopie behalten.")]),
+            el("span", [("style", "flex: 1 1 0%;")], []),
+            federapp.dom.button(if s.only { "mini-button picked" } else { "mini-button" }, "Anzeigen", "only").attr("aria-label", "Konflikt-Kopien anzeigen"),
+            federapp.dom.button("mini-button", "Vergleichen und lösen", "review"),
+        ])] }
+    }
+}
+
+// ---------- Dialog ----------
+
+@derive(std.Json)
+struct Book { title: str, office: str, drawing: bool, cards: u64, pages: u64 }
+@derive(std.Json)
+struct Page { title: str, texts: Vec<str>, strokes: u64, images: u64 }
+@derive(std.Json)
+struct Row { changed: bool, local: Option<Page>, cloud: Option<Page> }
+@derive(std.Json)
+struct Open { copies: Vec<str>, at: u64, copy: Book, source: Option<Book>, rows: Vec<Row> }
+
+/// Aufgeklappte Inhalte; `row` = Zeile oder `whole` fuer das ganze Dokument.
+struct Filled { row: u64, local: str, cloud: str }
+const WHOLE: u64 = 4294967295
+
+pub struct Review {
+    data: Option<Open> = .None,
+    title: str = "",
+    choices: Vec<str> = [],
+    filled: Vec<Filled> = [],
+    status: str = "",
+}
+
+/// Titel ohne ` (Konflikt …)` am Ende.
+priv fn plain(title: str) -> str {
+    let s = federapp.text.trim(title)
+    let out = s.clone()
+    if s.ends_with(")") {
+        let body = s[0..s.len() - 1]
+        let from: u64 = 0
+        for i in 0..body.len() { if body.byte(i) == ')' { from = i + 1 } }
+        let at = body.find_from("(Konflikt ", from) ?? std.u64.MAX
+        if at != std.u64.MAX { out = federapp.text.trim(s[0..at]) }
+    }
+    if out.is_empty() { "Notizen" } else { out }
+}
+priv fn describe(b: Book) -> str {
+    if !b.office.is_empty() { b.office.clone() } else if b.drawing { "Zeichnung" } else if b.cards > 0 { "${b.cards} Karten" } else { "${b.pages} Seiten" }
+}
+priv fn preview(p: Option<Page>) -> str {
+    let .Some(x) = p else { return "Fehlt" }
+    let parts: Vec<str> = []
+    if !x.title.is_empty() { parts.push(x.title.clone()) }
+    for s in x.texts { if !s.is_empty() { parts.push(s.clone()) } }
+    parts.push("${x.strokes} Striche")
+    parts.push("${x.images} Bilder")
+    std.text.join(parts, " · ")
+}
+priv fn mergeable(d: Open) -> bool {
+    for r in d.rows { if r.changed { return true } }
+    false
+}
+
+priv fn details(s: Review, row: u64) -> federapp.dom.Node {
+    let kids: Vec<federapp.dom.Node> = [federapp.dom.say("summary", "", "Inhalte im Detail vergleichen")]
+    for f in s.filled {
+        if f.row != row { continue }
+        kids.push(federapp.dom.say("strong", "", "Lokal"))
+        kids.push(federapp.dom.say("pre", "", f.local))
+        kids.push(federapp.dom.say("strong", "", "Cloud"))
+        kids.push(federapp.dom.say("pre", "", f.cloud))
+    }
+    el("details", [], kids).on("toggle", "details:$row")
+}
+priv fn side(label: str, p: Option<Page>) -> federapp.dom.Node {
+    let kids: Vec<federapp.dom.Node> = [federapp.dom.say("strong", "", label)]
+    if p is .Some(x) && x.strokes > 0 { kids.push(el("canvas", [], [])) }
+    kids.push(federapp.dom.say("p", "", preview(p)))
+    el("div", [], kids)
+}
+priv fn choice(value: str, label: str) -> federapp.dom.Node { el("option", [("value", value.clone())], [t(label)]) }
+
+impl federapp.ui.Component for Review {
+    fn update(mut s: Review, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let cut = e.msg.find(":") ?? e.msg.len()
+        let what = e.msg[0..cut].clone()
+        let rest = if cut < e.msg.len() { e.msg[cut + 1..e.msg.len()].clone() } else { "" }
+        match what {
+            "" => {
+                let d = std.json.decode<Open>(e.data.encode()) ?? return
+                s = Review { title: plain(d.copy.title) }
+                for _ in 0..d.rows.len() { s.choices.push("") }
+                s.data = .Some(d)
+            },
+            "close" => federapp.ui.tell(mut fx, "conflict-close", .Null),
+            "switch" => federapp.ui.tell(mut fx, "conflict-switch", .Null),
+            "pick" => {
+                let i = std.num.parse_u64(rest) ?? return
+                if i < s.choices.len() { s.choices[i] = e.text("value") }
+            },
+            // Erst beim Aufklappen: ganze Seiten als Text koennen gross sein.
+            "details" => {
+                let row = std.num.parse_u64(rest) ?? return
+                for f in s.filled { if f.row == row { return } }
+                fx.push(federapp.ui.fx("conflict-details", federapp.ui.obj([("row", federapp.ui.num_of(row.to_f64()))]), "filled"))
+            },
+            "filled" => s.filled.push(Filled { row: (e.num("row") ?? 0.0).to_u64(), local: e.text("local"), cloud: e.text("cloud") }),
+            "apply" => fx.push(federapp.ui.fx("conflict-check", federapp.ui.obj([("mode", federapp.ui.str_of(rest))]), "checked")),
+            "checked" => {
+                if e.flag("running") { s.status = "Sync läuft. Bitte danach erneut anwenden."; return }
+                if e.flag("stale") { s.status = "Die Dateien haben sich geändert. Bitte den Vergleich neu öffnen."; return }
+                let picked: Vec<std.json.Value> = []
+                for c in s.choices { picked.push(federapp.ui.str_of(c)) }
+                fx.push(federapp.ui.fx("conflict-apply", federapp.ui.object([("mode", federapp.ui.str_of(e.text("mode"))), ("title", federapp.ui.str_of(s.title)), ("choices", federapp.ui.list(picked))]), "applied"))
+            },
+            "applied" => if e.text("error").is_empty() { federapp.ui.tell(mut fx, "conflict-close", .Null) } else { s.status = e.text("error") },
+            _ => {},
+        }
+    }
+
+    fn view(s: Review) -> federapp.dom.Elem {
+        let attrs: Vec<(str, str)> = [("class", "conflict-review"), ("aria-label", "Sync-Konflikt lösen")]
+        let .Some(d) = s.data else { return federapp.dom.Elem { tag: "dialog", attrs } }
+        let copies: Vec<federapp.dom.Node> = []
+        for i in 0..d.copies.len() { copies.push(el("option", [("selected", if i == d.at { "true" } else { "false" })], [t(d.copies[i])])) }
+        let kids: Vec<federapp.dom.Node> = [
+            federapp.dom.button("mini-button", "Schließen", "close"),
+            federapp.dom.say("h2", "", "Konflikt lösen"),
+            el("select", [("aria-label", "Konflikt auswählen")], copies).on("change", "switch"),
+            federapp.dom.say("p", "", "Lokal · ${s.title} · ${describe(d.copy)}"),
+            federapp.dom.say("p", "", match d.source {
+                .Some(b) => "Cloud · ${b.title} · ${describe(b)}",
+                .None => "Original nicht zugeordnet. Die Kopie kann als eigene Datei erhalten bleiben.",
+            }),
+        ]
+        if d.source is .Some(_) && d.rows.is_empty() { kids.push(details(s, WHOLE)) }
+        let merge = mergeable(d)
+        if merge {
+            kids.push(federapp.dom.say("p", "", "Unveränderte Seiten bleiben erhalten. Die Reihenfolge und der Titel folgen der Cloud. Zusätzliche lokale Seiten kommen ans Ende."))
+            for i in 0..d.rows.len() {
+                let r = d.rows[i]
+                if !r.changed { continue }
+                let options: Vec<federapp.dom.Node> = [choice("", "Version wählen …"), choice("local", if r.local is .Some(_) { "Lokal" } else { "Seite entfernen" }), choice("cloud", if r.cloud is .Some(_) { "Cloud" } else { "Seite entfernen" })]
+                if r.local is .Some(_) && r.cloud is .Some(_) { options.push(choice("both", "Beide Seiten")) }
+                kids.push(el("fieldset", [], [
+                    federapp.dom.say("legend", "", "Seite ${i + 1}"),
+                    el("div", [("class", "conflict-versions")], [side("Lokal", r.local), side("Cloud", r.cloud)]),
+                    details(s, i),
+                    el("select", [("aria-label", "Version für Seite ${i + 1}"), ("value", s.choices[i].clone())], options).on("change", "pick:$i"),
+                ]))
+            }
+        }
+        kids.push(federapp.dom.say("p", "", s.status).attr("role", "alert"))
+        let actions: Vec<federapp.dom.Node> = []
+        let paired = d.source is .Some(_)
+        if paired {
+            if merge { actions.push(federapp.dom.button("mini-button", "Zusammenführen", "apply:merge")) }
+            actions.push(federapp.dom.button("mini-button", "Lokal übernehmen", "apply:local"))
+            actions.push(federapp.dom.button("mini-button", "Cloud übernehmen", "apply:cloud"))
+        }
+        actions.push(federapp.dom.button("mini-button", if paired { "Beide behalten" } else { "Als eigene Datei behalten" }, "apply:keep"))
+        kids.push(el("div", [], actions))
+        if paired { kids.push(federapp.dom.say("small", "", "Bei Übernahme oder Zusammenführung wird die Konfliktkopie gelöscht. Die Auswahl für einzelne Seiten gilt nur für „Zusammenführen“.")) }
+        federapp.dom.Elem { tag: "dialog", attrs, kids }
+    }
+}
+
+test "Titel ohne Konfliktzusatz" {
+    assert plain("Mathe (Konflikt 1.1., 10:00)  ") == "Mathe"
+    assert plain("Mathe (a) (Konflikt x)") == "Mathe (a)"
+    assert plain("(Konflikt x)") == "Notizen"
+    assert plain("Mathe (Konflikt x) neu") == "Mathe (Konflikt x) neu"
+    assert plain("A (Konflikt a (Konflikt b)") == "A"
+    assert plain("(Konflikt a) b)") == "(Konflikt a) b)"
+}
+test "Vorschau ohne leere Teile" {
+    assert preview(.None) == "Fehlt"
+    assert preview(.Some(Page { title: "", texts: ["a", "", "b"], strokes: 2, images: 0 })) == "a · b · 2 Striche · 0 Bilder"
+}

@@ -4,7 +4,7 @@
 const http = require('http'), fs = require('fs'), path = require('path'), os = require('os'), { spawn } = require('child_process');
 const here = path.join(__dirname, '../..'), repo = fs.realpathSync(fs.existsSync(here + '/.repo') ? here + '/.repo' : here + '/..');
 const MIME = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.html': 'text/html; charset=utf-8', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/json' };
-const CORE = ['bridge', 'dom', 'pack', 'app-core'];
+const CORE = ['bridge', 'dom', 'pack', 'app-core', 'app-settings', 'app-split', 'app-folders', 'app-conflicts', 'app-graph'];
 const LIMIT = 55000;
 
 function start(variant) {
@@ -20,11 +20,11 @@ function start(variant) {
         res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
         res.end(edit ? edit(data.toString()) : data);
       });
-      if (url.pathname === '/__steps.js') return send(path.join(__dirname, 'steps-app.js'));
+      if (url.pathname === '/__steps.js') return send(path.join(__dirname, process.env.STEPS || 'steps-app.js'));
       if (url.pathname.startsWith('/__blood/')) return send(path.join(here, url.pathname.endsWith('.wasm') ? 'build' : 'host', path.basename(url.pathname)));
       const file = path.normalize(path.join(repo, url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname)));
       if (!file.startsWith(repo + path.sep) || url.pathname === '/sw.js') { res.writeHead(404); res.end('{}'); return; }
-      if (variant === 'port' && url.pathname === '/js/app.js') return send(path.join(here, 'host/app.js'));
+      if (variant === 'port' && /^\/js\/(app|split)\.js$/.test(url.pathname)) return send(path.join(here, 'host', path.basename(url.pathname)));
       if (file.endsWith('index.html')) return send(file, (s) => (variant === 'port' ? s.replace('<script src="js/app.js"></script>', CORE.map((n) => `<script src="/__blood/${n}.js"></script>`).join('') + '<script>FederBlood.load("/__blood/federapp.wasm")</script><script src="js/app.js"></script>') : s).replace('</body>', '<script src="/__steps.js"></script></body>'));
       send(file);
     });
