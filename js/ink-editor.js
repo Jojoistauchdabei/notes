@@ -174,13 +174,7 @@ function bindInkDrag(panel, grip, rotate = false) {
   timer.append(timerValue);
   const play = button('Timer starten','▶',() => get('focusToggle').click());
   timer.append(play,button('Timer zurücksetzen',icon('solid-refresh'),() => get('focusReset').click()));
-  document.addEventListener('federwerk:timer-update',e => {
-    timer.querySelector('strong').textContent = get('focusTime').textContent;
-    play.textContent = get('focusToggle').textContent;
-    play.title = get('focusToggle').getAttribute('aria-label');
-    play.setAttribute('aria-label',play.title);
-    mobileTimer.setAttribute('aria-label','Fokus-Timer, ' + timer.querySelector('strong').textContent);
-  });
+
   const palette = make('ink-palette ink-pill',side);
   const paletteGrip = button('Farbwerkzeugleiste verschieben – Pfeiltasten, Enter zum Zurücksetzen',icon('grip'),()=>{});
   paletteGrip.className = 'ink-palette-grip';
@@ -379,6 +373,16 @@ function bindInkDrag(panel, grip, rotate = false) {
   mobileTimer.setAttribute('aria-controls',timer.id);
   mobileTimer.setAttribute('aria-expanded','false');
   nav.append(mobileTimer);
+  function syncTimer() {
+    timer.querySelector('strong').textContent = get('focusTime').textContent;
+    play.textContent = get('focusToggle').textContent;
+    play.title = get('focusToggle').getAttribute('aria-label');
+    play.setAttribute('aria-label',play.title);
+    mobileTimer.setAttribute('aria-label','Fokus-Timer, ' + timer.querySelector('strong').textContent);
+  }
+  document.addEventListener('federwerk:timer-update',syncTimer);
+  // A paused or running timer may already have been restored by app.js.
+  syncTimer();
   function closeMobileTimer(restoreFocus = false) {
     if (!side.classList.contains('timer-open')) return false;
     side.classList.remove('timer-open');
