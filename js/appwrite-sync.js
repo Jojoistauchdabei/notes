@@ -439,6 +439,14 @@
     catch { /* ignore */ }
     return null;
   }
+  // persistNow('sync') verwirft den Speicher-Timer, ohne etwas zu melden. Eine
+  // gerade wartende Bearbeitung muss darum selbst den nächsten Sync anstoßen.
+  // saveTimer ist das globale `let` aus app.js.
+  function persistSync() {
+    const pending = typeof saveTimer !== 'undefined' && saveTimer;
+    window.persistNow('sync');
+    if (pending) window.dispatchEvent(new CustomEvent('federwerk:local-change'));
+  }
   function afterChange(changed) {
     try {
       if (typeof window === 'undefined') return;
@@ -446,7 +454,7 @@
       // serialisiert das ganze Dokument und renderAll() baut Rail, Layers und
       // Thumbnails neu auf. Das passierte bei jedem 5-Sekunden-Poll.
       if (changed === false) return;
-      if (typeof window.persistNow === 'function') window.persistNow('sync');
+      if (typeof window.persistNow === 'function') persistSync();
       if (typeof window.renderAll === 'function') window.renderAll();
       else if (typeof window.renderLibrary === 'function') window.renderLibrary();
     } catch { /* ignore */ }
@@ -918,8 +926,9 @@
             : (typeof require === 'function' ? require('./folders.js') : null);
           if (F && F.fromMirror) {
             const next = F.fromMirror(mirror);
+            if (JSON.stringify(next) === JSON.stringify(window.state.folders)) return;
             window.state.folders = next;
-            if (typeof window.persistNow === 'function') { try { window.persistNow('sync'); } catch { /* ignore */ } }
+            if (typeof window.persistNow === 'function') { try { persistSync(); } catch { /* ignore */ } }
             else if (typeof window.renderLibrary === 'function') { try { window.renderLibrary(); } catch { /* ignore */ } }
             else if (typeof window.refreshFoldersFromMirror === 'function') { try { window.refreshFoldersFromMirror(); } catch { /* ignore */ } }
           }
