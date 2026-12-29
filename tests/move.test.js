@@ -28,6 +28,16 @@ test('beforeIdFor bringt eine Seite genau auf den gewünschten Platz', () => {
     assert.equal(p.length, 4);
   }
 });
+test('applyOrder stellt nur die Reihenfolge her und behält jede Seite', () => {
+  for (const [now, order, want] of [['bcda', 'abcd', 'abcd'], ['bcxda', 'abcd', 'abcxd'], ['xyba', 'ab', 'xyab'],
+    ['bda', 'abcd', 'abd'], ['baa', 'ab', 'aab'], ['ab', '', 'ab']]) {
+    const list = [...now].map((id, n) => ({ id, n }));
+    const out = M.applyOrder(list, [...order]);
+    assert.equal(ids(out), want);
+    assert.equal(new Set(out).size, list.length);
+    assert.ok(out.every(p => list.includes(p)), 'dieselben Seitenobjekte, keine alten Kopien');
+  }
+});
 test('Ordner landen nie in sich selbst, in Nachfahren oder am alten Platz', () => {
   const folders = [{ id: 'a', parentId: null }, { id: 'b', parentId: 'a' }, { id: 'c', parentId: 'b' }, { id: 'd', parentId: null }];
   const ok = (id, to) => M.canDropFolder(F, folders, id, to);

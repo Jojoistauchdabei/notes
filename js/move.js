@@ -24,6 +24,16 @@ const FederwerkMove = (() => {
     const at = Math.max(0, Math.min(rest.length, Math.round(pos) - 1));
     return rest[at] ? rest[at].id : null;
   }
+  // Gemerkte Reihenfolge auf die heutigen Seiten anwenden. Seiten, die es damals
+  // noch nicht gab, bleiben hinter ihrem jetzigen Vorgänger; keine geht verloren.
+  function applyOrder(pages, order) {
+    const rank = new Map(order.map((id, i) => [id, i]));
+    const out = pages.filter(p => rank.has(p.id)).sort((a, b) => rank.get(a.id) - rank.get(b.id));
+    pages.forEach((p, i) => {
+      if (!rank.has(p.id)) out.splice(i ? out.indexOf(pages[i - 1]) + 1 : 0, 0, p);
+    });
+    return out;
+  }
   // Seiten gehören nur in echte Notizbücher, nicht in Decks/Office/Zeichnungen/Gastsitzungen.
   function takesPages(book) {
     return !!book && Array.isArray(book.pages) && !book.office && !book.drawing
@@ -34,7 +44,7 @@ const FederwerkMove = (() => {
     if (!node || id === parentId || (node.parentId || null) === (parentId || null)) return false;
     return !parentId || (folders.some(f => f.id === parentId) && !F.isDescendant(folders, parentId, id));
   }
-  const api = { reorder, beforeIdFor, takesPages, canDropFolder };
+  const api = { reorder, beforeIdFor, applyOrder, takesPages, canDropFolder };
   if (typeof document === 'undefined') return api;
 
   /* ---------- Rückmeldung mit „Rückgängig“ ---------- */
@@ -105,7 +115,7 @@ const FederwerkMove = (() => {
     if (!book || locked(book)) return false;
     const next = book.pages.slice();
     if (!reorder(next, id, beforeId)) return false;
-    const mark = historyState(true, true);
+    const mark = historyState(false, true);
     recordHistory(mark);
     book.pages = next;
     setActivePageId(id);

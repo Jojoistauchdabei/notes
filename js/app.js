@@ -660,7 +660,11 @@ function applyFlowScroll(i) {
   const k = PF.pageFromScroll(f.layout, sc.scrollTop, sc.clientHeight, PAGE_LEAD);
   const p = b.pages[k];
   if (!p) return;
-  if (activePaneIdx() !== key) { try { setActivePane(key, true); } catch { /* ignore */ } }
+  // Nachgezogenes Scrollen (renderAll) ist keine Bedienung: Der andere Bereich
+  // bleibt aktiv, sonst träfe „Rückgängig“ danach den falschen Verlauf.
+  const auto = f.autoTop === sc.scrollTop;
+  f.autoTop = null;
+  if (!auto && activePaneIdx() !== key) { try { setActivePane(key, true); } catch { /* ignore */ } }
   // Reihenfolge ist wichtig: erst die neue aktive Seite setzen, DANN fenstern.
   // Sonst blockiert die noch aktive alte Seite ihren eigenen Unmount und ihre
   // Canvas bleibt fuer immer belegt.
@@ -695,7 +699,7 @@ function scrollPaneToPage(i, pageId, smooth) {
   }
   try {
     if (smooth && typeof sc.scrollTo === 'function') sc.scrollTo({ top: target, behavior: 'smooth' });
-    else sc.scrollTop = target;
+    else { sc.scrollTop = target; f.autoTop = sc.scrollTop; }
   } catch { try { sc.scrollTop = target; } catch { /* ignore */ } }
   return true;
 }
@@ -2236,7 +2240,10 @@ function setActivePageId(pid) {
 function historyState(allPages = false, reorder = false) {
   const b = openBook(); if (!b) return null;
   const pid = activePageId();
-  if (allPages) return JSON.stringify({ bookId: b.id, pageId: pid, pages: b.pages, reorder });
+  // Umsortieren merkt sich nur die Reihenfolge. Ein Gesamtstand würde beim
+  // Undo löschen, was inzwischen im anderen Bereich desselben Buchs entstand.
+  if (reorder) return JSON.stringify({ bookId: b.id, pageId: pid, order: b.pages.map(p => p.id) });
+  if (allPages) return JSON.stringify({ bookId: b.id, pageId: pid, pages: b.pages });
   const p = b.pages.find(p => p.id === pid); if (!p) return null;
   return JSON.stringify({ bookId: b.id, pageId: p.id, page: p });
 }
@@ -2270,7 +2277,10 @@ function restore(json) {
   if (s.bookId !== b.id) return;
   // Strokes aendern sich hier ohne den Seitenstempel -> Rail neu aufbauen.
   invalidateRail();
-  if (s.pages) {
+  if (s.order) {
+    b.pages = FederwerkMove.applyOrder(b.pages, s.order);
+    if (!b.pages.some(p => p.id === s.pageId)) s.pageId = null;
+  } else if (s.pages) {
     b.pages = s.pages;
     if (!b.pages.some(p => p.id === s.pageId)) s.pageId = (b.pages[0] && b.pages[0].id) || null;
   } else {
@@ -2283,7 +2293,7 @@ function restore(json) {
   selectedStrokeIds = []; selectedStrokePageId = null;
   try { clearOverlayFor(0); clearOverlayFor(1); } catch { /* optional */ }
   touchBook();
-  if (s.reorder) {
+  if (s.order) {
     persistNow();
     if ($('viewLibrary').classList.contains('active')) renderLibrary();
   } else persistSoon();
@@ -2298,8 +2308,8 @@ function moveHistory(from, to) {
   // der Historie und ein Redo die davor: Seitenwechsel sind Teil des Zustands,
   // den die Historie aufzeichnet (u.a. abgesichert in tests/app-history.test.js).
   if (s.transfer) return FederwerkMove.replayTransfer(from, to, s, from === undoStack);
-  if (s.reorder) FederwerkMove.dismissMoveToast(entry);
-  const inverse = historyState(!!s.pages, s.reorder); if (!inverse) return;
+  if (s.order) FederwerkMove.dismissMoveToast(entry);
+  const inverse = historyState(!!s.pages, !!s.order); if (!inverse) return;
   to.push(inverse);
   trimHistory(to); // auch die Gegen-Aufzeichnung budgetieren
   from.pop();

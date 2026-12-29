@@ -1,16 +1,17 @@
 'use strict';
-// node --test tests/move-browser-smoke.cjs (Playwright + Chromium).
+// node --test tests/move-browser-smoke.cjs (Playwright + Chromium; FW_BROWSER=webkit für WebKit).
 // No server, existing browser profile or network requests.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
-const { chromium } = require('playwright');
+const engine = process.env.FW_BROWSER || 'chromium';
+const browserType = require('playwright')[engine];
 
 async function fixture(t, width, height) {
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  const browser = await browserType.launch({ executablePath: engine === 'chromium' ? process.env.CHROMIUM_PATH : undefined });
   t.after(() => browser.close());
-  const touch = width < 800;
+  const touch = width < 1000;
   const page = await browser.newPage({ viewport: { width, height }, hasTouch: touch, isMobile: touch,
     serviceWorkers: 'block', reducedMotion: 'reduce' });
   page.setDefaultTimeout(5000);
@@ -61,7 +62,19 @@ async function fixture(t, width, height) {
       return { x:r.x + r.width * 0.4, y:r.y + r.height * 0.65 };
     };
     const a = await point(from);
-    if (touch) {
+    if (touch && engine !== 'chromium') {
+      // Ohne CDP gibt es keine echte Touch-Geste: Zeigerereignisse nachstellen.
+      const send = (type, p) => page.evaluate(([type, p]) => {
+        const e = new PointerEvent(type, { bubbles: true, cancelable: true, isPrimary: true, pointerId: 7,
+          pointerType: 'touch', button: type === 'pointermove' ? -1 : 0, clientX: p.x, clientY: p.y });
+        (document.elementFromPoint(p.x, p.y) || document).dispatchEvent(e);
+      }, [type, p]);
+      await send('pointerdown', a);
+      await el('.move-ghost').waitFor();
+      const b = await point(to);
+      await send('pointermove', b);
+      await send('pointerup', b);
+    } else if (touch) {
       const session = await page.context().newCDPSession(page);
       const send = (type, ...touchPoints) => session.send('Input.dispatchTouchEvent', {type, touchPoints});
       await send('touchStart', a);
@@ -93,7 +106,7 @@ const overview = '[aria-label="Seitenübersicht umschalten"]';
 const transfer = '#moveDialog .move-list button';
 const toast = '#moveToast button';
 
-for (const [width, height] of [[320,568], [393,852], [1366,850]]) {
+for (const [width, height] of [[320,568], [393,852], [820,1180], [1366,850]]) {
   test('Bibliothek, Seiten und Rückgängig bei ' + width + ' px', async t => {
     const {page, ids, el, click, shot, drag, pages} = await fixture(t,width,height);
     const original = await pages();
@@ -219,4 +232,43 @@ test('Split: ältere Ziel-Historie darf die verschobene Seite nicht entfernen', 
   await click(toast);
   assert.deepEqual(await pages(), [[a,b,c],[d,e,{...a,text:['Ergänzt']}]]);
   assert.match(await el('#moveToast').innerText(), /beibehalten/);
+});
+
+test('Split mit demselben Buch: Umsortieren zurücknehmen löscht nichts aus dem anderen Bereich', async t => {
+  const {page, ids, el, click, pages} = await fixture(t,1366,850);
+  const [[a,b,c],other] = await pages();
+  await page.evaluate(id => { openBookView(id); openBookInSplit(id); setActivePane(0, true); }, ids.a);
+  const settle = () => page.waitForTimeout(150); // Scroll-Ereignisse des anderen Bereichs abwarten.
+  await settle();
+  await page.keyboard.press('Control+Alt+ArrowLeft');
+  await el(thumb).press('Alt+ArrowDown');
+  await settle();
+  assert.equal(await page.evaluate(() => activePaneIdx()), 0, 'Nachscrollen wechselt den Bereich nicht');
+  await click(toast);
+  assert.deepEqual(await pages(), [[a,b,c],other]);
+  await settle();
+  await el(thumb).press('Alt+ArrowDown');
+  assert.deepEqual(await pages(), [[b,a,c],other]);
+  // Rechts entstehen ein Strich auf Blatt 2 und eine neue, beschriebene Seite.
+  await page.evaluate(() => {
+    setActivePane(1, true);
+    const stroke = () => { snapshot(); currentPage().strokes.push({tool:'pen', color:'#000000', id:'neu', size:4, points:[{x:9,y:9,p:1}]}); };
+    setActivePageId(openBook().pages[0].id); stroke();
+    addPage(); currentPage().title = 'Neu'; stroke();
+  });
+  await settle();
+  await page.keyboard.press('Control+Alt+ArrowLeft');
+  const edited = await pages();
+  const [b2, fresh] = edited[0];
+  assert.equal(b2.strokes.length, 2);
+  await click(undo);
+  assert.deepEqual(await pages(), [[a,b2,fresh,c],other]);
+  await settle();
+  await click(redo);
+  assert.deepEqual(await pages(), edited);
+  await settle();
+  await click(undo);
+  await page.reload();
+  await page.evaluate(() => window.federwerkReady);
+  assert.deepEqual(await pages(), [[a,b2,fresh,c],other]);
 });
