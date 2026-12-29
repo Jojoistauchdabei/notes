@@ -128,7 +128,7 @@ function renderConflictBanner() {
       '<span>⚠ ' + esc(label) + ' – Sync-Konflikt, lokale Version als Kopie behalten.</span>' +
       '<span style="flex:1"></span>' +
       '<button type="button" class="mini-button' + (conflictsOnly ? ' picked' : '') + '" onclick="toggleConflictsOnly(event)" aria-label="Konflikt-Kopien anzeigen">Anzeigen</button>' +
-      '<button type="button" class="mini-button" onclick="dismissConflictBanner(event)" aria-label="Konflikt-Hinweis als erledigt markieren" title="Markiert alle aktuellen Kopien als gesehen (die Bücher bleiben erhalten)">Erledigt ✓</button>';
+      '<button type="button" class="mini-button" onclick="showConflictResolver()">Vergleichen und lösen</button>';
   } catch { /* Anzeige-Only */ }
 }
 function toggleConflictsOnly(ev) {
@@ -136,23 +136,129 @@ function toggleConflictsOnly(ev) {
   conflictsOnly = !conflictsOnly;
   renderLibrary();
 }
-function dismissConflictBanner(ev) {
-  if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } }
-  try {
-    const copies = liveConflictCopies();
-    if (typeof FederwerkSync !== 'undefined' && FederwerkSync.clearConflictCopies) {
-      FederwerkSync.clearConflictCopies();
-    }
-    // Titel-Fallback: „(Konflikt …)" streichen, damit die Bücher als normal gelten.
-    for (const b of copies) {
-      if (b && /\(Konflikt /.test(b.title || '')) {
-        b.title = String(b.title).replace(/\s*\(Konflikt [^)]*\)\s*$/, '').trim() || 'Notizen';
+function showConflictResolver(selected) {
+  const copies = liveConflictCopies();
+  const copy = copies.includes(selected) ? selected : copies[0];
+  if (!copy) return renderLibrary();
+  const sync = window.FederwerkSync;
+  const entry = sync.loadConflicts().find(e => e.id === copy.id);
+  const source = state.books.find(b => b !== copy && !b._guestSession &&
+    (copy.conflictSource ? (b.cloudRowId || b.id) === copy.conflictSource : b.id === entry?.sourceId));
+  const snapshot = () => JSON.stringify([copy, source].map(b => b && sync.hashableBook(b)));
+  const before = snapshot();
+  const dialog = document.createElement('dialog');
+  dialog.className = 'conflict-review';
+  dialog.setAttribute('aria-label', 'Sync-Konflikt lösen');
+  dialog.addEventListener('close', () => dialog.remove(), {once:true});
+  const add = (parent, tag, text) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  };
+  const button = (parent, label, action) => {
+    const el = add(parent, 'button', label);
+    el.type = 'button';
+    el.className = 'mini-button';
+    el.onclick = action;
+  };
+  button(dialog, 'Schließen', () => dialog.close());
+  add(dialog, 'h2', 'Konflikt lösen');
+  const picker = add(dialog, 'select', '');
+  picker.setAttribute('aria-label', 'Konflikt auswählen');
+  copies.forEach(b => { add(picker, 'option', b.title).selected = b === copy; });
+  picker.onchange = () => { dialog.close(); showConflictResolver(copies[picker.selectedIndex]); };
+  const title = copy.title.replace(/\s*\(Konflikt [^)]*\)\s*$/, '').trim() || 'Notizen';
+  const describe = b => b.office?.kind || (b.drawing ? 'Zeichnung' :
+    b.cards?.length ? b.cards.length + ' Karten' : b.pages.length + ' Seiten');
+  add(dialog, 'p', 'Lokal · ' + title + ' · ' + describe(copy));
+  add(dialog, 'p', source ? 'Cloud · ' + source.title + ' · ' + describe(source)
+    : 'Original nicht zugeordnet. Die Kopie kann als eigene Datei erhalten bleiben.');
+  const rows = sync.conflictPages(source, copy);
+  function details(parent, local, cloud) {
+    const box = add(parent, 'details', '');
+    add(box, 'summary', 'Inhalte im Detail vergleichen');
+    box.ontoggle = () => {
+      if (!box.open || box.childElementCount > 1) return;
+      for (const [label, value] of [['Lokal', local], ['Cloud', cloud]]) {
+        add(box, 'strong', label);
+        add(box, 'pre', value ? JSON.stringify(value, null, 2) : 'Fehlt');
       }
+    };
+  }
+  if (source && !rows.length) details(dialog, sync.hashableBook(copy), sync.hashableBook(source));
+  const inputs = [];
+  const preview = p => p ? [p.title, ...(p.texts || []).map(t => t.text || t.content),
+    (p.strokes || []).length + ' Striche', (p.images || []).length + ' Bilder'].filter(Boolean).join(' · ') : 'Fehlt';
+  const canMerge = rows.some(r => r.changed);
+  if (canMerge) {
+    add(dialog, 'p', 'Unveränderte Seiten bleiben erhalten. Die Reihenfolge und der Titel folgen der Cloud. Zusätzliche lokale Seiten kommen ans Ende.');
+    rows.forEach((row, i) => {
+      if (!row.changed) return;
+      const group = add(dialog, 'fieldset', '');
+      add(group, 'legend', 'Seite ' + (i + 1));
+      const versions = add(group, 'div', '');
+      versions.className = 'conflict-versions';
+      for (const [label, page, book] of [['Lokal', row.local, copy], ['Cloud', row.cloud, source]]) {
+        const side = add(versions, 'div', '');
+        add(side, 'strong', label);
+        if (page?.strokes?.length) paintThumbCanvas(add(side, 'canvas', ''), page, book);
+        add(side, 'p', preview(page));
+      }
+      details(group, row.local, row.cloud);
+      const select = inputs[i] = add(group, 'select', '');
+      select.setAttribute('aria-label', 'Version für Seite ' + (i + 1));
+      add(select, 'option', 'Version wählen …').value = '';
+      add(select, 'option', row.local ? 'Lokal' : 'Seite entfernen').value = 'local';
+      add(select, 'option', row.cloud ? 'Cloud' : 'Seite entfernen').value = 'cloud';
+      if (row.local && row.cloud) add(select, 'option', 'Beide Seiten').value = 'both';
+    });
+  }
+  const status = add(dialog, 'p', '');
+  status.setAttribute('role', 'alert');
+  const actions = add(dialog, 'div', '');
+  function apply(mode) {
+    if (window.FederwerkSyncUI?.running) {
+      status.textContent = 'Sync läuft. Bitte danach erneut anwenden.';
+      return;
     }
-    conflictsOnly = false;
-  } catch { /* ignore */ }
-  persistNow(); renderLibrary();
+    if (!state.books.includes(copy) || (source && !state.books.includes(source)) || before !== snapshot()) {
+      status.textContent = 'Die Dateien haben sich geändert. Bitte den Vergleich neu öffnen.';
+      return;
+    }
+    if (mode === 'keep') {
+      copy.title = title + ' (Kopie)';
+      delete copy.conflictSource;
+      copy.updatedAt = Date.now();
+      sync.resolveConflictCopy(copy.id);
+      persistNow();
+      renderLibrary();
+    } else {
+      if (mode === 'merge') {
+        try { source.pages = sync.mergePages(rows, inputs.map(el => el.value), uid); }
+        catch (err) { status.textContent = err.message; return; }
+      }
+      if (mode === 'local') {
+        const replacement = {...copy, id:source.id, cloudRowId:source.cloudRowId, title};
+        delete replacement.conflictSource;
+        state.books[state.books.indexOf(source)] = replacement;
+        replacement.updatedAt = Date.now();
+      } else if (mode === 'merge') source.updatedAt = Date.now();
+      removeLibraryBook(copy);
+    }
+    dialog.close();
+  }
+  if (source) {
+    add(dialog, 'small', 'Bei Übernahme oder Zusammenführung wird die Konfliktkopie gelöscht. Die Auswahl für einzelne Seiten gilt nur für „Zusammenführen“.');
+    if (canMerge) button(actions, 'Zusammenführen', () => apply('merge'));
+    button(actions, 'Lokal übernehmen', () => apply('local'));
+    button(actions, 'Cloud übernehmen', () => apply('cloud'));
+  }
+  button(actions, source ? 'Beide behalten' : 'Als eigene Datei behalten', () => apply('keep'));
+  document.body.append(dialog);
+  dialog.showModal();
 }
+
 let tool = 'pen', penColor = '#292738', penSize = 3;
 // SPEC-25: Radierer-Modi + "Nur Highlighter" (persistiert, localStorage grimoireEraserMode)
 let eraserMode = 'standard', eraserHighlighterOnly = false;
@@ -1563,6 +1669,10 @@ async function deleteBook(id, ev) {
     ? await FederwerkDialog.confirm('„' + (b.title || 'Unbenannt') + '“ wirklich löschen?', { title: 'Buch löschen', danger: true }).catch(() => false)
     : (typeof confirm !== 'undefined' ? confirm('Buch wirklich löschen?') : true);
   if (!ok) return;
+  removeLibraryBook(b);
+}
+function removeLibraryBook(b) {
+  const id = b.id;
   if (!b._guestSession) window.FederwerkSync?.markDeleted(id);
   state.books = state.books.filter(b => b.id !== id);
   // Gelöschte Konflikt-Kopie aus der Badge-Registry nehmen.
@@ -1585,6 +1695,7 @@ function duplicateBook(id, ev) {
   const src = state.books.find(b => b.id === id); if (!src || guestExportDenied(src)) return;
   const copy = JSON.parse(JSON.stringify(src));
   delete copy.cloudRowId;
+  delete copy.conflictSource;
   copy.id = uid(); copy.title = src.title + ' (Kopie)';
   (copy.pages || []).forEach(p => { p.id = uid(); });
   // Deck-Kopie: frische Karten-IDs, Lernstand bleibt erhalten (bewusst kopiert)

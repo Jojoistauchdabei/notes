@@ -45,6 +45,23 @@ test('guest isolation retains remote downloads, conflict copies and tombstone de
     assert.match(copy.title,/^Local revision \(Konflikt /);
     assert.ok(rows.has(copy.cloudRowId), 'queued conflict copy is uploaded');
     assert.equal(original.title,'Remote revision');
+    assert.equal(JSON.parse(rows.get(copy.cloudRowId).content).conflictSource, original.cloudRowId);
+
+    // A failed resolution upload must leave the cloud backup untouched.
+    const put = window.FederwerkApi.putDoc;
+    window.FederwerkApi.putDoc = async d => {
+      if (d.id === original.cloudRowId) throw new Error('offline');
+      return put(d);
+    };
+    state.books.splice(state.books.indexOf(copy), 1);
+    Sync.markDeleted(copy.id);
+    original.title = 'Resolved';
+    const failed = await Sync.syncNow();
+    assert.match(failed.errors[0], /offline/);
+    assert.ok(!rows.get(copy.cloudRowId).deletedAt);
+    window.FederwerkApi.putDoc = put;
+    original.title = 'Remote revision';
+    state.books.unshift(copy);
 
     rows.set('remote1',{...rows.get('remote1'),updatedAt:4000,deletedAt:4000});
     const remove = await Sync.syncNow();

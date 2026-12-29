@@ -168,6 +168,14 @@ describe('appwrite-sync/plan', () => {
     assert.deepEqual(p.pushDelete, []);
     assert.deepEqual(p.download, [{ id: 'a' }]);
   });
+  it('ignoriert bekannte Server-Löschungen ohne lokale Datei oder Metadaten', () => {
+    assert.deepEqual(S.planRows({}, { a: R(20, 30) }, {}), S.planRows({}, {}, {}));
+  });
+  it('behält eine lokale Datei ohne gemeinsame Basis bei Server-Löschung', () => {
+    const plan = S.planRows({a:L(H1, 10)}, {a:R(20, 30)}, {});
+    assert.deepEqual(plan.localDelete, []);
+    assert.deepEqual(plan.push, [{id:'a',reason:'revive'}]);
+  });
   it('remote gelöscht, lokal unverändert -> localDelete', () => {
     const p = S.planRows({ a: L(H1, 10) }, { a: R(20, 30) }, { a: M(H1, 5) });
     assert.deepEqual(p.localDelete, [{ id: 'a' }]);
@@ -265,5 +273,33 @@ describe('appwrite-sync/Excalidraw-Szenen', () => {
       assert.equal(env.drawing,undefined);
       assert.equal(S.applyEnvelopeToBook(book,env).drawing,scene);
     }
+  });
+});
+
+describe('Konflikte auflösen', () => {
+  const cloud = {pages:[{id:'a'}, {id:'b', text:'Cloud'}, {id:'c'}]};
+  const local = {pages:[{id:'a'}, {id:'b', text:'Lokal'}, {id:'d'}]};
+  const rows = S.conflictPages(cloud, local);
+  it('ordnet gleiche Seiten zu und erhält beide Varianten mit eindeutigen IDs', () => {
+    assert.deepEqual(S.mergePages(rows, [, 'both', 'local', 'local'], () => 'new'),
+      [{id:'a'}, {id:'b',text:'Cloud'}, {id:'new',text:'Lokal'}, {id:'d'}]);
+    assert.equal(local.pages[1].id, 'b');
+  });
+  it('erzwingt vollständige Auswahl und mindestens eine Seite', () => {
+    assert.throws(() => S.mergePages(rows, []), /prüfen/);
+    assert.throws(() => S.mergePages(S.conflictPages({pages:[]}, local), Array(3).fill('cloud')), /behalten/);
+  });
+  it('verhindert Seitenmerge bei unklaren IDs oder Office-Daten', () => {
+    assert.deepEqual(S.conflictPages(cloud, {pages:[{id:'a'}, {id:'a'}]}), []);
+    assert.deepEqual(S.conflictPages(cloud, {...local,office:{kind:'doc'}}), []);
+  });
+  it('transportiert die Zuordnung zur Cloud-Datei und entfernt sie nach Auflösung', () => {
+    const book = {...local, conflictSource:'original'};
+    const roundtrip = b => S.parseEnvelope(JSON.stringify(S.bookEnvelope(b)));
+    const copy = S.applyEnvelopeToBook({}, roundtrip(book));
+    assert.equal(copy.conflictSource, 'original');
+    assert.notDeepEqual(S.hashableBook(book), S.hashableBook(local));
+    S.applyEnvelopeToBook(copy, roundtrip(local));
+    assert.equal(copy.conflictSource, undefined);
   });
 });
