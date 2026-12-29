@@ -35,3 +35,13 @@ custom-protocol = ["tauri/custom-protocol"]
 strip = true
 panic = "abort"
 opt-level = "z"
+
+# Proc-Makros und Build-Skripte optimiert uebersetzen. Cargo baut sie sonst
+# auch im Release-Build mit opt-level 0 - und generate_context!() komprimiert
+# genau dort das komplette dist/ (ueber 1 GB) mit Brotli. Betrifft nur
+# Werkzeuge, die waehrend des Builds laufen, nicht den Code der App.
+[profile.release.build-override]
+opt-level = 3
+
+[profile.dev.build-override]
+opt-level = 3
