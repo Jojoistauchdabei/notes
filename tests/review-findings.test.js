@@ -65,11 +65,11 @@ describe('review/konflikt-registry', () => {
     const live = S.listLiveConflictCopies(books);
     assert.deepEqual(live.map(b => b.id), ['k9']);
   });
-  it('UI-Verdrahtung existiert (Banner + Filter + Dismiss)', () => {
+  it('UI-Verdrahtung existiert (Banner + Filter + Vergleich)', () => {
     const app = read('js/app.js');
     assert.ok(app.includes('renderConflictBanner()'), 'Banner-Render');
     assert.ok(app.includes('conflictsOnly'), 'Konflikt-Filter');
-    assert.ok(app.includes('dismissConflictBanner'), 'Erledigt-Button');
+    assert.ok(app.includes('showConflictResolver'), 'Vergleich öffnen');
     assert.ok(app.includes('liveConflictCopies()'), 'Registry-Anbindung');
     const html = read('index.html');
     assert.ok(html.includes('id="conflictBanner"'), 'Banner-Element');
