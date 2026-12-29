@@ -21,14 +21,15 @@ test('Release-Stempel bewahrt den gesamten Cache-Suffix und lehnt ungültige Nam
     return result;
   }
 
-  for (const suffix of ['', '-scope12', '-scope3-icons1', '-scope10-icons22']) {
+  for (const suffix of ['', '-scope12', '-scope3-icons1', '-scope10-icons22',
+    '-scope3-icons5-move1', '-scope3-icons5-sync1-move1-ux1-sync2', '-scope3-ux1']) {
     const result = stamp(declaration('1.9.2' + suffix));
     assert.equal(result.status, 0, result.stderr);
     assert.equal(fs.readFileSync(sw, 'utf8'), declaration('1.9.95' + suffix));
   }
   for (const name of ['1..2', '1.2', '1.2.3.4', '01.2.3', '1.02.3', '1.2.03',
     '1.2.3-icons1', '1.2.3-scope', '1.2.3-scope3-icons', '1.2.3-scope3-icons1-extra',
-    '1.2.3-scope3-scope4', '1.2.3-scope3-icons1x']) {
+    '1.2.3-scope3-scope4', '1.2.3-scope3-icons1-move1-icons2', '1.2.3-move1', '1.2.3-scope3-move', '1.2.3-scope3-icons1x']) {
     assert.match(stamp(declaration(name)).stderr, /Muster für sw-cache nicht gefunden/, name);
   }
   const valid = declaration('1.2.3');

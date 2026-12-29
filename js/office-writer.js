@@ -802,7 +802,7 @@ function rememberSelection() {
   }
 
 if (typeof window !== 'undefined') window.FederwerkOfficeWriter = {
-      openBook, closeOffice, readBack, sanitize, stripTags, updateToolbar,
+      openBook, closeOffice, flushSave, readBack, sanitize, stripTags, updateToolbar,
       importDocx, exportDocx, emailShareCanvas, insertIservLink, insertIservHtml, previewDocxBytes, DOCX_MIME,
       BLOCK_TYPES, INLINE, SAVE_DEBOUNCE,
     };

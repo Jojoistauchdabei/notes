@@ -1,8 +1,8 @@
 /* Federwerk Autoupdate-Banner (Web + Tauri-Android).
  *
- * Desktop (Linux/Windows): Update läuft nativ in Rust (src-tauri/src/lib.rs
- * via tauri-plugin-updater gegen latest.json) – dieses Skript zeigt dort nur
- * einen Hinweis-Banner. Android-APK (GitHub-Releases, kein Play Store) und
+ * Desktop (Linux/Windows): Rust lädt das Update (src-tauri/src/update.rs
+ * gegen latest.json). Installiert und neu gestartet wird erst, wenn hier
+ * „Jetzt neu starten“ gewählt wurde und alles gespeichert ist. Android-APK (GitHub-Releases, kein Play Store) und
  * Web/PWA: Prüfung gegen die GitHub-Releases-API, Banner mit Aktion.
  *
  * Kein Build nötig, keine Dependencies. Intervall: max. 1 Check / 24 h
@@ -16,6 +16,11 @@
   var CHECK_KEY = 'federwerk-update-last-check';
   var SEEN_KEY = 'federwerk-update-seen';
   var DAY_MS = 24 * 60 * 60 * 1000;
+  var LATER_KEY = 'federwerk-update-later';
+  var BAR_CSS =
+    'position:sticky;top:0;z-index:9999;display:flex;gap:10px;align-items:center;' +
+    'justify-content:center;flex-wrap:wrap;padding:8px 12px;font-size:14px;' +
+    'background:#3b2b1a;color:#faf6ee;border-bottom:2px solid #8b5a2b;';
 
   function isTauri() {
     try {
@@ -90,10 +95,7 @@
     var bar = document.createElement('div');
     bar.id = 'fw-update-banner';
     bar.setAttribute('role', 'status');
-    bar.style.cssText =
-      'position:sticky;top:0;z-index:9999;display:flex;gap:10px;align-items:center;' +
-      'justify-content:center;flex-wrap:wrap;padding:8px 12px;font-size:14px;' +
-      'background:#3b2b1a;color:#faf6ee;border-bottom:2px solid #8b5a2b;';
+    bar.style.cssText = BAR_CSS;
     bar.innerHTML = html;
     var close = document.createElement('button');
     close.textContent = '✕';
@@ -120,10 +122,6 @@
 
   function bannerFor(release, latest, current) {
     var tag = escHtml(safeTag(release, latest));
-    if (isTauri() && !isAndroid()) {
-      showBanner('<span>⬆ Federwerk <b>' + tag + '</b> verfügbar – Update wird im Hintergrund geladen, danach startet die App neu.</span>');
-      return;
-    }
     var apk = null, apkArm = null, apkUni = null;
     try {
       (release.assets || []).forEach(function (a) {
@@ -165,8 +163,130 @@
     };
   }
 
+  /* ---------- Desktop: laden -> fragen -> speichern -> neu starten ---------- */
+
+  function isDesktop() {
+    return isTauri() && !isAndroid() && /Windows|Linux/i.test(navigator.userAgent || '');
+  }
+
+  /* Ablauf ohne DOM, damit er testbar bleibt. deps:
+   * invoke(cmd), storage, now(), save() -> '' oder Hinderungsgrund,
+   * ask(text, onRestart, onLater), busy(text), hide(). */
+  function createDesktopUpdate(deps) {
+    var running = false;
+
+    function ask(version, problem) {
+      deps.ask((problem ? problem + ' ' : '') + 'Federwerk v' + version + ' ist bereit.',
+        function () { return restart(version); }, later);
+    }
+
+    function later() {
+      if (running) return;
+      try { deps.storage.setItem(LATER_KEY, String(deps.now() + DAY_MS)); } catch (e) {}
+      deps.hide();
+    }
+
+    async function restart(version) {
+      if (running) return;
+      running = true;
+      var problem = '';
+      try {
+        problem = await deps.save();
+        if (!problem) {
+          deps.busy('Federwerk v' + version + ' wird installiert …');
+          // Windows beendet die App hier, Linux kommt zurueck.
+          await deps.invoke('update_install');
+          // Waehrend der Installation kann die Synchronisierung etwas geaendert haben.
+          problem = await deps.save();
+          if (!problem) {
+            await deps.invoke('update_restart');
+            return;
+          }
+        }
+      } catch (e) {
+        problem = 'Das Update hat nicht geklappt.';
+      }
+      running = false;
+      ask(version, problem);
+    }
+
+    async function start() {
+      try {
+        var wait = parseInt(deps.storage.getItem(LATER_KEY) || '0', 10) - deps.now();
+        // > DAY_MS: die Uhr wurde zurueckgestellt, dann nicht ewig warten.
+        if (wait > 0 && wait <= DAY_MS) return null;
+      } catch (e) {}
+      try {
+        var version = await deps.invoke('update_prepare');
+        if (version) ask(version);
+        return version || null;
+      } catch (e) { return null; } // offline oder kein Release fuer dieses Paket
+    }
+
+    return { start: start };
+  }
+
+  /* '' = alles sicher gespeichert, sonst der Grund, warum kein Neustart geht.
+   * Offene Fenster koennen Entwuerfe halten, die nur dort stehen (Texteditor,
+   * Karteikarte, Nachricht, Office-Apps). Die schliesst der Nutzer selbst. */
+  async function saveEverything() {
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    if (document.querySelector('dialog[open], .editor-overlay.active')) {
+      return 'Bitte zuerst das offene Fenster speichern und schließen.';
+    }
+    var failed = 'Speichern fehlgeschlagen, deshalb kein Neustart.';
+    try {
+      if (state.openOfficeId && window.FederwerkOfficeWriter) window.FederwerkOfficeWriter.flushSave();
+      persistNow();
+      // Zweiter Versuch, falls die Synchronisierung dazwischen geschrieben hat.
+      return await GrimoireStore.saveVerified(state) || await GrimoireStore.saveVerified(state) ? '' : failed;
+    } catch (e) { return failed; }
+  }
+
+  function desktopBanner(text, buttons) {
+    var old = document.getElementById('fw-update-banner');
+    if (old) old.remove();
+    document.body.inert = !!text && !buttons.length; // waehrend der Installation nichts Neues eingeben
+    if (text) {
+      var bar = document.createElement('div');
+      bar.id = 'fw-update-banner';
+      bar.setAttribute('role', 'status');
+      bar.style.cssText = BAR_CSS;
+      var span = document.createElement('span');
+      span.textContent = text;
+      bar.appendChild(span);
+      buttons.forEach(function (b) {
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = b[0];
+        button.style.cssText = 'background:' + b[2] + ';border:1px solid #faf6ee;color:#fff;border-radius:6px;padding:4px 12px;cursor:pointer';
+        button.onclick = b[1];
+        bar.appendChild(button);
+      });
+      document.body.insertBefore(bar, document.body.firstChild);
+    }
+    notifyChromeChanged();
+  }
+
+  var desktopUpdate = null;
+  function checkDesktop() {
+    if (!desktopUpdate) desktopUpdate = createDesktopUpdate({
+      invoke: function (cmd) { return window.__TAURI_INTERNALS__.invoke(cmd); },
+      storage: localStorage,
+      now: Date.now,
+      save: saveEverything,
+      ask: function (text, onRestart, onLater) {
+        desktopBanner(text, [['Jetzt neu starten', onRestart, '#8b5a2b'], ['Später', onLater, 'transparent']]);
+      },
+      busy: function (text) { desktopBanner(text, []); },
+      hide: function () { desktopBanner('', []); }
+    });
+    return desktopUpdate.start();
+  }
+
   function check(force) {
     if (!isTauri() || !navigator.onLine) return Promise.resolve(null);
+    if (isDesktop()) return checkDesktop();
     try {
       var last = parseInt(localStorage.getItem(CHECK_KEY) || '0', 10);
       if (!force && Date.now() - last < DAY_MS) return Promise.resolve(null);
@@ -191,7 +311,8 @@
 
   window.FederwerkUpdate = {
     check: function () { return check(true); },
-    checkAuto: function () { return check(false); }
+    checkAuto: function () { return check(false); },
+    _internals: { createDesktopUpdate: createDesktopUpdate, saveEverything: saveEverything }
   };
 
   /* Service-Worker-Update: Der GitHub-Check laeuft hoechstens 1x/24h – ein

@@ -53,7 +53,7 @@ patch(
 // const CACHE = 'federwerk-v1.7.0' → 'federwerk-v1.7.5'
 patch(
   'sw.js',
-  new RegExp(String.raw`^(const CACHE[ \t]*=[ \t]*'federwerk-v)${semverCore.source}((?:-scope\d+(?:-icons\d+)?)?';[ \t]*)$`, 'm'),
+  new RegExp(String.raw`^(const CACHE[ \t]*=[ \t]*'federwerk-v)${semverCore.source}((?:-scope\d+(?:-icons\d+)?(?:-(?!scope|icons)[a-z]+\d+)*)?';[ \t]*)$`, 'm'),
   (_, prefix, tail) => prefix + version + tail,
   'sw-cache'
 );
