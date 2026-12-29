@@ -25,7 +25,6 @@
   const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
   const POLL_MS = 60 * 1000;
   const GONG_VIEWS = ['jetzt', 'tag', 'woche', 'countdown', 'ausfall', 'klausur'];
-  const GONG_DESIGNS = ['auto', 'hell', 'dunkel', 'schwarz', 'mitternacht', 'ozean', 'wald', 'abendrot', 'glas', 'eigen'];
 
   function pad2(n) { return String(n).padStart(2, '0'); }
 
@@ -35,7 +34,6 @@
     ));
   }
 
-  /* ------------------------------------------------------------------ */
   /* Reine Helfer                                                       */
 
   function formatRemaining(ms) {
@@ -137,11 +135,7 @@
     out.seconds = parts.hour * 3600 + parts.minute * 60 + parts.second;
     out.minutes = Math.floor(out.seconds / 60);
     let currentBounds = null;
-    const lessons = data.lessons
-      .filter((lesson) => lesson && lesson.date === parts.date)
-      .slice()
-      .sort((a, b) => String(a.start).localeCompare(String(b.start))
-        || String(a.end).localeCompare(String(b.end)));
+    const lessons = lessonsForDate(data, parts.date);
     for (const lesson of lessons) {
       if (lesson.cancelled) continue;
       const { start, end } = lessonMinutes(lesson);
@@ -193,7 +187,6 @@
         || String(a.subject || '').localeCompare(String(b.subject || '')));
   }
 
-  /* ------------------------------------------------------------------ */
   /* Laufzeitzustand (nur im Browser)                                   */
 
   let config = null;
@@ -215,19 +208,16 @@
   let viewLoadedAt = 0;
 
   let gongView = 'tag';
-  let gongDesign = 'auto';
 
   let overlayOpen = false;
   let tickTimer = null;
   let pollTimer = null;
   let widgetLiveKey = '';
   let overlayLiveKey = '';
-  let widgetState = null;
-  let overlayState = null;
   let configRequest = 0;
 
   function $(id) {
-    return typeof document !== 'undefined' ? document.getElementById(id) : null;
+    return document.getElementById(id);
   }
 
   function getApi() {
@@ -263,7 +253,6 @@
       (state && state.next && state.next.uid || '');
   }
 
-  /* ------------------------------------------------------------------ */
   /* Timer / Aktualisierung                                             */
 
   function stopPolling() {
@@ -272,10 +261,10 @@
   }
 
   function startPolling() {
-    if (typeof window === 'undefined' || tickTimer) return;
+    if (tickTimer) return;
     tickTimer = setInterval(tick, 1000);
     pollTimer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
+      if (document.hidden) return;
       if (!isActive()) return;
       if (!todayData || Date.now() - todayLoadedAt > POLL_MS - 5000) loadToday({ silent: true });
       if (overlayOpen && (!viewData || Date.now() - viewLoadedAt > POLL_MS - 5000)) loadView({ silent: true });
@@ -284,7 +273,7 @@
 
   function tick() {
     if (!isActive()) { stopPolling(); return; }
-    if (typeof document !== 'undefined' && document.hidden) return;
+    if (document.hidden) return;
     const now = serverNow();
     if (todayData) {
       const st = computeState(todayData, now);
@@ -303,11 +292,9 @@
     }
   }
 
-  /* ------------------------------------------------------------------ */
   /* Darstellung: Dashboard-Karte                                       */
 
   function updateWidgetLive(state) {
-    widgetState = state;
     if (!state || !state.current || !config || !config.lessonTimer) return;
     const remaining = $('timetableWidgetRemaining');
     if (remaining) remaining.textContent = formatRemaining(state.remainingMs);
@@ -316,13 +303,11 @@
   }
 
   function renderWidget() {
-    if (typeof document === 'undefined') return;
     const widget = $('timetableWidget');
     if (!widget) return;
     if (!isActive()) {
       widget.hidden = true;
       widgetLiveKey = '';
-      widgetState = null;
       return;
     }
     widget.hidden = false;
@@ -330,8 +315,6 @@
     const title = $('timetableWidgetTitle');
     const meta = $('timetableWidgetMeta');
     const timer = $('timetableWidgetTimer');
-    const openBtn = widget.querySelector('.timetable-widget-open');
-    if (openBtn) openBtn.hidden = false;
 
     if (todayError && !todayData) {
       if (kicker) kicker.textContent = 'Stundenplan';
@@ -339,7 +322,6 @@
       if (meta) meta.textContent = todayError;
       if (timer) timer.hidden = true;
       widgetLiveKey = 'error|' + todayError;
-      widgetState = null;
       return;
     }
     if (!todayData) {
@@ -348,51 +330,30 @@
       if (meta) meta.textContent = '';
       if (timer) timer.hidden = true;
       widgetLiveKey = 'loading';
-      widgetState = null;
       return;
     }
 
     const st = computeState(todayData, serverNow());
-    widgetState = st;
     const isToday = !todayData.from || !st.date || todayData.from === st.date;
-    if (isToday && st.current) {
-      if (kicker) kicker.textContent = 'Jetzt';
-      if (title) title.textContent = st.current.subject || 'Unterricht';
+    const lesson = isToday && (st.current || st.next);
+    const live = !!lesson && lesson === st.current;
+    if (lesson) {
+      if (kicker) kicker.textContent = live ? 'Jetzt' : 'Als Nächstes';
+      if (title) title.textContent = lesson.subject || 'Unterricht';
       if (meta) {
-        const extra = lessonMeta(st.current);
-        meta.textContent = lessonTime(st.current) + (extra ? ' · ' + extra : '');
+        const extra = lessonMeta(lesson);
+        meta.textContent = lessonTime(lesson) + (extra ? ' · ' + extra : '');
       }
-      if (timer) {
-        timer.hidden = !config.lessonTimer;
-        if (config.lessonTimer) {
-          const remaining = $('timetableWidgetRemaining');
-          if (remaining) remaining.textContent = formatRemaining(st.remainingMs);
-          const progress = $('timetableWidgetProgress');
-          if (progress) progress.style.width = Math.round(st.progress * 100) + '%';
-        }
-      }
-      widgetLiveKey = stateKey(st);
-      return;
+    } else {
+      if (kicker) kicker.textContent = isToday ? 'Heute' : 'Stundenplan';
+      if (title) title.textContent = isToday ? 'Keine weiteren Stunden' : 'Stundenplan';
+      if (meta) meta.textContent = formatDateLabel(todayData.from || st.date);
     }
-    if (isToday && st.next) {
-      if (kicker) kicker.textContent = 'Als Nächstes';
-      if (title) title.textContent = st.next.subject || 'Unterricht';
-      if (meta) {
-        const extra = lessonMeta(st.next);
-        meta.textContent = lessonTime(st.next) + (extra ? ' · ' + extra : '');
-      }
-      if (timer) timer.hidden = true;
-      widgetLiveKey = stateKey(st);
-      return;
-    }
-    if (kicker) kicker.textContent = isToday ? 'Heute' : 'Stundenplan';
-    if (title) title.textContent = isToday ? 'Keine weiteren Stunden' : 'Stundenplan';
-    if (meta) meta.textContent = formatDateLabel(todayData.from || st.date);
-    if (timer) timer.hidden = true;
+    if (timer) timer.hidden = !(live && config.lessonTimer);
+    if (live) updateWidgetLive(st);
     widgetLiveKey = stateKey(st);
   }
 
-  /* ------------------------------------------------------------------ */
   /* Darstellung: Overlay                                               */
 
   function lessonCard(lesson, opts) {
@@ -429,7 +390,6 @@
   }
 
   function updateOverlayLive(state) {
-    overlayState = state;
     if (!state || !state.current || !config || !config.lessonTimer) return;
     const text = formatRemaining(state.remainingMs);
     const body = $('timetableBody');
@@ -448,7 +408,6 @@
   }
 
   function updateGongViewButtons() {
-    if (typeof document === 'undefined') return;
     document.querySelectorAll('[data-gong-view]').forEach((btn) => {
       btn.classList.toggle('picked', btn.getAttribute('data-gong-view') === gongView);
     });
@@ -458,17 +417,11 @@
     if (!GONG_VIEWS.includes(view)) return;
     gongView = view;
     updateGongViewButtons();
-    if (typeof document !== 'undefined') {
-      const body = $('timetableBody');
-      if (body) {
-        // Re-Rendern mit dem gewaehlten Filter, ohne neue Daten zu laden.
-        renderOverlay();
-      }
-    }
+    // Re-Rendern mit dem gewaehlten Filter, ohne neue Daten zu laden.
+    renderOverlay();
   }
 
   function renderOverlay() {
-    if (typeof document === 'undefined') return;
     const body = $('timetableBody');
     if (!body) return;
     if (config && config.gongDesign) body.className = 'timetable-body design-' + config.gongDesign;
@@ -478,42 +431,31 @@
     const foot = $('timetableFoot');
     if (dateInput && viewDate) dateInput.value = viewDate;
     if (foot) foot.textContent = '';
+    if (toolbar) toolbar.hidden = !isActive();
+    overlayLiveKey = '';
 
     if (!configLoaded || !config) {
-      if (toolbar) toolbar.hidden = true;
       body.innerHTML = '<div class="timetable-empty">Stundenplan wird geladen …</div>';
-      overlayLiveKey = '';
-      overlayState = null;
       return;
     }
     if (config.unauthenticated) {
-      if (toolbar) toolbar.hidden = true;
       body.innerHTML = '<div class="timetable-message"><strong>Anmeldung erforderlich</strong>' +
         'Bitte melde dich zuerst bei Federwerk an, um den WebUntis-Stundenplan zu nutzen.' +
         '<div class="settings-actions"><button type="button" class="mini-button" onclick="FederwerkTimetable.openSettings()">Einstellungen öffnen</button></div></div>';
-      overlayLiveKey = '';
-      overlayState = null;
       return;
     }
     if (!config.configured) {
-      if (toolbar) toolbar.hidden = true;
       body.innerHTML = '<div class="timetable-message"><strong>WebUntis ist noch nicht eingerichtet</strong>' +
         'Hinterlege in den Einstellungen Server, Schule und Zugang deines WebUntis-Kontos. Die Zugangsdaten werden verschlüsselt auf dem Server gespeichert.</div>' +
         '<div class="settings-actions"><button type="button" class="mini-button" onclick="FederwerkTimetable.openSettings()">In den Einstellungen einrichten</button></div></div>';
-      overlayLiveKey = '';
-      overlayState = null;
       return;
     }
     if (!config.enabled) {
-      if (toolbar) toolbar.hidden = true;
       body.innerHTML = '<div class="timetable-message"><strong>Stundenplan ist deaktiviert</strong>' +
         'Die WebUntis-Integration ist in den Einstellungen ausgeschaltet. Dort kannst du sie jederzeit wieder aktivieren.' +
         '<div class="settings-actions"><button type="button" class="mini-button" onclick="FederwerkTimetable.openSettings()">Einstellungen öffnen</button></div></div>';
-      overlayLiveKey = '';
-      overlayState = null;
       return;
     }
-    if (toolbar) toolbar.hidden = false;
     const viewSwitch = document.querySelector('.timetable-view-switch');
     if (viewSwitch) viewSwitch.hidden = !config.gongEnabled;
     updateGongViewButtons();
@@ -522,41 +464,31 @@
       body.innerHTML = '<div class="timetable-message is-error"><strong>Stundenplan konnte nicht geladen werden</strong>' +
         esc(viewError) +
         '<div class="settings-actions"><button type="button" class="mini-button" onclick="FederwerkTimetable.refresh(true)">Erneut versuchen</button></div></div>';
-      overlayLiveKey = '';
-      overlayState = null;
       return;
     }
     if (!viewData) {
       body.innerHTML = '<div class="timetable-empty">Stundenplan wird geladen …</div>';
-      overlayLiveKey = '';
-      overlayState = null;
       return;
     }
 
     const today = (todayData && todayData.serverDate) || viewData.serverDate || '';
     const st = computeState(viewData, serverNow());
-    overlayState = st;
     const displayDate = viewData.from || viewDate || st.date;
     const isToday = !!today && displayDate === today;
     const lessons = gongViewLessons(viewData, gongView);
+    const lesson = isToday && (st.current || st.next);
+    const live = !!lesson && lesson === st.current;
     let summary;
-    if (isToday && st.current) {
-      const meta = lessonMeta(st.current);
+    if (lesson) {
+      const meta = lessonMeta(lesson);
       summary = '<div class="timetable-summary">' +
-        '<span class="timetable-summary-kicker">Jetzt</span>' +
-        '<strong class="timetable-summary-title">' + esc(st.current.subject || 'Unterricht') + '</strong>' +
-        '<span class="timetable-summary-meta">' + esc(lessonTime(st.current) + (meta ? ' · ' + meta : '')) + '</span>' +
-        '<div class="timetable-summary-timer"' + (config.lessonTimer ? '' : ' hidden') + '>' +
+        '<span class="timetable-summary-kicker">' + (live ? 'Jetzt' : 'Als Nächstes') + '</span>' +
+        '<strong class="timetable-summary-title">' + esc(lesson.subject || 'Unterricht') + '</strong>' +
+        '<span class="timetable-summary-meta">' + esc(lessonTime(lesson) + (meta ? ' · ' + meta : '')) + '</span>' +
+        (live ? '<div class="timetable-summary-timer"' + (config.lessonTimer ? '' : ' hidden') + '>' +
           '<span>Stunde endet in</span>' +
           '<strong data-tt-remaining>' + esc(formatRemaining(st.remainingMs)) + '</strong>' +
-        '</div>' +
-      '</div>';
-    } else if (isToday && st.next) {
-      const meta = lessonMeta(st.next);
-      summary = '<div class="timetable-summary">' +
-        '<span class="timetable-summary-kicker">Als Nächstes</span>' +
-        '<strong class="timetable-summary-title">' + esc(st.next.subject || 'Unterricht') + '</strong>' +
-        '<span class="timetable-summary-meta">' + esc(lessonTime(st.next) + (meta ? ' · ' + meta : '')) + '</span>' +
+        '</div>' : '') +
       '</div>';
     } else {
       summary = '<div class="timetable-summary">' +
@@ -589,17 +521,13 @@
     }
   }
 
-  /* ------------------------------------------------------------------ */
   /* Laden: Konfiguration, Heute, Tagesansicht                          */
 
   function applyConfig() {
-    if (typeof document === 'undefined') return;
     const active = isActive();
     const topBtn = $('timetableTopbarBtn');
     if (topBtn) topBtn.hidden = !active;
     if (!active) {
-      const widget = $('timetableWidget');
-      if (widget) widget.hidden = true;
       todayData = null;
       todayError = '';
       todayLoading = false;
@@ -608,28 +536,18 @@
       viewError = '';
       viewLoading = false;
       viewLoadedAt = 0;
-      widgetLiveKey = '';
       overlayLiveKey = '';
-      widgetState = null;
-      overlayState = null;
+      renderWidget();
       stopPolling();
       if (overlayOpen) renderOverlay();
       return;
     }
     startPolling();
-    if (!todayData) {
-      if (!todayLoading) loadToday({ silent: true });
-      else renderWidget();
-    } else {
-      renderWidget();
-    }
+    if (!todayData && !todayLoading) loadToday({ silent: true });
+    else renderWidget();
     if (overlayOpen) {
-      if (!viewData) {
-        if (!viewLoading) loadView({ silent: true });
-        else renderOverlay();
-      } else {
-        renderOverlay();
-      }
+      if (!viewData && !viewLoading) loadView({ silent: true });
+      else renderOverlay();
     }
   }
 
@@ -687,11 +605,7 @@
       if (isActive()) todayError = errorMessage(error, 'Stundenplan konnte nicht geladen werden.');
     } finally {
       todayLoading = false;
-      if (isActive()) renderWidget();
-      else {
-        const widget = $('timetableWidget');
-        if (widget) widget.hidden = true;
-      }
+      renderWidget();
     }
   }
 
@@ -713,9 +627,6 @@
       viewError = '';
       viewLoadedAt = Date.now();
       if (!viewDate) viewDate = data.from || data.serverDate || '';
-      if (data.serverDate && viewDate === data.serverDate) {
-        // Der Server-Tag kann minimal von der lokalen Zeitzone abweichen.
-      }
     } catch (error) {
       if (error && error.status === 409) loadConfig({ silent: true });
       if (overlayOpen) viewError = errorMessage(error, 'Stundenplan konnte nicht geladen werden.');
@@ -725,18 +636,14 @@
     }
   }
 
-  /* ------------------------------------------------------------------ */
   /* Öffentliche Aktionen (Overlay)                                     */
 
   function open() {
-    if (typeof document === 'undefined') return;
     const ov = $('timetableOverlay');
     if (!ov) return;
     overlayOpen = true;
     ov.classList.add('active');
     if (!viewDate) viewDate = (todayData && todayData.serverDate) || localTodayIso();
-    const dateInput = $('timetableDate');
-    if (dateInput) dateInput.value = viewDate;
     viewData = null;
     viewError = '';
     viewLoading = false;
@@ -746,7 +653,6 @@
   }
 
   function close() {
-    if (typeof document === 'undefined') return;
     const ov = $('timetableOverlay');
     if (ov) ov.classList.remove('active');
     overlayOpen = false;
@@ -754,12 +660,13 @@
     viewError = '';
     viewLoading = false;
     overlayLiveKey = '';
-    overlayState = null;
   }
 
   function setDate(value) {
     if (!isValidDate(value)) { renderOverlay(); return; }
     viewDate = value;
+    const dateInput = $('timetableDate');
+    if (dateInput) dateInput.value = viewDate;
     viewData = null;
     viewError = '';
     loadView({});
@@ -767,23 +674,12 @@
 
   function shiftDay(delta) {
     const base = viewDate || (todayData && todayData.serverDate) || localTodayIso();
-    viewDate = shiftDate(base, delta);
-    const dateInput = $('timetableDate');
-    if (dateInput) dateInput.value = viewDate;
-    viewData = null;
-    viewError = '';
-    loadView({});
+    setDate(shiftDate(base, delta));
   }
 
   function goToday() {
-    const today = (todayData && todayData.serverDate) ||
-      (viewData && viewData.serverDate) || localTodayIso();
-    viewDate = today;
-    const dateInput = $('timetableDate');
-    if (dateInput) dateInput.value = viewDate;
-    viewData = null;
-    viewError = '';
-    loadView({});
+    setDate((todayData && todayData.serverDate) ||
+      (viewData && viewData.serverDate) || localTodayIso());
   }
 
   function refresh(force) {
@@ -794,26 +690,17 @@
 
   function openSettings() {
     close();
-    if (root && typeof root.openSettingsPage === 'function') {
-      try { root.openSettingsPage(); } catch { /* optional */ }
-    }
+    root.openSettingsPage();
     setTimeout(() => {
-      const section = $('timetableSettingsSection');
-      if (section && section.scrollIntoView) {
-        try { section.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ }
-      }
-      const serverInput = $('timetableServer');
-      if (serverInput && !(config && config.configured)) {
-        try { serverInput.focus(); } catch { /* optional */ }
-      }
+      $('timetableSettingsSection').scrollIntoView({ block: 'nearest' });
+      if (!(config && config.configured)) $('timetableServer').focus();
     }, 40);
   }
 
-  /* ------------------------------------------------------------------ */
   /* Einstellungen                                                      */
 
   function fillSettingsForm() {
-    if (typeof document === 'undefined' || !configLoaded) return;
+    if (!configLoaded) return;
     const server = $('timetableServer');
     const school = $('timetableSchool');
     const username = $('timetableUsername');
@@ -821,10 +708,6 @@
     if (server) server.value = config && config.server || '';
     if (school) school.value = config && config.school || '';
     if (username) username.value = config && config.username || '';
-    const gongEnabled = $('gongEnabled');
-    if (gongEnabled) gongEnabled.checked = !!(config && config.gongEnabled);
-    const gongDesign = $('gongDesign');
-    if (gongDesign) gongDesign.value = (config && config.gongDesign) || 'auto';
     if (password) {
       password.value = '';
       password.required = !(config && config.configured);
@@ -850,7 +733,6 @@
   }
 
   function renderSettings() {
-    if (typeof document === 'undefined') return;
     const status = $('timetableSettingsStatus');
     const enabled = $('timetableEnabled');
     const timer = $('timetableLessonTimer');
@@ -885,9 +767,6 @@
     if (disconnectBtn) {
       disconnectBtn.hidden = !(config && config.configured);
       disconnectBtn.disabled = busy || !configLoaded || !config || !!config.unauthenticated;
-    }
-    if (disconnectBtn && config && config.configured) {
-      disconnectBtn.hidden = false;
     }
   }
 
@@ -946,7 +825,6 @@
       settingsError = true;
     } finally {
       settingsBusy = false;
-      fillSettingsForm();
       renderSettings();
     }
   }
@@ -983,10 +861,8 @@
     if (settingsBusy) return;
     const api = getApi();
     if (!api || !api.deleteTimetableConfig) return;
-    if (typeof root.confirm === 'function' &&
-        !root.confirm('WebUntis-Verbindung wirklich trennen? Die gespeicherten Zugangsdaten werden auf dem Server gelöscht.')) {
-      return;
-    }
+    const ok = await root.FederwerkDialog.confirm('WebUntis-Verbindung wirklich trennen? Die gespeicherten Zugangsdaten werden auf dem Server gelöscht.', { title: 'Verbindung trennen', okLabel: 'Trennen', danger: true }).catch(() => false);
+    if (!ok || settingsBusy) return;
     settingsBusy = true;
     settingsText = 'Trenne WebUntis-Verbindung …';
     settingsError = false;
@@ -995,11 +871,6 @@
       const updated = await api.deleteTimetableConfig();
       config = updated || { configured: false, enabled: true, lessonTimer: false };
       configLoaded = true;
-      todayData = null;
-      todayError = '';
-      viewData = null;
-      viewError = '';
-      clockOffsetMs = 0;
       settingsText = 'Verbindung getrennt. Die gespeicherten Zugangsdaten wurden gelöscht.';
       settingsError = false;
       fillSettingsForm();
@@ -1009,125 +880,63 @@
       settingsError = true;
     } finally {
       settingsBusy = false;
-      fillSettingsForm();
       renderSettings();
     }
   }
 
-  async function setEnabled(checked) {
+  async function savePreference(patch, busyText, doneText) {
     if (settingsBusy) { renderSettings(); return; }
     const api = getApi();
     if (!api || !api.saveTimetablePreferences) { renderSettings(); return; }
     settingsBusy = true;
-    settingsText = checked ? 'Aktiviere Stundenplan-Integration …' : 'Deaktiviere Stundenplan-Integration …';
+    settingsText = busyText;
     settingsError = false;
     renderSettings();
     try {
-      const updated = await api.saveTimetablePreferences({ enabled: !!checked });
+      const updated = await api.saveTimetablePreferences(patch);
       config = updated || config;
       configLoaded = true;
-      if (!checked) {
-        todayData = null;
-        todayError = '';
-        viewData = null;
-        viewError = '';
-        clockOffsetMs = 0;
-      }
-      settingsText = checked
+      settingsText = doneText;
+      settingsError = false;
+    } catch (error) {
+      settingsText = errorMessage(error, 'Umschalten fehlgeschlagen.');
+      settingsError = true;
+    } finally {
+      settingsBusy = false;
+      applyConfig();
+      renderSettings();
+    }
+  }
+
+  function setEnabled(checked) {
+    return savePreference({ enabled: !!checked },
+      checked ? 'Aktiviere Stundenplan-Integration …' : 'Deaktiviere Stundenplan-Integration …',
+      checked
         ? 'Stundenplan-Integration ist aktiv.'
-        : 'Stundenplan-Integration ist deaktiviert. Es werden keine Stunden mehr von WebUntis geladen.';
-      settingsError = false;
-    } catch (error) {
-      settingsText = errorMessage(error, 'Umschalten fehlgeschlagen.');
-      settingsError = true;
-    } finally {
-      settingsBusy = false;
-      applyConfig();
-      renderSettings();
-    }
+        : 'Stundenplan-Integration ist deaktiviert. Es werden keine Stunden mehr von WebUntis geladen.');
   }
 
-  async function setLessonTimer(checked) {
-    if (settingsBusy) { renderSettings(); return; }
-    const api = getApi();
-    if (!api || !api.saveTimetablePreferences) { renderSettings(); return; }
-    settingsBusy = true;
-    settingsText = checked ? 'Aktiviere Stundentimer …' : 'Deaktiviere Stundentimer …';
-    settingsError = false;
-    renderSettings();
-    try {
-      const updated = await api.saveTimetablePreferences({ lessonTimer: !!checked });
-      config = updated || config;
-      configLoaded = true;
-      settingsText = checked
+  function setLessonTimer(checked) {
+    return savePreference({ lessonTimer: !!checked },
+      checked ? 'Aktiviere Stundentimer …' : 'Deaktiviere Stundentimer …',
+      checked
         ? 'Timer aktiviert: Die Restzeit der laufenden Stunde wird angezeigt.'
-        : 'Timer deaktiviert: Die Restzeit der laufenden Stunde wird nicht mehr angezeigt.';
-      settingsError = false;
-    } catch (error) {
-      settingsText = errorMessage(error, 'Umschalten fehlgeschlagen.');
-      settingsError = true;
-    } finally {
-      settingsBusy = false;
-      applyConfig();
-      renderSettings();
-    }
+        : 'Timer deaktiviert: Die Restzeit der laufenden Stunde wird nicht mehr angezeigt.');
   }
 
-  async function setGongEnabled(checked) {
-    if (settingsBusy) { renderSettings(); return; }
-    const api = getApi();
-    if (!api || !api.saveTimetablePreferences) { renderSettings(); return; }
-    settingsBusy = true;
-    settingsText = checked ? 'Aktiviere Gong-Ansichten …' : 'Deaktiviere Gong-Ansichten …';
-    settingsError = false;
-    renderSettings();
-    try {
-      const updated = await api.saveTimetablePreferences({ gongEnabled: !!checked });
-      config = updated || config;
-      configLoaded = true;
-      settingsText = checked
-        ? 'Gong-Ansichten sind aktiv.'
-        : 'Gong-Ansichten sind deaktiviert.';
-      settingsError = false;
-    } catch (error) {
-      settingsText = errorMessage(error, 'Umschalten fehlgeschlagen.');
-      settingsError = true;
-    } finally {
-      settingsBusy = false;
-      applyConfig();
-      renderSettings();
-    }
+  function setGongEnabled(checked) {
+    return savePreference({ gongEnabled: !!checked },
+      checked ? 'Aktiviere Gong-Ansichten …' : 'Deaktiviere Gong-Ansichten …',
+      checked ? 'Gong-Ansichten sind aktiv.' : 'Gong-Ansichten sind deaktiviert.');
   }
 
-  async function setGongDesign(value) {
-    if (settingsBusy) { renderSettings(); return; }
-    const api = getApi();
-    if (!api || !api.saveTimetablePreferences) { renderSettings(); return; }
-    settingsBusy = true;
-    settingsText = 'Setze Gong-Design …';
-    settingsError = false;
-    renderSettings();
-    try {
-      const updated = await api.saveTimetablePreferences({ gongDesign: value });
-      config = updated || config;
-      configLoaded = true;
-      settingsText = 'Gong-Design gesetzt: ' + value + '.';
-      settingsError = false;
-    } catch (error) {
-      settingsText = errorMessage(error, 'Umschalten fehlgeschlagen.');
-      settingsError = true;
-    } finally {
-      settingsBusy = false;
-      applyConfig();
-      renderSettings();
-    }
+  function setGongDesign(value) {
+    return savePreference({ gongDesign: value }, 'Setze Gong-Design …', 'Gong-Design gesetzt: ' + value + '.');
   }
 
-  /* ------------------------------------------------------------------ */
   /* Initialisierung                                                    */
 
   function init() {
-    if (typeof document === 'undefined') return;
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || !overlayOpen || event.defaultPrevented) return;
       const ov = $('timetableOverlay');
@@ -1158,6 +967,6 @@
     formatRemaining, computeState, dateTimeParts: zonedParts,
     localTodayIso, isValidDate, shiftDate, formatDateLabel,
     lessonMeta, lessonTime, lessonDuration, lessonsForDate,
-    GONG_VIEWS, GONG_DESIGNS, setGongView, gongViewLessons,
+    setGongView, gongViewLessons,
   };
 });

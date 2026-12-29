@@ -25,7 +25,8 @@
  * - Ease-Update nur bei q>=3 (SM-2-Formel), geclampt.
  * - Intervalle: Neu (reps==0): again->10min, hard/good->1 Tag, easy->4 Tage.
  *   Wiederholung: again->Reset (10min), hard->prev*1.2,
- *   good->SM-2 (reps==1 -> 6 Tage, sonst prev*ease), easy->prev*ease*1.3.
+ *   good->SM-2 (reps==1 -> 6 Tage, sonst prev*ease), easy->prev*ease*1.3
+ *   (reps==1 -> 8 Tage).
  * - due = grade-Zeitpunkt + Intervall (again = +10 Minuten, sonst +Tage).
  *
  * - Rein DOM-frei (kein Zugriff auf Browser-APIs außer gegardetem Export):
@@ -42,7 +43,6 @@
   var AGAIN_DELAY_MS = 10 * 60 * 1000;
   var DAY_MS = 24 * 60 * 60 * 1000;
 
-  var GRADES = ['again', 'hard', 'good', 'easy'];
   // SM-2-Qualität pro Button (Anki-Mapping).
   var GRADE_Q = { again: 0, hard: 3, good: 4, easy: 5 };
   // Reife-Schwelle wie in Anki: Intervalle >= 21 Tage gelten als gefestigt.
@@ -77,16 +77,8 @@
     return !!(book && (book.kind === 'flashcards' || book.kind === 'deck'));
   }
 
-  function isCardNew(card) {
-    return !card || !card.lastReview;
-  }
-
   function normalizeGrade(g) {
     if (g === 'again' || g === 'hard' || g === 'good' || g === 'easy') return g;
-    if (g === 0 || g === '0' || g === 'forgot') return 'again';
-    if (g === 3 || g === '3') return 'hard';
-    if (g === 4 || g === '4') return 'good';
-    if (g === 5 || g === '5') return 'easy';
     return null;
   }
 
@@ -196,9 +188,9 @@
       if (grade === 'easy') return 4;
       return 1; // hard + good starten mit 1 Tag
     }
-    if (grade === 'hard') return Math.max(1, Math.round(prev * 1.2) || 1);
+    if (grade === 'hard') return Math.max(1, Math.round(prev * 1.2));
     if (grade === 'easy') {
-      if (reps === 1) return Math.max(1, Math.round(6 * ease * 1.3 / ease) || 6);
+      if (reps === 1) return 8; // 6 Tage (gut) * 1.3
       return Math.max(1, Math.round(prev * ease * 1.3));
     }
     // good
@@ -242,9 +234,7 @@
     }
     if (diffDays === 1) return 'morgen fällig';
     if (diffDays < 14) return 'in ' + diffDays + ' Tagen fällig';
-    try {
-      return 'fällig ' + new Date(d).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
-    } catch (e) { return 'in ' + diffDays + ' Tagen fällig'; }
+    return 'fällig ' + new Date(d).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
   }
 
   // Bewertet eine Karte, mutiert sie (in place) + gibt sie zurück.
@@ -305,28 +295,20 @@
     var newPerDay = Math.max(0, Math.round(num(o.newPerDay, book && book.deckOptions && book.deckOptions.newPerDay, 20)));
     var maxReviews = Math.max(0, Math.round(num(o.maxReviewsPerDay, book && book.deckOptions && book.deckOptions.maxReviewsPerDay, 100)));
     if (!book || !Array.isArray(book.cards)) return [];
-    var due = dueCards(book, t).filter(function (c) { return c.lastReview; });
-    var dueNew = dueCards(book, t).filter(function (c) { return !c.lastReview; });
-    // Fällige Wiederholungen zuerst (gecappt), dann neue Karten.
-    var session = due.slice(0, maxReviews);
-    var fresh = [];
-    var seen = {};
-    session.forEach(function (c) { seen[c.id] = true; });
-    // Überfällige neue Karten zählen gegen das Neu-Limit.
-    var pool = dueNew.concat(newCards(book).filter(function (c) { return !seen[c.id]; }));
-    for (var i = 0; i < pool.length && fresh.length < newPerDay && session.length + fresh.length < maxReviews + newPerDay; i++) {
-      if (!seen[pool[i].id]) { seen[pool[i].id] = true; fresh.push(pool[i]); }
-    }
-    return session.concat(fresh);
+    var due = dueCards(book, t);
+    // Fällige Wiederholungen zuerst (gecappt), dann neue Karten (fällige zuerst).
+    var session = due.filter(function (c) { return c.lastReview; }).slice(0, maxReviews);
+    var fresh = due.filter(function (c) { return !c.lastReview; });
+    newCards(book).forEach(function (c) { if (fresh.indexOf(c) < 0) fresh.push(c); });
+    return session.concat(fresh.slice(0, newPerDay));
   }
 
   function deckStats(book, now) {
     var t = (typeof now === 'number' && isFinite(now)) ? now : Date.now();
-    var empty = { total: 0, active: 0, suspended: 0, fresh: 0, due: 0, learned: 0, retention: null, totalReviews: 0,
+    var s = { total: 0, active: 0, suspended: 0, fresh: 0, due: 0, learned: 0, retention: null, totalReviews: 0,
       maturity: { new: 0, learning: 0, young: 0, mature: 0 }, leeches: 0, streak: 0, todayReviews: 0, todayAccuracy: null, weekReviews: 0 };
-    if (!book || !Array.isArray(book.cards)) return empty;
-    var s = { total: book.cards.length, active: 0, suspended: 0, fresh: 0, due: 0, learned: 0, retention: null, totalReviews: 0,
-      maturity: { new: 0, learning: 0, young: 0, mature: 0 }, leeches: 0, streak: 0, todayReviews: 0, todayAccuracy: null, weekReviews: 0 };
+    if (!book || !Array.isArray(book.cards)) return s;
+    s.total = book.cards.length;
     var correct = 0, total = 0;
     for (var i = 0; i < book.cards.length; i++) {
       var c = book.cards[i];
@@ -339,39 +321,20 @@
       s.totalReviews += Math.max(0, Math.round(num(c.totalReviews, 0)));
       correct += Math.max(0, Math.round(num(c.correctReviews, 0)));
       total += Math.max(0, Math.round(num(c.totalReviews, 0)));
-      try { s.maturity[maturity(c)]++; } catch (e) { /* Zähler optional */ }
+      s.maturity[maturity(c)]++;
     }
     if (total > 0) s.retention = Math.round((correct / total) * 1000) / 10; // % mit 1 Nachkomma
-    try { s.leeches = leeches(book).length; } catch (e) { s.leeches = 0; }
-    try {
-      var log = normalizeReviewLog(book.reviewLog);
-      s.streak = currentStreak(log, t);
-      var act = activityByDay(log, 7, t);
-      var today = act.length ? act[act.length - 1] : null;
-      if (today) {
-        s.todayReviews = today.total;
-        s.todayAccuracy = today.total > 0 ? Math.round((today.correct / today.total) * 1000) / 10 : null;
-      }
-      s.weekReviews = act.reduce(function (n, d) { return n + d.total; }, 0);
-    } catch (e) { /* Verlauf optional */ }
-    return s;
-  }
-
-  // Fälligkeits-Vorschau für die nächsten `days` Tage (für Deck-Header/Stats).
-  function forecastDue(book, days, now) {
-    var n = Math.max(1, Math.min(30, Math.round(num(days, 7))));
-    var t = (typeof now === 'number' && isFinite(now)) ? now : Date.now();
-    var out = [];
-    for (var d = 0; d < n; d++) out.push(0);
-    if (!book || !Array.isArray(book.cards)) return out;
-    for (var i = 0; i < book.cards.length; i++) {
-      var c = book.cards[i];
-      if (!c || c.suspended) continue;
-      var diff = num(c.due, 0) - t;
-      var day = diff <= 0 ? 0 : Math.ceil(diff / DAY_MS);
-      if (day >= 0 && day < n) out[day]++;
+    s.leeches = leeches(book).length;
+    var log = normalizeReviewLog(book.reviewLog);
+    s.streak = currentStreak(log, t);
+    var act = activityByDay(log, 7, t);
+    var today = act.length ? act[act.length - 1] : null;
+    if (today) {
+      s.todayReviews = today.total;
+      s.todayAccuracy = today.total > 0 ? Math.round((today.correct / today.total) * 1000) / 10 : null;
     }
-    return out;
+    s.weekReviews = act.reduce(function (n, d) { return n + d.total; }, 0);
+    return s;
   }
 
   /* ---------- Auswertungen: Reife, Verlauf, Streak ---------- */
@@ -460,11 +423,9 @@
 
   // Tages-Schlüssel (Mitternacht lokal) für Aktivitäts-Statistiken.
   function dayKey(t) {
-    try {
-      var d = new Date(Number(t));
-      if (!isFinite(d.getTime())) return null;
-      return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-    } catch (e) { return null; }
+    var d = new Date(Number(t));
+    if (!isFinite(d.getTime())) return null;
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   }
 
   // Bewertungen pro Tag (ältester -> neuster, Default 7, max 30):
@@ -527,98 +488,66 @@
     return (stripTags(card.front) + '\n' + stripTags(card.back)).trim();
   }
 
-  function deckText(book) {
-    if (!book || !Array.isArray(book.cards)) return '';
-    return book.cards.map(cardText).filter(Boolean).join('\n');
+  // CSV: "Vorderseite;Rückseite" pro Zeile, Quotes nach RFC 4180 ("..." + ""-Escape).
+  // Beim Lesen zählt das Trennzeichen (; Tab ,), das in den meisten Zeilen vorkommt;
+  // die übrigen gehören zum Text. Zeilen ohne dieses Zeichen nutzen das nächste.
+  var CSV_SEPARATORS = [';', '\t', ','];
+
+  function parseCardCsv(text) {
+    var rows = parseCsvRows(String(text == null ? '' : text));
+    var uses = function (row, sep) { return row.some(function (c) { return c.sep === sep; }); };
+    var count = function (sep) { return rows.filter(function (r) { return uses(r, sep); }).length; };
+    var order = CSV_SEPARATORS.slice().sort(function (a, b) { return count(b) - count(a); });
+    return rows.map(function (row) {
+      var sep = order.find(function (s) { return uses(row, s); });
+      var front = '', back = '', inBack = false;
+      row.forEach(function (c) {
+        if (!inBack && c.sep && c.sep === sep) inBack = true;
+        else if (inBack) back += c.sep;
+        else front += c.sep;
+        if (inBack) back += c.text; else front += c.text;
+      });
+      return { front: front.trim(), back: back.trim() };
+    }).filter(function (card) { return card.front || card.back; });
   }
 
-  // CSV: "Vorderseite;Rückseite" pro Zeile (Trennzeichen wählbar, Standard ';').
-  // Anführungszeichen nach RFC 4180 ("..." + ""-Escape). Wirft nie (kaputt -> []).
-  function parseCardCsv(text, sep) {
-    var out = [];
-    try {
-      var d = (typeof sep === 'string' && sep) ? sep[0] : ';';
-      var rows = parseCsvRows(String(text == null ? '' : text));
-      for (var i = 0; i < rows.length; i++) {
-        var r = rows[i];
-        if (!r || !r.length) continue;
-        var cells = (r.length === 1 && d !== ',') ? splitSingle(r[0], d) : r;
-        var front = (cells[0] || '').trim();
-        var back = cells.slice(1).join(d).trim();
-        if (!front && !back) continue;
-        out.push({ front: front, back: back });
-      }
-    } catch (e) { /* tolerant */ }
-    return out;
-  }
-
-  function splitSingle(cell, d) {
-    // Eine Zelle ohne erkannte Trennung: am gewählten Separator teilen.
-    if (cell.indexOf(d) === -1) return [cell];
-    return cell.split(d);
-  }
-
+  // Zeilen aus Zellen { sep, text }; sep ist das Trennzeichen davor ('' am Anfang).
   function parseCsvRows(text) {
-    var rows = [];
-    var row = [];
-    var cell = '';
+    var cell = { sep: '', text: '' };
+    var row = [cell];
+    var rows = [row];
     var inQ = false;
     for (var i = 0; i < text.length; i++) {
       var ch = text[i];
       if (inQ) {
-        if (ch === '"') {
-          if (text[i + 1] === '"') { cell += '"'; i++; }
-          else inQ = false;
-        } else { cell += ch; }
-      } else {
-        if (ch === '"') inQ = true;
-        else if (ch === ';' || ch === ',' || ch === '\t') { row.push(cell); cell = ''; }
-        else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
-        else if (ch === '\r') { /* \r\n -> \n handhabt */ }
-        else { cell += ch; }
-      }
+        if (ch !== '"') cell.text += ch;
+        else if (text[i + 1] === '"') { cell.text += '"'; i++; }
+        else inQ = false;
+      } else if (ch === '"') inQ = true;
+      else if (CSV_SEPARATORS.indexOf(ch) >= 0) row.push(cell = { sep: ch, text: '' });
+      else if (ch === '\n') rows.push(row = [cell = { sep: '', text: '' }]);
+      else if (ch !== '\r') cell.text += ch;
     }
-    row.push(cell);
-    rows.push(row);
-    return rows.filter(function (r) {
-      return r.some(function (c) { return String(c).trim() !== ''; });
-    });
+    return rows;
   }
 
-  function cardToCsvRow(card, sep) {
-    var d = (typeof sep === 'string' && sep) ? sep[0] : ';';
-    return [csvCell(card && card.front, d), csvCell(card && card.back, d)].join(d);
+  function cardToCsvRow(card) {
+    return csvCell(card && card.front) + ';' + csvCell(card && card.back);
   }
 
-  function csvCell(v, d) {
+  function csvCell(v) {
     var s = stripTags(v);
-    if (s.indexOf('"') !== -1 || s.indexOf(d) !== -1 || s.indexOf('\n') !== -1) {
-      return '"' + s.replace(/"/g, '""') + '"';
-    }
-    return s;
+    return /[";,\t\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
 
   var api = {
-    EASE_START: EASE_START,
-    EASE_MIN: EASE_MIN,
-    EASE_MAX: EASE_MAX,
-    AGAIN_DELAY_MS: AGAIN_DELAY_MS,
-    DAY_MS: DAY_MS,
     MATURE_DAYS: MATURE_DAYS,
-    REVIEW_LOG_MAX: REVIEW_LOG_MAX,
     LEECH_LAPSES: LEECH_LAPSES,
-    GRADES: GRADES,
-    GRADE_Q: GRADE_Q,
-    uid: uid,
     isDeck: isDeck,
-    isCardNew: isCardNew,
-    normalizeGrade: normalizeGrade,
     newCard: newCard,
     normalizeCard: normalizeCard,
-    normalizeReviewLog: normalizeReviewLog,
     ensureDeck: ensureDeck,
     easeAfter: easeAfter,
-    intervalAfter: intervalAfter,
     previewIntervals: previewIntervals,
     formatInterval: formatInterval,
     formatDue: formatDue,
@@ -637,10 +566,8 @@
     newCards: newCards,
     buildSession: buildSession,
     deckStats: deckStats,
-    forecastDue: forecastDue,
     stripTags: stripTags,
     cardText: cardText,
-    deckText: deckText,
     parseCardCsv: parseCardCsv,
     cardToCsvRow: cardToCsvRow,
   };

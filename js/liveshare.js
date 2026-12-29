@@ -1,34 +1,18 @@
-/* Federwerk Liveshare – gemeinsam auf einer Seite schreiben (Appwrite-only).
+/* Federwerk Liveshare – gemeinsam auf einer Seite schreiben.
  *
- * V1: kein eigener Server, kein Tracking-Drittanbieter. Zwei neue
- * Appwrite-Tabellen (TablesDB) neben `notes`/`folders`:
- *   - `shares`: eine Row pro Freigabe (code = Row-ID, lesbar für alle
- *     Eingeloggten, schreibbar nur für Owner).
- *   - `share_events`: Append-only Events (Strokes, Texte, Cursor,
- *     Presence, Sync). Lesbar für alle Eingeloggten, anlegbar von allen
- *     Eingeloggten – der Code (12 Zeichen) + Ablaufdatum begrenzen Zugriff.
- *     HINWEIS: Row-Permissions können nicht prüfen, ob ein Event zu einem
- *     Share gehört, dem der Schreiber beigetreten ist – dafür liegt eine
- *     Appwrite Function als Guard bei (`functions/share-events-guard/`,
- *     siehe specs/36-liveshare.md). Ohne Guard kann jeder Eingeloggte, der
- *     den Code kennt, Events injizieren; der Client ignoriert unbefugte
- *     Mutationen (isEventAllowed), zeigt sie aber ggf. als Presence.
+ * Freigaben und Events (Strokes, Texte, Cursor, Presence, Sync) liegen auf dem
+ * Federwerk-Server (server/shares.js), der Session und Schreibrechte prüft.
+ * Ein SSE-Kanal meldet Neues, das Polling (POLL_MS) ist der Rückfallweg.
  *
- * Live-Transport: Appwrite Realtime-WebSocket auf beide Tabellen
- * (Client filtert nach shareId), mit Polling-Fallback alle 4s.
- * Merge: Last-Writer-Wins pro Stroke/Text-ID (SPEC-35, kein Full-Overwrite).
- * Remote-Cursor: als DIV-Overlay (kein Canvas-Konflikt mit Laser/Hover).
+ * Merge: Last-Writer-Wins pro Stroke/Text-ID, kein Full-Overwrite.
+ * Remote-Cursor: DIV-Overlay (kein Canvas-Konflikt mit Laser/Hover).
  *
- * Kein Build, plain <script>. Reine Kernfunktionen sind DOM-frei und in
- * Node testbar (siehe tests/liveshare.test.js).
- */
+ * Reine Kernfunktionen sind DOM-frei und in Node testbar
+ * (tests/liveshare.test.js). */
 (function () {
   'use strict';
 
-  const SHARE_TABLE = 'shares';
-  const EVENT_TABLE = 'share_events';
   const CODE_RE = /^s[a-z0-9]{11}$/;
-  const MODES = ['read', 'edit'];
   const KINDS = [
     'hello', 'heartbeat', 'bye',
     'stroke-add', 'stroke-del',
@@ -42,6 +26,7 @@
   const CHUNK_SIZE = 30000;
   const CHUNK_MAX = 8;
   const POLL_MS = 4000;
+  const MAX_PAYLOAD_BYTES = 256 * 1024; // wie MAX_PAYLOAD in server/shares.js
 
   const PALETTE = [
     '#c0392b', '#8e44ad', '#2471a3', '#16a085',
@@ -126,13 +111,10 @@
     if (!t) return false;
     return (atMs == null ? nowMs() : +atMs) >= t;
   }
-  function isRevoked(shareRow) {
-    return !!((shareRow || {}).revoked);
-  }
   function shareUsable(shareRow, atMs) {
     const r = shareRow || {};
     if (!r.shareId && !r.$id) return { ok: false, reason: 'unbekannt' };
-    if (isRevoked(r)) return { ok: false, reason: 'zurückgezogen' };
+    if (r.revoked) return { ok: false, reason: 'zurückgezogen' };
     if (isExpired(r.expiresAt, atMs)) return { ok: false, reason: 'abgelaufen' };
     return { ok: true, reason: '' };
   }
@@ -154,7 +136,7 @@
   const OWNER_ONLY_KINDS = ['sync-state', 'sync-chunk'];
   function isMutatingKind(kind) { return MUTATING_KINDS.indexOf(kind) >= 0; }
   // Darf DIESER Absender (senderIsOwner) diese Kind bei diesem Modus senden?
-  // Rein clientseitig – ersetzt keine serverseitige Prüfung (Guard-Function).
+  // Rein clientseitig – die verbindliche Prüfung macht server/shares.js.
   function canSendKind(kind, senderIsOwner, mode) {
     if (KINDS.indexOf(kind) < 0) return false;
     if (!isMutatingKind(kind)) return true; // Presence/Cursor/Sync-Request: jeder Teilnehmer
@@ -198,9 +180,8 @@
       createdAt: i.createdAt || msToIso(nowMs()),
     };
     if (!ev.userId) throw new Error('userId fehlt');
-    if (ev.payload.length > CHUNK_SIZE + 2000 && i.kind !== 'sync-state') {
-      throw new Error('Payload zu groß (' + ev.payload.length + ' Bytes)');
-    }
+    const size = new TextEncoder().encode(ev.payload).length;
+    if (size > MAX_PAYLOAD_BYTES) throw new Error('Payload zu groß (' + size + ' Bytes)');
     return ev;
   }
   function validateEvent(ev) {
@@ -230,10 +211,6 @@
       if (!(s.updatedAt > 0)) s.updatedAt = nowMs();
     }
     return fixed;
-  }
-  function strokeById(strokes, id) {
-    for (const s of strokes || []) if (s && s.id === id) return s;
-    return null;
   }
   // Ein Remote-Stroke: addieren oder per updatedAt ersetzen. Nie löschen.
   function mergeStroke(strokes, remote) {
@@ -324,8 +301,7 @@
     return { pageId: p.id || null, strokes, texts, at: msToIso(nowMs()) };
   }
   function snapshotBytes(snap) {
-    try { return new TextEncoder().encode(JSON.stringify(snap)).length; }
-    catch { return JSON.stringify(snap).length; }
+    return new TextEncoder().encode(JSON.stringify(snap)).length;
   }
   function snapshotFits(snap, maxBytes) {
     return snapshotBytes(snap) <= (maxBytes == null ? SNAPSHOT_MAX_BYTES : maxBytes);
@@ -336,17 +312,8 @@
     if (!Array.isArray(p.strokes)) p.strokes = [];
     if (!Array.isArray(p.texts)) p.texts = [];
     const s = snap || {};
-    let added = 0, replaced = 0;
-    for (const rs of s.strokes || []) {
-      const r = mergeStroke(p.strokes, rs);
-      if (r.changed) { if (r.applied === 'added') added++; else replaced++; }
-    }
-    let tAdded = 0, tReplaced = 0;
-    for (const rt of s.texts || []) {
-      const r = mergeText(p.texts, rt);
-      if (r.changed) { if (r.applied === 'added') tAdded++; else tReplaced++; }
-    }
-    return { added, replaced, tAdded, tReplaced };
+    for (const rs of s.strokes || []) mergeStroke(p.strokes, rs);
+    for (const rt of s.texts || []) mergeText(p.texts, rt);
   }
 
   /* ---------- Chunking für große Sync-States (rein) ---------- */
@@ -388,7 +355,6 @@
 
   /* ---------- Presence (rein) ---------- */
 
-  function presenceNew() { return {}; }
   // peers: {userId: {userId, userName, userColor, pageId, cursor, lastSeenMs, isOwner}}
   function presenceSee(peers, info, atMs) {
     const now = atMs == null ? nowMs() : +atMs;
@@ -425,28 +391,8 @@
     return ((atMs == null ? nowMs() : +atMs) - (lastSentMs || 0)) >= m;
   }
 
-  /* ---------- Appwrite-Zeilen (rein: Body/Perms/Queries) ---------- */
+  /* ---------- Freigabe-Zeile ---------- */
 
-  function sharePerms(ownerId) {
-    const o = String(ownerId || '');
-    return [
-      'read("users")',
-      'update("user:' + o + '")',
-      'delete("user:' + o + '")',
-    ];
-  }
-  // Append-only: Events werden nie aktualisiert (kein update-Perm) –
-  // eigene Rows darf der Autor löschen (Aufräumen), fremde nie.
-  // HINWEIS: Das begrenzt nicht, FÜR WELCHE shareId jemand Events anlegt
-  // (Appwrite-Row-Perms kennen keine Share-Mitgliedschaft) – dafür ist die
-  // Guard-Function zuständig (functions/share-events-guard/).
-  function eventPerms(userId) {
-    const u = String(userId || '');
-    return [
-      'read("users")',
-      'delete("user:' + u + '")',
-    ];
-  }
   function shareRowBody(input) {
     const i = input || {};
     return {
@@ -464,52 +410,24 @@
       updatedAt: i.updatedAt || msToIso(nowMs()),
     };
   }
-  function eventRowBody(ev, permsFor) {
-    if (!validateEvent(ev)) throw new Error('Event ungültig');
-    return {
-      row: {
-        shareId: ev.shareId,
-        userId: ev.userId,
-        userName: ev.userName,
-        userColor: ev.userColor,
-        kind: ev.kind,
-        payload: ev.payload,
-        createdAt: ev.createdAt,
-      },
-      permissions: permsFor || eventPerms(ev.userId),
-    };
-  }
-  const EQ = {
-    limit: n => JSON.stringify({ method: 'limit', values: [n] }),
-    orderAsc: a => JSON.stringify({ method: 'orderAsc', attribute: a }),
-    orderDesc: a => JSON.stringify({ method: 'orderDesc', attribute: a }),
-    equal: (a, v) => JSON.stringify({ method: 'equal', attribute: a, values: [v] }),
-    greaterThan: (a, v) => JSON.stringify({ method: 'greaterThan', attribute: a, values: [v] }),
-    cursorAfter: id => JSON.stringify({ method: 'cursorAfter', values: [id] }),
-  };
-  function eventQueries(shareId, sinceIso) {
-    const qs = [EQ.equal('shareId', shareId), EQ.orderAsc('$createdAt'), EQ.limit(100)];
-    if (sinceIso) qs.push(EQ.greaterThan('$createdAt', sinceIso));
-    return qs;
-  }
 
   const Live = {
     // Konstanten + Reines
-    SHARE_TABLE, EVENT_TABLE, MODES, KINDS,
-    PRESENCE_TIMEOUT_MS, HEARTBEAT_MS, CURSOR_MIN_MS,
-    SNAPSHOT_MAX_BYTES, CHUNK_SIZE, CHUNK_MAX, POLL_MS,
+    KINDS,
+    PRESENCE_TIMEOUT_MS, CURSOR_MIN_MS,
+    CHUNK_SIZE, CHUNK_MAX,
     makeShareCode, isValidShareCode, normalizeCode,
     encodeShareLink, parseShareCode, parseShareCodeFromHash, parseGuestInvitation,
-    msToIso, isoToMs, expiryIso, isExpired, isRevoked, shareUsable,
+    msToIso, isoToMs, expiryIso, isExpired, shareUsable,
     canWrite, normalizeMode, pickColor, shortName,
-    uid, MUTATING_KINDS, OWNER_ONLY_KINDS, isMutatingKind, canSendKind, isEventAllowed,
+    uid, MUTATING_KINDS, OWNER_ONLY_KINDS, canSendKind, isEventAllowed,
     buildEvent, validateEvent, parsePayload,
-    genStrokeId, ensureStrokeIds, strokeById, mergeStroke, applyStrokeDeletes,
+    genStrokeId, ensureStrokeIds, mergeStroke, applyStrokeDeletes,
     mergeText, applyTextDeletes,
     buildPageSnapshot, snapshotBytes, snapshotFits, applyPageSnapshot,
-    chunkString, makeSyncChunks, collectSyncChunks,
-    presenceNew, presenceSee, presencePrune, presenceList, shouldSendCursor,
-    sharePerms, eventPerms, shareRowBody, eventRowBody, eventQueries, EQ,
+    makeSyncChunks, collectSyncChunks,
+    presenceSee, presencePrune, presenceList, shouldSendCursor,
+    shareRowBody,
   };
 
   /* ---------- Browser-Transport + Session (nur Browser) ---------- */
@@ -523,37 +441,25 @@
       guestInvitation: null, // owner copy link, memory only
       isOwner: false,
       joined: false,
-      peers: presenceNew(),
+      peers: {},
       me: null,          // {userId, userName, userColor}
-      ws: null, wsOk: false,
+      wsOk: false,
       pollTimer: 0, hbTimer: 0,
       lastCursorSent: 0,
-      // Poll-Cursor. Frueher ein ISO-Zeitstempel, jetzt die laufende seq des
-     // Ereignisstroms: bei zwei Ereignissen in derselben Millisekunde war ein
-     // Zeitstempel nicht eindeutig, und genau daran haengt, ob ein Strich beim
-     // Gast ankommt oder still fehlt. Die seq ist streng monoton.
-     lastEventAt: null,
+      // Poll-Cursor: die seq des Ereignisstroms. Sie ist streng monoton, ein
+      // Zeitstempel waere bei gleicher Millisekunde nicht eindeutig.
+      lastEventAt: null,
       chunkStore: {},
       statusEl: null,
     };
 
     function filesApi() {
       if (window.FederwerkFiles) return window.FederwerkFiles;
-      throw new Error('FederwerkFiles fehlt – Appwrite in ⚙ einrichten');
+      throw new Error('FederwerkFiles fehlt (js/appwrite-files.js einbinden)');
     }
-    function cfg() { return filesApi().loadConfig(); }
     function api() {
-      if (typeof window !== 'undefined' && window.FederwerkApi) return window.FederwerkApi;
-      if (typeof require === 'function') {
-        try { return require('./api.js'); } catch { /* ignore */ }
-      }
+      if (window.FederwerkApi) return window.FederwerkApi;
       throw new Error('FederwerkApi fehlt (js/api.js einbinden)');
-    }
-    function q(params) {
-      return '?' + params.map((p, i) => 'queries[' + i + ']=' + encodeURIComponent(p)).join('&');
-    }
-    async function rest(method, path, body) {
-      return api().call(method, path, body);
     }
     async function currentUser() {
       const me = await filesApi().session();
@@ -564,9 +470,7 @@
 
     /* ----- Share-Rows ----- */
 
-    /* Der Server erzeugt den Freigabe-Code selbst (11 Zeichen aus crypto).
-       Frueher musste der Client ihn per "unique()" erfinden und einen
-       409/POST-dann-PUT-Tanz auffangen. */
+    // Den Freigabe-Code vergibt der Server.
     async function createShareRow(body) {
       const share = await api().shareCreate({
         bookId: body.bookId,
@@ -578,18 +482,6 @@
         ownerName: body.ownerName,
       });
       return { ...body, $id: share.shareId, shareId: share.shareId };
-    }
-    async function getShareRow(code) {
-      const share = await api().shareGet(code);
-      return shareToRow(share);
-    }
-    async function patchShareRow(code, data) {
-      const share = await api().sharePatch(code, {
-        mode: data.mode,
-        revoked: data.revoked,
-        expiresAt: data.expiresAt ? Date.parse(data.expiresAt) || data.expiresAt : undefined,
-      });
-      return shareToRow(share);
     }
     async function deleteShareRow(code) {
       try { await api().shareRevoke(code); }
@@ -627,15 +519,8 @@
       };
     }
 
-    /* ----- Events -----
-     *
-     * Der Guard-Proxy ist entfallen und war nicht verhandelbar: In Appwrite
-     * waren share_events fuer jeden angemeldeten Nutzer lesbar und brauchten
-     * eine separate Function, um beschreibbar zu sein. Jetzt prueft der
-     * Server im selben Prozess, ob die Freigabe existiert, nicht widerrufen
-     * und nicht abgelaufen ist - genau auf dem Weg, den der Code wirklich
-     * nimmt. Ein zusaetzlicher Proxy koennte diese Pruefung nur umgehen.
-     */
+    /* ----- Events ----- */
+    // Ob die Freigabe existiert und noch gilt, prueft der Server bei jedem Event.
     async function postEvent(ev) {
       const payload = {
         kind: ev.kind,
@@ -646,26 +531,11 @@
       return S.guestToken ? api().guestAppend(S.guestToken, payload)
         : api().shareAppend(ev.shareId || S.share && S.share.shareId, payload);
     }
-    /* payload bleibt ein STRING.
-       validateEvent() prueft ausdruecklich auf typeof payload === 'string',
-       und routeEvent() ruft selbst parsePayload(ev). Ein hier bereits
-       geparster Gegenstand wuerde jedes Ereignis als ungueltig verwerfen.
-
-       Das war kurz der Plan - bis der Browser-Test die Gegenprobe machte:
-       der Client rechnet von Anfang an mit JSON-Text, weil das bei
-       Appwrite das Zeilenattribut war. Der Server liefert es so, also
-       bleibt es so. */
-    function payloadOf(raw) {
-      return raw == null ? '' : String(raw);
-    }
-
     async function listEvents(code, sinceSeq) {
       const j = S.guestToken ? await api().guestEvents(S.guestToken, sinceSeq, 200)
         : await api().shareEvents(code, sinceSeq, 200);
       if (S.guestToken && j.share && S.share && S.share.shareId === j.share.shareId) {
         S.share.mode = j.share.mode;
-        const b = liveBook();
-        if (b) b._liveReadonly = S.share.mode !== 'edit';
       }
       return (j.items || []).map((e) => ({
         $id: String(e.seq),
@@ -675,7 +545,7 @@
         userName: e.userName,
         userColor: e.userColor,
         kind: e.kind,
-        payload: payloadOf(e.payload),
+        payload: e.payload, // bleibt JSON-Text, validateEvent() verlangt das
         createdAt: new Date(e.createdAt).toISOString(),
       }));
     }
@@ -693,7 +563,6 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
     // Fremde Tinte aendert die Thumbnails, ohne den Seitenstempel zu beruehren.
     invalidateRail: (typeof g.invalidateRail === 'function') ? g.invalidateRail : null,
         persistSoon: (typeof g.persistSoon === 'function') ? g.persistSoon : null,
-        persistNow: (typeof g.persistNow === 'function') ? g.persistNow : null,
         openBookInPane: (typeof g.openBookInPane === 'function') ? g.openBookInPane : null,
       };
     }
@@ -758,19 +627,12 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
           userColor: row.userColor, kind: row.kind, payload: row.payload,
           createdAt: row.createdAt || row.$createdAt || null,
         };
-        if (!validateEvent(ev)) return;
         if (ev.shareId !== (S.share && (S.share.shareId || S.share.$id))) return;
-        if (ev.userId === myId()) {
-          // Eigene Presence trotzdem sehen (Heartbeat-Echo ignorieren)
-          return;
-        }
-        // Cursor auf die seq setzen, nicht auf die Zeit. listEvents fragt mit
-        // "after=<seq>", und dieses Feld ist streng monoton - ein Zeitstempel
-        // ist es bei gleicher Millisekunde nicht.
+        // Der Cursor rueckt auch bei eigenen und ungueltigen Events vor. Sonst
+        // liefert jeder Poll dieselben 200 Zeilen und Spaeteres kommt nie an.
         const seq = Number(row.seq || 0);
-        if (seq && (!S.lastEventAt || seq > S.lastEventAt)) {
-          S.lastEventAt = seq;
-        }
+        if (seq && (!S.lastEventAt || seq > S.lastEventAt)) S.lastEventAt = seq;
+        if (!validateEvent(ev) || ev.userId === myId()) return;
         routeEvent(ev);
       } catch { /* ignoriere defekte Rows */ }
     }
@@ -786,60 +648,48 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       renderCursors();
       if (!S.joined) return;
       const page = targetPage();
-      // Absender prüfen statt eigener Schreibrechte: Die userId/userName im
-      // Event ist clientseitig gesetzt (spoofbar) – felt aber grobe
-      // Fremdschreibversuche raus (z. B. stroke-add im read-Modus von
-      // Nicht-Ownern). Echte Sicherheit liefert nur die Guard-Function
-      // (functions/share-events-guard/), die die Identität serverseitig prüft.
+      // Zusaetzlich zur Pruefung in server/shares.js: Mutationen von Absendern
+      // ohne Schreibrecht werden auch hier verworfen.
       const senderOwner = !!(S.share && ev.userId === S.share.ownerId);
-      const senderAllowed = S.share
-        ? isEventAllowed(S.share, senderOwner, ev.kind, nowMs())
-        : false;
+      if (isMutatingKind(ev.kind) && !isEventAllowed(S.share, senderOwner, ev.kind, nowMs())) return;
       switch (ev.kind) {
         case 'hello':
         case 'heartbeat':
-          if (S.isOwner && (payload.wantSync || ev.kind === 'hello')) sendSnapshotTo(ev.userId);
+          if (S.isOwner && (payload.wantSync || ev.kind === 'hello')) sendSnapshot();
           break;
         case 'bye':
           delete S.peers[ev.userId];
           renderLiveBar(); renderCursors();
           break;
-        case 'cursor':
-          break; // nur Presence (oben)
         case 'stroke-add':
-          if (!senderAllowed) break;
           if (payload.stroke && page) {
             const r = mergeStroke(page.strokes, payload.stroke);
             if (r.changed) touchAndRender();
           }
           break;
         case 'stroke-del':
-          if (!senderAllowed) break;
           if (page && payload.ids) {
             const r = applyStrokeDeletes(page.strokes, payload.ids);
-            if (r.removed) touchAndRender();
+            if (r.removed) { page.strokes = r.strokes; touchAndRender(); }
           }
           break;
         case 'text-upsert':
-          if (!senderAllowed) break;
           if (payload.text && page) {
             const r = mergeText(page.texts, payload.text);
             if (r.changed) touchAndRender();
           }
           break;
         case 'text-del':
-          if (!senderAllowed) break;
           if (page && payload.ids) {
             const r = applyTextDeletes(page.texts, payload.ids);
-            if (r.removed) touchAndRender();
+            if (r.removed) { page.texts = r.texts; touchAndRender(); }
           }
           break;
         case 'sync-request':
-          if (S.isOwner) sendSnapshotTo(ev.userId);
+          if (S.isOwner) sendSnapshot();
           break;
         case 'sync-state': {
           if (S.isOwner) break;
-          if (!senderAllowed) break; // Snapshot nur vom Owner übernehmen
           const snap = payload.snapshot;
           if (snap && page) {
             applyPageSnapshot(page, snap);
@@ -849,7 +699,6 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         }
         case 'sync-chunk': {
           if (S.isOwner) break;
-          if (!senderAllowed) break; // Chunks nur vom Owner übernehmen
           const r = collectSyncChunks(S.chunkStore, ev);
           if (r.complete && r.json && page) {
             try {
@@ -860,8 +709,6 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
           }
           break;
         }
-        default:
-          break;
       }
     }
 
@@ -870,7 +717,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
     async function send(kind, payload) {
       if (!S.share || !S.me) return;
       // Eigene Sendeberechtigung (Gast im read-Modus sendet keine Mutationen).
-      // Schützt die UI-Pfade; direkte postEvent-Aufrufe begrenzt nur der Guard.
+      // Schützt die UI-Pfade; direkte postEvent-Aufrufe begrenzt nur der Server.
       if (!canSendKind(kind, S.isOwner, (S.share && S.share.mode) || 'read')) return;
       const ev = buildEvent({
         shareId: S.share.shareId || S.share.$id,
@@ -878,11 +725,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         kind, payload: Object.assign({ pageId: S.share.pageId, isOwner: S.isOwner }, payload || {}),
       });
       await postEvent(ev).catch((err) => {
-        // Vorher: .catch(() => null). Das hat jeden Fehler ungenannt
-        // geschluckt - ein 400 vom Server, ein 404 bei abgelaufener
-        // Freigabe, ein defekter Pfad. Es sah dann aus, als waere alles
-        // in Ordnung, waehrend nichts ankam. Der Statusbalken zeigte
-        // "Live (1 online)" und es wurde nichts gesendet.
+        // Nicht verschlucken: Sonst zeigt die Leiste "Live", waehrend nichts ankommt.
         if (typeof console !== 'undefined') console.warn('[liveshare] send(' + kind + ') fehlgeschlagen:', err);
       });
     }
@@ -893,47 +736,41 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       } catch { /* ignore */ }
       return (S.share && S.share.pageId) || null;
     }
-    async function sendSnapshotTo() {
-      // V1: Full-Snapshot an alle (Events sind Broadcast, kein DM).
+    async function sendSnapshot() {
+      // Full-Snapshot an alle (Events sind Broadcast, kein DM). Nur aus dem
+      // Original: eine Live-Kopie koennte geloeschte Striche zurueckbringen.
       try {
-        const A = appGlobals();
-        let page = null;
-        if (S.isOwner) {
-          const b = (A.state.books || []).find(x => x && x.id === S.share.bookId);
-          page = b ? (S.share.pageId ? (b.pages || []).find(p => p && p.id === S.share.pageId) : b.pages[0]) : null;
-        } else page = livePage();
+        const b = (appGlobals().state.books || []).find(x => x && x.id === S.share.bookId);
+        const page = b && (S.share.pageId ? (b.pages || []).find(p => p && p.id === S.share.pageId) : b.pages[0]);
         if (!page) return;
         const snap = buildPageSnapshot(page);
-        const json = JSON.stringify(snap);
         if (snapshotFits(snap)) {
           await send('sync-state', { snapshot: snap });
-        } else {
-          const chunks = makeSyncChunks(
-            S.share.shareId || S.share.$id, S.me, json);
-          for (const c of chunks) await postEvent(c).catch(() => null);
+          return;
         }
-      } catch { /* ignore */ }
+        for (const c of makeSyncChunks(S.share.shareId || S.share.$id, S.me, JSON.stringify(snap))) await postEvent(c);
+      } catch (e) {
+        console.warn('[liveshare] Snapshot fehlgeschlagen:', e);
+        const msg = el('liveMsg');
+        if (msg) msg.textContent = 'Seite konnte nicht übertragen werden: ' + (e && e.message ? e.message : e);
+      }
     }
 
     /* ----- Realtime + Polling ----- */
     //
-    // SSE statt WebSocket: Reconnect und Keepalive sind schon drin, das
-    // handgebaute Ping-Frame und der eigene Reconnect-Timer entfallen.
     // Der Kanal sagt nur "es gibt Neuigkeiten" - die Ereignisse selbst kommen
-    // ueber listEvents(). Das kostet einen zusätzlichen Request, dafuer kann
-    // ein falsch zugeordnetes Ereignis keine fremden Daten ausspucken.
+    // ueber listEvents(). So kann ein falsch zugeordnetes Ereignis keine
+    // fremden Daten ausspucken.
     //
     // Der Poll laeuft weiter parallel: er ist der Rueckfallweg, wenn der Kanal
     // nicht steht (Proxy, Mobile, Server ohne SSE-Client).
-    function rtChannels() { return ['share_events', 'shares']; }
-
     function startRealtime() {
       stopRealtime();
       try {
         if (S.guestToken) return; // authenticated polling only, no guest SSE
         const code = S.share && (S.share.shareId || S.share.$id);
         if (!code) return; // noch keine Freigabe - nichts zu abonnieren
-        const handle = api().subscribe(rtChannels(), code, () => { pollOnce(); });
+        const handle = api().subscribe(['share_events', 'shares'], code, () => { pollOnce(); });
         S.es = handle.es;
         S.wsOk = handle.es.readyState === 1;
         const pollStatus = setInterval(() => {
@@ -947,7 +784,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       } catch { /* nur Polling */ }
     }
     function stopRealtime() {
-      try { clearInterval(S.esStatusTimer); } catch { /* ignore */ }
+      clearInterval(S.esStatusTimer);
       S.esStatusTimer = 0;
       try { if (S.es) S.es.close(); } catch { /* ignore */ }
       S.es = null; S.wsOk = false;
@@ -984,8 +821,8 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       S.hbTimer = setInterval(beat, HEARTBEAT_MS);
     }
     function stopLoops(resetLast) {
-      try { clearInterval(S.pollTimer); } catch { /* ignore */ }
-      try { clearInterval(S.hbTimer); } catch { /* ignore */ }
+      clearInterval(S.pollTimer);
+      clearInterval(S.hbTimer);
       S.pollTimer = 0; S.hbTimer = 0;
       if (resetLast !== false) S.lastEventAt = null;
     }
@@ -1002,15 +839,12 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
           id, title: '🔴 ' + (shareRow.title || 'Live'),
           kind: 'notebook', paper: 'grid-a4', updatedAt: Date.now(),
           folderId: null, pages: [{ id: (shareRow.pageId || 'p1'), strokes: [], texts: [], images: [], bg: null }],
-          _liveShareId: (shareRow.shareId || shareRow.$id),
           _guestSession: !!S.guestToken,
-          _liveReadonly: normalizeMode(shareRow.mode) === 'read',
         };
         A.state.books.unshift(b);
       }
       b.title = '🔴 ' + (shareRow.title || 'Live');
       if (S.guestToken) b._guestSession = true;
-      b._liveReadonly = normalizeMode(shareRow.mode) === 'read' && !S.isOwner;
       const page = b.pages[0];
       if (shareRow.pageId) page.id = shareRow.pageId;
       if (snapshot && (snapshot.strokes || snapshot.texts)) {
@@ -1037,7 +871,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
 
     /* ----- UI: Status, Bar, Cursor, Dialog ----- */
 
-    function el(id) { try { return document.getElementById(id); } catch { return null; } }
+    function el(id) { return document.getElementById(id); }
     function esc(s) {
       return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
         { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1058,11 +892,8 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       const dots = peers.map(p =>
         '<span class="live-avatar" title="' + esc(p.userName) + '" style="background:' + esc(p.userColor) + '">' +
         esc(String(p.userName || '?').slice(0, 1).toUpperCase()) + '</span>').join('');
-      // Gleiche Barschreibweise wie renderCursors() unten: ohne den Guard
-      // wurde bar.innerHTML bei JEDEM Event neu geparst und der Bar komplett
-      // neu gebaut – auch bei reinen Cursor-Events, von denen jeder Peer bis zu
-      // alle 120ms schickt. presenceSee() kann newue Peers hinzufuegen, darum
-      // wird der Inhalt verglichen statt das Ereignis uebersprungen.
+      // Inhalt vergleichen, statt bei jedem Event neu aufzubauen: Cursor-Events
+      // kommen je Peer bis zu alle 120 ms.
       const html =
         '<span class="live-dot"></span><span>Live · ' + (peers.length + 1) + '</span>' +
         '<span class="live-avatars">' + dots +
@@ -1166,8 +997,6 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
           const management = document.createElement('div');
           management.id = 'liveGuestShares'; management.className = 'live-hint';
           pane.append(management);
-          const hint = pane.querySelector('.live-intro');
-          if (hint) hint.textContent = 'Teile die aktuelle Notizbuchseite. Gäste können zusehen oder mitschreiben.';
         }
 
         refreshGuestShares();
@@ -1192,8 +1021,6 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       } catch { /* ignore */ }
     }
     function fillJoinPane(code) {
-      const hint = el('liveJoinPane')?.querySelector(':scope > div');
-      if (hint) hint.textContent = 'Share-Link oder Code einfügen. Speziell freigegebene Gastlinks benötigen kein Konto.';
       const inp = el('liveCode');
       if (inp && code !== undefined) inp.value = code || '';
     }
@@ -1222,19 +1049,14 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         if (!page) throw new Error('Seite fehlt.');
         ensureStrokeIds(page.strokes || []);
         const snap = buildPageSnapshot(page);
-        const code = makeShareCode();
         const body = shareRowBody({
-          shareId: code, bookId: book.id, ownerId: S.me.userId,
+          bookId: book.id, ownerId: S.me.userId,
           ownerName: S.me.userName, title: book.title || 'Geteilte Seite',
           mode, pageId: page.id, expiresAt: expiryIso(Number.isFinite(ttl) ? ttl : null),
           revoked: false, snapshot: snapshotFits(snap) ? snap : { pageId: page.id, strokes: [], texts: [], at: snap.at, truncated: true },
           createdAt: msToIso(nowMs()), updatedAt: msToIso(nowMs()),
         });
         say('Erstelle Freigabe …');
-        // Der Server vergibt den Code selbst; der clientseitige Entwurf
-        // (makeShareCode) bleibt als Rueckfall fuer den Fall, dass die
-        // Antwort ohne Code kommt - dann ist die Freigabe unter dem
-        // selbst gewaehlten Code erreichbar statt gar nicht.
         let row;
         S.guestToken = null; S.guestInvitation = null;
         if (anonymous) {
@@ -1244,12 +1066,10 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
           row = { ...body, $id: result.share.shareId, shareId: result.share.shareId };
           S.guestInvitation = result.invitationToken;
         } else row = await createShareRow(body);
-        S.share = Object.assign({}, body, row, {
-          shareId: (row && row.shareId) || code,
-        });
+        S.share = row;
         S.isOwner = true;
         S.joined = true;
-        S.peers = presenceNew();
+        S.peers = {};
         S.chunkStore = {};
         S.lastEventAt = null;
         startRealtime(); startLoops();
@@ -1261,7 +1081,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         fillHostPane(); renderLiveBar();
         if (!snapshotFits(snap)) {
           // Großer Snapshot folgt per Chunk-Events für bereits Wartende.
-          sendSnapshotTo();
+          sendSnapshot();
         }
       } catch (e) {
         say('Fehler: ' + (e && e.message ? e.message : e));
@@ -1290,18 +1110,17 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
           code = normalizeCode(input) || parseShareCode(input);
           if (!code) throw new Error('Bitte einen gültigen Share-Code einfügen (z. B. aus dem Link).');
           S.guestToken = null; S.me = await currentUser();
-          row = await getShareRow(code);
+          row = shareToRow(await api().shareGet(code));
         }
         say('Trete bei …');
         const share = Object.assign({}, row, { shareId: code });
         const use = shareUsable(share, nowMs());
         if (!use.ok) throw new Error('Freigabe nicht nutzbar: ' + use.reason + '.');
-        let snap = null;
-        try { snap = typeof share.snapshot === 'object' ? share.snapshot : JSON.parse(share.snapshot || '{}'); } catch { snap = null; }
+        const snap = share.snapshot;
         S.share = share;
         S.isOwner = share.ownerId === S.me.userId;
         S.joined = true;
-        S.peers = presenceNew();
+        S.peers = {};
         S.chunkStore = {};
         S.lastEventAt = null;
         if (!S.isOwner) {
@@ -1326,7 +1145,6 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
               else if (A.renderAll) A.renderAll();
             }
           } catch { /* Wunschzustand, kein Muss */ }
-          setTimeout(() => send('sync-request', { wantSync: true }).catch(() => null), 800);
         }
         startRealtime(); startLoops();
         say(S.isOwner ? 'Eigene Freigabe geöffnet.' : 'Beigetreten – Live-Seite ist da. ' + (normalizeMode(share.mode) === 'edit' ? 'Du darfst mitschreiben.' : 'Lesemodus: zuschauen.'));
@@ -1338,17 +1156,17 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
     }
     let closeT = 0;
     function closeDialogSoon() {
-      try { clearTimeout(closeT); } catch { /* ignore */ }
+      clearTimeout(closeT);
       closeT = setTimeout(closeDialog, 900);
     }
     async function leave(removeGuestBook) {
-      try { await send('bye', {}).catch(() => null); } catch { /* ignore */ }
+      await send('bye', {}).catch(() => null);
       stopLoops(); stopRealtime();
       // Live-Kopie (live-<code>) ist reine Wegwerf-Sicht: auf jedem Gerät
       // entfernen – auf dem Owner-Hauptgerät existiert sie eh nicht (No-op).
       if (removeGuestBook !== false) removeLiveBook();
       S.share = null; S.guestToken = null; S.guestInvitation = null; S.isOwner = false; S.joined = false;
-      S.peers = presenceNew(); S.chunkStore = {};
+      S.peers = {}; S.chunkStore = {};
       renderLiveBar(); renderCursors(); updateStatus();
       fillHostPane();
     }
@@ -1370,7 +1188,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       try {
         const m = normalizeMode(mode != null ? mode : ((el('liveMode') || {}).value || 'read'));
         const code = S.share.shareId || S.share.$id;
-        await patchShareRow(code, { mode: m, updatedAt: msToIso(nowMs()) });
+        await api().sharePatch(code, { mode: m });
         S.share.mode = m;
         if (msg) msg.textContent = 'Modus: ' + (m === 'edit' ? '✎ Edit' : '👁 Lesen') + '.';
         fillHostPane();
@@ -1398,17 +1216,14 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
     }
     function emitLocalStroke(stroke) {
       if (!S.joined || !stroke || !onSharedPage()) return;
-      if (!canWrite((S.share && S.share.mode) || 'read', S.isOwner)) return;
       send('stroke-add', { stroke }).catch(() => null);
     }
     function emitLocalStrokeDeletes(ids) {
       if (!S.joined || !ids || !ids.length || !onSharedPage()) return;
-      if (!canWrite((S.share && S.share.mode) || 'read', S.isOwner)) return;
       send('stroke-del', { ids }).catch(() => null);
     }
     function emitLocalText(text) {
       if (!S.joined || !text || !onSharedPage()) return;
-      if (!canWrite((S.share && S.share.mode) || 'read', S.isOwner)) return;
       send('text-upsert', { text }).catch(() => null);
     }
     function isReadonlyGuest() {
@@ -1477,7 +1292,6 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       isReadonlyGuest, activeShare,
       _state: S,
       _pollOnce: pollOnce,
-      _handleRemoteRow: handleRemoteRow,
     };
     window.FederwerkLive = UI;
     document.addEventListener('DOMContentLoaded', () => {
@@ -1495,10 +1309,8 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
             userId: S.me.userId, userName: S.me.userName, userColor: S.me.userColor,
             kind: 'bye', payload: {},
           });
-          // sendBeacon nimmt keine Header mit. Gegen Appwrite war das ein
-          // stiller Fehler: das Ereignis ging ohne Session raus und wurde
-          // verworfen. Same-Origin haengt der Browser das Session-Cookie an
-          // einen Beacon automatisch mit - der Weg funktioniert jetzt.
+          // sendBeacon kann keine Header setzen; das Session-Cookie haengt der
+          // Browser bei gleichem Origin selbst an.
           const base = api().cfg().base;
           navigator.sendBeacon && navigator.sendBeacon(
             base + '/api/shares/' + encodeURIComponent(code) + '/events',
@@ -1512,5 +1324,4 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
   }
 
   if (typeof module !== 'undefined' && module.exports) module.exports = Live;
-  else if (typeof window !== 'undefined') window.FederwerkLiveCore = Live;
 })();

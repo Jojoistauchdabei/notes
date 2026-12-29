@@ -94,7 +94,7 @@ async function shareFile() {
         onChange={() => {clearTimeout(timer); timer = setTimeout(flush, 450);}}
         UIOptions={{canvasActions:{loadScene:false,saveToActiveFile:false,export:false}}}/>
     </div>
-    <output className="exc-status visible"/>
+    <output className="exc-status"/>
   </>);
   return new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));
 };

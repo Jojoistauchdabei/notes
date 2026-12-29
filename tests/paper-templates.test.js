@@ -4,8 +4,7 @@ const assert = require('node:assert/strict');
 const P = require('../js/paper-templates.js');
 
 describe('paper-templates/Katalog', () => {
-  it('enthält ~8-12 gültige Vorlagen mit eindeutigen IDs', () => {
-    assert.ok(P.TEMPLATES.length >= 8 && P.TEMPLATES.length <= 12);
+  it('enthält gültige Vorlagen mit eindeutigen IDs', () => {
     const ids = P.TEMPLATES.map(t => t.id);
     assert.equal(new Set(ids).size, ids.length);
     for (const t of P.TEMPLATES) {
@@ -13,7 +12,6 @@ describe('paper-templates/Katalog', () => {
       assert.ok(typeof t.name === 'string' && t.name);
       assert.ok(Number.isInteger(t.w) && t.w >= 200 && t.w <= 2400);
       assert.ok(Number.isInteger(t.h) && t.h >= 200 && t.h <= 2400);
-      assert.ok(typeof t.pattern === 'string' && t.pattern);
       assert.ok(typeof t.cssClass === 'string');
       assert.ok(typeof t.group === 'string' && t.group);
     }
@@ -60,8 +58,7 @@ describe('paper-templates/Legacy-Mapping', () => {
 });
 
 describe('paper-templates/Maß-Auflösung', () => {
-  it('sizeForPersistence: A4-Default -> null (kein State-Ballast)', () => {
-    assert.equal(P.sizeForPersistence(1000, 1414), null);
+  it('sizeForTemplateId: A4-Default -> null (kein State-Ballast)', () => {
     assert.equal(P.sizeForTemplateId('blank-a4'), null);
     assert.equal(P.sizeForTemplateId('lined-a4'), null);
     assert.deepEqual(P.sizeForTemplateId('blank-square'), { w: 1000, h: 1000 });
@@ -79,10 +76,9 @@ describe('paper-templates/Maß-Auflösung', () => {
     assert.equal(P.followsTemplate({ size: { w: 1414, h: 1000 } }, a4), false); // PDF-Querformat
     assert.equal(P.followsTemplate({ size: { w: 1000, h: 1000 } }, a4), false); // Quadrat-Bildseite
   });
-  it('bgFor/patternFor: Raster hell, Rest creme', () => {
+  it('bgFor: Raster hell, Rest creme', () => {
     assert.equal(P.bgFor('grid-a4'), '#ffffff');
     assert.equal(P.bgFor('grid-large-a4'), '#ffffff');
     assert.equal(P.bgFor('lined-a4'), '#fffdf6');
-    assert.equal(P.patternFor('unbekannt'), 'blank');
   });
 });

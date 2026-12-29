@@ -38,7 +38,7 @@ if ! id -u "$APP_USER" >/dev/null 2>&1; then
 fi
 
 # ---------- Verzeichnisse ----------
-# data/         SQLite pro Nutzer + Dateien (NFS-Mount fuer files/)
+# data/         SQLite pro Nutzer + Dateien (files/ ist an die QNAP gebunden, siehe bind-files.sh)
 # app/          ausgechecktes dist/ aus dem Deploy
 # backups/      SQLite-Snapshots, gehen spaeter auf die QNAP
 log "Lege Verzeichnisse unter $APP_ROOT an"
@@ -49,13 +49,5 @@ install -d -m 750 -o "$APP_USER" -g "$APP_USER" \
   "$APP_ROOT/data/users" \
   "$APP_ROOT/files" \
   "$APP_ROOT/backups"
-
-# Auf QNAP gemountet: der lokale Mountpoint muss existieren, bevor der
-# NFS-Mount darue gelegt wird, und darf nicht mehr Daten enthalten.
-if mountpoint -q "$APP_ROOT/files"; then
-  log "files/ ist bereits gemountet: $(findmnt -no SOURCE,FSTYPE "$APP_ROOT/files")"
-else
-  log "files/ ist kein Mountpunkt - NFS-Mount folgt (QNAP-Daten noetig)"
-fi
 
 log "Fertig. Naechster Schritt: QNAP-Share mounten, dann systemd-Units."

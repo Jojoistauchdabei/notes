@@ -2,34 +2,28 @@
 // SPEC-25: Highlighter & Radierer (+ Undo-Gesten). Reine Funktionen, keine DOM-Abhängigkeit.
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const E = require('../js/erase.js');
+const Ink = require('../js/inkdraw.js');
 
 const pen = (pts) => ({ tool: 'pen', color: '#2a1a0e', size: 3, points: pts });
 const marker = (pts) => ({ tool: 'marker', color: '#ffff00', size: 9, points: pts });
 const P = (x, y) => ({ x, y });
 
 describe('SPEC-25 marker-konstanten', () => {
-  it('alpha 0.35, multiply', () => {
-    assert.equal(E.MARKER_ALPHA, 0.35);
-    assert.equal(E.MARKER_COMPOSITE, 'multiply');
-  });
-
-  it('drawStroke (js/inkdraw.js) nutzt multiply + alpha 0.35 für marker', () => {
-    // SPEC-38: der Renderer wurde nach js/inkdraw.js ausgelagert, weil die
-    // Präsentations-Seite (present.html) dieselbe Tinte ohne die ganze App
-    // zeichnen soll. app.js leitet nur noch weiter.
-    const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'inkdraw.js'), 'utf8');
-    assert.match(src, /tool\s*===\s*['"]marker['"]/);
-    assert.match(src, /globalCompositeOperation\s*=\s*['"]multiply['"]/);
-    assert.match(src, /globalAlpha\s*=\s*0\.35/);
-  });
-
-  it('app.js zeichnet über denselben Renderer (ein Renderer, eine Wahrheit)', () => {
-    const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'app.js'), 'utf8');
-    assert.match(src, /const drawStroke = \(typeof FederwerkInk !== ['"]undefined['"]/);
-    assert.ok(!/^function drawStroke\(/m.test(src), 'keine zweite Kopie in app.js');
+  it('drawStroke malt Marker mit multiply + alpha 0.35, Stift deckend', () => {
+    const gemalt = (s) => {
+      const stile = [];
+      const c = {
+        globalAlpha: 1, globalCompositeOperation: 'source-over',
+        save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {},
+        stroke() { stile.push([this.globalAlpha, this.globalCompositeOperation]); },
+      };
+      Ink.drawStroke(c, s);
+      return stile;
+    };
+    const punkte = [P(0, 0), P(10, 5), P(20, 0)];
+    assert.deepEqual(gemalt(marker(punkte)), [[0.35, 'multiply']]);
+    assert.deepEqual(gemalt(pen(punkte)), [[1, 'source-over']]);
   });
 });
 

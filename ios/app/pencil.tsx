@@ -1,5 +1,4 @@
-import ExpoPencilkit, { type ExpePencilKitViewMethods, type ExportImageResult } from '@noripi10/expo-pencilkit';
-import * as FileSystem from 'expo-file-system';
+import ExpoPencilkit, { type ExpePencilKitViewMethods } from '@noripi10/expo-pencilkit';
 import { Button, Text, TextInput, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -8,7 +7,6 @@ import {
   addExternalDisplayListener,
   isExternalDisplayAvailable,
   isExternalDisplaySupported,
-  setExternalBackgroundColor,
   setExternalImageBase64,
   startPresentationMode,
   stopPresentationMode,
@@ -91,7 +89,6 @@ export default function PencilScreen() {
     const started = await startPresentationMode();
     if (started) {
       setPresentation(true);
-      await setExternalBackgroundColor('#FFFFFF');
       setPresentationMsg('Präsentation aktiv – Beamer zeigt nur die Seite.');
     } else {
       setPresentation(false);
@@ -100,21 +97,13 @@ export default function PencilScreen() {
   };
 
   const save = async () => {
-    const exported: ExportImageResult | undefined = await pencilKitRef.current?.exportImage?.();
-    let imageData: string | null = null;
-    if (exported) {
-      const dest = `${FileSystem.cacheDirectory ?? 'file:///tmp/'}federwerk-${randomId()}.png`;
-      if (exported.path) {
-        await FileSystem.copyAsync({ from: exported.path, to: dest }).catch(() => undefined);
-      }
-      imageData = exported.base64 ?? null;
-    }
+    const exported = await pencilKitRef.current?.exportImage?.();
     const now = new Date().toISOString();
     const id = randomId();
     const draft: PkNoteDraft = {
       id,
       title,
-      image_data: imageData,
+      image_data: exported?.base64 ?? null,
       created: now,
       updated: now,
       starred: false,
@@ -131,7 +120,6 @@ export default function PencilScreen() {
     setPanZoom(next);
   };
 
-  // Zoom zurück auf 100 %.
   const resetZoom = async () => {
     await pencilKitRef.current?.resetZoom();
   };

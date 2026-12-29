@@ -142,16 +142,12 @@ jobs:
       - name: Office-WASM bauen (DOCX/XLSX/PPTX-Engine)
         uses: ./.github/actions/build-office-wasm
 
-      - name: Craft-WASM bauen (PSD/SVG/IDML-Engine)
-        uses: ./.github/actions/build-craft-wasm
-
       # REQUIRE_OFFICE_WASM=1: bricht ab, wenn das WASM fehlt. Lieber rot als
       # eine App ausliefern, die keine Office-Dateien lesen kann.
       - name: Deploy-Verzeichnis bauen + Version stempeln (nicht eingecheckt)
         env:
           VERSION: ${{ needs.release.outputs.version }}
           REQUIRE_OFFICE_WASM: "1"
-          REQUIRE_CRAFT_WASM: "1"
         run: npm run release-web
 
       - name: Web-ZIP bauen + an Release hängen (dist/ ist nicht eingecheckt)
@@ -166,7 +162,7 @@ jobs:
             # Die Engines als einzelne Assets, nicht nur im Web-Zip: Builds ohne
             # Rust-Toolchain (Cloudflare Workers Builds) holen sie sich so ueber
             # scripts/build.js. Sonst deployen sie eine App ohne Engine.
-            for f in office_wasm.js office_wasm_bg.wasm craft_wasm.js craft_wasm_bg.wasm; do
+            for f in office_wasm.js office_wasm_bg.wasm; do
               if [ ! -f "dist/$f" ]; then
                 echo "::error::dist/$f fehlt - Release ohne Engine waere stillschweigend kaputt."
                 exit 1

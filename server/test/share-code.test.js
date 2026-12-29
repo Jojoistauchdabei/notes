@@ -7,53 +7,33 @@
  * .catch(() => null) schluckt, zeigt sich das nur daran, dass gar nichts
  * ankommt. Genau das ist passiert.
  *
- * Deshalb dieser Test: er zieht das Regex aus dem Client und prueft, dass
- * der Server ausschliesslich Codes erzeugt, die daran vorbeikommen.
+ * Deshalb dieser Test: er erzeugt echte Codes und prueft sie mit der
+ * Funktion des Clients.
  */
 
 const test = require('node:test');
 const assert = require('node:assert');
+const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
-const LIVESHARE = path.join(__dirname, '..', '..', 'js', 'liveshare.js');
-const SERVER = path.join(__dirname, '..', 'shares.js');
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'federwerk-code-'));
+process.env.FW_DATA_DIR = TMP;
+const db = require('../db.js');
+const shares = require('../shares.js');
+const { isValidShareCode } = require('../../js/liveshare.js');
 
-function clientCodeRe() {
-  const src = fs.readFileSync(LIVESHARE, 'utf8');
-  const m = /const\s+CODE_RE\s*=\s*(\/\^.*?\$\/)/.exec(src);
-  assert.ok(m, 'CODE_RE nicht in js/liveshare.js gefunden - umbenannt?');
-  return new RegExp(m[1].slice(1, -1));
-}
+test.after(() => { db.closeAll(); fs.rmSync(TMP, { recursive: true, force: true }); });
 
-test('shareCode() liefert nur [a-z0-9] mit s-Praefix, Laenge 12', () => {
-  const re = clientCodeRe();
-  const src = fs.readFileSync(SERVER, 'utf8');
-  // shareCode ist nicht exportiert; wir bauen es im Test nach - sonst waere
-  // ein Fehler in der Zeichenklasse nicht auffindbar.
-  const ALPHABET = /const CODE_ALPHABET = '([^']*)'/.exec(src);
-  assert.ok(ALPHABET, 'CODE_ALPHABET nicht gefunden');
-  assert.strictEqual(ALPHABET[1], 'abcdefghijklmnopqrstuvwxyz0123456789',
-    'Alphabet muss genau [a-z0-9] sein, sonst verlangt der Client eine andere Form');
-
-  // Gegenprobe mit den Formen, die vorher produziert wurden
-  for (const kaputt of ['s9LTgsm3RWZQ', 'sG-o6Qby43xY', 'skc-MgfE7qcQ', 'sG_oQby43xY']) {
-    assert.ok(!re.test(kaputt), 'Der Client haette akzeptiert: ' + kaputt);
-  }
-  for (const gut of ['s9ltgsm3rwzq', 'skcmgfe7x9zq', 's0123456789a', 'sabcdefghijk']) {
-    assert.ok(re.test(gut), 'Der Client haette abgelehnt: ' + gut);
-  }
-  for (const zuKurzOderFalsch of ['skcmgfe7x', 's9ltgsm3rw', 'sABCDEFGHIJK', 's-g_oQby43xY']) {
-    assert.ok(!re.test(zuKurzOderFalsch), 'Der Client haette akzeptiert: ' + zuKurzOderFalsch);
+test('der Client nimmt jeden erzeugten Code an', () => {
+  for (let i = 0; i < 200; i++) {
+    const { shareId } = shares.create('u_test', { bookId: 'b1' });
+    assert.ok(isValidShareCode(shareId), shareId);
   }
 });
 
-test('die Zeichenverteilung ist gleich - kein %36-Blindwert', () => {
-  // 256 % 36 = 4. Ohne Ausschluss waeren 'a'..'d' etwa 8 % haeufiger als
-  // der Rest. Ueber viele Codes muss das Alphabet trotzdem annaehernd
-  // gleich haeufig sein.
-  const src = fs.readFileSync(SERVER, 'utf8');
-  assert.ok(/bytes\[i\] >= CODE_REJECT_AT/.test(src),
-    'die Ausschlussgrenze muss im Code stehen, sonst ist das Alphabet schief');
-  assert.ok(src.includes('252'), '252 = 7 * 36 muss als Grenze stehen');
+test('Bytes ab 252 werden uebersprungen, sonst waeren a bis d haeufiger', (t) => {
+  t.mock.method(crypto, 'randomBytes', () => Buffer.from([252, 253, 254, 255, ...Array(28).fill(251)]));
+  assert.strictEqual(shares.create('u_test', { bookId: 'b1' }).shareId, 's' + '9'.repeat(11));
 });

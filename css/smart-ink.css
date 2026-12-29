@@ -17,10 +17,7 @@
 .smart-ink-head h2 { margin: 3px 0 0; font-size: 21px; }
 .smart-ink-eyebrow { color: var(--muted, #756c63); font-size: 10px; letter-spacing: .11em; }
 .smart-ink-tabs { display: flex; gap: 8px; padding: 12px 18px 0; }
-.smart-ink-tabs button, .smart-ink-mode button { border: 1px solid var(--border, #d9cfc3); border-radius: 999px; padding: 7px 12px; color: inherit; background: transparent; cursor: pointer; }
-.smart-ink-tabs button[aria-current="true"], .smart-ink-mode button[aria-pressed="true"] { background: var(--accent, #80583e); border-color: var(--accent, #80583e); color: white; }
 .smart-ink-panel { overflow: auto; padding: 14px 18px 18px; }
-.smart-ink-panel[hidden], [data-training][hidden], [data-insert-controls][hidden], [data-insert-no-profile][hidden], [data-insert-empty][hidden], [data-word-label][hidden], [data-glyph-label][hidden] { display: none; }
 .smart-ink-privacy, .smart-ink-hint, .smart-ink-footnote { margin: 0 0 12px; color: var(--muted, #756c63); font-size: 12px; line-height: 1.5; }
 .smart-ink-profile-row, .smart-ink-create, .smart-ink-training-actions, .smart-ink-insert-actions, .smart-ink-options, .smart-ink-placement { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 10px 0; }
 .smart-ink-dialog label { display: grid; gap: 5px; font-size: 12px; }
@@ -29,12 +26,11 @@
 .smart-ink-profile-row > label { flex: 1 1 260px; }
 .smart-ink-create { padding: 12px; background: var(--field-bg, #fff); border-radius: 12px; }
 .smart-ink-create > label:first-child { flex: 1 1 220px; }
-.smart-ink-consent { display: flex !important; grid-template-columns: auto 1fr; align-items: center; max-width: 100%; }
+.smart-ink-consent { display: flex !important; align-items: center; max-width: 100%; }
 .smart-ink-consent input { margin: 0; }
 .smart-ink-dialog button:not(.mini-button) { min-height: 36px; border: 1px solid var(--accent, #80583e); border-radius: 9px; padding: 7px 12px; background: var(--accent, #80583e); color: var(--on-accent, #fff); font: inherit; cursor: pointer; }
 .smart-ink-dialog button:disabled { opacity: .5; cursor: not-allowed; }
 .smart-ink-coverage { margin: 14px 0 6px; font-weight: 650; font-size: 13px; }
-.smart-ink-mode { display: flex; gap: 8px; margin: 10px 0; }
 .smart-ink-sample-label { margin: 10px 0 6px; font-size: 13px; }
 .smart-ink-pad, .smart-ink-preview { display: block; width: 100%; height: auto; background: #fffdf9; border: 1px solid var(--border, #d9cfc3); border-radius: 10px; touch-action: none; }
 .smart-ink-pad { cursor: crosshair; }

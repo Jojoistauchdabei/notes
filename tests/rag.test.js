@@ -38,11 +38,3 @@ test('rag: leere Anfrage liefert keinen Kontext, Limit und Zeichenbudget greifen
   assert.ok(limited.context.length <= 1200);
   assert.match(limited.sources[0].excerpt, /Apfel/);
 });
-
-test('rag: Buchsuche erfasst auch GoodNotes-OCR über inkTranscript', () => {
-  const p = { id: 'p', strokes: [{ points: [{ x: 0, y: 0 }] }], texts: [] };
-  p.handwriting = { source: H.signature(p), text: 'Euler Formel e hoch i pi' };
-  const res = R.retrieve('Euler', [{ id: 'm', title: 'Mathe', pages: [p] }]);
-  assert.equal(res.sources.length, 1);
-  assert.match(res.context, /Euler Formel/);
-});

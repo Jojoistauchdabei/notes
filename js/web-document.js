@@ -1,5 +1,5 @@
 /* Federwerk isolated HTML lesson preview. Deliberately never inserts HTML into
- * the Federwerk DOM. This module has no account, sync or AI integration yet. */
+ * the Federwerk DOM. */
 (function (root, factory) {
   'use strict';
   const api = factory();

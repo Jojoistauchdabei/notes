@@ -10,8 +10,6 @@
 [data-sync-state="live"] span,[data-sync-state="success"] span {color:#398640}
 [data-sync-state="error"] span {color:#b4432c}
 .dash-sync small {overflow-wrap:anywhere}
-#viewLibrary.active .dash-welcome>div {transform:translateY(8px)}
-#viewLibrary.active .dash-welcome h1 {overflow-wrap:anywhere}
 #viewLibrary.active .library-main>.dash-section-head {width:auto;gap:14px;flex-wrap:wrap;margin-bottom:22px}
 #viewLibrary.active .dash-section-head h2 {font-size:23px;overflow-wrap:anywhere}
 .library-actions,#folderTrail {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -19,15 +17,10 @@
 #folderTrail:not(:empty) {margin:0 0 22px}
 #folderTrail button {max-width:100%;overflow-wrap:anywhere}
 #folderTrail button:hover,.library-actions button:hover,.dash-activity button:hover {background:#f9ead9}
-#createMenu {position:relative;z-index:71}
-#createMenu summary,#showTools {background:#604532;color:#fff;cursor:pointer;border-radius:22px;padding:9px 20px;list-style:none}
-#createMenu summary::-webkit-details-marker {display:none}
-#createMenu div {position:absolute;right:0;top:calc(100% + 6px);display:grid;width:min(255px,70vw);background:#fffbf5;padding:8px;border:1px solid #ecddcd;border-radius:16px;box-shadow:0 8px 26px #50351b20}
-#createMenu button {text-align:left;padding:10px 12px}
-#viewLibrary:not([data-page="home"]) .dash-lower,#viewLibrary:not([data-page="home"]) .dash-welcome {display:none}
+#viewLibrary:not([data-page="home"]) .dash-lower {display:none}
 #viewLibrary.active .library-home #libraryGrid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(224px,100%),1fr));gap:18px}
-#viewLibrary.active #libraryGrid>.notebook-cover {display:flex!important;position:relative;overflow:visible;min-width:0}
-#viewLibrary.active #libraryGrid>.library-empty,#viewLibrary.active #libraryGrid>.explorer-empty {display:block!important}
+#viewLibrary.active #libraryGrid>.notebook-cover {display:flex;position:relative;overflow:visible;min-width:0}
+#viewLibrary.active #libraryGrid>.library-empty,#viewLibrary.active #libraryGrid>.explorer-empty {display:block}
 #viewLibrary.active #libraryGrid .explorer-folder-grid {display:grid;width:100%;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),166px));gap:22px 18px}
 #viewLibrary.active .explorer-folder-card {width:100%;min-width:0;padding:24px 12px 10px;isolation:isolate}
 #viewLibrary.active .explorer-folder-card:before {top:0;z-index:-1}
@@ -52,7 +45,6 @@
 #viewLibrary.active .activity-row:hover {background:#faeddd}
 .activity-row small {display:block;margin-top:4px;color:#82664d}
 .dash-activity>button {margin-top:12px}
-#showTools {position:fixed;right:20px;top:142px}
 #viewOffice .office-sidebar nav button:first-child {background:transparent;color:inherit}
 #viewOffice .office-sidebar nav button:hover {background:#f7e3cf}
 #viewOffice .fw-office-io {flex-shrink:0}
@@ -63,11 +55,9 @@
 }
 @media(max-width:1100px){
   #viewLibrary.active .dash-sidebar nav button,#viewOffice.active .office-sidebar nav button {font-size:0;gap:0;justify-content:center;padding:12px 0}
-  .dash-sidebar .dash-logo b,.office-sidebar .dash-logo b,#showTools {display:none}
+  .dash-sidebar .dash-logo b,.office-sidebar .dash-logo b {display:none}
   .dash-sync b,.dash-sync small {display:none}
   #viewLibrary.active .dash-lower {width:100%;grid-template-columns:1fr}
-  #viewLibrary.active .dash-welcome {margin:10px 0 36px}
-  #viewLibrary.active .dash-welcome>div {transform:none}
   #viewOffice .fw-office-toolbar:not([hidden]) {display:flex;position:static;flex-direction:row;width:100%;height:52px;flex:0 0 52px;padding:4px;overflow:visible}
   #viewOffice .fw-office-overflow-menu {top:100%;bottom:auto;right:0}
 }
@@ -77,8 +67,6 @@
   .dash-sidebar .dash-logo {padding:0 0 16px}
   .dash-sidebar .dash-logo .dash-feather {width:40px;height:40px;flex-basis:40px}
   .dash-topbar .dash-user {display:none}
-  #viewLibrary.active .dash-welcome h1 {font-size:24px}
-  .dash-welcome p {font-size:16px}
   #viewLibrary.active #libraryGrid .explorer-folder-grid {grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr));gap:12px}
   #viewLibrary.active .dash-section-head {flex-wrap:wrap}
   #viewLibrary.active .dash-section-head button {font-size:14px;padding:6px}
@@ -207,13 +195,11 @@
 
 /* Stundenplan-Karte im Dashboard (nur bei aktiver WebUntis-Integration). */
 .timetable-widget {display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:0 0 18px;padding:12px 16px;background:var(--surface,#fffdf9);border:1px solid var(--border,#f0e6d2);border-radius:18px;box-shadow:0 2px 8px #5a40200c;color:var(--ink,#503d2d)}
-.timetable-widget[hidden],.timetable-topbar-btn[hidden] {display:none!important}
 .timetable-widget-copy {display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 220px}
 .timetable-widget-kicker {font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted,#8a7560)}
 .timetable-widget-title {font-size:17px;color:var(--ink,#3b2a1a);overflow-wrap:anywhere}
 .timetable-widget-meta {font-size:13px;color:var(--muted,#7a6a56);overflow-wrap:anywhere}
 .timetable-widget-timer {display:flex;flex-direction:column;align-items:flex-end;gap:3px;min-width:132px}
-.timetable-widget-timer[hidden] {display:none!important}
 .timetable-widget-timer span {font-size:11px;color:var(--muted,#8a7560)}
 .timetable-widget-timer strong {font-size:24px;line-height:1;font-variant-numeric:tabular-nums;color:var(--accent,#c95f31)}
 .timetable-widget-progress {display:block;width:100%;height:4px;border-radius:999px;background:color-mix(in srgb,var(--accent,#c95f31) 18%,transparent);overflow:hidden}

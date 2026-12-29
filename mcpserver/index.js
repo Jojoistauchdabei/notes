@@ -6,16 +6,6 @@
  *  1) Appwrite Function (mcp/index.js, mit APPWRITE_API_KEY),
  *  2) lokaler stdio/HTTP-Server (mcpserver/cli.js, Demo- oder Appwrite-Backend),
  *  3) Node-Tests (Mocks).
- *
- * Tools (26):
- *  Lesen: list_documents, get_document, list_folders, search_documents,
- *         advanced_search, get_graph
- *  Notizen (wie ein Mensch): create_document, update_document, delete_document,
- *         duplicate_document, move_document
- *  Ordner: create_folder, rename_folder, delete_folder
- *  Karteikarten (SM-2, js/flashcards.js-kompatibel): create_deck, list_cards,
- *         add_cards, update_card, delete_card, review_card, deck_stats
- *  Lernen ueber LLM: ask_tutor (Tutor-Chat), generate_cards (Karten-Generierung).
  */
 
 const PROTOCOL_VERSION = '2024-11-05';
@@ -33,6 +23,11 @@ function toolResult(text, structuredContent) {
 }
 
 const LIMIT = { type: 'integer', minimum: 1, maximum: 100, description: 'Max results (1-100)' };
+const CARD_ITEMS = {
+  type: 'object',
+  properties: { front: { type: 'string' }, back: { type: 'string' } },
+  required: ['front', 'back'],
+};
 
 function createMcpHandler(deps) {
   const d = deps || {};
@@ -227,14 +222,7 @@ function createMcpHandler(deps) {
         properties: {
           title: { type: 'string', maxLength: 200 },
           folderId: { type: 'string' },
-          cards: {
-            type: 'array', maxItems: 100,
-            items: {
-              type: 'object',
-              properties: { front: { type: 'string' }, back: { type: 'string' } },
-              required: ['front', 'back'],
-            },
-          },
+          cards: { type: 'array', maxItems: 100, items: CARD_ITEMS },
         },
         required: ['title'],
       },
@@ -259,14 +247,7 @@ function createMcpHandler(deps) {
         type: 'object',
         properties: {
           deckId: { type: 'string', minLength: 1 },
-          cards: {
-            type: 'array', minItems: 1, maxItems: 100,
-            items: {
-              type: 'object',
-              properties: { front: { type: 'string' }, back: { type: 'string' } },
-              required: ['front', 'back'],
-            },
-          },
+          cards: { type: 'array', minItems: 1, maxItems: 100, items: CARD_ITEMS },
         },
         required: ['deckId', 'cards'],
       },
@@ -349,140 +330,49 @@ function createMcpHandler(deps) {
     },
   ];
 
+  // Tool -> [Handler, Argumente vor dem vollständigen input].
+  const text = (key) => (input) => String(input[key]);
+  const raw = (key) => (input) => input[key];
+  const optional = (key) => (input) => String(input[key] || '');
+  const routes = {
+    session_info: ['sessionInfo'],
+    login: ['login'],
+    logout: ['logout'],
+    list_documents: ['listDocuments', raw('limit'), raw('folderId')],
+    get_document: ['getDocument', text('id')],
+    list_folders: ['listFolders'],
+    search_documents: ['searchDocuments', text('query'), raw('limit')],
+    advanced_search: ['advancedSearch', text('query'), raw('limit')],
+    get_graph: ['getGraph', (input) => (input.id ? String(input.id) : null), raw('depth')],
+    create_document: ['createDocument'],
+    update_document: ['updateDocument', text('id')],
+    delete_document: ['deleteDocument', text('id')],
+    duplicate_document: ['duplicateDocument', text('id')],
+    move_document: ['moveDocument', text('id'), raw('folderId')],
+    create_folder: ['createFolder'],
+    rename_folder: ['renameFolder', text('id'), text('name')],
+    delete_folder: ['deleteFolder', text('id')],
+    create_deck: ['createDeck'],
+    list_cards: ['listCards', text('deckId'), raw('filter'), raw('limit')],
+    add_cards: ['addCards', text('deckId'), raw('cards')],
+    update_card: ['updateCard', text('deckId'), text('cardId')],
+    delete_card: ['deleteCard', text('deckId'), text('cardId')],
+    review_card: ['reviewCard', text('deckId'), text('cardId'), text('grade')],
+    deck_stats: ['deckStats', text('deckId')],
+    ask_tutor: ['askTutor', optional('deckId')],
+    generate_cards: ['generateCards', optional('deckId')],
+  };
+
   async function callTool(name, args) {
     const input = args && typeof args === 'object' ? args : {};
-    const call = async (dep, ...a) => need(dep)(...a);
-    if (name === 'session_info') {
-      const rows = await call('sessionInfo');
-      return toolResult(JSON.stringify(rows), rows);
+    const tool = tools.find((t) => t.name === name);
+    if (!tool) throw new Error(`Unknown tool: ${name}`);
+    for (const key of tool.inputSchema.required || []) {
+      if (!input[key]) throw new Error(`${key} is required`);
     }
-    if (name === 'login') {
-      const rows = await call('login');
-      return toolResult(JSON.stringify(rows), rows);
-    }
-    if (name === 'logout') {
-      const rows = await call('logout');
-      return toolResult(JSON.stringify(rows), rows);
-    }
-    if (name === 'list_documents') {
-      const rows = await call('listDocuments', input.limit, input.folderId, input);
-      return toolResult(JSON.stringify(rows), rows);
-    }
-    if (name === 'get_document') {
-      if (!input.id) throw new Error('id is required');
-      const row = await call('getDocument', String(input.id), input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'list_folders') {
-      const rows = await call('listFolders', input);
-      return toolResult(JSON.stringify(rows), rows);
-    }
-    if (name === 'search_documents') {
-      if (!input.query) throw new Error('query is required');
-      const rows = await call('searchDocuments', String(input.query), input.limit, input);
-      return toolResult(JSON.stringify(rows), rows);
-    }
-    if (name === 'advanced_search') {
-      if (!input.query) throw new Error('query is required');
-      const rows = await call('advancedSearch', String(input.query), input.limit, input);
-      return toolResult(JSON.stringify(rows), rows);
-    }
-    if (name === 'get_graph') {
-      const rows = await call('getGraph', input.id ? String(input.id) : null, input.depth, input);
-      return toolResult(JSON.stringify(rows), rows);
-    }
-    if (name === 'create_document') {
-      if (!input.title) throw new Error('title is required');
-      const row = await call('createDocument', input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'update_document') {
-      if (!input.id) throw new Error('id is required');
-      const row = await call('updateDocument', String(input.id), input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'delete_document') {
-      if (!input.id) throw new Error('id is required');
-      const row = await call('deleteDocument', String(input.id), input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'duplicate_document') {
-      if (!input.id) throw new Error('id is required');
-      const row = await call('duplicateDocument', String(input.id), input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'move_document') {
-      if (!input.id) throw new Error('id is required');
-      const row = await call('moveDocument', String(input.id), input.folderId, input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'create_folder') {
-      if (!input.name) throw new Error('name is required');
-      const row = await call('createFolder', input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'rename_folder') {
-      if (!input.id) throw new Error('id is required');
-      if (!input.name) throw new Error('name is required');
-      const row = await call('renameFolder', String(input.id), String(input.name), input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'delete_folder') {
-      if (!input.id) throw new Error('id is required');
-      const row = await call('deleteFolder', String(input.id), input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'create_deck') {
-      if (!input.title) throw new Error('title is required');
-      const row = await call('createDeck', input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'list_cards') {
-      if (!input.deckId) throw new Error('deckId is required');
-      const rows = await call('listCards', String(input.deckId), input.filter, input.limit, input);
-      return toolResult(JSON.stringify(rows), rows);
-    }
-    if (name === 'add_cards') {
-      if (!input.deckId) throw new Error('deckId is required');
-      if (!input.cards) throw new Error('cards is required');
-      const rows = await call('addCards', String(input.deckId), input.cards, input);
-      return toolResult(JSON.stringify(rows), rows);
-    }
-    if (name === 'update_card') {
-      if (!input.deckId) throw new Error('deckId is required');
-      if (!input.cardId) throw new Error('cardId is required');
-      const row = await call('updateCard', String(input.deckId), String(input.cardId), input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'delete_card') {
-      if (!input.deckId) throw new Error('deckId is required');
-      if (!input.cardId) throw new Error('cardId is required');
-      const row = await call('deleteCard', String(input.deckId), String(input.cardId), input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'review_card') {
-      if (!input.deckId) throw new Error('deckId is required');
-      if (!input.cardId) throw new Error('cardId is required');
-      if (!input.grade) throw new Error('grade is required');
-      const row = await call('reviewCard', String(input.deckId), String(input.cardId), String(input.grade), input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'deck_stats') {
-      if (!input.deckId) throw new Error('deckId is required');
-      const row = await call('deckStats', String(input.deckId), input);
-      return toolResult(JSON.stringify(row), row);
-    }
-    if (name === 'ask_tutor') {
-      if (!input.prompt) throw new Error('prompt is required');
-      const rows = await call('askTutor', String(input.deckId || ''), input);
-      return toolResult(JSON.stringify(rows), rows);
-    }
-    if (name === 'generate_cards') {
-      if (!input.prompt) throw new Error('prompt is required');
-      const rows = await call('generateCards', String(input.deckId || ''), input);
-      return toolResult(JSON.stringify(rows), rows);
-    }
-    throw new Error(`Unknown tool: ${name}`);
+    const [dep, ...params] = routes[name];
+    const result = await need(dep)(...params.map((pick) => pick(input)), input);
+    return toolResult(JSON.stringify(result), result);
   }
 
   return async function handle(request) {

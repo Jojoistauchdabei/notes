@@ -7,51 +7,13 @@ const CANVAS_W = 1000, CANVAS_H = 1414;
  * (present.html) dieselbe Tinte ohne die ganze App zeichnen soll – ein Renderer,
  * eine Wahrheit. Hier nur noch die Weiterleitung fuer die fuenf Aufrufer in
  * dieser Datei (Vorschau, Buehne, Overlay-Vorschau, Rail, PNG-Export). */
-const drawStroke = (typeof FederwerkInk !== 'undefined' && FederwerkInk.drawStroke)
-  ? FederwerkInk.drawStroke
-  /* Notfallpfad, falls js/inkdraw.js nicht geladen wurde (z.B. fremder Host):
-   * einfache Polylinie ohne Druckbreite – Tinte verschwindet nicht stumm. */
-  : function (c, s) {
-    if (!s || !s.points || !s.points.length) return;
-    c.save();
-    c.strokeStyle = s.color; c.lineWidth = s.size;
-    c.lineCap = 'round'; c.lineJoin = 'round';
-    c.beginPath();
-    c.moveTo(s.points[0].x, s.points[0].y);
-    for (let i = 1; i < s.points.length; i++) c.lineTo(s.points[i].x, s.points[i].y);
-    c.stroke();
-    c.restore();
-  };
+const drawStroke = FederwerkInk.drawStroke;
 
 /* Effektive Seitenmaße (immer gültig): `page.size` gewinnt (eigene Formate
- * wie Bild/PDF/Quer/Quadrat), sonst Buch-Papiervorlage, sonst A4-Default.
- * Nutzt FederwerkPaper.effectiveDims wenn verfügbar (Buch-Template-System),
- * sonst eigenes size bzw. A4 (Altbestand, GoodNotes-A4-Mapping). */
-function pageDimsOf(page, paperId) {
-  try {
-    if (typeof FederwerkPaper !== 'undefined' && FederwerkPaper.effectiveDims) {
-      const d = FederwerkPaper.effectiveDims(page, paperId);
-      if (d) {
-        const w = Math.round(Number(d.w)), h = Math.round(Number(d.h));
-        if (isFinite(w) && isFinite(h) && w >= 200 && w <= 2400 && h >= 200 && h <= 2400) return { w, h };
-      }
-    }
-  } catch { /* Fallback unten */ }
-  try {
-    if (typeof PagesImport !== 'undefined' && PagesImport.pageDims) return PagesImport.pageDims(page);
-  } catch { /* Fallback unten */ }
-  const s = page && page.size;
-  const w = Math.round(Number(s && s.w)), h = Math.round(Number(s && s.h));
-  if (isFinite(w) && isFinite(h) && w >= 200 && w <= 2400 && h >= 200 && h <= 2400) return { w, h };
-  return { w: CANVAS_W, h: CANVAS_H };
-}
+ * wie Bild/PDF/Quer/Quadrat), sonst Buch-Papiervorlage, sonst A4-Default. */
+function pageDimsOf(page, paperId) { return FederwerkPaper.effectiveDims(page, paperId); }
 /* Maße der Seite in Pane idx (inkl. Buch-Vorlagen-Fallback). */
-function paneDims(idx) {
-  try {
-    const b = paneBook(idx);
-    return pageDimsOf(panePage(idx), b && b.paper);
-  } catch { return { w: CANVAS_W, h: CANVAS_H }; }
-}
+function paneDims(idx) { return pageDimsOf(panePage(idx), paneBook(idx)?.paper); }
 /* Overlay einer Pane-Seite vollständig löschen (maße der aktuellen Seite). */
 function clearOverlayFor(idx) {
   try {
@@ -263,19 +225,11 @@ let tool = 'pen', penColor = '#292738', penSize = 3;
 // SPEC-25: Radierer-Modi + "Nur Highlighter" (persistiert, localStorage grimoireEraserMode)
 let eraserMode = 'standard', eraserHighlighterOnly = false;
 try {
-  if (typeof GrimoireErase !== 'undefined') {
-    const es = GrimoireErase.loadEraserSettings(typeof localStorage !== 'undefined' ? localStorage : null);
-    eraserMode = es.mode; eraserHighlighterOnly = es.highlighterOnly;
-  } else {
-    const raw = localStorage.getItem('grimoireEraserMode');
-    if (raw) { const p = JSON.parse(raw); if (p.mode) eraserMode = p.mode; eraserHighlighterOnly = !!p.highlighterOnly; }
-  }
-} catch { /* ignore */ }
+  ({ mode: eraserMode, highlighterOnly: eraserHighlighterOnly } = GrimoireErase.loadEraserSettings(localStorage));
+} catch { /* Speicher gesperrt */ }
 function saveEraserPrefs() {
-  try {
-    if (typeof GrimoireErase !== 'undefined') GrimoireErase.saveEraserSettings({ mode: eraserMode, highlighterOnly: eraserHighlighterOnly }, typeof localStorage !== 'undefined' ? localStorage : null);
-    else localStorage.setItem('grimoireEraserMode', JSON.stringify({ mode: eraserMode, highlighterOnly: eraserHighlighterOnly }));
-  } catch { /* ignore */ }
+  try { GrimoireErase.saveEraserSettings({ mode: eraserMode, highlighterOnly: eraserHighlighterOnly }, localStorage); }
+  catch { /* Speicher gesperrt */ }
 }
 function setEraserMode(v) { eraserMode = (v === 'precision' || v === 'stroke') ? v : 'standard'; saveEraserPrefs(); syncToolbar(); }
 function setEraserHighlighterOnly(v) { eraserHighlighterOnly = !!v; saveEraserPrefs(); syncToolbar(); }
@@ -283,24 +237,9 @@ function setEraserHighlighterOnly(v) { eraserHighlighterOnly = !!v; saveEraserPr
  * Apple Pencil schreibt immer. Finger und Maus scrollen standardmäßig; der
  * eine Schreib-Button schaltet Finger-Eingabe zum Zeichnen frei.
  * Palm-Rejection: Touch kurz nach Pen-Kontakt wird ignoriert. */
-let inputPrefs = { fingerDraw: false, penOnly: true };
-try {
-  if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.getInputPrefs) {
-    inputPrefs = GrimoirePencil.getInputPrefs(typeof localStorage !== 'undefined' ? localStorage : null);
-  }
-} catch { /* Default bleibt */ }
-let palmGuard = (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.createPalmGuard)
-  ? GrimoirePencil.createPalmGuard(1200) : null;
-let penActive = false;
-function saveInputPrefs() {
-  try {
-    if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.setInputPrefs) {
-      inputPrefs = GrimoirePencil.setInputPrefs(inputPrefs, typeof localStorage !== 'undefined' ? localStorage : null);
-    } else {
-      localStorage.setItem('grimoireInputPrefs', JSON.stringify(inputPrefs));
-    }
-  } catch { /* ignore */ }
-}
+let inputPrefs = GrimoirePencil.getInputPrefs();
+const palmGuard = GrimoirePencil.createPalmGuard(1200);
+function saveInputPrefs() { inputPrefs = GrimoirePencil.setInputPrefs(inputPrefs); }
 function setFingerDraw(v) {
   inputPrefs.fingerDraw = !!v;
   saveInputPrefs(); syncToolbar(); applyStageTouchAction();
@@ -312,10 +251,8 @@ function applyStageTouchAction() {
   // Scrollen, speichert nichts). Gilt fuer JEDE gemountete Seite, nicht nur
   // die aktive – sonst bricht auf Nachbarseiten das Scrollen weg.
   try {
-    const laserOn = (typeof GrimoireLaser !== 'undefined' && GrimoireLaser.isLaserTool)
-      ? GrimoireLaser.isLaserTool(tool) : tool === 'laser';
     [0, 1].forEach(i => {
-      flowOf(i).mounted.forEach(el => applyTouchActionToStage(el, laserOn));
+      flowOf(i).mounted.forEach(el => applyTouchActionToStage(el));
     });
   } catch { /* ignore */ }
 }
@@ -323,20 +260,16 @@ function applyStageTouchAction() {
  * Continuous-Scroll-Modus ist der Zeiger auch auf Nachbarseiten, die sonst
  * mit dem Standardpfeil statt mit dem Werkzeug-Cursor da stuenden. */
 function stageCursorFor(t) {
-  const isLaser = (typeof GrimoireLaser !== 'undefined' && GrimoireLaser.isLaserTool)
-    ? GrimoireLaser.isLaserTool(t) : t === 'laser';
-  if (isLaser) return 'none';
+  if (t === 'laser') return 'none';
   if (t === 'text') return 'text';
   if (t === 'move') return 'move';
   return 'crosshair';
 }
 /* Zustand einer einzelnen Buehne setzen. Wird auch direkt beim Mounten
  * aufgerufen, damit eine neu eingeblendete Seite sofort richtig reagiert. */
-function applyTouchActionToStage(el, laserOn) {
+function applyTouchActionToStage(el) {
   if (!el) return;
-  const on = laserOn == null
-    ? ((typeof GrimoireLaser !== 'undefined' && GrimoireLaser.isLaserTool) ? GrimoireLaser.isLaserTool(tool) : tool === 'laser')
-    : !!laserOn;
+  const on = tool === 'laser';
   // Pinch-Zoom bleibt erlaubt, solange der Finger nicht zeichnet: auf dem
   // iPad ist die Seite der einzige Ort, an dem man die Seite vergroessern
   // kann – "none" sperrte Scrollen UND Zoom komplett. Mit aktiven
@@ -344,7 +277,7 @@ function applyTouchActionToStage(el, laserOn) {
   // die Geste gesperrt.
   el.style.touchAction = (on || inputPrefs.fingerDraw) ? 'none' : 'pan-x pan-y pinch-zoom';
   el.classList.toggle('finger-ink', !!inputPrefs.fingerDraw);
-  el.classList.toggle('tool-laser', !!on);
+  el.classList.toggle('tool-laser', on);
   el.style.cursor = on ? 'none' : stageCursorFor(tool);
 }
 /* ---------- Page-Flow: Continuous Scroll (pro Pane) ----------
@@ -413,24 +346,21 @@ function buildStageEl() {
 function promoteStageEl(stageEl, i) {
   if (!stageEl) return;
   const sfx = paneSuffix(i);
-  const ids = { stage: 'stage' + sfx, bgLayer: 'bgLayer' + sfx, drawCanvas: 'drawCanvas' + sfx,
-    overlayCanvas: 'overlayCanvas' + sfx, imgLayer: 'imgLayer' + sfx, textLayer: 'textLayer' + sfx };
-  Object.keys(ids).forEach(part => {
+  ['stage', ...STAGE_PARTS].forEach(part => {
     const el = stagePartOf(stageEl, part);
     if (!el) return;
-    try {
-      const old = document.getElementById(ids[part]);
-      if (old && old !== el) old.removeAttribute('id');
-      el.id = ids[part];
-    } catch { /* ignore */ }
+    const id = part + sfx;
+    const old = document.getElementById(id);
+    if (old && old !== el) old.removeAttribute('id');
+    el.id = id;
   });
 }
 function demoteStageEl(stageEl) {
   if (!stageEl) return;
-  try { stageEl.removeAttribute('id'); } catch { /* ignore */ }
+  stageEl.removeAttribute('id');
   STAGE_PARTS.forEach(part => {
     const el = stagePartOf(stageEl, part);
-    if (el) { try { el.removeAttribute('id'); } catch { /* ignore */ } }
+    if (el) el.removeAttribute('id');
   });
 }
 function pageIndexInPane(i, pageId) {
@@ -462,11 +392,11 @@ function ensureStackFor(i) {
     // Alle Buehnen einsammeln und in den Pool legen (nicht zerstoeren: die
     // Canvas-Backing-Stores sind teuer, die Elemente werden weiterverwendet).
     f.mounted.forEach(el => {
-      try { if (el.parentNode) el.parentNode.removeChild(el); } catch { /* ignore */ }
+      if (el.parentNode) el.parentNode.removeChild(el);
       f.pool.push(el);
     });
     f.mounted.clear();
-    try { stack.innerHTML = ''; } catch { /* ignore */ }
+    stack.innerHTML = '';
     f.slots = [];
     pages.forEach((p, k) => {
       const slot = document.createElement('div');
@@ -521,14 +451,6 @@ function measureFlow(i) {
   let avail = 0;
   if (sc && sc.parentElement) { try { avail = sc.parentElement.clientWidth; } catch { avail = 0; } }
   if (viewH > 0 && b && b.pages && b.pages.length === f.slots.length) {
-    // Auf dem iPad zaehlt die BREITE: quer ist reichlich Platz, und eine
-    // seitenhohe A4-Seite waere nur ein schmaler Streifen links. Am Desktop
-    // bleibt es bei "Seite passt komplett in den Sichtbereich".
-    const ipad = document.documentElement.classList.contains('ipad-ui');
-    let zoom = 1;
-    if (ipad) {
-      try { zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--stage-zoom')) || 1; } catch { zoom = 1; }
-    }
     let widest = 0;
     for (let k = 0; k < f.slots.length; k++) {
       const p = b.pages[k];
@@ -537,12 +459,7 @@ function measureFlow(i) {
       if (!(d.w > 0) || !(d.h > 0)) continue;
       // Hoehe passt -> Breite, plus etwas Luft, damit die Seiten-Nummer
       // unterhalb des Papiers Platz hat und nicht am Rand klebt.
-      // Zoom vergroessert die Seite ueber den Sichtbereich hinaus – dann
-      // scrollt der Scroller (overflow-x), statt die Seite zu verkleinern.
-      const base = ipad && avail > 0
-        ? Math.min(760, avail - 8)
-        : Math.min(760, (viewH - 26) * d.w / d.h);
-      const fit = Math.max(160, Math.floor(base * (ipad ? zoom : 1)));
+      const fit = Math.max(160, Math.floor(Math.min(760, (viewH - 26) * d.w / d.h)));
       f.slots[k].style.setProperty('--slot-max-w', fit + 'px');
       if (fit > widest) widest = fit;
     }
@@ -556,7 +473,6 @@ function measureFlow(i) {
   // nicht vorher. Vorher stand hier ein zweiter, unnoetiger Reflow dazwischen.
   const heights = f.slots.map(s => Math.max(1, s.offsetHeight || 0));
   f.viewH = viewH;
-  if (!heights.length) { f.layout = PF ? PF.buildLayout([], PAGE_GAP) : null; return f.layout; }
   f.layout = PF ? PF.buildLayout(heights, PAGE_GAP) : null;
   return f.layout;
 }
@@ -573,7 +489,6 @@ function mountSlotFor(i, k) {
   const el = f.pool.pop() || buildStageEl();
   slot.appendChild(el);
   el.setAttribute('data-page-id', p.id);
-  el._pageId = p.id;
   f.mounted.set(p.id, el);
   paintStageEl(i, el, p);
   try { bindStageFor(i, el); } catch { /* Pointer-Bindung optional */ }
@@ -588,13 +503,11 @@ function unmountPageId(i, pageId) {
   // Die aktive Seite bleibt immer gemountet – sie traegt die IDs.
   if (pageId === panePageId(i)) return;
   f.mounted.delete(pageId);
-  if (stageForActiveHasId(el)) demoteStageEl(el);
-  try { if (el.parentNode) el.parentNode.removeChild(el); } catch { /* ignore */ }
-  el._pageId = '';
+  if (el.id) demoteStageEl(el);
+  if (el.parentNode) el.parentNode.removeChild(el);
   el.setAttribute('data-page-id', '');
   if (f.pool.length < 8) f.pool.push(el); // Pool deckeln
 }
-function stageForActiveHasId(el) { return !!(el && el.id); }
 
 /* Sichtbares Fenster (+Overscan) mounten, alles andere ausklappen. */
 function syncMountFor(i) {
@@ -630,38 +543,29 @@ function syncMountFor(i) {
 function paintStageEl(i, st, page) {
   if (!st || !page) return;
   const book = paneBook(i);
-  const d = pageDimsOf(page, book && book.paper);
   applyPaperToStage(st, page, book);
   applyBgToLayer(stagePartOf(st, 'bgLayer'), page);
-  renderPageCanvas(st, page, d);
-  const ui = paneUI[i] || {};
-  const act = (i === activePaneIdx());
-  renderTextInto(stagePartOf(st, 'textLayer'), page, act ? selectedBox : (ui.selBox || null), i);
-  renderImgInto(stagePartOf(st, 'imgLayer'), page, act ? selectedImg : (ui.selImg || null), i);
-  st._pageId = page.id;
+  renderPageCanvas(st, page, pageDimsOf(page, book && book.paper));
+  // Nur die aktive Seite kann eine Auswahl tragen.
+  const ui = page.id !== panePageId(i) ? {}
+    : i === activePaneIdx() ? { selBox: selectedBox, selImg: selectedImg } : paneUI[i];
+  renderTextInto(stagePartOf(st, 'textLayer'), page, ui.selBox || null, i);
+  renderImgInto(stagePartOf(st, 'imgLayer'), page, ui.selImg || null, i);
 }
 
 /* Eine Seite zur gelesen Seite machen: Page-State setzen, IDs umhaengen, die
- * aktive Seite frisch zeichnen, Rail/Status nachziehen. `keepUndo` bleibt
- * beim Blättern standardmaessig true: der Undo-Stapel ist dokumentweit, und
- * ein Undo springt ueber restore() ohnehin auf die richtige Seite. */
-function activatePanePage(i, pageId, opts) {
-  const o = opts || {};
+ * aktive Seite frisch zeichnen, Rail/Status nachziehen. Der Undo-Stapel bleibt:
+ * er ist dokumentweit, und restore() springt auf die richtige Seite. */
+function activatePanePage(i, pageId) {
   const key = i === 1 ? 1 : 0;
   if (!pageId) return false;
   if (panePageId(key) === pageId) return false;
+  const prevPage = paneBook(key)?.pages.find(p => p.id === panePageId(key));
   const prev = stageForPageId(key, panePageId(key));
-  const api = splitApi();
-  const bid = paneBookId(key);
-  if (api) api.setPaneDoc(split, key, bid, pageId);
-  else split.panes[key] = { bookId: bid, pageId: pageId };
+  GrimoireSplit.setPaneDoc(split, key, paneBookId(key), pageId);
   if (key === 0) state.openPageId = pageId;
   syncSplitToState();
   const ui = paneUI[key];
-  if (!o.keepUndo) {
-    if (ui) { ui.undo = []; ui.redo = []; }
-    if (key === activePaneIdx()) { undoStack = []; redoStack = []; }
-  }
   // Die Auswahl gehoert zu einer Seite: bei jedem Seitenwechsel weg, egal ob
   // gescrollt, geklickt oder geblaettert wurde.
   if (ui) { ui.selBox = null; ui.selImg = null; }
@@ -672,11 +576,12 @@ function activatePanePage(i, pageId, opts) {
   const st = stageForPageId(key, pageId) || mountSlotFor(key, pageIndexInPane(key, pageId));
   promoteStageEl(st, key);
   renderActiveChromeFor(key);
-  if (prev && prev !== st) {
+  if (prev && prevPage && prev !== st) {
     // Die eben verlassene Seite verliert ihre Auswahl-Markierung.
-    try { renderTextInto(stagePartOf(prev, 'textLayer'), panePage(key), null, key); } catch { /* ignore */ }
-    try { renderImgInto(stagePartOf(prev, 'imgLayer'), panePage(key), null, key); } catch { /* ignore */ }
+    try { renderTextInto(stagePartOf(prev, 'textLayer'), prevPage, null, key); } catch { /* ignore */ }
+    try { renderImgInto(stagePartOf(prev, 'imgLayer'), prevPage, null, key); } catch { /* ignore */ }
   }
+  if (key === activePaneIdx()) { try { if (typeof window !== 'undefined' && window.FederwerkPresent) window.FederwerkPresent.onPage(pageId); } catch { /* Praesentation optional */ } }
   return true;
 }
 /* Papier/Hintergrund/Tinte/Text/Bilder der aktiven Seite neu zeichnen plus
@@ -712,23 +617,14 @@ function updateRailSelection(i) {
     const rail = $(eid('pageRail', i));
     if (!rail) return;
     const cur = panePageId(i);
-    // renderRailFor legt rail._thumbByPage an (Seiten-ID -> Thumb). Ohne den
-    // Index (sehr alter DOM-Stand) faellt es auf den linearen Weg zurueck.
     const byPage = rail._thumbByPage;
-    if (byPage && byPage.get) {
-      const next = cur ? byPage.get(cur) : null;
-      const prev = rail._selectedThumb || null;
-      if (prev === next) return;
-      if (prev) prev.classList.remove('selected');
-      if (next) next.classList.add('selected');
-      rail._selectedThumb = next || null;
-      return;
-    }
-    const thumbs = rail.querySelectorAll('.page-thumb');
-    for (let k = 0; k < thumbs.length; k++) {
-      const on = !!(thumbs[k].getAttribute('data-pid') === cur);
-      if (thumbs[k].classList.contains('selected') !== on) thumbs[k].classList.toggle('selected', on);
-    }
+    if (!byPage) return;
+    const next = cur ? byPage.get(cur) : null;
+    const prev = rail._selectedThumb || null;
+    if (prev === next) return;
+    if (prev) prev.classList.remove('selected');
+    if (next) next.classList.add('selected');
+    rail._selectedThumb = next || null;
   } catch { /* Rail-Markierung optional */ }
 }
 /* Rail-Statuszeile (Seite x/y) ohne Thumbnails neu zu zeichnen. */
@@ -739,17 +635,8 @@ function syncStatusPageFor(i) {
     const b = paneBook(i);
     if (!b || !b.pages.length) { st.textContent = 'Seite 1/1'; return; }
     const k = b.pages.findIndex(p => p.id === panePageId(i));
-    let fmt = '';
-    try {
-      const cur = b.pages[k < 0 ? 0 : k];
-      let own = null;
-      if (typeof PagesImport !== 'undefined' && PagesImport.sanitizePageSize) own = PagesImport.sanitizePageSize(cur && cur.size);
-      if (own && typeof PagesImport !== 'undefined' && PagesImport.formatLabel) fmt = ' · ' + PagesImport.formatLabel(own);
-      else if (typeof FederwerkPaper !== 'undefined' && FederwerkPaper.resolve) {
-        const t = FederwerkPaper.resolve(b.paper);
-        fmt = ' · ' + ((t && t.name) || 'Buchvorlage');
-      }
-    } catch { /* Format-Label optional */ }
+    const own = PagesImport.sanitizePageSize(b.pages[k < 0 ? 0 : k].size);
+    const fmt = ' · ' + (own ? PagesImport.formatLabel(own) : FederwerkPaper.resolve(b.paper).name);
     st.textContent = 'Seite ' + ((k < 0 ? 0 : k) + 1) + '/' + b.pages.length + fmt;
   } catch { /* Status optional */ }
 }
@@ -759,10 +646,7 @@ function syncStatusPageFor(i) {
 function onFlowScrollFor(i) {
   const f = flowOf(i);
   if (f.raf) return;
-  f.raf = (typeof requestAnimationFrame === 'function')
-    ? requestAnimationFrame(() => { f.raf = 0; applyFlowScroll(i); })
-    : 0;
-  if (!f.raf) applyFlowScroll(i);
+  f.raf = requestAnimationFrame(() => { f.raf = 0; applyFlowScroll(i); });
 }
 function applyFlowScroll(i) {
   const key = i === 1 ? 1 : 0;
@@ -780,7 +664,7 @@ function applyFlowScroll(i) {
   // Reihenfolge ist wichtig: erst die neue aktive Seite setzen, DANN fenstern.
   // Sonst blockiert die noch aktive alte Seite ihren eigenen Unmount und ihre
   // Canvas bleibt fuer immer belegt.
-  const changed = activatePanePage(key, p.id, { keepUndo: true });
+  const changed = activatePanePage(key, p.id);
   syncMountFor(key); // nach dem Scroll: neue Seiten vorab rendern
   if (changed) { try { syncStatusPageFor(key); } catch { /* optional */ } }
   else markActiveSlot(key);
@@ -820,8 +704,6 @@ function stepPanePage(i, dir) {
   const key = i === 1 ? 1 : 0;
   const b = paneBook(key);
   if (!b || !b.pages.length) return false;
-  const sc = scrollerFor(key);
-  const f = flowOf(key);
   const PF = pageFlowApi();
   let pos = pageIndexInPane(key, panePageId(key));
   if (pos < 0) pos = 0;
@@ -834,7 +716,6 @@ function stepPanePage(i, dir) {
     try { syncStatusPageFor(key); } catch { /* ignore */ }
   }
   scrollPaneToPage(key, b.pages[next].id, true);
-  if (sc && f) { /* f bleibt fuer spaetere Nutzung referenziert */ }
   return true;
 }
 /* Sprung an den ersten/letzten Seitenindex (Pos1/Ende). Weicher Scroll, damit
@@ -846,7 +727,7 @@ function jumpToPageEdge(i, k) {
   const idx = Math.max(0, Math.min(b.pages.length - 1, k | 0));
   const pid = b.pages[idx].id;
   try { if (activePaneIdx() !== key) setActivePane(key, true); } catch { /* ignore */ }
-  if (activatePanePage(key, pid, { keepUndo: true })) {
+  if (activatePanePage(key, pid)) {
     try { syncStatusPageFor(key); } catch { /* ignore */ }
   }
   return scrollPaneToPage(key, pid, true);
@@ -884,10 +765,7 @@ function syncStageViewport() {
     let satTop = 0;
     try { satTop = parseFloat(getComputedStyle(root).getPropertyValue('--sat')) || 0; }
     catch { /* Safe-Area optional */ }
-    let edgeGap = 0;
-    try { edgeGap = parseFloat(getComputedStyle(root).getPropertyValue('--edge-gap')) || 0; }
-    catch { /* Zuschlag optional */ }
-    const paneTop = hH + edgeGap + (dockAtTop ? tH : 0);
+    const paneTop = hH + (dockAtTop ? tH : 0);
     // Oberkante fuer die klebende Pane-Bar (Buchtitel-Zeile).
     root.style.setProperty('--toolbar-bottom', Math.round(paneTop + satTop) + 'px');
     const barH = paneBarHeight();
@@ -906,7 +784,7 @@ function syncStageViewport() {
     const reserve = 24 + satTop;
     const statusH = 26;
     // Das Dock kostet immer Sichtbereich – oben im Fluss, unten als Overlay.
-    const avail = vh - hH - navH - edgeGap - tH - barH - railH - statusH - reserve;
+    const avail = vh - hH - navH - tH - barH - railH - statusH - reserve;
     root.style.setProperty('--stage-h', Math.max(200, Math.round(avail)) + 'px');
   } catch { /* Viewport-Berechnung optional */ }
 }
@@ -924,7 +802,7 @@ function railHeight() {
     if (!rail || rail.classList.contains('is-collapsed')) return 0;
     const rr = rail.getBoundingClientRect();
     const h = Math.round(rr.height);
-    if (!(h > 0) || h >= vhSafe() * 0.6) return 0; // versteckt / Unsinnswert
+    if (!(h > 0) || h >= window.innerHeight * 0.6) return 0; // versteckt / Unsinnswert
     const st = scrollerFor(i);
     if (st) {
       const sr = st.getBoundingClientRect();
@@ -933,7 +811,6 @@ function railHeight() {
     return h;
   } catch { /* Vorschau optional */ return 0; }
 }
-function vhSafe() { try { return window.innerHeight || 0; } catch { return 0; } }
 /* Hoehe der Pane-Bar des aktiven Pane (Buchtitel/Vorlage/+ Seite). */
 function paneBarHeight() {
   try {
@@ -974,19 +851,11 @@ function repaintMountedNeighbors(i) {
   const b = paneBook(i);
   if (!b || !b.pages || !f.mounted.size) return;
   const cur = panePageId(i);
-  const ui = paneUI[i] || {};
   f.mounted.forEach((el, pid) => {
     if (pid === cur) return;
     const pg = b.pages.find(p => p.id === pid);
     if (!pg) return;
-    // Nachbarseiten zeigen nie eine Auswahl (die gehoert der aktiven Seite).
-    try {
-      applyPaperToStage(el, pg, b);
-      applyBgToLayer(stagePartOf(el, 'bgLayer'), pg);
-      renderPageCanvas(el, pg, pageDimsOf(pg, b.paper));
-      renderTextInto(stagePartOf(el, 'textLayer'), pg, null, i);
-      renderImgInto(stagePartOf(el, 'imgLayer'), pg, null, i);
-    } catch { /* Nachbar-Render optional */ }
+    try { paintStageEl(i, el, pg); } catch { /* Nachbar-Render optional */ }
   });
 }
 /* Eine einzelne Seite neu zeichnen, falls sie gerade gemountet ist (z.B. eine
@@ -1000,16 +869,7 @@ function repaintPage(pageId, bookId) {
     const b = paneBook(i);
     const pg = b && b.pages ? b.pages.find(p => p.id === pageId) : null;
     if (!pg) return;
-    const isActive = (pageId === panePageId(i));
-    const act = (i === activePaneIdx());
-    try {
-      applyPaperToStage(el, pg, b);
-      applyBgToLayer(stagePartOf(el, 'bgLayer'), pg);
-      renderPageCanvas(el, pg, pageDimsOf(pg, b.paper));
-      const ui = paneUI[i] || {};
-      renderTextInto(stagePartOf(el, 'textLayer'), pg, isActive && act ? selectedBox : (isActive ? (ui.selBox || null) : null), i);
-      renderImgInto(stagePartOf(el, 'imgLayer'), pg, isActive && act ? selectedImg : (isActive ? (ui.selImg || null) : null), i);
-    } catch { /* Render optional */ }
+    try { paintStageEl(i, el, pg); } catch { /* Render optional */ }
   });
 }
 
@@ -1072,8 +932,7 @@ function toggleRail(i, ev) {
   return setRailOpen(key, !paneRailOpen[key]);
 }
 function applyRailState() {
-  [0, 1].forEach(i => {
-    const key = i === 1 ? 1 : 0;
+  [0, 1].forEach(key => {
     paneRailOpen[key] = railOpenState(key);
     const rail = $(eid('pageRail', key));
     if (rail) rail.classList.toggle('is-collapsed', !paneRailOpen[key]);
@@ -1082,8 +941,7 @@ function applyRailState() {
   });
 }
 function bindRailToggle() {
-  [0, 1].forEach(i => {
-    const key = i === 1 ? 1 : 0;
+  [0, 1].forEach(key => {
     const btn = $(eid('railToggle', key));
     if (!btn || btn._railBound) return;
     btn._railBound = true;
@@ -1190,7 +1048,7 @@ function bindFlowFor(i) {
       const pid = slot.getAttribute('data-page-id');
       if (!pid || pid === panePageId(i)) return;
       if (activePaneIdx() !== i) setActivePane(i, true);
-      activatePanePage(i, pid, { keepUndo: false });
+      activatePanePage(i, pid);
     } catch { /* Seitenwechsel beim Tippen optional */ }
   }, true);
 }
@@ -1212,31 +1070,18 @@ let eraseTrail = null;
 /* ---------- Split-Screen: 2 Dokumente in einem Fenster ---------- */
 // Aktiver Pane besitzt die globalen undo/selected/drawing-Stapel; beim Wechsel
 // werden sie in paneUI geparkt (sequentielles Editieren, kein Parallel-Draw).
-let split = (typeof GrimoireSplit !== 'undefined')
-  ? GrimoireSplit.createSplitState()
-  : { enabled: false, active: 0, ratio: 0.5, panes: [{ bookId: null, pageId: null }, { bookId: null, pageId: null }] };
+let split = GrimoireSplit.createSplitState();
 let paneUI = [
   { undo: [], redo: [], selBox: null, selImg: null },
   { undo: [], redo: [], selBox: null, selImg: null },
 ];
 let editorPaneIdx = 0;
-function splitApi() { return (typeof GrimoireSplit !== 'undefined') ? GrimoireSplit : null; }
 function activePaneIdx() { return (split && split.active === 1) ? 1 : 0; }
-function splitEnabled() { const api = splitApi(); return api ? api.isEnabled(split) : !!split.enabled; }
+function splitEnabled() { return GrimoireSplit.isEnabled(split); }
 function paneSuffix(i) { return i === 1 ? 'B' : ''; }
 function eid(base, idx) { return base + paneSuffix(idx == null ? activePaneIdx() : idx); }
-function paneBookId(i) {
-  const p = split && split.panes && split.panes[i === 1 ? 1 : 0];
-  if (p && p.bookId) return p.bookId;
-  if ((i || 0) === 0) return state.openBookId;
-  return null;
-}
-function panePageId(i) {
-  const p = split && split.panes && split.panes[i === 1 ? 1 : 0];
-  if (p && p.pageId) return p.pageId;
-  if ((i || 0) === 0) return state.openPageId;
-  return null;
-}
+function paneBookId(i) { return split.panes[i === 1 ? 1 : 0].bookId || (i === 1 ? null : state.openBookId); }
+function panePageId(i) { return split.panes[i === 1 ? 1 : 0].pageId || (i === 1 ? null : state.openPageId); }
 function paneBook(i) {
   const id = paneBookId(i);
   return state.books.find(b => b.id === id) || null;
@@ -1248,14 +1093,9 @@ function panePage(i) {
 }
 function syncSplitToState() {
   // Pane 0 bleibt die Quelle für state.open* (Kompat: Export, Cloud, alte Pfade).
-  try {
-    if (split && split.panes && split.panes[0]) {
-      if (split.panes[0].bookId) state.openBookId = split.panes[0].bookId;
-      if (split.panes[0].pageId) state.openPageId = split.panes[0].pageId;
-    }
-    const api = splitApi();
-    if (api) state.split = api.serialize(split);
-  } catch { /* ignore */ }
+  if (split.panes[0].bookId) state.openBookId = split.panes[0].bookId;
+  if (split.panes[0].pageId) state.openPageId = split.panes[0].pageId;
+  state.split = GrimoireSplit.serialize(split);
 }
 
 const $ = id => document.getElementById(id);
@@ -1267,14 +1107,7 @@ const sanitizeNoteHtml = h => (typeof GrimoireSanitize !== 'undefined' ? Grimoir
 const safeAssetUrl = (u, allowData) => (typeof GrimoireSanitize !== 'undefined' ? GrimoireSanitize.safeUrl(u, allowData) : String(u == null ? '' : u));
 // Text-Extraktion ohne HTML-Senke: DOMParser lädt keine Ressourcen und feuert
 // keine Event-Handler (ein detached div.innerHTML = … tut beides in Chrome!).
-const stripHtml = h => {
-  const src = String(h == null ? '' : h);
-  if (typeof DOMParser !== 'undefined') {
-    try { return new DOMParser().parseFromString('<body>' + src + '</body>', 'text/html').body.textContent || ''; }
-    catch { /* Regex-Fallback */ }
-  }
-  return src.replace(/<br\s*\/?>/gi, '\n').replace(/<\/?(p|div|h[1-6]|li|ul|ol|tr)[^>]*>/gi, '\n').replace(/<[^>]*>/g, '');
-};
+const stripHtml = h => new DOMParser().parseFromString('<body>' + String(h ?? '') + '</body>', 'text/html').body.textContent || '';
 // Import-Guards: untrusted Dateien (Groesse/Pixel) begrenzen, bevor sie
 // dekodiert werden – sonst killt eine 2-GB-JSON oder ein Pixel-Bomb-CANVAS
 // den Tab (DoS), bevor irgendein Fehler sichtbar wird.
@@ -1299,27 +1132,14 @@ const TRANSPARENT_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAE
 
 /* ---------- Persistenz ---------- */
 function ensureFoldersLocal() {
-  try {
-    if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.ensureFolders) {
-      GrimoireFolders.ensureFolders(state);
-    } else {
-      if (!Array.isArray(state.folders)) state.folders = [];
-      const valid = new Set(state.folders.map(f => f && f.id));
-      for (const b of state.books) {
-        if (b && b.folderId != null && !valid.has(b.folderId)) b.folderId = null;
-      }
-    }
-  } catch { if (!Array.isArray(state.folders)) state.folders = []; }
-  if (activeFolderId !== 'all' && activeFolderId !== 'unsorted') {
-    const ok = (state.folders || []).some(f => f.id === activeFolderId);
-    if (!ok) setActiveFolderId('all');
-  }
+  GrimoireFolders.ensureFolders(state);
+  if (activeFolderId !== 'all' && activeFolderId !== 'unsorted' &&
+      !state.folders.some(f => f.id === activeFolderId)) setActiveFolderId('all');
 }
 const removedFolders = new Set();
 function pushFoldersToMirror() {
   try {
-    if (typeof GrimoireFolders === 'undefined' || typeof localStorage === 'undefined') return;
-    const mirror = GrimoireFolders.toMirror(state.folders || []);
+    const mirror = GrimoireFolders.toMirror(state.folders);
     const previous = JSON.parse((globalThis.FederwerkScope?.storage || localStorage).getItem('federwerkFoldersV1') || '{}');
     for (const [id, value] of Object.entries(previous)) {
       if (value?.deleted && !mirror[id]) mirror[id] = value;
@@ -1331,7 +1151,6 @@ function pushFoldersToMirror() {
 }
 function pullFoldersFromMirror() {
   try {
-    if (typeof GrimoireFolders === 'undefined' || typeof localStorage === 'undefined') return false;
     const raw = (globalThis.FederwerkScope?.storage || localStorage).getItem('federwerkFoldersV1');
     if (!raw) return false;
     const merged = GrimoireFolders.mergeFolders(state.folders || [], JSON.parse(raw));
@@ -1373,12 +1192,7 @@ function persistNow(origin) {
     syncSplitToState();
     ensureFoldersLocal();
     pushFoldersToMirror();
-    if (typeof GrimoireStore !== 'undefined') {
-      lastLibraryWrite = GrimoireStore.saveNow(state).then(() => setSaveStatus('Lokal gespeichert'), () => setSaveStatus('⚠ Speichern fehlgeschlagen'));
-    } else {
-      (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, JSON.stringify(state, (k,v) => k === 'books' && Array.isArray(v) ? permanentBooks(v) : (k && k[0] === '_' ? undefined : v)));
-      setSaveStatus('💾 gespeichert');
-    }
+    lastLibraryWrite = GrimoireStore.saveNow(state).then(() => setSaveStatus(GrimoireStore.backupOnly() ? '⚠ Nur als Zweitkopie gespeichert – bitte neu laden' : 'Lokal gespeichert'), () => setSaveStatus('⚠ Speichern fehlgeschlagen'));
   } catch {
     setSaveStatus('⚠ Speicher voll (Bilder verkleinern)');
   }
@@ -1392,41 +1206,21 @@ function setSaveStatus(t) { const el = $('statusSave'); if (el) el.textContent =
 
 /* ---------- Modell ---------- */
 function newPage() { return { id: uid(), strokes: [], texts: [], images: [], bg: null }; }
-function newBook(title, withStarter, kind) {
-  const b = { id: uid(), title: title || 'Neues Buch', kind: (kind === 'flashcards' ? 'flashcards' : 'notebook'), paper: 'dots-a4', updatedAt: Date.now(), folderId: null, pages: [newPage()] };
-  // Neues Buch landet im aktiven Ordner (falls einer gewählt ist)
-  try {
-    if (activeFolderId && activeFolderId !== 'all' && activeFolderId !== 'unsorted') {
-      const ok = (state.folders || []).some(f => f.id === activeFolderId);
-      if (ok) b.folderId = activeFolderId;
-    }
-  } catch { /* ignore */ }
+// Neue Dokumente und Importe landen im gerade geöffneten Ordner.
+function currentFolderId() {
+  return (state.folders || []).some(f => f.id === activeFolderId) ? activeFolderId : null;
+}
+function newBook(title, kind) {
+  const b = { id: uid(), title: title || 'Neues Buch', kind: (kind === 'flashcards' ? 'flashcards' : 'notebook'), paper: 'dots-a4', updatedAt: Date.now(), folderId: currentFolderId(), pages: [newPage()] };
   // SPEC-31 light: Suchsprache pro Buch (book.lang, Default Gerätesprache/'de').
-  // V1 bewusst ohne UI-Bruch (kein Dialog-Feld); Umstellung später hier im
-  // Buch-Flow, aktuell per GrimoireInkIndex.setBookLang(book, 'en').
-  try { b.lang = (typeof GrimoireInkIndex !== 'undefined' && GrimoireInkIndex.defaultLang) ? GrimoireInkIndex.defaultLang() : 'de'; } catch { b.lang = 'de'; }
+  b.lang = GrimoireInkIndex.defaultLang();
   // Karteikarten-Deck (js/flashcards.js): cards[] + deckOptions, 1 Notizseite bleibt.
-  if (b.kind === 'flashcards') {
-    try {
-      if (typeof FederwerkFlashcards !== 'undefined' && FederwerkFlashcards.ensureDeck) FederwerkFlashcards.ensureDeck(b);
-      else { b.cards = []; b.deckOptions = { newPerDay: 20, maxReviewsPerDay: 100 }; }
-    } catch { b.cards = []; b.deckOptions = { newPerDay: 20, maxReviewsPerDay: 100 }; }
-    if (withStarter) {
-      try {
-        const FC = (typeof FederwerkFlashcards !== 'undefined') ? FederwerkFlashcards : null;
-        const mk = (f, bk) => FC ? FC.newCard(f, bk) : { id: uid(), front: f, back: bk, frontImg: null, backImg: null, createdAt: Date.now(), updatedAt: Date.now(), ease: 2.5, interval: 0, reps: 0, lapses: 0, due: Date.now(), lastReview: null, suspended: false, totalReviews: 0, correctReviews: 0 };
-        b.cards.push(mk('Was ist die Hauptstadt von Frankreich?', 'Paris'));
-        b.cards.push(mk('Vorderseite antippen → umdrehen, dann ehrlich bewerten: Nochmal / Hart / Gut / Leicht.', 'So plant das SM-2-System deine nächste Wiederholung.'));
-      } catch { /* Starter optional */ }
-    }
-  } else if (withStarter) {
-    b.pages[0].texts.push({ id: uid(), x: 0.08, y: 0.05, html: '<h2>Willkommen im Federwerk</h2><p>• <b>Stift/Marker:</b> auf der Seite malen (Maus, Touch, Stylus)<br>• <b>Text:</b> Tool „T Text“ → auf Seite klicken → Doppelklick öffnet den großen Texteditor<br>• <b>Bild:</b> über 🖼 einfügen, in Auswahl-Modus ✥ verschieben &amp; skalieren<br>• <b>Radierer:</b> Striche antippen zum Löschen</p>' });
-  }
+  if (b.kind === 'flashcards') FederwerkFlashcards.ensureDeck(b);
   return b;
 }
 /* Karteikarten-Deck anlegen: landet wie ein Notizbuch in Ordner/Bibliothek, öffnet die Deck-Ansicht. */
 function createFlashDeck() {
-  const b = newBook('Neues Deck ' + (state.books.filter(x => x && x.kind === 'flashcards').length + 1), false, 'flashcards');
+  const b = newBook('Neues Deck ' + (state.books.filter(x => x && x.kind === 'flashcards').length + 1), 'flashcards');
   state.books.unshift(b);
   persistNow(); renderLibrary();
   openBookView(b.id);
@@ -1434,12 +1228,7 @@ function createFlashDeck() {
 /* Office (SPEC-40): eigenes Office in derselben Bibliothek. Ein Office-Dokument
    ist ein Buch mit office-Feld, kein eigener Bestand – Ordner, Suche und der
    Appwrite-Sync laufen dadurch unverändert mit. */
-function isOfficeDoc(b) {
-  try {
-    if (typeof FederwerkOfficeDoc !== 'undefined' && FederwerkOfficeDoc.isOfficeBook) return FederwerkOfficeDoc.isOfficeBook(b);
-  } catch { /* Fallback unten */ }
-  return !!(b && b.office && (b.office.kind === 'doc' || b.office.kind === 'sheet' || b.office.kind === 'slides' || b.office.kind === 'web'));
-}
+function isOfficeDoc(b) { return FederwerkOfficeDoc.isOfficeBook(b); }
 /* Freie Nummer fuer ein neues Office-Dokument.
  *
  * Warum nicht einfach zaehlen + 1: das ergab nach dem Loeschen doppelte Namen.
@@ -1460,17 +1249,9 @@ function nextOfficeNumber(kind, label) {
 /* Office-Dokument anlegen und direkt im Editor öffnen. */
 function createOfficeDoc(kind) {
   const k = (kind === 'sheet' || kind === 'slides' || kind === 'web') ? kind : 'doc';
-  const label = (typeof FederwerkOfficeDoc !== 'undefined') ? FederwerkOfficeDoc.kindLabel(k) : 'Dokument';
-  const n = nextOfficeNumber(k, label);
-  const b = (typeof FederwerkOfficeDoc !== 'undefined')
-    ? FederwerkOfficeDoc.create(k, label + ' ' + n)
-    : { id: uid(), title: label + ' ' + n, updatedAt: Date.now(), folderId: null, pages: [], office: { kind: k, blocks: [{ id: uid(), type: 'p', html: '' }] } };
-  // Wie ein Notizbuch in den aktiven Ordner legen.
-  try {
-    if (activeFolderId && activeFolderId !== 'all' && activeFolderId !== 'unsorted') {
-      if ((state.folders || []).some(function (f) { return f.id === activeFolderId; })) b.folderId = activeFolderId;
-    }
-  } catch { /* ignore */ }
+  const label = FederwerkOfficeDoc.kindLabel(k);
+  const b = FederwerkOfficeDoc.create(k, label + ' ' + nextOfficeNumber(k, label));
+  b.folderId = currentFolderId();
   state.books.unshift(b);
   persistNow(); renderLibrary();
   openBookView(b.id);
@@ -1478,15 +1259,9 @@ function createOfficeDoc(kind) {
 function openOfficeDoc(id) {
   const book = state.books.find(b => b.id === id);
   if (book && ['doc', 'sheet', 'slides'].includes(book.office?.kind) && window.openArtCraft) return window.openArtCraft(book);
-  if (typeof FederwerkOfficeWriter === 'undefined') { showLibrary(); return; }
   FederwerkOfficeWriter.openBook(id);
 }
-function isFlashDeck(b) {
-  try {
-    if (typeof FederwerkFlashcards !== 'undefined' && FederwerkFlashcards.isDeck) return FederwerkFlashcards.isDeck(b);
-  } catch { /* Fallback unten */ }
-  return !!(b && b.kind === 'flashcards');
-}
+function isFlashDeck(b) { return FederwerkFlashcards.isDeck(b); }
 function openBook() { return paneBook(activePaneIdx()) || state.books.find(b => b.id === state.openBookId) || null; }
 function currentPage() {
   const p = panePage(activePaneIdx());
@@ -1549,10 +1324,6 @@ function touchPaneBook(i) { const b = paneBook(i); if (b) b.updatedAt = Date.now
 
 /* ---------- Bibliothek ---------- */
 function showLibrary() {
-  // Der Canvas-Schreibfluss gehoert zum Dokument: beim Zurueck in die
-  // Bibliothek schliessen, sonst bleibt seine Toolbar ueber der Liste stehen
-  // (und body.canvas-writing blendet weiter App-Toolbar/Statuszeile aus).
-  try { if (typeof closeCanvasFlow === 'function') closeCanvasFlow(); } catch { /* optional */ }
   $('viewLibrary').classList.add('active');
   $('viewBook').classList.remove('active');
   const vo = $('viewOffice');
@@ -1562,25 +1333,17 @@ function showLibrary() {
 }
 function openBookView(id, pageId, paneIdx) {
   const b0 = state.books.find(x => x.id === id);
-  if (b0) rememberOpen(b0);
-  if (b0?.drawing) return showDrawing(b0);
+  if (!b0) return;
+  rememberOpen(b0);
+  if (b0.drawing) return showDrawing(b0);
   // Office (SPEC-40): eigenes Fenster mit Editor, kein Zeichen-Canvas.
   if (b0 && isOfficeDoc(b0)) { openOfficeDoc(id); return; }
   // Karteikarten-Decks öffnen die Deck-Ansicht (Lernen + Kartenliste), kein Zeichen-Canvas.
-  if (b0 && isFlashDeck(b0)) {
-    if (typeof openDeckView === 'function') { openDeckView(id); return; }
-    // Fallback ohne Deck-UI: Bibliothek zeigen statt leerem Canvas
-    showLibrary();
-    return;
-  }
-  const api = splitApi();
+  if (isFlashDeck(b0)) { openDeckView(id); return; }
   const target = (paneIdx === 1 || paneIdx === 0) ? paneIdx : activePaneIdx();
-  const b = state.books.find(x => x.id === id);
-  if (!b) return;
-  const pid = pageId || (b.pages[0] && b.pages[0].id);
+  const pid = pageId || (b0.pages[0] && b0.pages[0].id);
   parkActiveUI();
-  if (api) api.setPaneDoc(split, target, id, pid);
-  else { split.panes[target] = { bookId: id, pageId: pid }; }
+  GrimoireSplit.setPaneDoc(split, target, id, pid);
   if (paneUI[target]) { paneUI[target].undo = []; paneUI[target].redo = []; paneUI[target].selBox = null; paneUI[target].selImg = null; }
   if (target === 0) { state.openBookId = id; state.openPageId = pid; }
   setActivePane(target, true);
@@ -1595,26 +1358,16 @@ function openBookView(id, pageId, paneIdx) {
   // direkt ueber der Buehne sitzt (nur wenn darueber noch etwas steht).
   try { alignBookViewWindow(); } catch { /* Ausrichtung optional */ }
 }
-function openBookInPane(id, paneIdx) {
-  if (!id) return;
-  const b = state.books.find(x => x.id === id);
-  if (!b) return;
-  openBookView(id, b.pages[0] && b.pages[0].id, paneIdx === 1 ? 1 : 0);
-}
+function openBookInPane(id, paneIdx) { openBookView(id, null, paneIdx === 1 ? 1 : 0); }
 /* Bibliothek: Buch direkt im rechten Split-Bereich öffnen (ohne Fenster) */
 function openBookInSplit(id, ev) {
   if (ev) ev.stopPropagation();
   const b = state.books.find(x => x.id === id);
   if (!b) return;
-  const api = splitApi();
   if (!splitEnabled()) {
-    if (api) api.enableSplit(split, id, b.pages[0] && b.pages[0].id);
-    else { split.enabled = true; split.panes[1] = { bookId: id, pageId: b.pages[0] && b.pages[0].id }; }
+    GrimoireSplit.enableSplit(split, id, b.pages[0] && b.pages[0].id);
     if (paneUI[1]) { paneUI[1].undo = []; paneUI[1].redo = []; paneUI[1].selBox = null; paneUI[1].selImg = null; }
-    if (!paneBookId(0)) {
-      if (api) api.setPaneDoc(split, 0, state.openBookId, state.openPageId);
-      else split.panes[0] = { bookId: state.openBookId, pageId: state.openPageId };
-    }
+    if (!paneBookId(0)) GrimoireSplit.setPaneDoc(split, 0, state.openBookId, state.openPageId);
     syncSplitToState();
     $('viewLibrary').classList.remove('active');
     $('viewBook').classList.add('active');
@@ -1641,12 +1394,14 @@ async function showDrawing(book, file) {
       });
     }
     await drawingLoader;
+    let loaded = book.drawing;
     await window.openDrawingEditor(book, file, (scene, first) => {
+      if (book.drawing !== loaded) book = window.FederwerkOfficeDoc.keepConflictCopy(book, {});
       if (first && !state.books.includes(book)) {
         state.books.unshift(book);
         rememberOpen(book);
       }
-      book.drawing = scene;
+      loaded = book.drawing = scene;
       book.updatedAt = Date.now();
       persistNow();
     }, () => renderLibrary());
@@ -1665,9 +1420,7 @@ function createNotebook() {
 async function deleteBook(id, ev) {
   if (ev) ev.stopPropagation();
   const b = state.books.find(x => x.id === id); if (!b) return;
-  const ok = (typeof FederwerkDialog !== 'undefined' && FederwerkDialog.confirm)
-    ? await FederwerkDialog.confirm('„' + (b.title || 'Unbenannt') + '“ wirklich löschen?', { title: 'Buch löschen', danger: true }).catch(() => false)
-    : (typeof confirm !== 'undefined' ? confirm('Buch wirklich löschen?') : true);
+  const ok = await FederwerkDialog.confirm('„' + (b.title || 'Unbenannt') + '“ wirklich löschen?', { title: 'Buch löschen', danger: true }).catch(() => false);
   if (!ok) return;
   removeLibraryBook(b);
 }
@@ -1679,16 +1432,13 @@ function removeLibraryBook(b) {
   try { if (typeof FederwerkSync !== 'undefined' && FederwerkSync.resolveConflictCopy) FederwerkSync.resolveConflictCopy(id); } catch { /* Anzeige-Only */ }
   // Split-Panes auf Fallback umhängen (sonst leere Bereiche)
   try {
-    const api = splitApi();
     const fb = state.books[0] || null;
     const fallback = fb ? { bookId: fb.id, pageId: fb.pages[0] && fb.pages[0].id } : { bookId: null, pageId: null };
-    if (api) api.handleBookDeleted(split, id, fallback);
-    else split.panes.forEach(p => { if (p && p.bookId === id) { p.bookId = fallback.bookId; p.pageId = fallback.pageId; } });
+    GrimoireSplit.handleBookDeleted(split, id, fallback);
     if (state.openBookId === id) { state.openBookId = fallback.bookId; state.openPageId = fallback.pageId; }
     syncSplitToState();
   } catch { /* ignore */ }
   persistNow(); renderLibrary(); renderAll();
-  // Hinweis: Cloud-Tombstone übernimmt der Appwrite-Sync per Meta-Diff.
 }
 function duplicateBook(id, ev) {
   if (ev) ev.stopPropagation();
@@ -1707,10 +1457,6 @@ function duplicateBook(id, ev) {
 }
 
 /* ---------- Ordner (Bibliothek) ---------- */
-function folderList() {
-  ensureFoldersLocal();
-  return state.folders || [];
-}
 function setActiveFolder(id, ev) {
   if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } }
   libraryMode = 'folders';
@@ -1730,154 +1476,70 @@ async function createFolderUI(parentId) {
     if (!pf) return;
     pname = ' in „' + (pf.name || '') + '“';
   }
-  let name = null;
-  try {
-    name = (typeof FederwerkDialog !== 'undefined' && FederwerkDialog.prompt)
-      ? await FederwerkDialog.prompt('Neuer Ordner' + pname + ' – Name:', '', { title: 'Neuer Ordner', maxLength: 60 }).catch(() => null)
-      : prompt('Neuer Ordner' + pname + ' – Name:', '');
-  } catch { name = null; }
+  let name = await FederwerkDialog.prompt('Neuer Ordner' + pname + ' – Name:', '', { title: 'Neuer Ordner', maxLength: 60 });
   if (name === null) return;
   name = String(name || '').trim();
   if (!name) return;
   try {
-    if (typeof GrimoireFolders !== 'undefined') {
-      const f = GrimoireFolders.createFolder(state.folders, name, pid);
-      if (!f) return;
-      persistNow();
-      $('librarySearch').value = '';
-      libraryMode = 'folders';
-      setActiveFolderId(f.id);
-      renderLibrary();
-    }
+    const f = GrimoireFolders.createFolder(state.folders, name, pid);
+    if (!f) return;
+    persistNow();
+    $('librarySearch').value = '';
+    libraryMode = 'folders';
+    setActiveFolderId(f.id);
+    renderLibrary();
   } catch (e) { alert('Ordner konnte nicht angelegt werden.'); }
-}
-function createSubfolderUI(id, ev) {
-  if (ev) ev.stopPropagation();
-  createFolderUI(id);
-}
-function renameFolderUI(id, ev) {
-  if (ev) ev.stopPropagation();
-  startFolderRename(id);
 }
 async function promptRenameFolder(id) {
   const f = (state.folders || []).find(x => x && x.id === id);
   if (!f) return;
-  let name = null;
-  try {
-    name = (typeof FederwerkDialog !== 'undefined' && FederwerkDialog.prompt)
-      ? await FederwerkDialog.prompt('Ordner umbenennen:', f.name || '', { title: 'Ordner umbenennen', maxLength: 60 }).catch(() => null)
-      : prompt('Ordner umbenennen:', f.name || '');
-  } catch { return; }
+  let name = await FederwerkDialog.prompt('Ordner umbenennen:', f.name || '', { title: 'Ordner umbenennen', maxLength: 60 });
   if (name === null) return;
   name = String(name || '').trim();
   if (!name) return;
-  try {
-    if (typeof GrimoireFolders !== 'undefined') GrimoireFolders.renameFolder(state.folders, id, name);
-    else f.name = name;
-    persistNow(); renderLibrary();
-  } catch { /* ignore */ }
-}
-// Die Tree-Sidebar wurde entfernt; Ordner werden in der Bibliothek verwaltet.
-function startFolderRename(id) {
-  promptRenameFolder(id);
+  GrimoireFolders.renameFolder(state.folders, id, name);
+  persistNow(); renderLibrary();
 }
 async function deleteFolderUI(id, ev) {
   if (ev) ev.stopPropagation();
   const f = (state.folders || []).find(x => x && x.id === id);
   if (!f) return;
-  let extra = '';
-  try {
-    if (typeof GrimoireFolders !== 'undefined') {
-      const n = GrimoireFolders.getDescendants(state.folders || [], id).length;
-      if (n) extra = ' (inkl. ' + n + ' Unterordner)';
-    }
-  } catch { /* ignore */ }
-  const ok = (typeof FederwerkDialog !== 'undefined' && FederwerkDialog.confirm)
-    ? await FederwerkDialog.confirm('Ordner „' + (f.name || '') + '“' + extra + ' löschen? Bücher bleiben erhalten (werden zu „Unsortiert“).', { title: 'Ordner löschen', danger: true }).catch(() => false)
-    : (typeof confirm !== 'undefined' ? confirm('Ordner „' + (f.name || '') + '“' + extra + ' löschen? Bücher bleiben erhalten (werden zu „Unsortiert“).') : true);
+  const n = GrimoireFolders.getDescendants(state.folders, id).length;
+  const extra = n ? ' (inkl. ' + n + ' Unterordner)' : '';
+  const ok = await FederwerkDialog.confirm('Ordner „' + (f.name || '') + '“' + extra + ' löschen? Bücher bleiben erhalten (werden zu „Unsortiert“).', { title: 'Ordner löschen', danger: true }).catch(() => false);
   if (!ok) return;
-  try {
-    const before = state.folders.map(folder => folder.id);
-    const assigned = state.books.filter(book => book.folderId);
-    if (typeof GrimoireFolders !== 'undefined') GrimoireFolders.deleteFolder(state, id);
-    else {
-      state.folders = (state.folders || []).filter(x => x && x.id !== id);
-      for (const b of state.books) if (b && b.folderId === id) b.folderId = null;
-    }
-    for (const fid of before) if (!state.folders.some(folder => folder.id === fid)) removedFolders.add(fid);
-    for (const book of assigned) if (!book.folderId) book.updatedAt = Date.now();
-    if (activeFolderId === id) setActiveFolderId('all');
-    else {
-      // Falls aktiver Ordner ein gelöschter Nachfahre war -> Alle
-      const ok = (activeFolderId === 'all' || activeFolderId === 'unsorted')
-        || (state.folders || []).some(x => x && x.id === activeFolderId);
-      if (!ok) setActiveFolderId('all');
-    }
-    persistNow(); renderLibrary();
-  } catch { /* ignore */ }
+  const before = state.folders.map(folder => folder.id);
+  const assigned = state.books.filter(book => book.folderId);
+  GrimoireFolders.deleteFolder(state, id);
+  for (const fid of before) if (!state.folders.some(folder => folder.id === fid)) removedFolders.add(fid);
+  for (const book of assigned) if (!book.folderId) book.updatedAt = Date.now();
+  persistNow(); renderLibrary();
 }
 function moveFolderUI(id, newParentId, ev) {
   if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } }
-  try {
-    let ok = false;
-    if (typeof GrimoireFolders !== 'undefined') ok = GrimoireFolders.moveFolder(state.folders || [], id, newParentId || null);
-    else {
-      const f = (state.folders || []).find(x => x && x.id === id);
-      if (f) { f.parentId = newParentId || null; f.updatedAt = Date.now(); ok = true; }
-    }
-    if (!ok) { alert('Ordner kann nicht hierher verschoben werden (Zirkel-Schutz).'); return false; }
-    persistNow(); renderLibrary();
-    return true;
-  } catch { /* ignore */ return false; }
+  if (!GrimoireFolders.moveFolder(state.folders, id, newParentId || null)) {
+    alert('Ordner kann nicht hierher verschoben werden (Zirkel-Schutz).');
+    return false;
+  }
+  persistNow(); renderLibrary();
+  return true;
 }
 function moveBookToFolder(bookId, folderId, ev) {
   if (ev) ev.stopPropagation();
-  try {
-    let ok = false;
-    if (typeof GrimoireFolders !== 'undefined') ok = GrimoireFolders.moveBook(state.books, bookId, folderId || null, state.folders);
-    else {
-      const b = state.books.find(x => x.id === bookId);
-      if (b) { b.folderId = folderId || null; b.updatedAt = Date.now(); ok = true; }
-    }
-    if (ok) { persistNow(); renderLibrary(); }
-  } catch { /* ignore */ }
+  if (GrimoireFolders.moveBook(state.books, bookId, folderId || null, state.folders)) { persistNow(); renderLibrary(); }
 }
-function folderDepth(id) {
-  try {
-    if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.getPath) {
-      return Math.max(0, GrimoireFolders.getPath(state.folders || [], id).length - 1);
-    }
-  } catch { /* ignore */ }
-  return 0;
-}
+function folderDepth(id) { return Math.max(0, GrimoireFolders.getPath(state.folders, id).length - 1); }
 function folderOptionsHtml(selectedId) {
-  let ordered = (state.folders || []).slice();
-  try {
-    if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.sortTree) {
-      ordered = GrimoireFolders.sortTree(ordered.slice());
-    } else {
-      ordered.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'de'));
-    }
-  } catch { /* ignore */ }
   const opts = ['<option value="">Unsortiert</option>'].concat(
-    ordered.map(f => {
-      let depth = 0;
-      try { depth = folderDepth(f.id); } catch { depth = 0; }
+    GrimoireFolders.sortTree(state.folders.slice()).map(f => {
+      const depth = folderDepth(f.id);
       const indent = depth ? new Array(depth + 1).join('— ') : '';
       return '<option value="' + esc(f.id) + '"' + (f.id === selectedId ? ' selected' : '') + '>' + esc('📁 ' + indent + (f.name || '')) + '</option>';
     })
   );
   return opts.join('');
 }
-function refreshFoldersFromMirror() {
-  try {
-    if (pullFoldersFromMirror()) { persistSoon(); renderLibrary(); return true; }
-  } catch { /* ignore */ }
-  return false;
-}
 function renameBook(v) { const b = openBook(); if (!b) return; b.title = v || 'Unbenannt'; touchBook(); persistSoon(); syncPaneChrome(activePaneIdx()); syncBookSelects(); }
-// SPEC-31: book.lang bleibt beim Umbenennen erhalten; Sprachwechsel später
-// im Buch-Dialog (z. B. <select>), V1 nur per GrimoireInkIndex.setBookLang().
 /* ---------- Papier-Vorlagen (js/paper-templates.js, Buch-weit) ----------
  * book.paper = Template-ID (kanonisch, z. B. 'grid-a4'). Legacy-IDs
  * ('' | 'lined' | 'grid') werden beim Setzen/Laden normalisiert, rendern
@@ -1886,69 +1548,29 @@ function renameBook(v) { const b = openBook(); if (!b) return; b.title = v || 'U
  * (Seiten mit eigenem Bild-/PDF-Format bleiben unangetastet); Strokes
  * werden proportional umgerechnet. KEIN pro-Seite-Template-Override
  * (bewusst: ein Design pro Buch, ein Format pro Seite via page.size). */
-function paperApi() {
-  try { if (typeof FederwerkPaper !== 'undefined' && FederwerkPaper.normalizeId) return FederwerkPaper; } catch { /* ignore */ }
-  return null;
-}
 function stampPageSizeForBook(p, bookPaper) {
-  const P = paperApi();
-  if (!P) return;
-  try {
-    const s = P.sizeForTemplateId(bookPaper);
-    if (s) p.size = s;
-    else delete p.size;
-  } catch { /* Format-Stempel optional */ }
+  const s = FederwerkPaper.sizeForTemplateId(bookPaper);
+  if (s) p.size = s;
+  else delete p.size;
 }
 function setPaper(v) {
   const b = openBook(); if (!b) return;
-  const P = paperApi();
-  const id = P ? P.normalizeId(v) : (v || '');
-  const oldDims = P ? P.dimsFor(b.paper) : { w: CANVAS_W, h: CANVAS_H };
-  const newDims = P ? P.dimsFor(id) : { w: CANVAS_W, h: CANVAS_H };
+  const id = FederwerkPaper.normalizeId(v);
+  const oldDims = FederwerkPaper.dimsFor(b.paper), newDims = FederwerkPaper.dimsFor(id);
   b.paper = id;
   // Maße auf template-folgende Seiten übertragen (PDF-/Bildseiten behalten
   // ihr Format); Strokes proportional mitnehmen wie bei setPageSize.
-  if (P && (oldDims.w !== newDims.w || oldDims.h !== newDims.h) && Array.isArray(b.pages)) {
-    try { snapshot(true); } catch { /* History optional */ }
-    const targetSize = P.sizeForTemplateId(id); // null = A4-Default -> nicht persistieren
+  if (oldDims.w !== newDims.w || oldDims.h !== newDims.h) {
+    snapshot(true);
+    const targetSize = FederwerkPaper.sizeForTemplateId(id); // null = A4-Default -> nicht persistieren
     b.pages.forEach(p => {
-      if (!p) return;
-      let follows = true;
-      try { follows = P.followsTemplate(p, oldDims); } catch { follows = true; }
-      if (!follows) return;
-      let from = null;
-      try { from = P.sanitizeSize(p.size); } catch { from = null; }
-      from = from || { w: CANVAS_W, h: CANVAS_H };
-      if (from.w === newDims.w && from.h === newDims.h) {
-        if (p.size && !targetSize) { try { delete p.size; } catch { /* ignore */ } }
-        else if (targetSize) { try { p.size = { w: targetSize.w, h: targetSize.h }; } catch { /* ignore */ } }
-        return;
-      }
-      try {
-        if (typeof PagesImport !== 'undefined' && PagesImport.retargetStrokes) {
-          p.strokes = PagesImport.retargetStrokes(p.strokes, from, newDims) || [];
-        }
-      } catch { /* Inhalt bleibt, nur Format wechselt */ }
-      if (targetSize) { try { p.size = { w: targetSize.w, h: targetSize.h }; } catch { /* ignore */ } }
-      else { try { delete p.size; } catch { /* ignore */ } }
+      if (!p || !FederwerkPaper.followsTemplate(p, oldDims)) return;
+      p.strokes = PagesImport.retargetStrokes(p.strokes, oldDims, newDims);
+      if (targetSize) p.size = { w: targetSize.w, h: targetSize.h };
+      else delete p.size;
     });
   }
   touchBook(); persistSoon(); renderAll();
-}
-/* Buch-Vorlagenmaße (für __auto-Fallback und Persistenz-Entscheidung). */
-function bookTemplateDims() {
-  try {
-    const P = paperApi();
-    if (P && P.dimsFor) {
-      const b = openBook();
-      const d = P.dimsFor(b && b.paper);
-      if (d) {
-        const w = Math.round(Number(d.w)), h = Math.round(Number(d.h));
-        if (isFinite(w) && isFinite(h) && w >= 200 && w <= 2400 && h >= 200 && h <= 2400) return { w, h };
-      }
-    }
-  } catch { /* A4 unten */ }
-  return { w: CANVAS_W, h: CANVAS_H };
 }
 /* ---------- Seitenformat (unterschiedlich große Seiten in einem Dokument) ----------
  * v: '__auto' (Buchvorlage folgen, size löschen), Preset-Key
@@ -1960,44 +1582,20 @@ function bookTemplateDims() {
 function setPageSize(v) {
   const b = openBook(); const p = currentPage(); if (!b || !p) return;
   if (v === '__custom') { syncPaneChrome(activePaneIdx()); return; }
-  const tpl = bookTemplateDims();
-  let target = null; // null = folgen (__auto)
-  if (v !== '__auto' && v != null) {
-    try {
-      if (typeof PagesImport !== 'undefined' && PagesImport.PAGE_FORMATS && typeof v === 'string' && PagesImport.PAGE_FORMATS[v]) {
-        const pr = PagesImport.PAGE_FORMATS[v];
-        target = { w: pr.w, h: pr.h };
-      } else if (typeof PagesImport !== 'undefined' && PagesImport.sanitizePageSize) {
-        target = PagesImport.sanitizePageSize(v) || { w: CANVAS_W, h: CANVAS_H };
-      }
-    } catch { target = { w: CANVAS_W, h: CANVAS_H }; }
-    if (!target) target = { w: CANVAS_W, h: CANVAS_H };
-  }
+  const tpl = FederwerkPaper.dimsFor(b.paper);
+  // sanitizePageSize liefert für A4 hoch null.
+  const to = (v === '__auto' || v == null) ? tpl : PagesImport.sanitizePageSize(v) || { w: CANVAS_W, h: CANVAS_H };
+  const size = (to.w === tpl.w && to.h === tpl.h) ? null : to;
   const from = pageDimsOf(p, b.paper);
-  const to = target || tpl;
-  if (from.w === to.w && from.h === to.h) {
-    // Maße stimmen schon: ggf. auf Folgen normalisieren (Ballast löschen)
-    if (!target) {
-      if (p.size) { snapshot(true); delete p.size; touchBook(); persistSoon(); renderAll(); }
-      else syncPaneChrome(activePaneIdx());
-    } else if (target.w === tpl.w && target.h === tpl.h) {
-      if (p.size) { snapshot(true); delete p.size; touchBook(); persistSoon(); renderAll(); }
-      else syncPaneChrome(activePaneIdx());
-    } else {
-      if (!p.size || p.size.w !== target.w || p.size.h !== target.h) {
-        snapshot(true); p.size = { w: target.w, h: target.h }; touchBook(); persistSoon(); renderAll();
-      } else syncPaneChrome(activePaneIdx());
-    }
+  const sameDims = from.w === to.w && from.h === to.h;
+  if (sameDims && (size ? p.size && p.size.w === size.w && p.size.h === size.h : !p.size)) {
+    syncPaneChrome(activePaneIdx());
     return;
   }
   snapshot(true);
-  try {
-    if (typeof PagesImport !== 'undefined' && PagesImport.retargetStrokes) {
-      p.strokes = PagesImport.retargetStrokes(p.strokes, from, to) || [];
-    }
-  } catch { /* Inhalt bleibt, nur Format wechselt */ }
-  if (!target || (target.w === tpl.w && target.h === tpl.h)) delete p.size;
-  else p.size = { w: target.w, h: target.h };
+  if (!sameDims) p.strokes = PagesImport.retargetStrokes(p.strokes, from, to);
+  if (size) p.size = { w: size.w, h: size.h };
+  else delete p.size;
   touchBook(); persistSoon(); renderAll();
 }
 
@@ -2017,10 +1615,9 @@ function setActivePane(i, silent) {
   if (split && split.active === next && !silent) { applySplitLayout(); return next; }
   if (!splitEnabled() && next === 1) return 0;
   parkActiveUI();
-  if (splitApi()) splitApi().setActive(split, next);
-  else split.active = next;
+  GrimoireSplit.setActive(split, next);
   drawing = null; eraseTrail = null;
-  try { if (typeof stopLaser === 'function') stopLaser(); } catch { /* ignore */ }
+  try { stopLaser(); } catch { /* ignore */ }
   try { clearOverlayFor(0); } catch { /* ignore */ }
   try { clearOverlayFor(1); } catch { /* ignore */ }
   unparkActiveUI();
@@ -2032,37 +1629,20 @@ function setActivePane(i, silent) {
 }
 function toggleSplit(ev) {
   if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } }
-  const api = splitApi();
-  if (!splitEnabled()) {
-    // Zweites Dokument: anderes Buch als Pane 0, sonst aktuelles dupliziert
-    const other = state.books.find(b => b.id !== paneBookId(0)) || paneBook(0);
-    const bid = other ? other.id : null;
-    const bObj = other || null;
-    const pid = bObj ? (bObj.pages[0] && bObj.pages[0].id) : null;
-    if (api) api.enableSplit(split, bid, pid);
-    else { split.enabled = true; split.panes[1] = { bookId: bid, pageId: pid }; }
-    if (paneUI[1]) { paneUI[1].undo = []; paneUI[1].redo = []; paneUI[1].selBox = null; paneUI[1].selImg = null; }
-    syncSplitToState(); applySplitLayout(); renderAll(); persistSoon();
-    setActivePane(1, true);
-  } else {
-    closeSplit(ev);
-  }
+  if (splitEnabled()) return closeSplit();
+  // Zweites Dokument: anderes Buch als Pane 0, sonst aktuelles dupliziert
+  const other = state.books.find(b => b.id !== paneBookId(0)) || paneBook(0);
+  if (other) openBookInSplit(other.id);
 }
 function closeSplit(ev) {
   if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } }
-  const api = splitApi();
   parkActiveUI();
   // Offenen Pane behalten: wer aktiv ist, überlebt
   const keep = activePaneIdx();
-  if (api) api.disableSplit(split, keep);
-  else { split.enabled = false; split.active = 0; }
-  // Falls Pane 1 aktiv war, dessen Doku nach Pane 0 übernehmen (disableSplit tut das)
-  if (keep === 0 && split.panes && split.panes[0]) { state.openBookId = split.panes[0].bookId; state.openPageId = split.panes[0].pageId; }
-  else if (split.panes && split.panes[0]) { state.openBookId = split.panes[0].bookId; state.openPageId = split.panes[0].pageId; }
+  GrimoireSplit.disableSplit(split, keep);
+  state.openBookId = split.panes[0].bookId; state.openPageId = split.panes[0].pageId;
   if (keep === 1 && paneUI[1]) { paneUI[0] = { undo: paneUI[1].undo || [], redo: paneUI[1].redo || [], selBox: paneUI[1].selBox || null, selImg: paneUI[1].selImg || null }; }
   unparkActiveUI();
-  // Nach dem Zusammenführen liegt alles in Pane 0
-  if (split.active !== 0) { split.active = 0; unparkActiveUI(); }
   drawing = null; eraseTrail = null;
   syncSplitToState(); applySplitLayout(); syncToolbar(); renderAll(); persistSoon();
 }
@@ -2070,18 +1650,14 @@ function swapSplitPanes(ev) {
   if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } }
   if (!splitEnabled()) return;
   parkActiveUI();
-  const api = splitApi();
-  if (api) api.swapPanes(split);
-  else { const t = split.panes[0]; split.panes[0] = split.panes[1]; split.panes[1] = t; split.active = split.active === 1 ? 0 : 1; }
+  GrimoireSplit.swapPanes(split);
   { const t = paneUI[0]; paneUI[0] = paneUI[1]; paneUI[1] = t; } // Undo-Verlauf wandert mit dem Dokument
   if (split.panes[0]) { state.openBookId = split.panes[0].bookId; state.openPageId = split.panes[0].pageId; }
   unparkActiveUI();
   syncSplitToState(); renderAll(); persistSoon();
 }
 function setSplitRatio(r) {
-  const api = splitApi();
-  const v = api ? api.setRatio(split, Number(r)) : Math.min(0.8, Math.max(0.2, Number(r) || 0.5));
-  split.ratio = v;
+  const v = GrimoireSplit.setRatio(split, Number(r));
   applySplitLayout(); persistSoon();
   return v;
 }
@@ -2101,21 +1677,15 @@ function syncPaneChrome(i) {
   const ps = $(i === 1 ? 'paperSelectB' : 'paperSelect');
   if (t && document.activeElement !== t) t.value = b ? (b.title || '') : '';
   if (ps) {
-    // Optionen aus dem Vorlagen-Katalog nachziehen (Single Source of Truth:
-    // js/paper-templates.js; statische <optgroup>s in index.html als Fallback)
-    try {
-      const P = paperApi();
-      if (P && P.groups && (!ps.dataset.paperBuilt || ps.options.length < P.TEMPLATES.length)) {
-        ps.innerHTML = P.groups().map(g =>
-          '<optgroup label="' + esc(g.label) + '">' + g.items.map(o =>
-            '<option value="' + esc(o.id) + '">' + esc(o.name) + '</option>').join('') + '</optgroup>'
-        ).join('');
-        ps.dataset.paperBuilt = '1';
-      }
-    } catch { /* statische Optionen bleiben */ }
-    let cur = (b && b.paper) || '';
-    try { const P = paperApi(); if (P) cur = P.normalizeId(cur); } catch { /* Rohwert */ }
-    ps.value = cur;
+    // Optionen aus dem Vorlagen-Katalog (Single Source of Truth: js/paper-templates.js)
+    if (!ps.dataset.paperBuilt) {
+      ps.innerHTML = FederwerkPaper.groups().map(g =>
+        '<optgroup label="' + esc(g.label) + '">' + g.items.map(o =>
+          '<option value="' + esc(o.id) + '">' + esc(o.name) + '</option>').join('') + '</optgroup>'
+      ).join('');
+      ps.dataset.paperBuilt = '1';
+    }
+    ps.value = FederwerkPaper.normalizeId((b && b.paper) || '');
   }
   // Seitenformat-Select: eigenes Format (Preset/Custom) oder Buchvorlage (auto).
   // Ohne eigenes size folgt die Seite der Vorlage -> '__auto' zeigen.
@@ -2123,18 +1693,13 @@ function syncPaneChrome(i) {
   if (fs && document.activeElement !== fs) {
     try {
       const p = panePage(i);
-      let own = null;
-      try {
-        if (typeof PagesImport !== 'undefined' && PagesImport.sanitizePageSize) own = PagesImport.sanitizePageSize(p && p.size);
-        else if (p && p.size) own = { w: Math.round(Number(p.size.w)), h: Math.round(Number(p.size.h)) };
-      } catch { own = null; }
+      const own = PagesImport.sanitizePageSize(p && p.size);
       let customOpt = fs.querySelector('option[data-custom="1"]');
       if (!own) {
         if (customOpt) customOpt.remove();
         fs.value = '__auto';
       } else {
-        const m = (typeof PagesImport !== 'undefined' && PagesImport.matchPageFormat)
-          ? PagesImport.matchPageFormat(own) : null;
+        const m = PagesImport.matchPageFormat(own);
         if (!m) {
           const label = 'Bildformat ' + own.w + '×' + own.h;
           if (!customOpt) {
@@ -2184,65 +1749,6 @@ function folderTint(id) {
   let h = 0;
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
   return FOLDER_TINTS[h % FOLDER_TINTS.length];
-}
-function folderPathTitle(id) {
-  try {
-    if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.folderPathName) {
-      return GrimoireFolders.folderPathName(state.folders || [], id);
-    }
-  } catch { /* ignore */ }
-  const f = (state.folders || []).find(x => x && x.id === id);
-  return f ? f.name : '';
-}
-function chipLabel(id) {
-  try {
-    if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.folderPathName) {
-      const p = GrimoireFolders.folderPathName(state.folders || [], id);
-      return p.length > 28 ? '…' + p.slice(-27) : p;
-    }
-  } catch { /* ignore */ }
-  const f = (state.folders || []).find(x => x && x.id === id);
-  return (f && f.name) || 'Ordner';
-}
-function renderBreadcrumb(title, folders) {
-  let label = 'Alle Bücher';
-  if (activeFolderId === 'unsorted') label = 'Unsortiert';
-  else if (activeFolderId !== 'all') {
-    let path = [];
-    try {
-      if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.getPath) {
-        path = GrimoireFolders.getPath(folders, activeFolderId);
-      } else {
-        const f = folders.find(x => x.id === activeFolderId);
-        if (f) path = [f];
-      }
-    } catch { path = []; }
-    if (!path.length) {
-      title.textContent = 'Alle Bücher';
-      return;
-    }
-    title.innerHTML = '';
-    const mkBtn = (id, text, cls) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'crumb' + (cls ? ' ' + cls : '');
-      b.textContent = text;
-      b.setAttribute('onclick', "setActiveFolder('" + id + "',event)");
-      return b;
-    };
-    title.appendChild(mkBtn('all', 'Alle', ''));
-    path.forEach((f, i) => {
-      const sep = document.createElement('span');
-      sep.className = 'crumb-sep';
-      sep.textContent = ' / ';
-      sep.setAttribute('aria-hidden', 'true');
-      title.appendChild(sep);
-      const last = i === path.length - 1;
-      title.appendChild(mkBtn(f.id, (last ? '📁 ' : '') + (f.name || 'Ordner'), last ? 'crumb--current' : ''));
-    });
-    return;
-  }
-  title.textContent = label;
 }
 /* Suchfeld: Tastendrucke sammeln statt bei jedem Zeichen die Bibliothek neu zu
  * bauen. renderLibrary() selbst bleibt unveraendert synchron – Ordner, Import,
@@ -2301,16 +1807,14 @@ function renderLibrary() {
     const ids = new Set(liveConflictCopies().map(b => b.id));
     scoped = scoped.filter(b => ids.has(b.id));
   }
-  const useIndex = (typeof GrimoireInkIndex !== 'undefined' && GrimoireInkIndex.searchBooks);
-  const useQuery = (typeof GrimoireSearch !== 'undefined' && GrimoireSearch.parseQuery && GrimoireSearch.rankBooks);
   const searched = !!rawQ.trim();
   // SPEC-07 light: Query-Sprache (OR/-/""/file:/path:/tag:/task-todo:/task-done:)
   // filtert + rankt; Badge/Snippet-Anzeige weiter via InkIndex. Reine
   // Text-Einfachqueries laufen weiter über den Index (unverändert).
-  // Syntaxfehler -> Index-/Fallback-Ergebnis, kein Crash.
+  // Syntaxfehler -> Index-Ergebnis, kein Crash.
   let parsed = null, queryLang = false;
   try {
-    if (searched && useQuery) {
+    if (searched) {
       parsed = GrimoireSearch.parseQuery(rawQ);
       queryLang = !!(parsed && !parsed.isEmpty &&
         (parsed.groups.length > 1 || parsed.terms.some(t => t.field !== 'text' || t.negated || t.phrase)));
@@ -2323,26 +1827,13 @@ function renderLibrary() {
     matches = ranked.map(r => {
       let kind = 'none', snippet = '';
       try {
-        if (useIndex && GrimoireInkIndex.matchBook) {
-          const t = parsed.terms.find(x => !x.negated && x.field === 'text' && x.value);
-          const mm = GrimoireInkIndex.matchBook(r.book, t ? t.value : '');
-          if (mm && mm.kind && mm.kind !== 'none') { kind = mm.kind; snippet = mm.snippet || ''; }
-        }
+        const t = parsed.terms.find(x => !x.negated && x.field === 'text' && x.value);
+        const mm = GrimoireInkIndex.matchBook(r.book, t ? t.value : '');
+        if (mm && mm.kind && mm.kind !== 'none') { kind = mm.kind; snippet = mm.snippet || ''; }
       } catch { /* Anzeige-Only: Badge bleibt aus */ }
       return { book: r.book, match: kind, snippet };
     });
-  } else if (useIndex) {
-    try { matches = GrimoireInkIndex.searchBooks(scoped, rawQ); }
-    catch { matches = scoped.map(b => ({ book: b, match: 'none', snippet: '' })); }
-  } else {
-    // Fallback ohne Index-Modul (altes Verhalten: Titel + getippter Text).
-    matches = scoped.filter(b => {
-      if (!q) return true;
-      if ((b.title || '').toLowerCase().includes(q)) return true;
-      return (b.pages || []).some(p => (p.texts || []).some(t => stripHtml(t.html).toLowerCase().includes(q)));
-    }).map(b => ({ book: b, match: 'none', snippet: '' }));
-  }
-  const hintHtml = '';
+  } else matches = GrimoireInkIndex.searchBooks(scoped, rawQ);
   // SPEC-07 light: Treffer-Zähler bei aktiver Query (klein, im Grid-Header).
   const counterHtml = searched
     ? '<div style="font-size:12px;opacity:.75;margin-bottom:8px">' + matches.length + ' Treffer für &bdquo;' + esc(rawQ.trim().slice(0, 80)) + '&ldquo;</div>'
@@ -2350,28 +1841,15 @@ function renderLibrary() {
   // Hinweise sind keine Karten: als eigener Block ueber dem Grid-Raster, sonst
   // belegt der Text die erste Rasterzelle und die erste Buchkarte rutscht
   // in die zweite Spalte.
-  const hintsHtml = (hintHtml || counterHtml)
-    ? '<div class="library-hints">' + hintHtml + counterHtml + '</div>'
-    : '';
+  const hintsHtml = counterHtml ? '<div class="library-hints">' + counterHtml + '</div>' : '';
   let childFolders = [];
   if (!searched && !conflictsOnly && libraryMode !== 'files' && activeFolderId !== 'unsorted') {
-    try {
-      childFolders = (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.childrenOf)
-        ? GrimoireFolders.childrenOf(state.folders || [], activeFolderId === 'all' ? null : activeFolderId)
-        : [];
-    } catch { childFolders = []; }
+    childFolders = GrimoireFolders.childrenOf(state.folders, activeFolderId === 'all' ? null : activeFolderId);
   }
   // Ordner-Zähler für Explorer-Karten.
-  let counts = { all: (state.books || []).length, unsorted: 0, byId: {} };
-  try {
-    if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.countSubtree) {
-      counts = GrimoireFolders.countSubtree(state.books || [], state.folders || []);
-    } else if (typeof GrimoireFolders !== 'undefined' && GrimoireFolders.countByFolder) {
-      counts = GrimoireFolders.countByFolder(state.books || []);
-    }
-  } catch { /* Fallback-Zähler oben bleibt */ }
+  const counts = GrimoireFolders.countSubtree(state.books, state.folders);
   const folderCards = childFolders.map(f => {
-    const n = (counts.byId && counts.byId[f.id]) || 0;
+    const n = counts.byId[f.id] || 0;
     return '<button type="button" class="explorer-folder-card" style="--folder-tint:' + folderTint(f.id) + '" ondblclick="openFolderFromLibrary(\'' + jsArg(f.id) + '\',event)" onclick="setActiveFolder(\'' + jsArg(f.id) + '\',event)" title="Ordner öffnen">'
       + '<span class="explorer-folder-icon" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg></span>'
       + '<span class="explorer-folder-name">' + esc(f.name || 'Ordner') + '</span>'
@@ -2380,13 +1858,10 @@ function renderLibrary() {
   }).join('');
   if (!searched && !conflictsOnly && activeFolderId === 'all' && libraryMode !== 'files') matches = [];
   if (!matches.length) {
-    if (folderCards) {
-      grid.innerHTML = hintsHtml + '<div class="explorer-section-label">Ordner</div><div class="explorer-folder-grid">' + folderCards + '</div>'
-        + '<div class="explorer-empty">' + (searched ? 'Keine Treffer.' : (activeFolderId === 'all' ? 'Keine Dokumente vorhanden.' : 'Dieser Ordner ist leer.')) + '</div>';
-      renderDashboardRecent();
-      return;
-    }
-    grid.innerHTML = hintsHtml + libraryEmptyState(searched, conflictsOnly, activeFolderId !== 'all');
+    grid.innerHTML = hintsHtml + (folderCards
+      ? '<div class="explorer-section-label">Ordner</div><div class="explorer-folder-grid">' + folderCards + '</div>'
+        + '<div class="explorer-empty">' + (activeFolderId === 'all' ? 'Keine Dokumente vorhanden.' : 'Dieser Ordner ist leer.') + '</div>'
+      : libraryEmptyState(searched, conflictsOnly, activeFolderId !== 'all'));
     renderDashboardRecent();
     return;
   }
@@ -2403,38 +1878,25 @@ function renderLibrary() {
     let deckActions = '';
     let deckProgress = '';
     if (office) {
-      const OD = (typeof FederwerkOfficeDoc !== 'undefined') ? FederwerkOfficeDoc : null;
-      const text = OD ? OD.plainText(b) : '';
-      const st = OD ? OD.stats(b) : { words: 0, unit: '' };
+      const OD = FederwerkOfficeDoc;
+      const text = OD.plainText(b);
+      const st = OD.stats(b);
       preview = text ? esc(text.slice(0, 120)) : 'Leeres Dokument – tippen zum Schreiben.';
       metaLine = st.words + ' Wörter · ' + st.unit + ' · ' + new Date(b.updatedAt).toLocaleDateString('de-DE');
-      typeBadge = '<span class="fw-office-badge" title="Office-Dokument (SPEC-40)">' + esc(OD ? OD.kindLabel(b.office.kind) : 'Office') + '</span>';
+      typeBadge = '<span class="fw-office-badge" title="Office-Dokument (SPEC-40)">' + esc(OD.kindLabel(b.office.kind)) + '</span>';
     } else if (drawingDoc) {
       preview = 'Excalidraw-Zeichnung – tippen zum Bearbeiten.';
       metaLine = new Date(b.updatedAt).toLocaleDateString('de-DE');
       typeBadge = '<span class="fw-office-badge">Excalidraw</span>';
     } else if (deck) {
-      let stats = null;
-      try {
-        if (typeof FederwerkFlashcards !== 'undefined' && FederwerkFlashcards.deckStats) stats = FederwerkFlashcards.deckStats(b, Date.now());
-      } catch { stats = null; }
+      const stats = FederwerkFlashcards.deckStats(b, Date.now());
       const n = Array.isArray(b.cards) ? b.cards.length : 0;
-      const due = stats ? stats.due : 0;
-      const learned = stats ? stats.learned : 0;
-      const mature = (stats && stats.maturity) ? (stats.maturity.mature || 0) : 0;
-      const young = (stats && stats.maturity) ? (stats.maturity.young || 0) : 0;
-      const learning = (stats && stats.maturity) ? (stats.maturity.learning || 0) : 0;
-      const fresh = (stats && stats.maturity) ? (stats.maturity.new || 0) : n;
+      const { due, learned } = stats;
+      const { mature, young, learning, new: fresh } = stats.maturity;
       const progressTotal = Math.max(1, mature + young + learning + fresh);
       const donePct = Math.round(((mature + young) / progressTotal) * 100);
-      let first = '';
-      try {
-        const c0 = (b.cards || [])[0];
-        if (c0) {
-          const FC = (typeof FederwerkFlashcards !== 'undefined') ? FederwerkFlashcards : null;
-          first = FC ? FC.stripTags(c0.front).slice(0, 120) : String(c0.front || '').slice(0, 120);
-        }
-      } catch { first = ''; }
+      const c0 = (b.cards || [])[0];
+      const first = c0 ? FederwerkFlashcards.stripTags(c0.front).slice(0, 120) : '';
       preview = first ? esc(first) : (n ? 'Tippen zum Lernen.' : 'Noch keine Karten – tippen zum Anlegen.');
       metaLine = n + ' Karte(n) · ' + due + ' fällig · ' + learned + ' gelernt · ' + new Date(b.updatedAt).toLocaleDateString('de-DE');
       typeBadge = '<span style="display:inline-block;font-size:11px;border:1px solid currentColor;border-radius:999px;padding:0 8px;margin-left:8px;opacity:.9" title="Karteikarten-Deck mit SM-2-Lernsystem">Deck</span>';
@@ -2444,7 +1906,7 @@ function renderLibrary() {
         + '<i class="deck-bar-learning" style="width:' + Math.round((learning / progressTotal) * 100) + '%"></i>'
         + '<i class="deck-bar-new" style="width:' + Math.round((fresh / progressTotal) * 100) + '%"></i>'
         + '</div><div class="deck-progress-label">' + donePct + ' % gefestigt · '
-        + (stats && stats.streak ? stats.streak + ' Tage' : 'noch kein Streak') + '</div>' : '';
+        + (stats.streak ? stats.streak + ' Tage' : 'noch kein Streak') + '</div>' : '';
       deckActions = '<button class="mini-button" onclick="openDeckLearn(\'' + b.id + '\',event)" title="Lernmodus starten (fällige Karten)">Lernen' + (due ? ' (' + due + ')' : '') + '</button>'
         + '<button class="mini-button" onclick="openDeckView(\'' + b.id + '\',event)" title="Karten verwalten">Karten</button>'
         + '<button class="mini-button" onclick="openDeckStats(\'' + b.id + '\',event)" title="Auswertungen und Lernfortschritt">Auswertung</button>';
@@ -2463,7 +1925,7 @@ function renderLibrary() {
     const needles = (queryLang
       ? parsed.terms.filter(t => !t.negated && t.field === 'text' && t.value).map(t => t.value)
       : [rawQ.trim()]).filter(Boolean).map(v => v.toLowerCase());
-    const hit = needles.length && match && match !== 'title' && match !== 'none' && useIndex && !deck && !office
+    const hit = needles.length && match && match !== 'title' && match !== 'none' && !deck && !office
       && (b.pages || []).find(p => {
         const text = GrimoireInkIndex.buildPageText(p).toLowerCase();
         return needles.some(value => text.includes(value));
@@ -2477,13 +1939,8 @@ function renderLibrary() {
     }
     const snippetHtml = (q && snippet && match !== 'title')
       ? '<div style="font-size:12px;opacity:.75;margin-top:2px">' + esc(snippet) + '</div>' : '';
-    let folderBadge = '';
-    try {
-      const fname = (typeof GrimoireFolders !== 'undefined')
-        ? GrimoireFolders.folderName(state.folders, b.folderId)
-        : (b.folderId || 'Unsortiert');
-      folderBadge = '<button type="button" class="folder-badge" onclick="event.stopPropagation();setActiveFolder(\'' + jsArg(b.folderId || 'unsorted') + '\',event)" title="Nach Ordner filtern"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ' + esc(fname || 'Unsortiert') + '</button>';
-    } catch { /* ignore */ }
+    const fname = GrimoireFolders.folderName(state.folders, b.folderId);
+    const folderBadge = '<button type="button" class="folder-badge" onclick="event.stopPropagation();setActiveFolder(\'' + jsArg(b.folderId || 'unsorted') + '\',event)" title="Nach Ordner filtern"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ' + esc(fname || 'Unsortiert') + '</button>';
     return '<div class="notebook-cover' + (deck || office || drawingDoc ? '' : ' ink-card') + '" onclick="openBookView(\'' + jsArg(b.id) + '\'' + pageArg + ')">'
       + '<div class="notebook-spine"></div>'
       + '<div class="notebook-body">'
@@ -2637,10 +2094,7 @@ document.addEventListener('click', (e) => {
 function activePageId() { return panePageId(activePaneIdx()) || state.openPageId; }
 function setActivePageId(pid) {
   const i = activePaneIdx();
-  const api = splitApi();
-  const bid = paneBookId(i);
-  if (api) api.setPaneDoc(split, i, bid, pid);
-  else split.panes[i] = { bookId: bid, pageId: pid };
+  GrimoireSplit.setPaneDoc(split, i, paneBookId(i), pid);
   if (i === 0) state.openPageId = pid;
   syncSplitToState();
   // Praesentationsmodus (SPEC-38): die Hauptansicht steuert die Show. Wer hier
@@ -2648,9 +2102,9 @@ function setActivePageId(pid) {
   // Haupt-UI im geringsten veraendert.
   try { if (typeof window !== 'undefined' && window.FederwerkPresent) window.FederwerkPresent.onPage(pid); } catch { /* Praesentation optional */ }
 }
-function historyState(allPages = false, pageId) {
+function historyState(allPages = false) {
   const b = openBook(); if (!b) return null;
-  const pid = pageId || activePageId();
+  const pid = activePageId();
   if (allPages) return JSON.stringify({ bookId: b.id, pageId: pid, pages: b.pages });
   const p = b.pages.find(p => p.id === pid); if (!p) return null;
   return JSON.stringify({ bookId: b.id, pageId: p.id, page: p });
@@ -2664,15 +2118,10 @@ function historyState(allPages = false, pageId) {
 const UNDO_MAX_ENTRIES = 60;
 const UNDO_MAX_BYTES = 48 * 1024 * 1024;
 function trimHistory(stack) {
-  if (!Array.isArray(stack)) return stack;
   while (stack.length > UNDO_MAX_ENTRIES) stack.shift();
   let bytes = 0;
-  for (let i = 0; i < stack.length; i++) bytes += (stack[i] && stack[i].length) || 0;
-  while (stack.length > 1 && bytes > UNDO_MAX_BYTES) {
-    bytes -= (stack[0] && stack[0].length) || 0;
-    stack.shift();
-  }
-  return stack;
+  for (const entry of stack) bytes += entry.length;
+  while (stack.length > 1 && bytes > UNDO_MAX_BYTES) bytes -= stack.shift().length;
 }
 function snapshot(allPages = false) {
   const entry = historyState(allPages); if (!entry) return;
@@ -2724,8 +2173,8 @@ function redo() { moveHistory(redoStack, undoStack); }
  * zurueck. Sie zu leeren wuerde im Continuous-Scroll-Modus jeden Undo nach
  * dem Scrollen unmoeglich machen. */
 function setPanePageAndRender(i, pid) {
-  try { if (typeof stopLaser === 'function') stopLaser(); } catch { /* ignore */ }
-  activatePanePage(i, pid, { keepUndo: true });
+  try { stopLaser(); } catch { /* ignore */ }
+  activatePanePage(i, pid);
   persistSoon(); renderAll();
   // renderAll rueckt nur, wenn noetig; der weiche Lauf laesst den Weg durch
   // die Seiten beim Rail-Klick sichtbar.
@@ -2757,21 +2206,13 @@ function duplicatePage() {
 function duplicatePageAsTemplate() {
   const b = openBook(); const p = currentPage(); if (!b || !p) return;
   snapshot(true);
-  let tpl;
-  try {
-    if (typeof PagesImport !== 'undefined' && PagesImport.buildTemplatePage) {
-      tpl = PagesImport.buildTemplatePage(p);
-      tpl.id = uid();
-    } else {
-      tpl = newPage(); tpl.bg = (typeof p.bg === 'string') ? p.bg : null;
-    }
-  } catch { tpl = newPage(); tpl.bg = (typeof p.bg === 'string') ? p.bg : null; }
+  const tpl = PagesImport.buildTemplatePage(p);
+  tpl.id = uid();
   const idx = b.pages.findIndex(x => x.id === p.id);
   b.pages.splice(idx + 1, 0, tpl);
   setActivePageId(tpl.id);
   touchBook(); persistSoon(); renderAll();
 }
-function duplicatePageTemplateInPane(i, ev) { return withPane(i, duplicatePageAsTemplate, ev); }
 /* ---------- Dokument-in-Dokument-Import (Seiten übernehmen) ----------
  * Quell-Buch -> aktuelles Buch: Seiten (alle oder Bereich "1-3,5") werden
  * als Kopie (frische IDs) hinter der aktuellen Seite eingefügt. Danach
@@ -2783,27 +2224,9 @@ function importPagesFromBook(sourceBookId, pageRangeStr, targetPaneIdx) {
   if (!src || !target || src.id === target.id) return [];
   const total = (src.pages || []).length;
   if (!total) return [];
-  let wanted = null;
-  try {
-    if (typeof PagesImport !== 'undefined' && PagesImport.parsePageRange) {
-      wanted = (pageRangeStr == null || String(pageRangeStr).trim() === '')
-        ? null : PagesImport.parsePageRange(pageRangeStr, total);
-      if (wanted && !wanted.length) return [];
-    }
-  } catch { wanted = null; }
-  let clones = [];
-  try {
-    if (typeof PagesImport !== 'undefined' && PagesImport.clonePagesForImport) {
-      clones = PagesImport.clonePagesForImport(src.pages, wanted);
-    } else {
-      clones = (src.pages || []).map(p => {
-        const c = JSON.parse(JSON.stringify(p)); c.id = uid();
-        (c.texts || []).forEach(t => { t.id = uid(); });
-        (c.images || []).forEach(im => { im.id = uid(); });
-        return c;
-      });
-    }
-  } catch { return []; }
+  const wanted = PagesImport.parsePageRange(pageRangeStr, total);
+  if (!wanted.length) return [];
+  const clones = PagesImport.clonePagesForImport(src.pages, wanted);
   if (!clones.length) return [];
   setActivePane(ti, true);
   snapshot(true);
@@ -2823,38 +2246,20 @@ async function openDocImportDialog(paneIdx, ev) {
   const others = (state.books || []).filter(b => b.id !== target.id);
   if (!others.length) { alert('Kein weiteres Dokument zum Importieren vorhanden. Lege zuerst ein zweites Buch an.'); return; }
   const names = others.map((b, i) => (i + 1) + '. ' + (b.title || 'Unbenannt') + ' (' + (b.pages || []).length + ' S.)').join('\n');
-  const useDlg = (typeof FederwerkDialog !== 'undefined' && FederwerkDialog.prompt);
-  let choice = null;
-  try {
-    choice = useDlg
-      ? await FederwerkDialog.prompt('Aus welchem Dokument importieren? (Nummer eingeben)\nZiel: ' + (target.title || '') + '\n\n' + names, '1', { title: 'Dokument-Import', maxLength: 8 }).catch(() => null)
-      : prompt('Aus welchem Dokument importieren? (Nummer eingeben)\nZiel: ' + (target.title || '') + '\n\n' + names, '1');
-  } catch { return; }
+  const choice = await FederwerkDialog.prompt('Aus welchem Dokument importieren? (Nummer eingeben)\nZiel: ' + (target.title || '') + '\n\n' + names, '1', { title: 'Dokument-Import', maxLength: 8 });
   if (choice == null) return;
   const n = Math.floor(Number(String(choice).trim()));
   if (!isFinite(n) || n < 1 || n > others.length) return;
   const src = others[n - 1];
-  let range = '';
-  try {
-    if (useDlg) {
-      const ans = await FederwerkDialog.prompt('Seitenbereich aus „' + (src.title || '') + '“ (z. B. 1-3,5 – leer = alle ' + (src.pages || []).length + ' Seiten):', '', { title: 'Seitenbereich' }).catch(() => null);
-      if (ans === null) return;
-      range = ans || '';
-    } else {
-      const ans = prompt('Seitenbereich aus „' + (src.title || '') + '“ (z. B. 1-3,5 – leer = alle ' + (src.pages || []).length + ' Seiten):', '');
-      if (ans === null) return;
-      range = ans || '';
-    }
-  } catch { range = ''; }
+  const range = await FederwerkDialog.prompt('Seitenbereich aus „' + (src.title || '') + '“ (z. B. 1-3,5 – leer = alle ' + (src.pages || []).length + ' Seiten):', '', { title: 'Seitenbereich' });
+  if (range === null) return;
   const ids = importPagesFromBook(src.id, range, ti);
   if (!ids.length) alert('Nichts importiert (Bereich prüfen).');
   else setSaveStatus('💾 gespeichert (' + ids.length + ' Seite(n) aus „' + (src.title || '') + '“ importiert)');
 }
 async function deletePage() {
   const b = openBook(); if (!b || b.pages.length <= 1) { alert('Die letzte Seite kann nicht gelöscht werden.'); return; }
-  const ok = (typeof FederwerkDialog !== 'undefined' && FederwerkDialog.confirm)
-    ? await FederwerkDialog.confirm('Seite löschen?', { title: 'Seite löschen', danger: true }).catch(() => false)
-    : (typeof confirm !== 'undefined' ? confirm('Seite löschen?') : true);
+  const ok = await FederwerkDialog.confirm('Seite löschen?', { title: 'Seite löschen', danger: true }).catch(() => false);
   if (!ok) return;
   snapshot(true);
   const idx = b.pages.findIndex(x => x.id === activePageId());
@@ -2864,15 +2269,12 @@ async function deletePage() {
 }
 async function clearPage() {
   const p = currentPage(); if (!p) return;
-  const ok = (typeof FederwerkDialog !== 'undefined' && FederwerkDialog.confirm)
-    ? await FederwerkDialog.confirm('Seite wirklich leeren?', { title: 'Seite leeren', danger: true }).catch(() => false)
-    : (typeof confirm !== 'undefined' ? confirm('Seite wirklich leeren?') : true);
+  const ok = await FederwerkDialog.confirm('Seite wirklich leeren?', { title: 'Seite leeren', danger: true }).catch(() => false);
   if (!ok) return;
   snapshot();
   p.strokes = []; p.texts = []; p.images = [];
   touchBook(); persistSoon(); renderAll();
 }
-function gotoPage(id) { setPanePageAndRender(activePaneIdx(), id); }
 // Pane-Wrapper für die pro-Pane Buttons (aktivieren erst den Pane, dann Aktion)
 function withPane(i, fn, ev) {
   if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } }
@@ -2882,10 +2284,9 @@ function withPane(i, fn, ev) {
 function addPageInPane(i, ev) { return withPane(i, addPage, ev); }
 function duplicatePageInPane(i, ev) { return withPane(i, duplicatePage, ev); }
 function deletePageInPane(i, ev) { return withPane(i, deletePage, ev); }
-function clearPageInPane(i, ev) { return withPane(i, clearPage, ev); }
-function gotoPageInPane(id, i) { setActivePane(i === 1 ? 1 : 0, true); gotoPage(id); }
-function exportPagePNGInPane(i, ev) { if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } } setActivePane(i === 1 ? 1 : 0, true); exportPagePNG(); }
-function clearPageBgInPane(i, ev) { if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } } setActivePane(i === 1 ? 1 : 0, true); clearPageBg(); }
+function gotoPageInPane(id, i) { setActivePane(i === 1 ? 1 : 0, true); setPanePageAndRender(activePaneIdx(), id); }
+function exportPagePNGInPane(i, ev) { return withPane(i, exportPagePNG, ev); }
+function clearPageBgInPane(i, ev) { return withPane(i, clearPageBg, ev); }
 function renameBookInPane(v, i) { setActivePane(i === 1 ? 1 : 0, true); renameBook(v); }
 function setPaperInPane(v, i) { setActivePane(i === 1 ? 1 : 0, true); setPaper(v); }
 function setPageSizeInPane(v, i) { setActivePane(i === 1 ? 1 : 0, true); setPageSize(v); }
@@ -2893,16 +2294,12 @@ function setPageSizeInPane(v, i) { setActivePane(i === 1 ? 1 : 0, true); setPage
 /* ---------- Toolbar ---------- */
 function setTool(t) {
   tool = t; selectedBox = null; selectedImg = null;
-  try { if (typeof stopLaser === 'function') stopLaser(); } catch { /* ignore */ }
+  try { stopLaser(); } catch { /* ignore */ }
   parkActiveUI();
   syncToolbar(); renderTextLayer(); renderImgLayer();
-  const names = { pen: '✒ Stift', marker: '🖍 Marker', eraser: '⌫ Radierer', text: 'T Text', move: '✥ Auswahl', laser: '🔦 Laser' };
-  const st0 = $('statusTool'), st1 = $('statusToolB');
-  if (st0) st0.textContent = names[t] || t;
-  if (st1) st1.textContent = names[t] || t;
   // Cursor + Touch-Aktion fuer ALLE gemounteten Seiten setzen, nicht nur fuer
   // #stage: im Continuous-Scroll-Modus sind Nachbarseiten sichtbar.
-  try { if (typeof applyStageTouchAction === 'function') applyStageTouchAction(); } catch { /* ignore */ }
+  applyStageTouchAction();
   const s0 = $('stage'), s1 = $('stageB');
   if (s0) s0.style.cursor = stageCursorFor(t);
   if (s1) s1.style.cursor = stageCursorFor(t);
@@ -2922,8 +2319,7 @@ function syncToolbar() {
   if (fd) {
     fd.classList.toggle('picked', !!inputPrefs.fingerDraw);
     // Das Label steckt in einem Span (Icon-only-Dock); auf dem iPad hat
-    // js/ipad.js den Text in .ipad-lbl umgehaengt – beide Faelle bedienen.
-    const lbl = fd.querySelector('.btn-label') || fd.querySelector('.ipad-lbl');
+    const lbl = fd.querySelector('.btn-label');
     const txt = inputPrefs.fingerDraw ? 'Schreiben: an' : 'Schreiben: aus';
     if (lbl) lbl.textContent = txt;
     else fd.textContent = inputPrefs.fingerDraw ? '✍ an' : '✍ aus';
@@ -2937,11 +2333,9 @@ function syncToolbar() {
       ? 'Finger-Schreiben ist an – ausschalten, um mit dem Finger zu scrollen'
       : 'Finger-Schreiben ist aus – einschalten, um mit dem Finger zu schreiben');
   }
-  const st0 = $('statusTool');
-  if (st0) {
-    const names = { pen: 'Stift', marker: 'Marker', eraser: 'Radierer', text: 'Text', move: 'Auswahl', laser: 'Laser' };
-    st0.textContent = (names[tool] || tool) + (inputPrefs.fingerDraw ? ' · Finger schreiben' : ' · Finger scrollen');
-  }
+  const names = { pen: 'Stift', marker: 'Marker', eraser: 'Radierer', text: 'Text', move: 'Auswahl', laser: 'Laser' };
+  const status = (names[tool] || tool) + (inputPrefs.fingerDraw ? ' · Finger schreiben' : ' · Finger scrollen');
+  for (const el of [$('statusTool'), $('statusToolB')]) if (el) el.textContent = status;
 }
 function openTextEditorForSelected() {
   if (selectedBox) { editorPaneIdx = activePaneIdx(); openTextEditorForBox(selectedBox, 'Textbox'); }
@@ -2949,29 +2343,18 @@ function openTextEditorForSelected() {
 }
 
 /* ---------- Canvas (pane-bewusst, Suffix '' / 'B') ---------- */
-function canvas(idx) { return $(eid('drawCanvas', idx)); }
 function overlayEl(idx) { return $(eid('overlayCanvas', idx)); }
 function fitCanvasIn(st, d) {
   const c = stagePartOf(st, 'drawCanvas'), o = stagePartOf(st, 'overlayCanvas');
   if (!c || !o) return;
   // Backing folgt dem Seitenformat (gedeckelt, damit große Formate
   // nicht den Speicher sprengen); Koordinaten bleiben Seiten-Einheiten.
-  let dpr = Math.min(2, window.devicePixelRatio || 1);
-  try {
-    if (typeof PagesImport !== 'undefined' && PagesImport.backingForPage) {
-      const bk = PagesImport.backingForPage(d.w, d.h, dpr);
-      [c, o].forEach(x => { x.width = bk.w; x.height = bk.h; });
-      c.getContext('2d').setTransform(bk.dpr, 0, 0, bk.dpr, 0, 0);
-      o.getContext('2d').setTransform(bk.dpr, 0, 0, bk.dpr, 0, 0);
-      return;
-    }
-  } catch { /* Fallback unten */ }
-  [c, o].forEach(x => { x.width = d.w * dpr; x.height = d.h * dpr; });
-  c.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0);
-  o.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0);
+  const bk = PagesImport.backingForPage(d.w, d.h, window.devicePixelRatio);
+  [c, o].forEach(x => {
+    x.width = bk.w; x.height = bk.h;
+    x.getContext('2d').setTransform(bk.dpr, 0, 0, bk.dpr, 0, 0);
+  });
 }
-function fitCanvasFor(idx) { fitCanvasIn($(eid('stage', idx)), paneDims(idx)); }
-function fitCanvas() { fitCanvasFor(activePaneIdx()); }
 /* Client -> Seiten-Koordinaten. `st` ist optional: im Continuous-Scroll-Modus
  * kann der Zeiger auf einer Nachbarseite stehen, die nicht die aktive ist –
  * dann zaehlt deren Rechteck, nicht das der aktiven Seite. */
@@ -2981,15 +2364,10 @@ function stagePosFor(ev, idx, st) {
   const r = stage.getBoundingClientRect();
   if (!r.width || !r.height) return { x: 0, y: 0, nx: 0, ny: 0, p: 0.5 };
   // Apple Pencil Pressure miterfassen (Fallback 0.5 bei 0/unbekannt: Hover, Maus, fehlende Sensorik)
-  let p = 0.5;
-  try {
-    if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.normalizePressure) p = GrimoirePencil.normalizePressure(ev.pressure);
-    else if (typeof ev.pressure === 'number' && ev.pressure > 0) p = Math.min(1, ev.pressure);
-  } catch { /* Fallback 0.5 */ }
+  const p = GrimoirePencil.normalizePressure(ev.pressure);
   const d = paneDims(idx);
   return { x: (ev.clientX - r.left) / r.width * d.w, y: (ev.clientY - r.top) / r.height * d.h, nx: (ev.clientX - r.left) / r.width, ny: (ev.clientY - r.top) / r.height, p };
 }
-function stagePos(ev) { return stagePosFor(ev, activePaneIdx()); }
 function renderPageCanvas(st, page, d) {
   if (!st || !page) return;
   fitCanvasIn(st, d);
@@ -3009,17 +2387,6 @@ function renderCanvas() {
   // NICHT auf – sonst wuerde ein Fenstergroessenwechsel die Show neu senden.
   try { if (typeof window !== 'undefined' && window.FederwerkPresent) window.FederwerkPresent.onCanvas(); } catch { /* Praesentation optional */ }
 }
-/* Overlay der Buehne, auf der gerade gezeichnet wird. Ohne `st` die aktive
- * Seite – im Continuous-Scroll-Modus kann der Zeiger aber auch auf einer
- * Nachbarseite stehen, dann zaehlt deren eigenes Overlay. */
-function overlayFor(st, idx) {
-  const key = (idx == null) ? activePaneIdx() : idx;
-  if (st) {
-    const el = stagePartOf(st, 'overlayCanvas');
-    if (el) return el;
-  }
-  return overlayEl(key);
-}
 /* Live-Vorschau eines laufenden Strichs. Die geglätteten Punkte werden
  * inkrementell gepflegt (js/inkdraw.js -> liveStroke) statt pro pointermove neu
  * berechnet: chaikinSmooth legt pro Aufruf ~3N Objekte an, was über einen
@@ -3028,19 +2395,14 @@ function overlayFor(st, idx) {
  * setzt ihn damit automatisch zurück. */
 let previewLive = null, previewSrc = null;
 function previewStroke(points, color, size, toolName, st, idx) {
-  const oc = overlayFor(st, idx); if (!oc) return;
+  const oc = stagePartOf(st, 'overlayCanvas'); if (!oc) return;
   const o = oc.getContext('2d');
-  const d = paneDims((idx == null) ? activePaneIdx() : idx);
+  const d = paneDims(idx);
   o.clearRect(0, 0, d.w, d.h);
   if (!points || !points.length) return;
-  const INK = (typeof FederwerkInk !== 'undefined') ? FederwerkInk : null;
-  if (!INK || typeof INK.liveStroke !== 'function') {
-    drawStroke(o, { tool: toolName, color, size, points }); // Notfallpfad
-    return;
-  }
   // Neue Liste oder kuerzer geworden (neuer Strich, undo) -> Cache neu aufbauen.
   if (!previewLive || previewSrc !== points || points.length < previewLive.sourceCount()) {
-    previewLive = INK.liveStroke();
+    previewLive = FederwerkInk.liveStroke();
     previewSrc = points;
   }
   drawStroke(o, { tool: toolName, color, size, points: previewLive.update(points), presmoothed: true });
@@ -3147,9 +2509,9 @@ document.addEventListener('keydown', event => {
 });
 // Apple Pencil Hover-Preview: Ghost-Kreis am Cursor, kein Zeichnen (nur pen-Hover, Stift/Marker).
 function drawHoverPreview(pos, st, idx) {
-  const oc = overlayFor(st, idx); if (!oc) return;
+  const oc = stagePartOf(st, 'overlayCanvas'); if (!oc) return;
   const g = oc.getContext('2d');
-  const d = paneDims((idx == null) ? activePaneIdx() : idx);
+  const d = paneDims(idx);
   g.clearRect(0, 0, d.w, d.h);
   const base = tool === 'marker' ? penSize * 3 : penSize;
   g.save();
@@ -3163,30 +2525,24 @@ function drawHoverPreview(pos, st, idx) {
  * Trail aus {x,y,t} in Seiten-Koordinaten, pro aktivem Pane (laserIdx).
  * Rendert Glow-Dot + kurze Spur, verblasst via rAF – kein Snapshot,
  * kein Undo, kein Persist, kein Export (Export nutzt nur drawCanvas). */
-let laserTrail = [], laserIdx = 0, laserRaf = 0, laserDown = false;
-function laserApi() { try { return (typeof GrimoireLaser !== 'undefined') ? GrimoireLaser : null; } catch { return null; } }
-function isLaserActive() { const L = laserApi(); return L ? L.isLaserTool(tool) : tool === 'laser'; }
-function laserColor() { const L = laserApi(); return (L && L.COLOR) || '#ff2211'; }
-function laserFadeMs() { const L = laserApi(); return (L && L.FADE_MS) || 700; }
+let laserTrail = [], laserIdx = 0, laserRaf = 0;
+function isLaserActive() { return tool === 'laser'; }
 function drawLaserFrame() {
   laserRaf = 0;
-  const L = laserApi();
   const now = Date.now();
-  laserTrail = L ? L.prune(laserTrail, now, laserFadeMs()) : [];
+  const col = GrimoireLaser.COLOR, fade = GrimoireLaser.FADE_MS, dotR = GrimoireLaser.DOT_R;
+  laserTrail = GrimoireLaser.prune(laserTrail, now, fade);
   const oc = overlayEl(laserIdx);
   if (!oc) { if (laserTrail.length) scheduleLaserFrame(); return; }
   const g = oc.getContext('2d');
-  let d = { w: 1000, h: 1414 };
-  try { d = paneDims(laserIdx); } catch { /* Fallback */ }
+  const d = paneDims(laserIdx);
   try { g.clearRect(0, 0, d.w, d.h); } catch { /* ignore */ }
   if (!laserTrail.length) return;
-  const col = laserColor(), fade = laserFadeMs();
-  const dotR = (L && L.DOT_R) || 9;
   g.save();
   g.lineCap = 'round'; g.lineJoin = 'round';
   // Spur (älter = transparenter, dünner)
   for (let i = 1; i < laserTrail.length; i++) {
-    const a = L ? L.alphaFor(now - laserTrail[i].t, fade) : 1;
+    const a = GrimoireLaser.alphaFor(now - laserTrail[i].t, fade);
     if (a <= 0) continue;
     g.save();
     g.globalAlpha = Math.min(1, 0.55 * a + 0.05);
@@ -3201,7 +2557,7 @@ function drawLaserFrame() {
   }
   // Kopf: heller Kern + Glow-Ring
   const head = laserTrail[laserTrail.length - 1];
-  const ha = L ? L.alphaFor(now - head.t, fade) : 1;
+  const ha = GrimoireLaser.alphaFor(now - head.t, fade);
   if (ha > 0) {
     g.save();
     g.globalAlpha = Math.min(1, ha + 0.15);
@@ -3217,28 +2573,17 @@ function drawLaserFrame() {
   g.restore();
   if (laserTrail.length) scheduleLaserFrame();
 }
-function scheduleLaserFrame() {
-  if (laserRaf) return;
-  try {
-    laserRaf = requestAnimationFrame(drawLaserFrame);
-  } catch {
-    // Node/kein rAF (Tests): synchron einmal rendern
-    try { drawLaserFrame(); } catch { /* ignore */ }
-    laserRaf = 0;
-  }
-}
+function scheduleLaserFrame() { if (!laserRaf) laserRaf = requestAnimationFrame(drawLaserFrame); }
 function laserPushFor(idx, pos) {
-  const L = laserApi();
   laserIdx = idx;
-  if (L) laserTrail = L.push(laserTrail, { x: pos.x, y: pos.y, t: Date.now() });
-  else { laserTrail.push({ x: pos.x, y: pos.y, t: Date.now() }); while (laserTrail.length > 24) laserTrail.shift(); }
+  laserTrail = GrimoireLaser.push(laserTrail, { x: pos.x, y: pos.y, t: Date.now() });
   scheduleLaserFrame();
   // SPEC-38: denselben Punkt an den zweiten Schirm weiterreichen. Das
   // Hauptfenster zeigt den Laser weiterhin lokal – nur die Show sieht ihn mit.
   try { if (typeof window !== 'undefined' && window.FederwerkPresent) window.FederwerkPresent.onLaser(idx, pos); } catch { /* Praesentation optional */ }
 }
 function stopLaser() {
-  laserTrail = []; laserDown = false;
+  laserTrail = [];
   if (laserRaf) { try { cancelAnimationFrame(laserRaf); } catch { /* ignore */ } laserRaf = 0; }
   try { clearOverlayFor(laserIdx); } catch { /* ignore */ }
   try { clearOverlayFor(activePaneIdx()); } catch { /* ignore */ }
@@ -3247,15 +2592,12 @@ function clearHoverPreview() {
   if (drawing) return;
   clearOverlayFor(activePaneIdx());
 }
-function distToStroke(pt, s, radius) {
-  return s.points.some(q => Math.hypot(q.x - pt.x, q.y - pt.y) <= radius + s.size / 2);
-}
 
 // A pen scratch must cross the same ink on at least two of four
 // substantial alternating passes. Use raw samples so smoothing cannot
 // swallow reversals. The trail is transient, never part of the document.
 function scratchVictims(strokes, trail) {
-  if (!trail || trail.length < 5 || typeof GrimoireErase === 'undefined') return [];
+  if (!trail || trail.length < 5) return [];
   let minX=Infinity, maxX=-Infinity, minY=Infinity, maxY=-Infinity;
   for (const p of trail) {
     minX=Math.min(minX,p.x); maxX=Math.max(maxX,p.x);
@@ -3299,31 +2641,12 @@ function bindStageFor(idx, el) {
   const stage = el || $(eid('stage', idx));
   if (!stage || stage._splitBound) return;
   stage._splitBound = true;
-  const activePointers = new Set();
-  // Pencil-vs-Finger-Entscheidung (rein lesbar, auch ohne Pencil-Modul sicher):
+  // Pencil-vs-Finger-Entscheidung:
   // Stift/Maus -> schreiben, Finger -> scrollen (außer fingerDraw an).
   // Text-/Auswahl-Werkzeug bleibt per Tap auch mit Finger bedienbar.
-  const wantsInk = (ev) => {
-    try {
-      if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.shouldInkForPointer) {
-        return GrimoirePencil.shouldInkForPointer(ev, inputPrefs);
-      }
-    } catch { /* Fallback unten */ }
-    const t = (ev.pointerType || 'mouse');
-    if (t === 'pen' || t === 'mouse') return ev.button !== 2;
-    if (t === 'touch') return !!inputPrefs.fingerDraw;
-    return false;
-  };
+  const wantsInk = (ev) => GrimoirePencil.shouldInkForPointer(ev, inputPrefs);
   const pushCoalesced = (ev, into) => {
-    let list = [ev];
-    try {
-      if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.collectCoalesced) {
-        list = GrimoirePencil.collectCoalesced(ev);
-      } else if (typeof ev.getCoalescedEvents === 'function') {
-        const l = ev.getCoalescedEvents();
-        if (l && l.length) list = l;
-      }
-    } catch { list = [ev]; }
+    const list = GrimoirePencil.collectCoalesced(ev);
     let added = 0;
     for (const ce of list) {
       const pos = stagePosFor(ce, idx, stage);
@@ -3350,7 +2673,6 @@ function bindStageFor(idx, el) {
     // SPEC-25: Zweit-/Dritt-Finger bricht laufende Ein-Finger-Zeichnung ab
     // (kein Commit), damit Zwei-/Drei-Finger-Tap kein Undo-Artefakt hinterlässt.
     if (ev.isPrimary === false) {
-      activePointers.add(ev.pointerId);
       if (drawing && !drawing.erasing) {
         drawing = null;
         try { clearOverlayFor(idx); } catch { /* ignore */ }
@@ -3360,41 +2682,29 @@ function bindStageFor(idx, el) {
       return;
     }
     // Palm-Rejection: Touch kurz nach Stift = Handballen -> ignorieren.
-    try {
-      const pt = String(ev.pointerType || '');
-      if (pt === 'pen') {
-        penActive = true;
-        if (palmGuard) palmGuard.markPen(Date.now());
-      } else if (pt === 'touch' && palmGuard && palmGuard.isPalmTouch(Date.now())) {
-        return;
-      }
-    } catch { /* Palm-Guard optional */ }
+    if (ev.pointerType === 'pen') palmGuard.markPen(Date.now());
+    else if (ev.pointerType === 'touch' && palmGuard.isPalmTouch(Date.now())) return;
     // Finger scrollt nativ: kein Ink-Start, kein Capture, kein preventDefault
     // (Browser übernimmt das Scrollen). Nur Ink-Tools sind betroffen;
     // Text/Auswahl bleiben per Tap bedienbar.
     // Laserpointer: immer aktiv (auch Finger), speichert nichts.
     if (isLaserActive()) {
-      if (ev.isPrimary === false) return;
-      activePointers.add(ev.pointerId);
       const posL = stagePosFor(ev, idx, stage);
       if (!currentPage()) return;
       try { stage.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
       try { ev.preventDefault(); } catch { /* ignore */ }
-      laserDown = true;
       laserPushFor(idx, posL);
       return;
     }
     const inkTool = (tool === 'pen' || tool === 'marker' || tool === 'eraser');
     if (inkTool && !wantsInk(ev)) return;
     if (inkTool && ev.pointerType === 'pen' && ev.cancelable) ev.preventDefault();
-    activePointers.add(ev.pointerId);
     const pos = stagePosFor(ev, idx, stage);
     const p = currentPage(); if (!p) return;
     if (tool === 'pen' || tool === 'marker') {
       snapshot();
       try { stage.setPointerCapture(ev.pointerId); } catch { /* Touch-Scroll darf nicht capturen */ }
-      const stab = (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.createStabilizer)
-        ? GrimoirePencil.createStabilizer({ minDistance: 0.45, minCutoff: 1.65, beta: 0.035, dcutoff: 2.5 }) : null;
+      const stab = GrimoirePencil.createStabilizer({ minDistance: 0.45, minCutoff: 1.65, beta: 0.035, dcutoff: 2.5 });
       drawing = { tool, color: penColor, size: tool === 'marker' ? penSize * 3 : penSize, points: [], started: Date.now(), trail: tool === 'pen' ? [] : null, stabilizer: stab, pointerType: String(ev.pointerType || 'mouse') };
       pushCoalesced(ev, drawing);
       if (!drawing.points.length) drawing.points.push({ x: pos.x, y: pos.y, p: pos.p });
@@ -3433,11 +2743,7 @@ function bindStageFor(idx, el) {
       if (liveReadonly()) return; // Liveshare-Gast im Lesemodus legt keine Texte an
       const box = { id: uid(), x: pos.nx, y: pos.ny, html: 'Neuer Text – doppelklicken für Editor', updatedAt: Date.now() };
       // Textfeld-Upgrade: neue Boxen übernehmen den Default-Stil (grimoireTextDefault).
-      try {
-        if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.applyDefaultToBox) {
-          GrimoirePencil.applyDefaultToBox(box, GrimoirePencil.getTextDefault());
-        }
-      } catch { /* Default-Stil optional */ }
+      GrimoirePencil.applyDefaultToBox(box, GrimoirePencil.getTextDefault());
       p.texts.push(box);
       selectedBox = box.id;
       touchBook(); persistSoon(); renderTextLayer();
@@ -3500,16 +2806,10 @@ function bindStageFor(idx, el) {
   });
   stage.addEventListener('pointerleave', () => { if (isLaserActive()) return; clearHoverPreview(); });
   const finish = (ev) => {
-    if (ev && ev.pointerId != null) activePointers.delete(ev.pointerId);
     if (ev.pointerType === 'touch' && drawing?.pointerType === 'pen') return;
     // Laser: Button loslassen beendet nur den Druck – der Trail verblasst von selbst.
-    if (isLaserActive()) { laserDown = false; return; }
-    try {
-      if (ev && String(ev.pointerType || '') === 'pen') {
-        penActive = false;
-        if (palmGuard) palmGuard.markPen(Date.now());
-      }
-    } catch { /* ignore */ }
+    if (isLaserActive()) return;
+    if (ev.pointerType === 'pen') palmGuard.markPen(Date.now());
     if (!drawing) return;
     const p = currentPage();
     if (drawing.lasso) {
@@ -3534,10 +2834,7 @@ function bindStageFor(idx, el) {
     // berührten Strokes ganz (Stroke-Delete), auch im Precision-Modus.
     if (drawing.erasing && eraseTrail && p) {
       try {
-        const isScribble = (typeof GrimoireErase !== 'undefined')
-          ? GrimoireErase.isScribbleGesture(eraseTrail)
-          : false;
-        if (isScribble) {
+        if (GrimoireErase.isScribbleGesture(eraseTrail)) {
           const victims = GrimoireErase.collectScribbleVictims(p.strokes, eraseTrail, undefined, { mode: 'stroke', highlighterOnly: eraserHighlighterOnly });
           if (victims.length) {
             const gone = new Set(victims);
@@ -3588,18 +2885,7 @@ function bindStage() { bindStageFor(0); bindStageFor(1); }
 function eraseAt(pos) {
   const p = currentPage(); if (!p) return;
   if (liveReadonly()) return; // Liveshare-Gast im Lesemodus radiert nicht
-  // SPEC-25: Eraser-Modi + "Nur Highlighter" (Fallback ohne Helper = altes Verhalten)
-  if (typeof GrimoireErase === 'undefined') {
-    const gone = p.strokes.filter(s => distToStroke(pos, s, 12));
-    const goneIds = gone.map(s => s && s.id).filter(Boolean);
-    if (gone.length) {
-      const goneSet = new Set(gone); // statt gone.indexOf(s) pro Stroke (war O(n^2))
-      p.strokes = p.strokes.filter(s => !goneSet.has(s));
-      touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(p.id);
-      try { if (goneIds.length && typeof window !== 'undefined' && window.FederwerkLive) window.FederwerkLive.emitLocalStrokeDeletes(goneIds); } catch { /* Liveshare optional */ }
-    }
-    return;
-  }
+  // SPEC-25: Eraser-Modi + "Nur Highlighter"
   const orig = p.strokes;
   const res = GrimoireErase.filterStrokesForErase(orig, pos, undefined, { mode: eraserMode, highlighterOnly: eraserHighlighterOnly });
   let changed = res.removed.length > 0 || res.kept.length !== orig.length;
@@ -3666,12 +2952,7 @@ function bindTapGesturesFor(idx, el) {
     const n = maxTouches;
     startT = 0; maxTouches = 0; startCent = null;
     if ($('viewBook').classList.contains('active') === false) return;
-    let action = null;
-    try {
-      action = (typeof GrimoireErase !== 'undefined')
-        ? GrimoireErase.gestureActionForTap(n, dur, maxMove)
-        : (dur < 300 && maxMove < 12 ? (n === 2 ? 'undo' : n === 3 ? 'redo' : null) : null);
-    } catch { action = null; }
+    const action = GrimoireErase.gestureActionForTap(n, dur, maxMove);
     if (drawing) return; // laufende Zeichnung hat Vorrang (kein Tap)
     // Pinch-Zoom-Schutz: gestureActionForTap liefert nur bei kurz + ruhig
     if (action === 'undo') { try { ev.preventDefault(); } catch { /* ignore */ } undo(); }
@@ -3701,7 +2982,7 @@ function renderTextInto(layer, p, sel, idx) {
     d.innerHTML = sanitizeNoteHtml(t.html);
     // SPEC-07 light: ```query-Block als Live-Trefferliste (nur Anzeige).
     try {
-      if (typeof GrimoireSearch !== 'undefined' && (t.html || '').indexOf('data-lang="query"') !== -1) {
+      if ((t.html || '').indexOf('data-lang="query"') !== -1) {
         renderQueryBlocks(d, state.books);
       }
     } catch { /* kaputter Block bleibt Code, kein Crash */ }
@@ -3719,7 +3000,7 @@ function renderTextLayerFor(idx) {
 function renderTextLayer() { renderTextLayerFor(activePaneIdx()); }
 /* SPEC-07 light: eingebetteter ```query-Block in Textboxen.
  * Rendert die Query als Live-Trefferliste (Titel + Snippet), max 5 Treffer
- * (GrimoireSearch.QUERY_MAX_RESULTS). LIMIT (bewusst Anzeige-only):
+ * (limit unten). LIMIT (bewusst Anzeige-only):
  * Klick springt NICHT in die Treffer (kein Cursor/Scroll), keine Historie,
  * kein Kontext-Snippet mit Zeilennummer – nur Titel + Textanriss.
  * Betrifft nur die Anzeige (box.html bleibt unverändert, Editor lädt roh). */
@@ -3734,7 +3015,7 @@ function renderQueryBlocks(container, allBooks) {
       const parsed = GrimoireSearch.parseQuery(q);
       if (parsed && !parsed.isEmpty) ranked = GrimoireSearch.rankBooks(allBooks || [], parsed);
     } catch { ranked = []; }
-    const limit = (typeof GrimoireSearch.QUERY_MAX_RESULTS === 'number') ? GrimoireSearch.QUERY_MAX_RESULTS : 5;
+    const limit = 5;
     const top = ranked.slice(0, limit);
     const box = document.createElement('div');
     box.className = 'grimoire-query-results';
@@ -3768,14 +3049,13 @@ function renderImgInto(layer, p, sel, idx) {
     d.style.aspectRatio = 'auto';
     const img = document.createElement('img');
     // blob:-Refs lösen asynchron auf (Cache in GrimoireStore), Rest direkt
-    const isBlobRef = typeof GrimoireStore !== 'undefined' && im.src && String(im.src).startsWith('blob:');
-    if (isBlobRef) {
+    if (im.src && String(im.src).startsWith('blob:')) {
       // Merksatz, damit patchResolvedAssetUrls() genau dieses Bild treffen kann,
       // ohne den ganzen Layer neu aufzubauen.
       img.setAttribute('data-asset-ref', String(im.src));
       img.setAttribute('data-asset-url', '');
     }
-    img.src = safeAssetUrl(typeof GrimoireStore !== 'undefined' ? (GrimoireStore.url(im.src) || TRANSPARENT_PIXEL) : im.src, true) || TRANSPARENT_PIXEL;
+    img.src = safeAssetUrl(GrimoireStore.url(im.src) || TRANSPARENT_PIXEL, true) || TRANSPARENT_PIXEL;
     img.draggable = false;
     img.style.height = 'auto';
     d.appendChild(img);
@@ -3786,9 +3066,7 @@ function renderImgInto(layer, p, sel, idx) {
     d.onclick = e => { e.stopPropagation(); setActivePane(idx, true); selectedImg = im.id; selectedBox = null; parkActiveUI(); renderAll(); };
     d.ondblclick = async e => {
       e.stopPropagation(); setActivePane(idx, true);
-      const ok = (typeof FederwerkDialog !== 'undefined' && FederwerkDialog.confirm)
-        ? await FederwerkDialog.confirm('Bild entfernen?', { title: 'Bild entfernen', danger: true }).catch(() => false)
-        : (typeof confirm !== 'undefined' ? confirm('Bild entfernen?') : true);
+      const ok = await FederwerkDialog.confirm('Bild entfernen?', { title: 'Bild entfernen', danger: true }).catch(() => false);
       if (ok) { snapshot(); const pg = currentPage(); pg.images = pg.images.filter(x => x.id !== im.id); selectedImg = null; touchBook(); persistSoon(); renderAll(); }
     };
     if (tool === 'move') makeDraggable(d, im, 'img');
@@ -3804,20 +3082,17 @@ function renderImgLayer() { renderImgLayerFor(activePaneIdx()); }
 /* Aufgeloeste Blob-URLs in den bestehenden <img>-Knoten einsetzen, statt den
  * Bild-Layer neu zu bauen. GrimoireStore meldet jede einzelne Aufloesung; ein
  * Vollneubau je Aufloesung war beim Oeffnen einer Seite mit 20 Bildern
- * 20 x 20 Element-Konstruktionen. Gibt zurueck, ob überhaupt blob:-, also
- * patchbare, <img>-Knoten vorhanden sind – sonst muss der Aufrufer neu rendern. */
+ * 20 x 20 Element-Konstruktionen. Gibt die Zahl der patchbaren (blob:-)
+ * <img>-Knoten zurueck – bei 0 muss der Aufrufer neu rendern. */
 function patchResolvedAssetUrls() {
-  let found = 0, patched = 0;
+  let found = 0;
   for (const layer of document.querySelectorAll('.stage > [data-part="imgLayer"]')) {
-    if (!layer) continue;
-    let imgs = [];
-    try { imgs = layer.querySelectorAll('img[data-asset-ref]'); } catch { continue; }
+    const imgs = layer.querySelectorAll('img[data-asset-ref]');
     for (let k = 0; k < imgs.length; k++) {
       const el = imgs[k];
       const ref = el.getAttribute('data-asset-ref');
       if (!ref) continue;
       found++;
-      if (typeof GrimoireStore === 'undefined') continue;
       const raw = GrimoireStore.url(ref);
       if (!raw) continue;
       const u = safeAssetUrl(raw, true);
@@ -3825,10 +3100,9 @@ function patchResolvedAssetUrls() {
       if (el.getAttribute('data-asset-url') === u) continue;
       el.setAttribute('data-asset-url', u);
       el.src = u;
-      patched++;
     }
   }
-  return { found: found, patched: patched };
+  return found;
 }
 function makeDraggable(el, obj, kind) {
   el.onpointerdown = e => {
@@ -3842,25 +3116,14 @@ function makeDraggable(el, obj, kind) {
     selectedImg = kind === 'img' ? obj.id : null;
     document.querySelectorAll('.text-box.selected, .img-item.selected').forEach(node => node.classList.remove('selected'));
     el.classList.add('selected');
-    if (kind === 'text') return dragText(e, obj, stage, startX, startY, ox, oy);
-    const move = me => { obj.x = Math.min(.95, Math.max(0, ox + (me.clientX - startX) / stage.width)); obj.y = Math.min(.95, Math.max(0, oy + (me.clientY - startY) / stage.height)); el.style.left = obj.x * 100 + '%'; el.style.top = obj.y * 100 + '%'; };
+    const maxX = kind === 'text' ? .9 : .95;
+    const move = me => { obj.x = Math.min(maxX, Math.max(0, ox + (me.clientX - startX) / stage.width)); obj.y = Math.min(.95, Math.max(0, oy + (me.clientY - startY) / stage.height)); el.style.left = obj.x * 100 + '%'; el.style.top = obj.y * 100 + '%'; };
     const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); touchBook(); persistSoon(); };
-    snapshotOnceDrag();
+    snapshot();
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
   };
-}
-let dragSnapshotTaken = false;
-function snapshotOnceDrag() { if (!dragSnapshotTaken) { snapshot(); dragSnapshotTaken = true; setTimeout(() => dragSnapshotTaken = false, 0); } }
-function dragText(e, obj, stage, startX, startY, ox, oy) {
-  snapshotOnceDrag();
-  const el = e.currentTarget;
-  const move = me => { obj.x = Math.min(.9, Math.max(0, ox + (me.clientX - startX) / stage.width)); obj.y = Math.min(.95, Math.max(0, oy + (me.clientY - startY) / stage.height)); el.style.left = obj.x * 100 + '%'; el.style.top = obj.y * 100 + '%'; };
-  const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); touchBook(); persistSoon(); };
-  window.addEventListener('pointermove', move);
-  window.addEventListener('pointerup', up);
-  window.addEventListener('pointercancel', up);
 }
 function startResize(e, im) {
   const stage = $(eid('stage', activePaneIdx())).getBoundingClientRect();
@@ -3875,7 +3138,6 @@ function startResize(e, im) {
 function importImage(ev) {
   const files = ev.target.files && Array.from(ev.target.files); if (!files || !files.length) return;
   const p = currentPage(); if (!p) return;
-  // Rückwärtskompatibel: Einzelfall wie bisher; mehrere Dateien -> mehrere Overlays nacheinander.
   files.forEach(f => importImageFileAsOverlay(f));
   ev.target.value = '';
 }
@@ -3897,32 +3159,19 @@ function importImageFileAsOverlay(f) {
     URL.revokeObjectURL(img.src);
     // Snapshot passiert in importImageBlob direkt vor dem Push (ein Undo-Schritt)
     c.toBlob(b => importImageBlob(b || c), 'image/jpeg', 0.85);
-    touchBook(); persistSoon();
-    setTool('move');
   };
   img.src = URL.createObjectURL(f);
-  // NOTE: importImageBlob übernimmt push/render (async Blob-Store)
 }
 function importImageBlob(blob) {
   // Canvas-Blob (oder Datei) in Blob-Store legen -> kurze blob:-Ref statt dataURL
   const p = currentPage(); if (!p) return;
-  const done = async (src) => {
+  GrimoireStore.putBlob(blob).then(src => {
     if (!src) return;
-    if (typeof GrimoireStore !== 'undefined' && GrimoireStore.putDataUrl && src.startsWith('data:')) {
-      src = await GrimoireStore.putDataUrl(src);
-    }
     snapshot();
     p.images.push({ id: uid(), x: 0.15, y: 0.25, w: 0.5, src });
     touchBook(); persistSoon(); renderImgLayer();
     setTool('move');
-  };
-  if (typeof GrimoireStore !== 'undefined' && GrimoireStore.putBlob) {
-    GrimoireStore.putBlob(blob).then(done);
-  } else {
-    const r = new FileReader();
-    r.onload = () => done(r.result);
-    r.readAsDataURL(blob);
-  }
+  });
 }
 
 /* ---------- Import als neue Seite(n) (SPEC-32, ohne Cloud) ---------- */
@@ -3934,34 +3183,19 @@ function importImageAsNewPage(file, opts) {
   return new Promise(resolve => {
     const b = openBook(); if (!b || !file) { resolve(null); return; }
     if (importTooBig(file, 'image')) { importReject(file.name, 'image'); resolve(null); return; }
-    const needPage = () => currentPage();
-    if (!needPage()) { resolve(null); return; }
+    if (!currentPage()) { resolve(null); return; }
     const finishWithDataUrl = async (dataUrl, natW, natH) => {
       try {
         let src = dataUrl;
-        // Aufgabe 4: Import-Kompression (Seiten-Kontext) vor dem Einlagern.
-        if (typeof PagesImport !== 'undefined' && PagesImport.compressImageDataUrl && typeof src === 'string') {
-          try { src = await PagesImport.compressImageDataUrl(src, 'page'); } catch { /* Original behalten */ }
-        }
-        if (typeof GrimoireStore !== 'undefined' && GrimoireStore.putDataUrl && typeof src === 'string' && src.startsWith('data:')) {
+        if (typeof src === 'string' && src.startsWith('data:')) {
           src = await GrimoireStore.putDataUrl(src);
         }
         const book = openBook(); if (!book || (opts.target && opts.target !== book) || liveReadonly()) { resolve(null); return; }
         // Bild-Seite im nativen Seitenverhältnis (Breite 1000, Höhe proportional)
-        let size = null;
-        try {
-          if (typeof PagesImport !== 'undefined' && PagesImport.sizeForImage) {
-            size = PagesImport.sizeForImage(natW, natH);
-          }
-        } catch { size = null; }
-        const mk = (typeof PagesImport !== 'undefined' && PagesImport.buildNewPageModel)
-          ? (bg => { const m = PagesImport.buildNewPageModel({ bg, size }); m.id = uid(); return { id: m.id, strokes: [], texts: [], images: [], bg: m.bg, ...(m.size ? { size: m.size } : {}) }; })
-          : (bg => ({ id: uid(), strokes: [], texts: [], images: [], bg, ...(size ? { size } : {}) }));
-        const page = mk(src || null);
+        const page = { ...PagesImport.buildNewPageModel({ bg: src || null, size: PagesImport.sizeForImage(natW, natH) }), id: uid() };
         const idx = book.pages.findIndex(x => x.id === activePageId());
         book.pages.splice(idx + 1, 0, page);
         if (jump) setActivePageId(page.id);
-        else if (!opts._bulkFirstId) opts._bulkFirstId = page.id;
         touchBook(); persistSoon(); renderAll();
         resolve(page.id);
       } catch { resolve(null); }
@@ -3973,7 +3207,7 @@ function importImageAsNewPage(file, opts) {
     img.onload = () => {
       try {
         if (importTooManyPixels(img.width, img.height)) { importReject(file.name, 'image'); resolve(null); return; }
-        const lim = (typeof PagesImport !== 'undefined' && PagesImport.MAX_IMAGE_LONG_EDGE) || 1600;
+        const lim = PagesImport.MAX_IMAGE_LONG_EDGE;
         const sc = Math.min(1, lim / Math.max(img.width || 1, img.height || 1));
         const c = document.createElement('canvas');
         c.width = Math.max(1, Math.round((img.width || 1) * sc));
@@ -4002,15 +3236,13 @@ function importImageAsPage(ev) {
   if (!files.length) return;
   ev.target.value = '';
   (async () => {
-    const bulk = { jump: false, _bulkFirstId: null };
     const ids = [];
     for (let i = 0; i < files.length; i++) {
       setSaveStatus('Importiere Bild ' + (i + 1) + '/' + files.length + ' …');
-      const id = await importImageAsNewPage(files[i], bulk);
+      const id = await importImageAsNewPage(files[i], { jump: false });
       if (id) ids.push(id);
     }
-    const first = bulk._bulkFirstId || ids[0];
-    if (first) { setActivePageId(first); renderAll(); }
+    if (ids.length) { setActivePageId(ids[0]); renderAll(); }
     persistSoon();
     setSaveStatus(ids.length ? '💾 gespeichert (' + ids.length + ' Bild-Seite(n))' : '💾 gespeichert');
   })().catch(() => setSaveStatus('💾 gespeichert'));
@@ -4030,18 +3262,11 @@ async function gnGetPdfPageCount(pdfBytes) {
 async function importPdfAsNewPages(file, pageRangeStr, opts) {
   opts = opts || {};
   const book = opts.detached || openBook(); if (!book || !file) return [];
-  if (opts.detached && !opts.strict) throw new Error('Separater PDF-Import benötigt strikten Modus');
   if (importTooBig(file, 'pdf')) { importReject(file.name, 'pdf'); return []; }
   let pdfBytes;
   try { pdfBytes = new Uint8Array(await file.arrayBuffer()); }
   catch { return []; }
   if (!pdfBytes.length) return [];
-  const fallbackHtml = (pgNo) => {
-    if (typeof PagesImport !== 'undefined' && PagesImport.offlinePdfFallbackHtml) {
-      return PagesImport.offlinePdfFallbackHtml(file.name, pgNo);
-    }
-    return '<p><i>PDF-Hintergrund offline nicht ladbar (' + file.name + ', Seite ' + pgNo + ').</i></p>';
-  };
   let total = 0;
   try { total = await gnGetPdfPageCount(pdfBytes); }
   catch (e) {
@@ -4053,10 +3278,8 @@ async function importPdfAsNewPages(file, pageRangeStr, opts) {
   // Offline-Fallback: pdf.js gar nicht ladbar -> eine Hinweis-Seite statt N Seiten.
   if (!total) {
     if (opts.strict) throw new Error('PDF nicht lesbar oder PDF-Renderer nicht verfügbar');
-    const page = (typeof PagesImport !== 'undefined' && PagesImport.buildNewPageModel)
-      ? (() => { const m = PagesImport.buildNewPageModel({}); m.id = uid(); return { id: m.id, strokes: [], texts: [], images: [], bg: null }; })()
-      : newPage();
-    page.texts.push({ id: uid(), x: 0.06, y: 0.015, html: fallbackHtml(null) });
+    const page = newPage();
+    page.texts.push({ id: uid(), x: 0.06, y: 0.015, html: PagesImport.offlinePdfFallbackHtml(file.name, null) });
     book.pages.splice(insertAfterIdx() + 1, 0, page);
     createdIds.push(page.id);
     setActivePageId(page.id);
@@ -4064,52 +3287,33 @@ async function importPdfAsNewPages(file, pageRangeStr, opts) {
     return createdIds;
   }
   if (!String(pageRangeStr || '').trim() && total > 200) throw new Error('PDF enthält mehr als 200 Seiten; bitte Seitenbereich auswählen');
-  const wanted = (typeof PagesImport !== 'undefined' && PagesImport.parsePageRange)
-    ? PagesImport.parsePageRange(pageRangeStr, total)
-    : (() => { const a = []; for (let i = 1; i <= total; i++) a.push(i); return a; })();
+  const wanted = PagesImport.parsePageRange(pageRangeStr, total);
   if (!wanted.length) return [];
   if (wanted.length > 200) throw new Error('PDF enthält mehr als 200 Seiten');
   const staged = [];
-  const status = (typeof PagesImport !== 'undefined' && PagesImport.pdfImportStatus)
-    ? PagesImport.pdfImportStatus : ((d, t) => 'Importiere PDF – Seite ' + d + '/' + t + ' …');
-  const firstNewId = { v: null };
   for (let i = 0; i < wanted.length; i++) {
     const pgNo = wanted[i];
-    setSaveStatus(status(i + 1, wanted.length, file.name));
+    setSaveStatus(PagesImport.pdfImportStatus(i + 1, wanted.length, file.name));
     // UI zwischen Seiten atmen lassen (große PDFs frieren nicht ein)
     await new Promise(r => setTimeout(r, 0));
     let bg = null;
     let bgW = 0, bgH = 0;
     try {
       const url = await gnRenderPdfPage(pdfBytes.slice(), pgNo, 1000);
-      let cUrl = url;
-      // Aufgabe 4: PDF-Seitenbild vor dem Einlagern komprimieren.
-      if (typeof PagesImport !== 'undefined' && PagesImport.compressImageDataUrl && typeof cUrl === 'string') {
-        try { cUrl = await PagesImport.compressImageDataUrl(cUrl, 'page'); } catch { /* Original behalten */ }
-      }
-      bg = (typeof GrimoireStore !== 'undefined' && GrimoireStore.putDataUrl)
-        ? await GrimoireStore.putDataUrl(cUrl) : cUrl;
+      bg = await GrimoireStore.putDataUrl(url);
       // Gerenderte PDF-Maße -> natives Seitenformat (statt A4-Streckung)
       try {
-        const nat = await naturalSizeOfDataUrl(typeof cUrl === 'string' ? cUrl : url);
+        const nat = await naturalSizeOfDataUrl(url);
         if (nat && nat.w > 0 && nat.h > 0) { bgW = nat.w; bgH = nat.h; }
       } catch { /* Default-Format */ }
     } catch (e) {
       console.warn('PDF-Hintergrund Seite ' + pgNo + ':', e);
       bg = null;
     }
-    let pageSize = null;
-    try {
-      if (bg && bgW > 0 && bgH > 0 && typeof PagesImport !== 'undefined' && PagesImport.sizeForImage) {
-        pageSize = PagesImport.sizeForImage(bgW, bgH);
-      }
-    } catch { pageSize = null; }
-    const page = (typeof PagesImport !== 'undefined' && PagesImport.buildNewPageModel)
-      ? (() => { const m = PagesImport.buildNewPageModel({ bg, size: pageSize }); m.id = uid(); return { id: m.id, strokes: [], texts: [], images: [], bg: m.bg, ...(m.size ? { size: m.size } : {}) }; })()
-      : (() => { const p = newPage(); p.bg = bg; if (pageSize) p.size = pageSize; return p; })();
+    const page = { ...PagesImport.buildNewPageModel({ bg, size: bg ? PagesImport.sizeForImage(bgW, bgH) : null }), id: uid() };
     if (!bg) {
       if (opts.strict) throw new Error('PDF-Seite ' + pgNo + ' konnte nicht gerendert werden');
-      page.texts.push({ id: uid(), x: 0.06, y: 0.015, html: fallbackHtml(pgNo) });
+      page.texts.push({ id: uid(), x: 0.06, y: 0.015, html: PagesImport.offlinePdfFallbackHtml(file.name, pgNo) });
     }
     if (opts.strict) staged.push(page);
     else {
@@ -4117,9 +3321,8 @@ async function importPdfAsNewPages(file, pageRangeStr, opts) {
       book.pages.splice(at, 0, page);
     }
     createdIds.push(page.id);
-    if (!firstNewId.v) firstNewId.v = page.id;
     if (!opts.strict) { touchBook(); persistSoon(); }
-    // Kein renderRail() pro Seite: der Lauf am Ende (renderAll) baut die Rail
+    // Kein Rail-Neubau pro Seite: der Lauf am Ende (renderAll) baut die Rail
     // ohnehin einmal komplett neu auf. Bei 200 PDF-Seiten waeren das 200 Volldurchlaeufe.
   }
   if (opts.detached) return staged;
@@ -4127,7 +3330,7 @@ async function importPdfAsNewPages(file, pageRangeStr, opts) {
     if (openBook() !== book || liveReadonly()) throw new Error('Notizbuch während des Imports gewechselt');
     book.pages.splice(insertAfterIdx() + 1, 0, ...staged);
   }
-  if (firstNewId.v) setActivePageId(firstNewId.v);
+  setActivePageId(createdIds[0]);
   touchBook(); persistSoon(); renderAll();
   setSaveStatus('💾 gespeichert (' + createdIds.length + ' PDF-Seite(n))');
   return createdIds;
@@ -4171,7 +3374,7 @@ async function importLibraryFiles(input) {
     else pages.push(file);
   }
   if (pages.length) {
-    const book = newBook(pages[0].name.replace(/\.[^.]+$/, ''), false);
+    const book = newBook(pages[0].name.replace(/\.[^.]+$/, ''));
     const placeholder = book.pages[0];
     state.books.unshift(book);
     openBookView(book.id);
@@ -4194,16 +3397,12 @@ async function importPdfWorkspace(ev) {
   const file = ev.target.files && ev.target.files[0]; ev.target.value = '';
   if (!file || pdfWorkspaceImportRunning || openBook()?._guestSession) return;
   pdfWorkspaceImportRunning = true;
-  const book = newBook(file.name.replace(/\.pdf$/i, '') || 'PDF', false);
+  const book = newBook(file.name.replace(/\.pdf$/i, '') || 'PDF');
   book.kind = 'pdf';
   try {
-    let range = '';
-    if (typeof FederwerkDialog !== 'undefined') {
-      range = await FederwerkDialog.prompt('Seitenbereich (z. B. 1–3,5; leer = alle Seiten). Seiten werden als annotierbare Bilder importiert.', '', {title:'PDF-Notizbuch'});
-      if (range === null) return;
-      range = range.replace(/–/g, '-');
-    }
-    const pages = await importPdfAsNewPages(file, range, {strict:true,detached:book});
+    const range = await FederwerkDialog.prompt('Seitenbereich (z. B. 1–3,5; leer = alle Seiten). Seiten werden als annotierbare Bilder importiert.', '', {title:'PDF-Notizbuch'});
+    if (range === null) return;
+    const pages = await importPdfAsNewPages(file, range.replace(/–/g, '-'), {strict:true,detached:book});
     if (!pages.length) throw new Error('Keine PDF-Seiten ausgewählt');
     if (openBook()?._guestSession) throw new Error('Import in Gastansicht nicht verfügbar');
     if (book.folderId && !(state.folders || []).some(f=>f.id===book.folderId)) throw new Error('Zielordner nicht mehr vorhanden');
@@ -4215,6 +3414,49 @@ async function importPdfWorkspace(ev) {
   finally { pdfWorkspaceImportRunning = false; }
 }
 
+/* Eine Seite in Originalgröße zeichnen (PDF-, PNG- und IServ-Ausgabe).
+ * strictImages: fehlende Bilder brechen ab, statt still ausgelassen zu werden. */
+async function renderPageToCanvas(page, book, { background = FederwerkPaper.bgFor(book.paper), strictImages = false } = {}) {
+  const dims = pageDimsOf(page, book.paper);
+  const canvas = document.createElement('canvas');
+  canvas.width = dims.w; canvas.height = dims.h;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = background; ctx.fillRect(0, 0, dims.w, dims.h);
+  const drawImage = async (ref, place) => {
+    try {
+      const src = await GrimoireStore.dataUrl(ref);
+      if (!src) throw new Error('Ein Bild fehlt – bitte synchronisieren und erneut versuchen');
+      place(await new Promise((ok, fail) => {
+        const img = new Image();
+        img.onload = () => ok(img);
+        img.onerror = () => fail(new Error('Bild konnte nicht geladen werden'));
+        img.src = src;
+      }));
+    } catch (e) { if (strictImages) throw e; }
+  };
+  if (page.bg) await drawImage(page.bg, img => ctx.drawImage(img, 0, 0, dims.w, dims.h));
+  for (const im of page.images || []) {
+    const w = im.w * dims.w;
+    await drawImage(im.src, img => ctx.drawImage(img, im.x * dims.w, im.y * dims.h, w, img.height * w / img.width));
+  }
+  for (const stroke of page.strokes || []) drawStroke(ctx, stroke);
+  ctx.fillStyle = '#2a1a0e'; ctx.font = '22px serif';
+  for (const t of page.texts || []) {
+    let y = t.y * dims.h + 24;
+    const x = t.x * dims.w + 8, maxWidth = Math.max(1, dims.w - x - 8);
+    for (const paragraph of stripHtml(t.html).split('\n')) {
+      let line = '';
+      for (const token of paragraph.split(/\s+/)) {
+        const next = line ? line + ' ' + token : token;
+        if (line && ctx.measureText(next).width > maxWidth) { ctx.fillText(line, x, y, maxWidth); y += 26; line = token; }
+        else line = next;
+      }
+      if (line) ctx.fillText(line, x, y, maxWidth);
+      y += 26;
+    }
+  }
+  return canvas;
+}
 let pdfWorkspaceExportRunning = false;
 async function exportPdfWorkspace() {
   const book=openBook();
@@ -4224,76 +3466,34 @@ async function exportPdfWorkspace() {
   const snapshot=JSON.parse(JSON.stringify(book));
   try {
     if (snapshot.pages.length>200) throw new Error('Maximal 200 PDF-Seiten pro Export');
-    const resolve=ref=>(typeof GrimoireStore !== 'undefined'?GrimoireStore.dataUrl(ref):Promise.resolve(ref));
-    async function image(ref) {
-      const src=await resolve(ref);
-      if(!src) throw new Error('Ein Bild fehlt – bitte synchronisieren und erneut versuchen');
-      return new Promise((ok,fail)=>{const img=new Image();img.onload=()=>ok(img);img.onerror=()=>fail(new Error('Bild konnte nicht geladen werden'));img.src=src;});
-    }
     const pages=[];let totalBytes=0;
     for(const page of snapshot.pages) {
-      const dims=pageDimsOf(page,snapshot.paper), canvas=document.createElement('canvas');
-      canvas.width=dims.w;canvas.height=dims.h;
-      const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,dims.w,dims.h);
-      if(page.bg) ctx.drawImage(await image(page.bg),0,0,dims.w,dims.h);
-      for(const im of page.images || []) {
-        const img=await image(im.src),w=im.w*dims.w;
-        ctx.drawImage(img,im.x*dims.w,im.y*dims.h,w,img.height*w/img.width);
-      }
-      for(const stroke of page.strokes || []) drawStroke(ctx,stroke);
-      ctx.fillStyle='#2a1a0e';ctx.font='22px serif';
-      for(const t of page.texts || []) {
-        let y=t.y*dims.h+24,x=t.x*dims.w+8;
-        const maxWidth=Math.max(1,dims.w-x-8);
-        for(const paragraph of stripHtml(t.html).split('\n')) {
-          let line='';
-          for(const token of paragraph.split(/\s+/)) {
-            const next=line?line+' '+token:token;
-            if(line && ctx.measureText(next).width>maxWidth) {ctx.fillText(line,x,y,maxWidth);y+=26;line=token;}
-            else line=next;
-          }
-          if(line) ctx.fillText(line,x,y,maxWidth);
-          y+=26;
-        }
-      }
+      const canvas=await renderPageToCanvas(page,snapshot,{background:'#fff',strictImages:true});
       const blob=await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('Seitenbild nicht exportierbar')), 'image/jpeg',.9));
       const jpeg=new Uint8Array(await blob.arrayBuffer());totalBytes+=jpeg.length;
       if(totalBytes>64*1024*1024) throw new Error('PDF-Export über 64 MB');
-      pages.push({width:dims.w,height:dims.h,jpeg}); canvas.width=1;canvas.height=1;
+      pages.push({width:canvas.width,height:canvas.height,jpeg}); canvas.width=1;canvas.height=1;
     }
     const bytes=FederwerkPdfWorkspace.buildPdf(pages);
-    const url=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
-    const a=document.createElement('a');a.href=url;a.download=(snapshot.title || 'Notizbuch').replace(/[\\/:*?"<>|]/g,'_')+'.pdf';a.click();
-    setTimeout(()=>URL.revokeObjectURL(url),2000);
+    download((snapshot.title || 'Notizbuch').replace(/[\\/:*?"<>|]/g,'_')+'.pdf', bytes, 'application/pdf');
     setSaveStatus('✅ PDF mit Anmerkungen exportiert');
   } catch(e) { alert('PDF-Export fehlgeschlagen: '+e.message); }
   finally { pdfWorkspaceExportRunning=false; }
 }
 
 // <input>-Handler für PDF-Import als neue Seiten (Bereich per Dialog wählbar).
-async function importPdfAsPages(ev, presetRange) {
+async function importPdfAsPages(ev) {
   const files = (ev.target.files && Array.from(ev.target.files)) || [];
   if (!files.length) return;
   ev.target.value = '';
-  let range = presetRange;
-  if (range === undefined) {
-    try {
-      if (typeof FederwerkDialog !== 'undefined' && FederwerkDialog.prompt) {
-        const ans = await FederwerkDialog.prompt('Seitenbereich (z. B. 1-3,5 – leer = alle Seiten):', '', { title: 'PDF-Import' }).catch(() => null);
-        if (ans === null) return; // Abbrechen -> kein Import
-        range = ans;
-      } else {
-        const ans = prompt('Seitenbereich (z. B. 1-3,5 – leer = alle Seiten):', '');
-        if (ans === null) return; // Abbrechen -> kein Import
-        range = ans;
-      }
-    } catch { range = ''; }
+  const range = await FederwerkDialog.prompt('Seitenbereich (z. B. 1-3,5 – leer = alle Seiten):', '', { title: 'PDF-Import' }).catch(() => null);
+  if (range === null) return;
+  try {
+    for (const f of files) await importPdfAsNewPages(f, range);
+  } catch (e) {
+    setSaveStatus('💾 gespeichert');
+    alert('PDF-Import fehlgeschlagen: ' + e.message);
   }
-  (async () => {
-    for (const f of files) {
-      await importPdfAsNewPages(f, range);
-    }
-  })().catch(e => { console.warn('PDF-Import:', e); setSaveStatus('💾 gespeichert'); });
 }
 
 /* Einen Thumb-Canvas bemalen (Contain in 140×198-Box). Aus renderRailFor
@@ -4308,15 +3508,13 @@ function paintThumbCanvas(c, page, book) {
   if (c.width !== tw) c.width = tw;
   if (c.height !== th) c.height = th;
   const g = c.getContext('2d');
-  let _tbg = '#fffdf6';
-  try { const P = paperApi(); if (P) _tbg = P.bgFor(book && book.paper); } catch { /* Default */ }
-  g.fillStyle = _tbg; g.fillRect(0, 0, tw, th);
+  g.fillStyle = FederwerkPaper.bgFor(book && book.paper); g.fillRect(0, 0, tw, th);
   g.save(); g.scale(tw / pd.w, th / pd.h);
   (page.strokes || []).forEach(s => drawStroke(g, s));
   g.restore();
 }
 /* Genau EINEN Thumb neu bemalen. Jede Ink-Aenderung (Strich, Radierer, Text)
- * betrifft nur die aktive Seite. Ein renderRail() wuerde dagegen den kompletten
+ * betrifft nur die aktive Seite. Ein renderRailFor() wuerde dagegen den kompletten
  * Rail-Inhalt verwerfen und jeden Stroke jeder Seite neu durch den Renderer
  * schicken – bei 300 Seiten ein Rebuild pro pointermove. */
 function redrawPageThumb(pageId, paneIdx) {
@@ -4362,56 +3560,33 @@ function renderRailFor(idx) {
     d.tabIndex = 0; d.setAttribute('role','button'); d.setAttribute('aria-label','Seite ' + (i+1));
     d.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); d.click(); } };
     d.appendChild(c); d.appendChild(label);
-    d.title = 'Zum Seiteninhalt scrollen (Doppelklick: direkt öffnen)';
+    d.title = 'Zum Seiteninhalt scrollen';
     d.onclick = () => { setActivePane(idx, true); gotoPageInPane(p.id, idx); };
-    d.ondblclick = (e) => { if (e) e.stopPropagation(); gotoPageInPane(p.id, idx); };
     rail.appendChild(d);
   });
   // Button am Ende der letzten Seite: saubere Vorlagen-Kopie (ohne
   // Handschrift/Textfelder/Marker, nur Hintergrund-Struktur).
-  try {
-    const tpl = document.createElement('button');
-    tpl.type = 'button';
-    tpl.className = 'page-thumb page-thumb--template no-print';
-    tpl.title = 'Letzte Seite als leere Vorlage duplizieren (ohne Handschrift, Textfelder, Marker – nur Hintergrund)';
-    tpl.setAttribute('aria-label', 'Letzte Seite als leere Vorlage duplizieren (ohne Handschrift, Textfelder, Marker)');
-    tpl.innerHTML = '<span class="thumb-plus" aria-hidden="true">+</span>'
-      + '<span class="thumb-label">Vorlage<br>∅ Handschrift/Text/Marker</span>';
-    tpl.onclick = (e) => {
-      if (e) e.stopPropagation();
-      setActivePane(idx, true);
-      // Auf letzte Seite springen, dann deren saubere Vorlage anhängen.
-      const bb = paneBook(idx);
-      if (bb && bb.pages.length) {
-        const lastId = bb.pages[bb.pages.length - 1].id;
-        setPanePageAndRender(idx, lastId);
-      }
-      duplicatePageAsTemplate();
-    };
-    rail.appendChild(tpl);
-  } catch { /* Rail-Button optional */ }
-  const pos = b.pages.findIndex(p => p.id === curPid);
-  const st = $(eid('statusPage', idx));
-  if (st) {
-    let fmt = '';
-    try {
-      const cur = b.pages[pos];
-      // Eigenes Format -> benennen; sonst folgt die Seite der Buchvorlage.
-      let own = null;
-      if (typeof PagesImport !== 'undefined' && PagesImport.sanitizePageSize) {
-        own = PagesImport.sanitizePageSize(cur && cur.size);
-      }
-      if (own && typeof PagesImport !== 'undefined' && PagesImport.formatLabel) {
-        fmt = ' · ' + PagesImport.formatLabel(own);
-      } else if (typeof FederwerkPaper !== 'undefined' && FederwerkPaper.resolve) {
-        const t = FederwerkPaper.resolve(b.paper);
-        fmt = ' · ' + ((t && t.name) || 'Buchvorlage');
-      }
-    } catch { /* Format-Label optional */ }
-    st.textContent = 'Seite ' + (pos + 1) + '/' + b.pages.length + fmt;
-  }
+  const tpl = document.createElement('button');
+  tpl.type = 'button';
+  tpl.className = 'page-thumb page-thumb--template no-print';
+  tpl.title = 'Letzte Seite als leere Vorlage duplizieren (ohne Handschrift, Textfelder, Marker – nur Hintergrund)';
+  tpl.setAttribute('aria-label', 'Letzte Seite als leere Vorlage duplizieren (ohne Handschrift, Textfelder, Marker)');
+  tpl.innerHTML = '<span class="thumb-plus" aria-hidden="true">+</span>'
+    + '<span class="thumb-label">Vorlage<br>∅ Handschrift/Text/Marker</span>';
+  tpl.onclick = (e) => {
+    if (e) e.stopPropagation();
+    setActivePane(idx, true);
+    // Auf letzte Seite springen, dann deren saubere Vorlage anhängen.
+    const bb = paneBook(idx);
+    if (bb && bb.pages.length) {
+      const lastId = bb.pages[bb.pages.length - 1].id;
+      setPanePageAndRender(idx, lastId);
+    }
+    duplicatePageAsTemplate();
+  };
+  rail.appendChild(tpl);
+  syncStatusPageFor(idx);
 }
-function renderRail() { renderRailFor(activePaneIdx()); }
 /* Rail-Aufbau nur bei echter Aenderung.
  *
  * Gemessen (40 Seiten): renderAll() kostete 14,0 ms, davon 11,9 ms allein
@@ -4459,17 +3634,9 @@ function syncRailFor(idx) {
 function applyPaperToStage(st, page, book) {
   if (!st) return;
   // Alle Papier-Klassen abräumen (Legacy 'lined'/'grid' inkl.), dann die der
-  // aufgelösten Vorlage legen. Ohne Lib: Legacy-Verhalten (book.paper direkt).
-  const P = paperApi();
-  try {
-    if (P) st.classList.remove.apply(st.classList, P.allCssClasses());
-    else st.classList.remove('lined', 'grid');
-  } catch { try { st.classList.remove('lined', 'grid'); } catch { /* ignore */ } }
-  if (P) {
-    try { P.cssClasses(book && book.paper).forEach(c => st.classList.add(c)); } catch { /* ohne Pattern */ }
-  } else if (book && book.paper) {
-    try { st.classList.add(book.paper); } catch { /* ignore */ }
-  }
+  // aufgelösten Vorlage legen.
+  st.classList.remove(...FederwerkPaper.allCssClasses());
+  st.classList.add(...FederwerkPaper.cssClasses(book && book.paper));
   // Buehnen-Verhältnis folgt der tatsaechlichen Seite (page.size gesetzt vom
   // Vorlagenwechsel bzw. Bild-/PDF-Format). Im Slot kommt die Hoehe aus dem
   // aspect-ratio des .page-slot, dann waere hier ein Inline-Format schaedlich.
@@ -4480,18 +3647,16 @@ function applyPaperToStage(st, page, book) {
   } catch { /* CSS-Default (210/297) bleibt */ }
 }
 function applyPaperFor(idx) { applyPaperToStage($(eid('stage', idx)), panePage(idx), paneBook(idx)); }
-function applyPaper() { applyPaperFor(activePaneIdx()); }
 function applyBgToLayer(bg, p) {
   if (!bg) return;
   let src = (p && p.bg) || null;
-  if (src && typeof GrimoireStore !== 'undefined') src = GrimoireStore.url(src) || null;
+  if (src) src = GrimoireStore.url(src) || null;
   // Keep the unresolved reference on its own layer, even when focus moves.
   if (!src && p && p.bg) bg.setAttribute('data-pending-bg', p.bg);
   else bg.removeAttribute('data-pending-bg');
   bg.style.backgroundImage = src ? 'url("' + src + '")' : 'none';
 }
 function applyBgFor(idx) { applyBgToLayer($(eid('bgLayer', idx)), panePage(idx)); }
-function applyBg() { applyBgFor(activePaneIdx()); }
 function clearPageBg() {
   const p = currentPage(); if (!p || !p.bg) return;
   snapshot();
@@ -4508,9 +3673,7 @@ function renderAllFor(idx) {
     let cur = panePageId(key);
     if (!cur || !b.pages.some(p => p.id === cur)) {
       const fallback = b.pages[0].id;
-      const api = splitApi();
-      if (api) api.setPaneDoc(split, key, paneBookId(key), fallback);
-      else split.panes[key] = { bookId: paneBookId(key), pageId: fallback };
+      GrimoireSplit.setPaneDoc(split, key, paneBookId(key), fallback);
       if (key === 0) state.openPageId = fallback;
       syncSplitToState();
     }
@@ -4546,36 +3709,21 @@ function renderAll() {
 }
 
 /* ---------- Export / Import ---------- */
-/* Aufgabe 5 (KI-lesbares Format): Exporte tragen $schema/formatVersion/
- * formatDoc/_ai (gesetzt via js/format-doc.js, GrimoireFormat). Fallback,
- * falls das Skript fehlt: skalare Meta-Felder direkt setzen. */
-function withFormatMeta(obj) {
-  try {
-    if (typeof GrimoireFormat !== 'undefined' && GrimoireFormat.attachFormatMeta) return GrimoireFormat.attachFormatMeta(obj);
-  } catch { /* Fallback unten */ }
-  try {
-    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-      if (!obj.formatVersion) obj.formatVersion = 'federwerk-1';
-      if (!obj.$schema) obj.$schema = './federwerk.schema.json';
-      if (!obj.formatDoc) obj.formatDoc = './FEDERWERK_FORMAT.md';
-    }
-  } catch { /* ignore */ }
-  return obj;
-}
+/* KI-lesbares Format: Exporte tragen $schema/formatVersion/formatDoc/_ai
+ * (js/format-doc.js). */
+function withFormatMeta(obj) { return GrimoireFormat.attachFormatMeta(obj); }
 function download(filename, text, type) {
   const blob = new Blob([text], { type: type || 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = filename;
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 function exportAllJSON() {
   (async () => {
     const owned = permanentBooks(state.books);
-    const books = (typeof GrimoireStore !== 'undefined')
-      ? await Promise.all(owned.map(b => GrimoireStore.inlineBook(b)))
-      : owned;
+    const books = await Promise.all(owned.map(b => GrimoireStore.inlineBook(b)));
     const selected = owned.some(b => b.id === state.openBookId);
     ensureFoldersLocal();
     download('grimoire-export.json', JSON.stringify(withFormatMeta({ books, folders: state.folders || [], openBookId: selected ? state.openBookId : null, openPageId: selected ? state.openPageId : null }), null, 2));
@@ -4585,7 +3733,7 @@ function exportBookJSON(id, ev) {
   if (ev) ev.stopPropagation();
   const b = state.books.find(x => x.id === id); if (!b || guestExportDenied(b)) return;
   (async () => {
-    const out = (typeof GrimoireStore !== 'undefined') ? await GrimoireStore.inlineBook(b) : b;
+    const out = await GrimoireStore.inlineBook(b);
     download('grimoire-' + (b.title || 'buch').replace(/[^\wäöüÄÖÜß-]+/gi, '_') + '.json', JSON.stringify(withFormatMeta(out), null, 2));
   })().catch(e => alert('Export fehlgeschlagen: ' + e.message));
 }
@@ -4594,14 +3742,8 @@ function exportGoodNotes(id, ev) {
   const b = state.books.find(x => x.id === id); if (!b || guestExportDenied(b)) return;
   (async () => {
     try {
-      const out = (typeof GrimoireStore !== 'undefined') ? await GrimoireStore.inlineBook(b) : b;
-      const zipData = GoodNotes.exportGoodNotes(out);
-      const blob = new Blob([zipData], { type: 'application/zip' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = (b.title || 'grimoire').replace(/[^\wäöüÄÖÜß-]+/gi, '_') + '.goodnotes';
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      const out = await GrimoireStore.inlineBook(b);
+      download((b.title || 'grimoire').replace(/[^\wäöüÄÖÜß-]+/gi, '_') + '.goodnotes', GoodNotes.exportGoodNotes(out), 'application/zip');
       setSaveStatus('✅ .goodnotes exportiert');
     } catch (e) {
       alert('GoodNotes-Export fehlgeschlagen: ' + e.message);
@@ -4617,17 +3759,10 @@ function normalizeBook(obj) {
   b.title = String(b.title || 'Importiertes Buch');
   // Papier-ID normalisieren (Legacy '' | 'lined' | 'grid' -> Katalog-ID;
   // Unbekanntes -> Default; rendern geht immer, siehe FederwerkPaper.resolve)
-  try { const P = paperApi(); b.paper = P ? P.normalizeId(b.paper) : (b.paper || ''); }
-  catch { b.paper = b.paper || ''; }
+  b.paper = FederwerkPaper.normalizeId(b.paper);
   b.updatedAt = Date.now();
   // Ordner-Referenz aus Alt-Exporten verwerfen (IDs sind neu) – landet in Unsortiert/aktivem Ordner
-  b.folderId = null;
-  try {
-    if (activeFolderId && activeFolderId !== 'all' && activeFolderId !== 'unsorted') {
-      const ok = (state.folders || []).some(f => f.id === activeFolderId);
-      if (ok) b.folderId = activeFolderId;
-    }
-  } catch { /* ignore */ }
+  b.folderId = currentFolderId();
   b.pages.forEach(p => {
     p.id = uid();
     p.strokes = Array.isArray(p.strokes) ? p.strokes : [];
@@ -4635,61 +3770,28 @@ function normalizeBook(obj) {
     p.images = Array.isArray(p.images) ? p.images : [];
     p.bg = typeof p.bg === 'string' ? p.bg : null;
     // Seitenformat aus Export übernehmen (ungültig -> Default/A4)
-    try {
-      if (typeof PagesImport !== 'undefined' && PagesImport.sanitizePageSize) {
-        const s = PagesImport.sanitizePageSize(p.size);
-        if (s) p.size = s;
-        else delete p.size;
-      } else if (p.size != null) {
-        const w = Math.round(Number(p.size.w)), h = Math.round(Number(p.size.h));
-        if (!(isFinite(w) && isFinite(h) && w >= 200 && w <= 2400 && h >= 200 && h <= 2400)) delete p.size;
-        else if (w === CANVAS_W && h === CANVAS_H) delete p.size;
-      }
-    } catch { try { delete p.size; } catch { /* ignore */ } }
+    const s = PagesImport.sanitizePageSize(p.size);
+    if (s) p.size = s; else delete p.size;
   });
   if (!b.pages.length && !isOfficeDoc(b)) b.pages.push(newPage());
   // Dokumenttyp + Karteikarten erhalten (legacy ohne kind = Notizbuch)
   b.kind = (obj.kind === 'flashcards' || obj.kind === 'deck') ? 'flashcards' : obj.kind === 'pdf' ? 'pdf' : 'notebook';
   if (b.kind === 'flashcards') {
-    try {
-      if (typeof FederwerkFlashcards !== 'undefined' && FederwerkFlashcards.ensureDeck) {
-        const rawCards = Array.isArray(obj.cards) ? obj.cards : [];
-        b.cards = JSON.parse(JSON.stringify(rawCards));
-        // Importierte Karten-IDs sind gerätefremd -> frische IDs, Lernstand bleibt
-        const seen = new Set();
-        b.cards.forEach(c => { if (c && typeof c === 'object') { c.id = uid(); if (seen.has(c.id)) c.id = uid(); seen.add(c.id); } });
-        if (obj.deckOptions && typeof obj.deckOptions === 'object') {
-          b.deckOptions = JSON.parse(JSON.stringify(obj.deckOptions));
-        }
-        FederwerkFlashcards.ensureDeck(b);
-      } else {
-        b.cards = Array.isArray(obj.cards) ? obj.cards : [];
-        b.deckOptions = { newPerDay: 20, maxReviewsPerDay: 100 };
-      }
-    } catch { b.cards = []; b.deckOptions = { newPerDay: 20, maxReviewsPerDay: 100 }; }
-  } else {
-    if (Array.isArray(b.cards) && !b.cards.length) { try { delete b.cards; } catch { /* ignore */ } }
-  }
+    // Importierte Karten-IDs sind gerätefremd -> frische IDs, Lernstand bleibt
+    if (Array.isArray(b.cards)) b.cards.forEach(c => { if (c && typeof c === 'object') c.id = uid(); });
+    FederwerkFlashcards.ensureDeck(b);
+  } else if (Array.isArray(b.cards) && !b.cards.length) delete b.cards;
   return b;
 }
+// Zusammenführen nach Name (IDs aus Export sind gerätefremd)
 function normalizeFoldersImported(raw) {
-  if (!Array.isArray(raw)) return [];
-  const out = [];
-  const seen = new Set();
   for (const f of raw) {
-    if (!f || typeof f !== 'object') continue;
-    const name = String(f.name || '').trim().slice(0, 60);
+    const name = String(f && f.name || '').trim().slice(0, 60);
     if (!name) continue;
-    // Zusammenführen nach Name (IDs aus Export sind gerätefremd)
-    let target = (state.folders || []).find(x => String(x.name || '').toLowerCase() === name.toLowerCase())
-      || out.find(x => String(x.name || '').toLowerCase() === name.toLowerCase());
-    if (!target) {
-      if (typeof GrimoireFolders !== 'undefined') target = GrimoireFolders.createFolder(state.folders, name);
-      else { target = { id: uid(), name, parentId: null, createdAt: Date.now(), updatedAt: Date.now() }; state.folders.push(target); }
+    if (!state.folders.some(x => String(x.name || '').toLowerCase() === name.toLowerCase())) {
+      GrimoireFolders.createFolder(state.folders, name);
     }
-    if (target && !seen.has(target.id)) { seen.add(target.id); out.push(target); }
   }
-  return out;
 }
 function importAllJSON(ev) {
   const files = ev.target.files; if (!files || !files.length) return;
@@ -4711,13 +3813,9 @@ function importAllJSON(ev) {
             normalizeFoldersImported(p.folders);
           }
         } catch { /* Ordner optional */ }
-        const books = Array.isArray(p) ? p.map(normalizeBook).filter(Boolean)
-          : (p.books ? p.books.map(normalizeBook).filter(Boolean)
-          : (normalizeBook(p) ? (Array.isArray(normalizeBook(p)) ? normalizeBook(p) : [normalizeBook(p)]) : []));
+        const books = [].concat(normalizeBook(Array.isArray(p) ? { books: p } : p) || []);
         // Importierte dataURLs in Blob-Store auslagern (kleiner State)
-        if (typeof GrimoireStore !== 'undefined') {
-          for (const b of books) await GrimoireStore.extractBook(b);
-        }
+        for (const b of books) await GrimoireStore.extractBook(b);
         books.forEach(b => { state.books.unshift(b); added.push(b.title); });
       } catch { /* einzelne defekte Datei ignorieren, Rest zählt */ }
       }
@@ -4755,9 +3853,6 @@ function gnPdfJs() {
 }
 async function gnRenderPdfWorker(pdfBytes, pageNo, targetW, cdn, timeoutMs) {
   // Worker-Pfad mit harter Timeout-Garantie (terminate blockiert nie den Main-Thread)
-  if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') {
-    throw new Error('kein worker/offscreen-canvas');
-  }
   return new Promise((resolve, reject) => {
     let worker = null;
     const timer = setTimeout(() => {
@@ -4786,6 +3881,17 @@ async function gnRenderPdfWorker(pdfBytes, pageNo, targetW, cdn, timeoutMs) {
     } catch (e) { clearTimeout(timer); try { worker.terminate(); } catch { /* ignore */ } reject(e); }
   });
 }
+async function gnPdfPageToJpeg(page, targetW, withTimeout) {
+  const base = page.getViewport({ scale: 1 });
+  if (!(base.width > 0) || !(base.height > 0) || !Number.isFinite(base.width) || !Number.isFinite(base.height))
+    throw new Error('Ungültige PDF-Seitengröße');
+  const viewport = page.getViewport({ scale: Math.min(targetW / base.width, 2400 / Math.max(base.width, base.height)) });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(viewport.width));
+  canvas.height = Math.max(1, Math.round(viewport.height));
+  await withTimeout(page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise);
+  return canvas.toDataURL('image/jpeg', 0.85);
+}
 async function gnRenderPdfPageMain(pdfBytes, pageNo, targetW, timeoutMs) {
   // Fallback nur für Browser ohne Worker/OffscreenCanvas (kann hängen -> kurzes Timeout)
   const pdfjs = await gnPdfJs();
@@ -4797,14 +3903,7 @@ async function gnRenderPdfPageMain(pdfBytes, pageNo, targetW, timeoutMs) {
   try {
     const pdf = await Promise.race([task.promise, deadline]);
     const page = await Promise.race([pdf.getPage(Math.max(1, Math.min(pageNo, pdf.numPages))), deadline]);
-    const v1 = page.getViewport({ scale: 1 });
-    if (!(v1.width > 0) || !(v1.height > 0) || !Number.isFinite(v1.width) || !Number.isFinite(v1.height)) throw new Error('Ungültige PDF-Seitengröße');
-    const vp = page.getViewport({ scale: Math.min(targetW / v1.width, 2400 / Math.max(v1.width,v1.height)) });
-    const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.round(vp.width)); c.height = Math.max(1, Math.round(vp.height));
-    const render = page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
-    await Promise.race([render, deadline]);
-    return c.toDataURL('image/jpeg', 0.85);
+    return await gnPdfPageToJpeg(page, targetW, promise => Promise.race([promise, deadline]));
   } finally {
     clearTimeout(timer);
     try { await task.destroy(); } catch { /* ignore */ }
@@ -4823,15 +3922,7 @@ async function gnRenderPdfDocumentPages(pdfBytes, pageCount, onPage, timeoutMs) 
     const pdf = await withTimeout(task.promise);
     for (let pi = 0; pi < pageCount; pi++) {
       const page = await withTimeout(pdf.getPage(Math.max(1, Math.min(pi + 1, pdf.numPages))));
-      const base = page.getViewport({ scale: 1 });
-      if (!(base.width > 0) || !(base.height > 0) || !Number.isFinite(base.width) || !Number.isFinite(base.height))
-        throw new Error('Ungültige PDF-Seitengröße');
-      const viewport = page.getViewport({ scale: Math.min(1000 / base.width, 2400 / Math.max(base.width, base.height)) });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(viewport.width));
-      canvas.height = Math.max(1, Math.round(viewport.height));
-      await withTimeout(page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise);
-      await onPage(pi, canvas.toDataURL('image/jpeg', 0.85));
+      await onPage(pi, await gnPdfPageToJpeg(page, 1000, withTimeout));
       try { page.cleanup(); } catch { /* ignore */ }
     }
   } finally {
@@ -4882,13 +3973,7 @@ function gnImageToDataURL(bytes, mime) {
 async function buildBookFromGN(doc, fileName, members, options) {
   options = options || {};
   const DPI = 132 / 72;
-  const book = { id: uid(), title: doc.title || fileName.replace(/\.goodnotes$/i, ''), paper: '', updatedAt: Date.now(), folderId: null, pages: [] };
-  try {
-    if (activeFolderId && activeFolderId !== 'all' && activeFolderId !== 'unsorted') {
-      const ok = (state.folders || []).some(f => f.id === activeFolderId);
-      if (ok) book.folderId = activeFolderId;
-    }
-  } catch { /* ignore */ }
+  const book = { id: uid(), title: doc.title || fileName.replace(/\.goodnotes$/i, ''), paper: '', updatedAt: Date.now(), folderId: currentFolderId(), pages: [] };
   let pdfBytes = null;
   if (members) {
     for (const k of Object.keys(members)) {
@@ -4926,7 +4011,7 @@ async function buildBookFromGN(doc, fileName, members, options) {
   }
   if (!book.pages.length) book.pages.push(newPage());
   // Bilder/bg in Blob-Store auslagern (kleiner State, kein localStorage-Overflow)
-  if (typeof GrimoireStore !== 'undefined') await GrimoireStore.extractBook(book);
+  await GrimoireStore.extractBook(book);
   // PDF-Hintergrund LAZY: Import bleibt schnell & offline-fähig, Rendering läuft nach.
   let pdfPending = 0;
   if (pdfBytes && doc.stats.pdfBg && !options.deferPdfBackground) {
@@ -4943,14 +4028,17 @@ async function gnStorePdfBackground(ok, url, bookId, pageId, renderError) {
   const p = b && b.pages.find(x => x.id === pageId);
   if (!p) return;
   if (ok && url) {
-    p.bg = (typeof GrimoireStore !== 'undefined') ? await GrimoireStore.putDataUrl(url) : url;
+    p.bg = await GrimoireStore.putDataUrl(url);
     p.texts = p.texts.filter(t => !stripHtml(t.html).includes('PDF-Hintergrund des Originals'));
   } else if (!p.bg) {
     const reason = String(renderError || 'unbekannter Renderfehler').slice(0, 180)
       .replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     p.texts.push({ id: uid(), x: 0.06, y: 0.015, html: '<p><i>GoodNotes-Import: PDF-Hintergrund nicht gerendert (' + reason + '). Dokument erneut importieren, um es noch einmal zu versuchen.</i></p>' });
   }
-  touchBookLazy(bookId);
+  // Ein nachgereichter Hintergrund ist keine Bearbeitung durch den Nutzer.
+  const untouched = b.archiveImportedAt === b.updatedAt;
+  b.updatedAt = Date.now();
+  if (untouched) b.archiveImportedAt = b.updatedAt;
   persistSoon();
   const inBook = [0, 1].some(i => paneBookId(i) === bookId);
   if (inBook) renderAll();
@@ -4965,10 +4053,6 @@ async function gnRenderPdfPageLazy(pdfBytes, pageNo, bookId, pageId) {
     await gnStorePdfBackground(false, '', bookId, pageId, e && e.message || e);
   }
 }
-function touchBookLazy(bookId) {
-  const b = state.books.find(x => x.id === bookId);
-  if (b) b.updatedAt = Date.now();
-}
 /* Ordner-Export (ZIP): GoodNotes legt die Ordnerstruktur als Pfade an. Jede
  * enthaltene .goodnotes-Datei wird erneut entpackt (der Container steckt im
  * Ordner-ZIP), PDFs/Bilder werden zu eigenen Notizbüchern. Die Ordnerpfade
@@ -4981,7 +4065,6 @@ async function buildBookFromArchivePdf(bytes, title, folderId) {
   const pages = await importPdfAsNewPages(file, '', { detached: book, strict: true });
   if (!pages.length) throw new Error('PDF enthält keine Seiten');
   book.pages = pages;
-  book.folderId = folderId || null;
   return book;
 }
 async function buildBookFromArchiveImage(bytes, name, title, folderId) {
@@ -4990,51 +4073,43 @@ async function buildBookFromArchiveImage(bytes, name, title, folderId) {
   const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/png';
   const dataUrl = await gnImageToDataURL(bytes, mime);
   if (!dataUrl) throw new Error('Bild konnte nicht gelesen werden');
-  let page;
-  try {
-    if (typeof PagesImport !== 'undefined' && PagesImport.buildNewPageModel) {
-      const m = PagesImport.buildNewPageModel({});
-      page = { id: uid(), strokes: m.strokes || [], texts: m.texts || [], images: m.images || [], bg: null };
-    } else page = newPage();
-  } catch { page = newPage(); }
-  page.id = uid();
-  page.bg = (typeof GrimoireStore !== 'undefined' && GrimoireStore.putDataUrl)
-    ? await GrimoireStore.putDataUrl(dataUrl) : dataUrl;
+  const page = newPage();
+  page.bg = await GrimoireStore.putDataUrl(dataUrl);
   return { id: uid(), title: title || 'Scan', paper: '', updatedAt: Date.now(), folderId: folderId || null, pages: [page] };
 }
 async function importGoodNotesFolderArchive(file, members) {
-  const isRangeArchive = members && typeof members.readEntry === 'function';
-  const sourceMembers = isRangeArchive
-    ? Object.fromEntries(Object.keys(members.entries).map(k => [k, new Uint8Array(0)]))
-    : members;
-  const plan = GNFolder.planArchive(sourceMembers, { maxFiles: 500 });
+  const plan = GNFolder.planArchive(members.entries, { maxFiles: 500 });
   if (!plan.files.length) throw new Error('keine unterstützten Dateien im Ordner (GoodNotes/PDF/Bild)');
   ensureFoldersLocal();
-  if (typeof GrimoireFolders === 'undefined') throw new Error('Ordnerverwaltung nicht verfügbar');
   const failures = [], details = [];
   let imported = 0, totalPages = 0;
+  // Ein erneuter Import darf nur das Ergebnis genau derselben Datei ersetzen, und
+  // das nur, solange es seitdem niemand bearbeitet hat. Sonst kommt ein neues Buch dazu.
+  const placeBook = (book, item) => {
+    const { crc, uSize } = members.entries[item.path];
+    const key = JSON.stringify([file.name, item.path, crc, uSize]);
+    const oldAt = state.books.findIndex(b => b && b.archiveImportKey === key && b.archiveImportedAt === b.updatedAt);
+    book.archiveImportKey = key;
+    book.archiveImportedAt = book.updatedAt;
+    if (oldAt >= 0) { book.id = state.books[oldAt].id; state.books[oldAt] = book; }
+    else state.books.unshift(book);
+  };
   for (const item of plan.files) {
     try {
       setSaveStatus('Importiere ' + (imported + 1) + '/' + plan.files.length + ' · ' + item.name + ' …');
-      const itemBytes = isRangeArchive
-        ? await members.readEntry(item.path, { maxEntry: 1024 * 1024 * 1024 })
-        : item.bytes;
+      const itemBytes = await members.readEntry(item.path, { maxEntry: 1024 * 1024 * 1024 });
       if (totalPages >= 20000) throw new Error('zu viele Seiten im Ordner (max. 20000)');
       const folderId = GNFolder.ensureFolderPath(GrimoireFolders, state.folders, item.folderPath);
       let book;
       if (item.kind === 'goodnotes') {
         if (itemBytes.length > IMPORT_LIMITS.goodnotes) throw new Error('GoodNotes-Datei zu groß');
-        const sub = await GNZip.readZip(itemBytes instanceof Uint8Array ? itemBytes : new Uint8Array(itemBytes), { maxEntry: 1024 * 1024 * 1024, maxTotal: 1536 * 1024 * 1024 });
+        const sub = await GNZip.readZip(itemBytes, { maxEntry: 1024 * 1024 * 1024, maxTotal: 1536 * 1024 * 1024 });
         const doc = GoodNotes.parseDocument(sub, item.title);
         if (doc.pages.length > 1200) throw new Error('zu viele Seiten (max. 1200)');
         const built = await buildBookFromGN(doc, item.name, sub, { deferPdfBackground: true });
         book = built.book;
         book.folderId = folderId || null;
-        book.archiveImportPath = item.path;
-        const oldAt = state.books.findIndex(b => b && (b.archiveImportPath === item.path ||
-          (b.folderId === book.folderId && b.title === book.title)));
-        if (oldAt >= 0) { book.id = state.books[oldAt].id; state.books[oldAt] = book; }
-        else state.books.unshift(book);
+        placeBook(book, item);
         // Save annotations and page order before rendering any PDF backgrounds.
         persistNow();
         if (built.pdfBytes && doc.stats.pdfBg) {
@@ -5054,16 +4129,11 @@ async function importGoodNotesFolderArchive(file, members) {
             failures.push(item.path + ': PDF-Hintergrund konnte nicht vollständig gerendert werden (' + reason + ')');
           }
         }
-      } else if (item.kind === 'pdf') {
-        book = await buildBookFromArchivePdf(itemBytes, item.title, folderId);
-        const oldAt = state.books.findIndex(b => b && b.folderId === book.folderId && b.title === book.title);
-        if (oldAt >= 0) { book.id = state.books[oldAt].id; state.books[oldAt] = book; }
-        else state.books.unshift(book);
       } else {
-        book = await buildBookFromArchiveImage(itemBytes, item.name, item.title, folderId);
-        const oldAt = state.books.findIndex(b => b && b.folderId === book.folderId && b.title === book.title);
-        if (oldAt >= 0) { book.id = state.books[oldAt].id; state.books[oldAt] = book; }
-        else state.books.unshift(book);
+        book = item.kind === 'pdf'
+          ? await buildBookFromArchivePdf(itemBytes, item.title, folderId)
+          : await buildBookFromArchiveImage(itemBytes, item.name, item.title, folderId);
+        placeBook(book, item);
       }
       imported++;
       totalPages += book.pages.length;
@@ -5074,7 +4144,6 @@ async function importGoodNotesFolderArchive(file, members) {
       failures.push(item.path + ': ' + (err && err.message || 'Importfehler'));
     }
   }
-  if (imported) persistNow();
   return { imported, totalPages, failures, details, unsupported: plan.unsupported };
 }
 async function importGoodNotes(ev) {
@@ -5091,8 +4160,7 @@ async function importGoodNotes(ev) {
         ? await GNZip.readZipFile(f)
         : await GNZip.readZip(new Uint8Array(await f.arrayBuffer()), { maxEntry: 1024 * 1024 * 1024, maxTotal: 1536 * 1024 * 1024 });
       const keys = members.entries ? Object.keys(members.entries) : Object.keys(members);
-      const archiveKind = (typeof PagesImport !== 'undefined' && PagesImport.archiveKind)
-        ? PagesImport.archiveKind(Object.fromEntries(keys.map(k => [k, new Uint8Array(0)]))) : '';
+      const archiveKind = PagesImport.archiveKind(Object.fromEntries(keys.map(k => [k, new Uint8Array(0)])));
       if (/\.zip$/i.test(f.name) && archiveKind === 'zip') {
         const result = await importGoodNotesFolderArchive(f, members);
         if (result.imported) {
@@ -5125,44 +4193,6 @@ async function importGoodNotes(ev) {
   let msg = ok.length ? ok.length + ' Dokument(e) importiert:\n' + ok.join('\n') : 'Nichts importiert.';
   if (fail.length) msg += '\nFehlgeschlagen:\n' + fail.join('\n');
   alert(msg);
-}
-// GoodNotes-Seiten an das geöffnete Buch anhängen (Originalbuch bleibt unangetastet).
-// PDF-Hintergründe werden erst gestartet, nachdem die Seiten im Zielbuch liegen,
-// damit der Lazy-Renderer sie zuverlässig über Zielbuch- und Seiten-ID findet.
-async function importGoodNotesAsPages(ev) {
-  const files = ev.target.files ? Array.from(ev.target.files) : [];
-  ev.target.value = '';
-  const target = openBook();
-  if (!files.length || !target) return;
-  const inserted = [], failed = [];
-  let insertAt = Math.max(0, target.pages.findIndex(p => p.id === activePageId()) + 1);
-  for (let fi = 0; fi < files.length; fi++) {
-    const file = files[fi];
-    setSaveStatus('Importiere GoodNotes ' + (fi + 1) + '/' + files.length + ' …');
-    if (importTooBig(file, 'goodnotes')) { failed.push(file.name + ' (zu groß)'); continue; }
-    try {
-      const members = await GNZip.readZip(new Uint8Array(await file.arrayBuffer()), { maxEntry: 1024 * 1024 * 1024, maxTotal: 1536 * 1024 * 1024 });
-      const doc = GoodNotes.parseDocument(members, file.name.replace(/\.goodnotes$/i, ''));
-      if (!doc.pages.length) throw new Error('keine Seiten');
-      const built = await buildBookFromGN(doc, file.name, members, { deferPdfBackground: true });
-      const pages = built.book.pages;
-      for (const page of pages) target.pages.splice(insertAt++, 0, page);
-      inserted.push(...pages.map(p => p.id));
-      if (built.pdfBytes && doc.stats.pdfBg) {
-        pages.forEach((page, pi) => gnRenderPdfPageLazy(built.pdfBytes, pi + 1, target.id, page.id));
-      }
-      touchBook();
-      persistSoon();
-    } catch (err) {
-      console.warn('GoodNotes-Seitenimport fehlgeschlagen:', file.name, err);
-      failed.push(file.name + ' (' + (err && err.message || 'Importfehler') + ')');
-    }
-  }
-  if (inserted.length) setActivePageId(inserted[0]);
-  renderAll();
-  persistNow();
-  if (failed.length) alert('Fehlgeschlagene Dateien:\n• ' + failed.join('\n• '));
-  setSaveStatus(inserted.length ? '💾 gespeichert (' + inserted.length + ' GoodNotes-Seite(n))' : '💾 gespeichert');
 }
 // Gemeinsamer Seitenimport: Dateien bleiben lokal. Office/HTML werden als
 // editierbarer Text importiert; für visuelle Layouttreue vorher PDF exportieren.
@@ -5221,7 +4251,7 @@ async function importDocumentsAsPages(ev) {
       if (kind !== 'zip' && actual !== kind) throw new Error('Archivinhalt stimmt nicht mit Dateityp überein');
       if (actual === 'goodnotes') {
         const doc = GoodNotes.parseDocument(members,file.name.replace(/\.(goodnotes|zip)$/i,''));
-        if (!doc.pages.length || doc.pages.length > 400) throw new Error('Keine oder zu viele GoodNotes-Seiten');
+        if (!doc.pages.length || doc.pages.length > 1200) throw new Error('Keine oder zu viele GoodNotes-Seiten');
         const built = await buildBookFromGN(doc,file.name,members,{deferPdfBackground:true});
         const ids = append(built.book.pages);
         if (built.pdfBytes && doc.stats.pdfBg) built.book.pages.forEach((p,i) => gnRenderPdfPageLazy(built.pdfBytes,i+1,book.id,p.id));
@@ -5279,12 +4309,7 @@ function federwerkCanvasAttachment(canvas, filename) {
 
 async function federwerkPageImageBase64() {
   const book=openBook(), page=currentPage();if(!book||!page)throw new Error('Kein geöffnetes Dokument.');
-  const dims=pageDimsOf(page,book.paper),canvas=document.createElement('canvas');canvas.width=dims.w;canvas.height=dims.h;const ctx=canvas.getContext('2d');let paper='#fffdf6';try{const P=paperApi();if(P)paper=P.bgFor(book.paper);else if(book.paper==='grid')paper='#fff'}catch{}ctx.fillStyle=paper;ctx.fillRect(0,0,dims.w,dims.h);
-  const resolve=ref=>(typeof GrimoireStore!=='undefined'?GrimoireStore.dataUrl(ref):Promise.resolve(ref));
-  async function image(ref){const src=await resolve(ref);if(!src)return null;return new Promise(ok=>{const img=new Image();img.onload=()=>ok(img);img.onerror=()=>ok(null);img.src=src})}
-  if(page.bg){const bg=await image(page.bg);if(bg)try{ctx.drawImage(bg,0,0,dims.w,dims.h)}catch{}}
-  await Promise.all((page.images||[]).map(async item=>{const img=await image(item.src);if(!img)return;const w=item.w*dims.w;try{ctx.drawImage(img,item.x*dims.w,item.y*dims.h,w,img.height*w/img.width)}catch{}}));
-  (page.strokes||[]).forEach(s=>drawStroke(ctx,s));ctx.fillStyle='#2a1a0e';ctx.font='22px serif';for(const t of page.texts||[]){const x=t.x*dims.w+8,maxWidth=Math.max(1,dims.w-x-8);let y=t.y*dims.h+24;for(const paragraph of stripHtml(t.html).split('\n')){let line='';for(const word of paragraph.split(/\s+/)){const next=line?line+' '+word:word;if(line&&ctx.measureText(next).width>maxWidth){ctx.fillText(line,x,y,maxWidth);y+=26;line=word}else line=next}if(line)ctx.fillText(line,x,y,maxWidth);y+=26}}
+  const canvas=await renderPageToCanvas(page,book);
   return federwerkCanvasAttachment(canvas,(book.title||'Federwerk-Seite')+'.jpg');
 }
 
@@ -5292,43 +4317,7 @@ function exportPagePNG() {
   const _book = openBook(); if (guestExportDenied(_book)) return;
   const p = currentPage(); if (!p) return;
   (async () => {
-    const resolve = (typeof GrimoireStore !== 'undefined')
-      ? (ref => GrimoireStore.dataUrl(ref)) : (async ref => ref);
-    const pd = pageDimsOf(p, _book && _book.paper);
-    const c = document.createElement('canvas');
-    c.width = pd.w; c.height = pd.h;
-    const g = c.getContext('2d');
-    let _bg = '#fffdf6';
-    try { const P = paperApi(); if (P) _bg = P.bgFor(_book && _book.paper); else if (_book && _book.paper === 'grid') _bg = '#ffffff'; }
-    catch { _bg = (_book && _book.paper === 'grid') ? '#ffffff' : '#fffdf6'; }
-    g.fillStyle = _bg; g.fillRect(0, 0, pd.w, pd.h);
-    // Hintergrund (bg, blob:-Ref möglich) zuerst
-    if (p.bg) {
-      const bgSrc = await resolve(p.bg);
-      if (bgSrc) {
-        await new Promise(res => {
-          const bgImg = new Image();
-          bgImg.onload = () => { try { g.drawImage(bgImg, 0, 0, pd.w, pd.h); } catch { /* ignore */ } res(); };
-          bgImg.onerror = res; bgImg.src = bgSrc;
-        });
-      }
-    }
-    const jobs = p.images.map(im => (async () => {
-      const src = await resolve(im.src);
-      if (!src) return;
-      await new Promise(res => {
-        const img = new Image();
-        img.onload = () => { try { g.drawImage(img, im.x * pd.w, im.y * pd.h, im.w * pd.w, img.height * (im.w * pd.w / img.width)); } catch { /* ignore */ } res(); };
-        img.onerror = res; img.src = src;
-      });
-    })());
-    await Promise.all(jobs);
-    p.strokes.forEach(s => drawStroke(g, s));
-    g.fillStyle = '#2a1a0e'; g.font = '22px serif';
-    p.texts.forEach(t => {
-      const lines = stripHtml(t.html).split('\n');
-      lines.slice(0, 20).forEach((ln, i) => g.fillText(ln.slice(0, 60), t.x * pd.w + 8, t.y * pd.h + 24 + i * 26));
-    });
+    const c = await renderPageToCanvas(p, _book);
     const a = document.createElement('a');
     a.href = c.toDataURL('image/png');
     a.download = 'seite.png';
@@ -5339,17 +4328,7 @@ function exportPagePNG() {
 /* ---------- Init (async: IndexedDB + Legacy-Migration + Split-Restore) ---------- */
 function restoreSplitFromState() {
   try {
-    const api = splitApi();
-    if (api && state.split) {
-      split = api.restore(state.split);
-    } else if (state.split && typeof state.split === 'object') {
-      split = {
-        enabled: !!state.split.enabled,
-        active: state.split.active === 1 ? 1 : 0,
-        ratio: typeof state.split.ratio === 'number' ? state.split.ratio : 0.5,
-        panes: Array.isArray(state.split.panes) ? state.split.panes : [{ bookId: null, pageId: null }, { bookId: null, pageId: null }],
-      };
-    }
+    if (state.split) split = GrimoireSplit.restore(state.split);
     // Ungültige Buch-IDs (gelöscht) auf vorhandene Bücher zurücksetzen
     const valid = id => state.books.some(b => b.id === id);
     [0, 1].forEach(i => {
@@ -5400,7 +4379,6 @@ function bindSplitDivider() {
   const up = () => {
     if (!dragging) return;
     dragging = false;
-    try { div.releasePointerCapture && div.hasPointerCapture && div.hasPointerCapture(1); } catch { /* ignore */ }
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', up);
     window.removeEventListener('pointercancel', up);
@@ -5445,58 +4423,46 @@ function onViewportResize() {
     // Der Finger-Knopf hat auf dem Handy eine Kurzform: beim Drehen nachziehen.
     try { syncToolbar(); } catch { /* Toolbar optional */ }
   };
-  flowResizeRaf = (typeof requestAnimationFrame === 'function') ? requestAnimationFrame(run) : 0;
-  if (!flowResizeRaf) run();
+  flowResizeRaf = requestAnimationFrame(run);
 }
 /* Etwas ueber dem Dokument aendert seine Hoehe (Update-Banner, Font-Laden
  * der Webfonts) und schiebt die Buehne nach unten. --stage-h ist dann
  * veraltet und die Seite verliert genau die Hoehe, die sie eingeräumt
  * bekommen hat. Deshalb bei jeder solchen Meldung neu vermessen – nicht
  * geraten und nicht per Polling. */
-try {
-  window.addEventListener('federwerk:chrome-height', () => { onViewportResize(); });
-} catch { /* addEventListener ist ueberall da; der catch ist Formsache */ }
+window.addEventListener('federwerk:chrome-height', onViewportResize);
 
 window.addEventListener('resize', onViewportResize);
 window.addEventListener('orientationchange', () => {
-  // Beim Drehen wechselt der Default (breit = offen, schmal = zu). Ohne
-  // gespeicherten Nutzerentscheid der Aufruf, sonst springt die Seite beim
-  // Rotate zwischen zwei Hoehen hin und her.
-  let stored = null;
-  try { if (typeof localStorage !== 'undefined') stored = localStorage.getItem(railStorageKey(0)); } catch { /* optional */ }
-  if (stored == null) applyRailState();
+  // Beim Drehen wechselt der Default (breit = offen, schmal = zu); eine
+  // gespeicherte Entscheidung des Nutzers behaelt applyRailState() bei.
+  applyRailState();
   onViewportResize();
 });
 /* Druck: der Scroller verliert seine Hoehenbegrenzung (siehe @media print),
  * also muessen vorher ALLE Seiten gemountet werden – sonst kommen leere
  * Seiten mit raus. */
-if (typeof window !== 'undefined') {
-  window.addEventListener('beforeprint', () => { try { setFlowMountAll(true); } catch { /* ignore */ } });
-  window.addEventListener('afterprint', () => { try { setFlowMountAll(false); } catch { /* ignore */ } });
-}
+window.addEventListener('beforeprint', () => { try { setFlowMountAll(true); } catch { /* ignore */ } });
+window.addEventListener('afterprint', () => { try { setFlowMountAll(false); } catch { /* ignore */ } });
 bindStage();
 bindTapGestures();
 bindFlow();
 bindSplitDivider();
 bindRailToggle();
 applyRailState();
-if (typeof GrimoireStore !== 'undefined') {
-  // Blob-URLs trudeln asynchron ein -> sichtbare Ebenen nachrendern
-  GrimoireStore.subscribe(() => {
-      if (!($('viewBook') && $('viewBook').classList.contains('active'))) return;
-      // Nachgeladene Dateien auch auf sichtbaren Nachbarseiten einsetzen.
-      const r = patchResolvedAssetUrls();
-      for (const layer of document.querySelectorAll('.stage > [data-pending-bg]')) {
-        applyBgToLayer(layer, { bg: layer.getAttribute('data-pending-bg') });
-      }
-      if (!r.found) {
-        // Keine patchbaren <img> vorhanden (keine Bilder, oder noch sehr alter
-        // DOM-Stand) -> wie bisher komplett neu zeichnen.
-        renderImgLayerFor(0);
-        if (splitEnabled()) renderImgLayerFor(1);
-      }
-    });
-}
+// Blob-URLs trudeln asynchron ein -> sichtbare Ebenen nachrendern
+GrimoireStore.subscribe(() => {
+  if (!($('viewBook') && $('viewBook').classList.contains('active'))) return;
+  // Nachgeladene Dateien auch auf sichtbaren Nachbarseiten einsetzen.
+  const found = patchResolvedAssetUrls();
+  for (const layer of document.querySelectorAll('.stage > [data-pending-bg]')) {
+    applyBgToLayer(layer, { bg: layer.getAttribute('data-pending-bg') });
+  }
+  if (!found) {
+    renderImgLayerFor(0);
+    if (splitEnabled()) renderImgLayerFor(1);
+  }
+});
 document.addEventListener('keydown', e => {
   // Split-Shortcuts (nur in Buchansicht, ohne Editor/Overlays/Input-Fokus)
   try {
@@ -5535,16 +4501,12 @@ document.addEventListener('keydown', e => {
 window.federwerkReady = (async function boot() {
   let migrated = 0;
   try {
-    if (typeof GrimoireStore !== 'undefined') {
-      const s = await GrimoireStore.init();
-      if (s && Array.isArray(s.books)) {
-        state = s;
-        migrated = s._migratedImages || 0;
-        delete state._migratedImages;
-        ensureFoldersLocal();
-      } else {
-        load();
-      }
+    const s = await GrimoireStore.init();
+    if (s && Array.isArray(s.books)) {
+      state = s;
+      migrated = s._migratedImages || 0;
+      delete state._migratedImages;
+      ensureFoldersLocal();
     } else {
       load();
     }
@@ -5556,12 +4518,13 @@ window.federwerkReady = (async function boot() {
   try { pullFoldersFromMirror(); } catch { /* ignore */ }
   renderLibrary();
   restoreSplitFromState();
-  bindStage(); bindTapGestures(); bindFlow(); bindSplitDivider();
-  try { bindRailToggle(); applyRailState(); } catch { /* Rail-Knopf optional */ }
   try { applyStageTouchAction(); } catch { /* Eingabe-Prefs optional */ }
   libraryRevision = contentRevision();
   showLibrary();
   setTool('pen');
+  if (GrimoireStore.backupOnly() && !state.books.length) {
+    alert('Die Bibliothek konnte gerade nicht gelesen werden. Deine Dokumente sind nicht gelöscht – bitte Federwerk neu laden.');
+  }
   if (migrated) setSaveStatus('💾 gespeichert (☁ ' + migrated + ' Bild(er) in Bildspeicher migriert)');
 })();
 
@@ -5592,11 +4555,6 @@ function closeGraphOverlay() {
 function setGraphMode(m) {
   graphMode = (m === 'local') ? 'local' : 'global';
   renderGraph();
-}
-function graphFullSafe() {
-  if (typeof GrimoireGraph === 'undefined') return { nodes: [], edges: [] };
-  try { return GrimoireGraph.buildGraph(state.books); }
-  catch { return { nodes: [], edges: [] }; }
 }
 function graphNodeAt(ev) {
   const canvas = $('graphCanvas'); if (!canvas || !graphLayout.length) return null;
@@ -5638,7 +4596,7 @@ function renderGraph() {
   if (!canvas) return;
   const setInfo = t => { if (info) info.textContent = t; };
   if (typeof GrimoireGraph === 'undefined') { setInfo('Graph-Modul nicht geladen.'); return; }
-  const full = graphFullSafe();
+  const full = GrimoireGraph.buildGraph(state.books);
   const bG = $('graphModeGlobal'), bL = $('graphModeLocal'), dw = $('graphDepthWrap');
   if (bG) bG.classList.toggle('picked', graphMode === 'global');
   if (bL) bL.classList.toggle('picked', graphMode === 'local');
@@ -5647,16 +4605,13 @@ function renderGraph() {
   const dl = $('graphDepthLabel');
   if (dl) dl.textContent = String(depth);
   if (dw) dw.style.display = graphMode === 'local' ? '' : 'none';
-  let g = full, centerId = null;
+  let g = full;
   if (graphMode === 'local') {
     const sel = $('graphBookSelect');
     const title = sel ? sel.value : ((openBook() && openBook().title) || '');
-    try { g = GrimoireGraph.localGraph(full, title || '', depth); }
-    catch { g = { nodes: [], edges: [] }; }
-    const want = String(title || '').trim().toLowerCase();
-    const c = g.nodes.find(n => String(n.title || '').trim().toLowerCase() === want);
-    centerId = c ? c.id : (g.nodes[0] && g.nodes[0].id);
+    g = GrimoireGraph.localGraph(full, title || '', depth);
   }
+  const centerId = g.center;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   canvas.width = GRAPH_W * dpr; canvas.height = GRAPH_H * dpr;
   const ctx = canvas.getContext('2d');
@@ -5685,24 +4640,10 @@ function renderGraph() {
   // Positionen: global = Kreis, lokal = Zentrum + Ringe nach BFS-Tiefe
   const pos = {};
   if (graphMode === 'local' && centerId) {
-    const adj = {};
-    g.nodes.forEach(n => { adj[n.id] = []; });
-    g.edges.forEach(e => {
-      if (adj[e.from] && adj[e.to]) {
-        if (adj[e.from].indexOf(e.to) === -1) adj[e.from].push(e.to);
-        if (adj[e.to].indexOf(e.from) === -1) adj[e.to].push(e.from);
-      }
-    });
-    const dep = {}; dep[centerId] = 0;
-    const q = [centerId];
-    while (q.length) {
-      const c = q.shift();
-      adj[c].forEach(nb => { if (!(nb in dep)) { dep[nb] = dep[c] + 1; q.push(nb); } });
-    }
     const rings = {};
     g.nodes.forEach(n => {
       if (n.id === centerId) return;
-      const dd = dep[n.id] || 1;
+      const dd = g.depths[n.id];
       (rings[dd] = rings[dd] || []).push(n);
     });
     pos[centerId] = { x: GRAPH_W / 2, y: GRAPH_H / 2 };
@@ -5776,9 +4717,9 @@ document.addEventListener('keydown', e => {
  * Only real Federwerk editors are launchable. Format bridges are not editors.
  */
 const CRAFT_APPS = Object.freeze([
-  { name: 'WordCraft', role: 'Textverarbeitung', formats: ['.docx'], kind: 'doc', engine: 'office-wasm' },
-  { name: 'GridCraft', role: 'Tabellen', formats: ['.xlsx'], kind: 'sheet', engine: 'office-wasm' },
-  { name: 'DeckCraft', role: 'Präsentationen', formats: ['.pptx'], kind: 'slides', engine: 'office-wasm' },
+  { name: 'WordCraft', role: 'Textverarbeitung', formats: ['.docx'], kind: 'doc' },
+  { name: 'GridCraft', role: 'Tabellen', formats: ['.xlsx'], kind: 'sheet' },
+  { name: 'DeckCraft', role: 'Präsentationen', formats: ['.pptx'], kind: 'slides' },
   { name: 'PhotoCraft', role: 'Bildbearbeitung', formats: ['.psd'], webId: 'photocraft' },
   { name: 'VectorCraft', role: 'Vektorillustration', formats: ['.svg'], webId: 'vectorcraft' },
   { name: 'DesignCraft', role: 'Satz & Layout', formats: ['.idml'], webId: 'designcraft' },
@@ -5810,22 +4751,19 @@ function renderCraftApps() {
     const editor = app.kind && typeof FederwerkOfficeWriter !== 'undefined' &&
       typeof FederwerkOfficeDoc !== 'undefined';
     const formats = (app.formats || []).map(f => '<code class="craft-app__fmt">' + esc(f) + '</code>').join(' ');
-    const standalone = !!app.webId;
     const hasWorkspace = editor || app.pdfWorkspace;
-    const badge = editor ? 'Editor integriert' : app.pdfWorkspace ? 'PDF-Notizbuch – Raster' : standalone ? 'Original-App integriert' : 'Kein Web-Release verfügbar';
+    const badge = editor ? 'Editor integriert' : app.pdfWorkspace ? 'PDF-Notizbuch – Raster' : 'Original-App integriert';
     const docs = hasWorkspace ? craftProjectDocs(app.pdfWorkspace ? 'pdf' : app.kind, state.books, folderId) : [];
-    const actions = (editor || app.pdfWorkspace) ? (app.pdfWorkspace
+    const actions = hasWorkspace ? (app.pdfWorkspace
       ? '<button type="button" class="mini-button" data-craft-pdf="true">PDF-Notizbuch importieren</button><p>Seiten annotieren und als neues Raster-PDF exportieren; Originaltext, Formulare und Signaturen bleiben nicht erhalten.</p>'
       : '<button type="button" class="mini-button" data-craft-create="' + esc(app.kind) + '">Neues Dokument</button>') +
       (docs.length ? '<div class="craft-app__docs">' + docs.map(book =>
         '<button type="button" class="mini-button" data-craft-open="' + esc(book.id) + '">' + esc(book.title || 'Ohne Titel') + '</button>').join('') + '</div>' : '') : '';
-    const launch = standalone ? '<button type="button" class="mini-button" data-craft-launch="' + esc(app.webId) + '">Original-App starten</button>' : '';
-    const note = !hasWorkspace && !standalone ? '<p class="craft-app__note">Für diese App ist derzeit kein offizielles ArtCraft-Web-Release verfügbar.</p>' : '';
-    const appActions = actions + launch + note;
+    const launch = app.webId ? '<button type="button" class="mini-button" data-craft-launch="' + esc(app.webId) + '">Original-App starten</button>' : '';
     return '<section class="craft-app" role="listitem"><h3>' + esc(app.name) +
       ' <span class="craft-app__badge">' + esc(badge) + '</span></h3>' +
       '<p class="craft-app__role">' + esc(app.role) + '</p><p>' + formats +
-      '</p>' + appActions + '</section>';
+      '</p>' + actions + launch + '</section>';
   }).join('');
 }
 function openCraftOverlay() {
@@ -5865,10 +4803,7 @@ document.addEventListener('click', e => {
   }
 });
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape') return;
-  const o = $('craftOverlay');
-  if (!o || !o.classList.contains('active')) return;
-  closeCraftOverlay();
+  if (e.key === 'Escape') closeCraftOverlay();
 });
 
 if ('serviceWorker' in navigator) {
@@ -5879,48 +4814,6 @@ if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register(script, { updateViaCache: 'none' }).catch(() => {});
   });
 }
-
-/* ---------- iPad Safe-Area: --header-h live nachmessen ----------
- * Der Header bricht je nach Breakpoint/Orientation um (ein-/zweizeilig).
- * CSS liefert statische Fallbacks pro Breakpoint, JS korrigiert --header-h
- * auf die echte Höhe, damit .toolbar (top: var(--toolbar-top) + sat) und
- * verfuegbare App-Elemente an den Header anpassen – Portrait/Landscape,
- * Safari-Tab (--sat≈0) wie PWA-standalone (Notch-Inset). Node-sicher (Tests). */
-(function syncHeaderH() {
-  try {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const root = document.documentElement;
-    const update = () => {
-      try {
-        const h = document.querySelector('.header');
-        if (!h || !root || !root.style || typeof h.getBoundingClientRect !== 'function') return;
-        const rectH = Math.round(h.getBoundingClientRect().height);
-        if (rectH >= 40 && rectH <= 400) {
-          root.style.setProperty('--header-h', rectH + 'px');
-          // Toolbar-Offset = Header-Höhe + Lücke (12px mobil / 20px desktop-Nähe).
-          // Kurz halten: Header + 20px, mindestens 66px (historischer Mobil-Wert).
-          // Den Zuschlag --edge-gap legt CSS selbst auf beide Leisten (dieselbe
-          // 6px), hier bleibt es deshalb bei der sichtbaren Lücke von 20px.
-          const gap = (typeof window.innerWidth === 'number' && window.innerWidth <= 860) ? 20 : 20;
-          root.style.setProperty('--toolbar-top', Math.max(66, rectH + gap) + 'px');
-        }
-      } catch { /* ignore */ }
-    };
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', update, { once: true });
-    else update();
-    window.addEventListener('load', update);
-    window.addEventListener('resize', update);
-    window.addEventListener('orientationchange', update);
-    try {
-      if (typeof ResizeObserver !== 'undefined') {
-        const h = document.querySelector('.header');
-        if (h) new ResizeObserver(update).observe(h);
-      }
-    } catch { /* ignore */ }
-    // Nach Fonts/Layout-Shift (Cinzel/Crimson via Google Fonts) erneut messen.
-    try { setTimeout(update, 500); setTimeout(update, 1500); } catch { /* ignore */ }
-  } catch { /* ignore */ }
-})();
 
 /* ---------- Werkzeug-Dock: verschiebbar + nur im Buch sichtbar ----------
  * Der Griff (#toolbarGrip) zieht die schwebende Werkzeugleiste frei ueber den
@@ -6087,9 +4980,7 @@ function setSettingsScheme(s) {
   syncSettingsPage();
 }
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  const ov = document.getElementById('settingsOverlay');
-  if (ov && ov.classList.contains('active')) closeSettingsPage();
+  if (e.key === 'Escape') closeSettingsPage();
 });
 
 /* ---------- Bibliothek: Suche und Plus-FAB ----------
@@ -6277,11 +5168,5 @@ document.addEventListener('click', (e) => {
     panel.style.left = clamp(rect.left+offset[0],0,window.innerWidth-rect.width)+'px';
     panel.style.top = clamp(rect.top+offset[1],0,window.innerHeight-rect.height)+'px';
     panel.style.right = panel.style.bottom = 'auto';
-  });
-  window.addEventListener('resize', () => {
-    if (panel.hidden || (!panel.style.left && !panel.style.top)) return;
-    const rect = panel.getBoundingClientRect();
-    panel.style.left = `${clamp(rect.left, 0, Math.max(0, window.innerWidth - rect.width))}px`;
-    panel.style.top = `${clamp(rect.top, 0, Math.max(0, window.innerHeight - rect.height))}px`;
   });
 })();

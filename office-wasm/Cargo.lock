@@ -121,7 +121,6 @@ dependencies = [
  "deckcraft-pptx",
  "gridcraft-model",
  "gridcraft-xlsx",
- "serde",
  "serde_json",
  "wasm-bindgen",
  "wordcraft-doc",

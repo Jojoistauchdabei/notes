@@ -53,15 +53,6 @@
   function liveStroke() {
     var pts = [];
     var n = 0;
-    function rebuild(src, m) {
-      pts.length = 0;
-      if (m <= 0) return;
-      pts.push(normPoint(src[0]));
-      for (var j = 0; j < m - 1; j++) {
-        pts.push(cut(src[j], src[j + 1], 0.75, 0.25), cut(src[j], src[j + 1], 0.25, 0.75));
-      }
-      if (m > 1) pts.push(normPoint(src[m - 1]));
-    }
     return {
       // Rohe Eingabepunkte -> geglättete Punkte (dieselbe Liste, neu gefuellt).
       update: function (raw) {
@@ -74,7 +65,7 @@
           n = 0; // beim 3. Punkt wird der volle Aufbau einmal erzwungen
           return pts;
         }
-        if (n < 3 || pts.length < 2 * n - 1) { rebuild(src, m); n = m; return pts; }
+        if (!n) { pts = [normPoint(src[0])]; n = 1; }
         var w = 2 * n - 1;              // stabile Praefix-Laenge
         for (var i = n - 1; i < m - 1; i++) {
           pts[w++] = cut(src[i], src[i + 1], 0.75, 0.25);
@@ -85,8 +76,6 @@
         n = m;
         return pts;
       },
-      reset: function () { pts = []; n = 0; },
-      points: function () { return pts; },
       sourceCount: function () { return n; }
     };
   }
@@ -109,25 +98,15 @@
     const canSmooth = !s.presmoothed && !closed && !(s.dash && s.dash.length) && pts.length >= 3
       && typeof GrimoirePencil !== 'undefined' && GrimoirePencil.chaikinSmooth;
     if (canSmooth) {
-      try { pts = GrimoirePencil.chaikinSmooth(pts, 1); } catch { pts = s.points; }
+      try { pts = GrimoirePencil.chaikinSmooth(pts); } catch { pts = s.points; }
     }
     // Pressure-Stift: Punkte mit p -> segweise variable Breite (round caps),
     // gerendert als Midpoint-Quadratics statt LineTo-Polygon (cleaner, ruhiger);
     // Punkte ohne p (Altbestand, Shapes, Fills, Dashes) -> single size wie bisher.
     const usePressure = !closed && !(s.dash && s.dash.length) && pts.some(q => q && typeof q.p === 'number');
     if (usePressure) {
-      const wOf = q => {
-        let pp = 0.5;
-        try {
-          pp = (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.normalizePressure)
-            ? GrimoirePencil.normalizePressure(q.p)
-            : ((typeof q.p === 'number' && q.p > 0) ? Math.min(1, q.p) : 0.5);
-        } catch { pp = 0.5; }
-        try {
-          if (typeof GrimoirePencil !== 'undefined' && GrimoirePencil.pressureWidth) return GrimoirePencil.pressureWidth(s.size, pp);
-        } catch { /* Fallback unten */ }
-        return Math.min(s.size * 3, Math.max(s.size * 0.5, s.size * (0.35 + 0.9 * pp)));
-      };
+      // Breite 0.35x..1.25x der Basis je nach Druck, nie unter 0.5x.
+      const wOf = q => Math.max(s.size * 0.5, s.size * (0.35 + 0.9 * press(q.p)));
       if (pts.length === 1) {
         c.fillStyle = s.color;
         c.beginPath(); c.arc(pts[0].x, pts[0].y, wOf(pts[0]) / 2, 0, 7); c.fill();
@@ -172,12 +151,7 @@
         c.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + pts[i + 1].x) / 2, (pts[i].y + pts[i + 1].y) / 2);
       }
       c.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
-      if (pts.length === 1) {
-        c.fillStyle = s.color;
-        c.beginPath(); c.arc(pts[0].x, pts[0].y, s.size / 2, 0, 7); c.fill();
-      } else {
-        c.stroke();
-      }
+      c.stroke();
       c.restore();
       return;
     }

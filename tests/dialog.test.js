@@ -34,6 +34,7 @@ function makeFakeDoc() {
   });
   FakeEl.prototype.appendChild = function (c) {
     this.children.push(c);
+    if (c) c.parentNode = this;
     if (c && c.id) byId[c.id] = c;
     // Tiefenregistrierung (Overlay wird mit Kindern gebaut)
     if (c && c.children) {
@@ -61,6 +62,8 @@ function makeFakeDoc() {
     active: null,
     createElement: (t) => new FakeEl(t),
     getElementById: (id) => byId[id] || null,
+    querySelectorAll: () => doc.openDialogs,
+    openDialogs: [],
     body: new FakeEl('body'),
     addEventListener(t, fn) { (this._listeners[t] = this._listeners[t] || []).push(fn); },
     removeEventListener(t, fn) { this._listeners[t] = (this._listeners[t] || []).filter((f) => f !== fn); },
@@ -69,10 +72,6 @@ function makeFakeDoc() {
         fn({ key: t, target: target || null, preventDefault() {} }));
     },
   };
-  doc.body.appendChild = FakeEl.prototype.appendChild.bind(doc.body);
-  // body-Kinder ebenfalls registrieren
-  const origAppend = doc.body.appendChild;
-  doc.body.appendChild = function (c) { return origAppend(c); };
   return doc;
 }
 
@@ -80,16 +79,10 @@ let D;
 let realDoc;
 
 describe('dialog/datei', () => {
-  it('lädt ohne DOM (lazy) und exportiert die API', () => {
+  it('rejectet ohne DOM statt zu crashen', async () => {
     delete global.document;
     delete global.window;
     D = require('../js/dialog.js');
-    assert.equal(typeof D.confirm, 'function');
-    assert.equal(typeof D.prompt, 'function');
-    assert.equal(typeof D._reset, 'function');
-  });
-  it('rejectet ohne DOM statt zu crashen', async () => {
-    delete global.document;
     await assert.rejects(() => D.confirm('x'), /kein DOM/);
     await assert.rejects(() => D.prompt('x', 'y'), /kein DOM/);
   });
@@ -151,6 +144,22 @@ describe('dialog/flows (fake-dom)', () => {
     doc.key('Escape');
     assert.equal(await p2, false);
     assert.deepEqual(order, ['p1:true', 'p2:false']);
+  });
+  it('liegt im offenen modalen <dialog> und bricht ab, wenn dieser schließt', async () => {
+    const doc = global.document;
+    const host = doc.createElement('dialog');
+    doc.openDialogs = [host];
+    const p = D.confirm('Verwerfen?');
+    const ov = doc.getElementById('fwDlgOverlay');
+    assert.equal(ov.parentNode, host);
+    host.listeners.close.forEach((fn) => fn());
+    assert.equal(await p, false);
+    assert.equal(host.listeners.close.length, 0);
+    doc.openDialogs = [];
+    const next = D.confirm('Und jetzt?');
+    assert.equal(ov.parentNode, doc.body);
+    doc.getElementById('fwDlgOk').click();
+    assert.equal(await next, true);
   });
   it('Klick auf Abdunklung bricht ab', async () => {
     const doc = global.document;

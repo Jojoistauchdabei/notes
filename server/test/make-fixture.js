@@ -17,12 +17,6 @@ db.exec(fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8'));
 // gehoert in die echte Nutzer-DB (server/db.js) und fehlt in schema.sql.
 db.exec('CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, folder_id TEXT, updated_at INTEGER)');
 
-// schema.sql setzt die Produktionspfade (/srv/federwerk/files, ...). Die
-// Fixture zeigt auf Testverzeichnisse, sonst sucht der GC die Dateien an
-// einer ganz anderen Stelle und meldet sie als fehlend.
-db.prepare('UPDATE file_tiers SET path = ? WHERE tier = ?').run(HOT, 'hot');
-db.prepare('UPDATE file_tiers SET path = ? WHERE tier = ?').run(COLD, 'cold');
-
 const DAY = 86400000;
 const now = Date.now();
 const sha = (n) => String(n).repeat(64).slice(0, 64);

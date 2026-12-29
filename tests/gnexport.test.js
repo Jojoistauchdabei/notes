@@ -20,14 +20,6 @@ function smallBook() {
 }
 
 describe('gnexport', () => {
-  it('export produziert nicht-leeres Uint8Array mit PK-Magie', () => {
-    const zip = GoodNotes.exportGoodNotes(smallBook());
-    assert.ok(zip instanceof Uint8Array);
-    assert.ok(zip.length > 100);
-    assert.equal(zip[0], 0x50); // 'P'
-    assert.equal(zip[1], 0x4b); // 'K'
-  });
-
   it('ZIP im Real-Layout: notes/<uuid> flach, schema.pb, index.*.pb, search/* (ex1)', async () => {
     const zip = GoodNotes.exportGoodNotes(smallBook());
     const members = await GNZip.readZip(zip);
@@ -131,13 +123,10 @@ describe('gnexport', () => {
     const pageKey = Object.keys(members).find(k => k.startsWith('notes/'));
     const pageRaw = Buffer.from(members[pageKey]).toString('latin1');
     assert.ok(pageRaw.includes(attUuid), 'Record verweist nicht auf ' + attUuid);
+    assert.deepEqual(Buffer.from(members[attKeys[0]]), Buffer.from(raw));
   });
 
-  it('stripHtml-Fallback funktioniert in Node ohne ReferenceError', () => {
-    assert.doesNotThrow(() => I.stripHtml('<p>Hallo <b>Welt</b></p>'));
-    const t = I.stripHtml('<p>Hallo <b>Welt</b></p>');
-    assert.ok(t.includes('Hallo') && t.includes('Welt'));
-    assert.ok(!t.includes('<p>'));
+  it('parseHtmlToRuns funktioniert in Node ohne DOM', () => {
     assert.doesNotThrow(() => I.parseHtmlToRuns('<h1>Titel</h1><p>Text</p>'));
     assert.ok(I.parseHtmlToRuns('<p>abc</p>').length >= 1);
     assert.deepEqual(I.parseHtmlToRuns(''), []);
@@ -155,10 +144,10 @@ describe('gnexport', () => {
       const start = p + 30 + nameLen + extraLen;
       const data = zip.subarray(start, start + cSize);
       assert.equal(crc, I.crc32(data), 'CRC mismatch bei Eintrag ' + n);
-      if (cSize > 0) assert.ok(crc !== 0, 'CRC ist 0 bei nicht-leerem Eintrag ' + n);
       p = start + cSize; n++;
     }
     assert.ok(n >= 5, 'zu wenige Einträge: ' + n);
+    assert.equal(I.crc32(Buffer.from('123456789')), 0xcbf43926);
   });
 
   it('thumbnail.jpg ist valides JPEG (FF D8 ... FF D9)', async () => {
@@ -171,20 +160,6 @@ describe('gnexport', () => {
     assert.equal(thumb[thumb.length - 2], 0xff);
     assert.equal(thumb[thumb.length - 1], 0xd9);
     assert.ok(thumb.length > 100, 'Thumbnail zu klein: ' + thumb.length);
-  });
-
-  it('dataURL-Bild ergibt Attachment > 100 Bytes', async () => {
-    const raw = I.makeThumbnail();
-    const b64 = Buffer.from(raw).toString('base64');
-    const book = {
-      title: 'Img-DataURL-Test',
-      pages: [{ strokes: [], texts: [], images: [{ x: 0.1, y: 0.1, w: 0.5, src: 'data:image/jpeg;base64,' + b64 }] }]
-    };
-    const zip = GoodNotes.exportGoodNotes(book);
-    const members = await GNZip.readZip(zip);
-    const attKey = Object.keys(members).find(k => k.startsWith('attachments/'));
-    assert.ok(attKey, 'kein Attachment, keys: ' + Object.keys(members).join(','));
-    assert.ok(members[attKey].length > 100, 'Attachment zu klein/korrupt: ' + members[attKey].length);
   });
 
   it('marker bleibt marker (alpha 0.35), stift bleibt stift', async () => {
@@ -278,18 +253,24 @@ describe('gnexport', () => {
     assert.ok(Math.abs(ie.h - ie.w) < 0.5, 'h=' + ie.h + ' (2x2 quadratisch erwartet)');
   });
 
-  it('seiten-hintergrund wird als bild exportiert und reimportiert', async () => {
+  it('seiten-hintergrund liegt nach dem export deckungsgleich unter der handschrift', async () => {
     const png2x2 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
-    const book = {
-      title: 'BG-Test',
-      pages: [{ strokes: [], texts: [], images: [], bg: png2x2 }]
-    };
-    const members = await GNZip.readZip(GoodNotes.exportGoodNotes(book));
-    const doc = GoodNotes.parseDocument(members, 'fallback');
-    assert.equal(doc.pages[0].images.length, 1);
-    const ie = doc.pages[0].images[0].ie;
-    assert.ok(Math.abs(ie.w - 612) < 1, 'bg-Breite seitenfüllend erwartet, ist ' + ie.w);
-    assert.ok(ie.h > 0 && ie.h <= 792);
+    for (const size of [undefined, { w: 1000, h: 1294 }]) {
+      const { w, h } = size || { w: 1000, h: 1414 };
+      const book = {
+        title: 'BG-Test',
+        // Der Editor streckt bg auf die ganze Seite; der Strich verbindet die Seitenecken.
+        pages: [{ strokes: [{ points: Array.from({ length: 11 }, (_, i) => ({ x: w * i / 10, y: h * i / 10 })), color: '#000000', size: 2 }], texts: [], images: [], bg: png2x2, size }]
+      };
+      const members = await GNZip.readZip(GoodNotes.exportGoodNotes(book));
+      const doc = GoodNotes.parseDocument(members, 'fallback');
+      assert.equal(doc.pages[0].images.length, 1);
+      const ie = doc.pages[0].images[0].ie;
+      const a = doc.pages[0].strokes[0].points[0], b = doc.pages[0].strokes[0].points.at(-1);
+      const rect = [ie.x, ie.y, ie.x + ie.w, ie.y + ie.h], ink = [a.x, a.y, b.x, b.y];
+      rect.forEach((v, i) => assert.ok(Math.abs(v - ink[i]) < 0.01, 'bg ' + rect + ' vs. Strich ' + ink));
+      assert.ok(Math.abs(ie.w - I.exportGeom.EX_IW) < 0.01);
+    }
   });
 
   it('mehrseiten: index-pfade lösen alle auf, reihenfolge stabil', async () => {

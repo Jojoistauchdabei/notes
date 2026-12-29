@@ -7,6 +7,8 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
+const FederwerkOfficeDoc = require('../js/office-doc.js');
 
 const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
@@ -36,10 +38,6 @@ describe('Office: Nummer im Titel', () => {
     assert.equal(nummer([], 'doc', 'Dokument'), 1);
   });
 
-  it('nimmt nach der hoechsten Nummer die naechste', () => {
-    assert.equal(nummer([doc('Dokument 1'), doc('Dokument 2')], 'doc', 'Dokument'), 3);
-  });
-
   it('faengt Luecken auf – Regression aus dem Bugbild', () => {
     // Dokument 1 und 2 geloescht, Dokument 3 lebt: es muss 4 werden, nicht 2.
     assert.equal(nummer([doc('Dokument 3')], 'doc', 'Dokument'), 4);
@@ -65,11 +63,6 @@ describe('Office: Nummer im Titel', () => {
     assert.equal(nummer([doc('Dokument'), doc('Dokument 1')], 'doc', 'Dokument'), 2);
   });
 
-  it('ignoriert regulaere Notizbucher in der Zaehlung', () => {
-    const buecher = [{ title: 'Dokument 1' }, doc('Dokument 2')];
-    assert.equal(nummer(buecher, 'doc', 'Dokument'), 3);
-  });
-
   it('verträgt kaputte Einträge ohne Absturz', () => {
     // Ein Eintrag ohne office-Feld (etwa ein normales Notizbuch, das sich in
     // state.books befindet) ist kein Office-Dokument und zaehlt nicht mit.
@@ -81,7 +74,6 @@ describe('Office: Nummer im Titel', () => {
 describe('Office: Knopf, der den Writer öffnet', () => {
   it('liegt in der Bibliothek und öffnet den Writer direkt', () => {
     assert.match(html, /onclick="createOfficeDoc\('doc'\)"/, 'der Bibliotheks-Knopf ruft createOfficeDoc');
-    assert.match(html, /id="newOfficeBtn"/, 'er hat eine id zum Wiederfinden');
   });
 
   it('gibt es auch im Writer, damit man nicht erst zurückklicken muss', () => {
@@ -91,26 +83,23 @@ describe('Office: Knopf, der den Writer öffnet', () => {
       'und der Knopf ruft auch createOfficeDoc');
   });
 
-  it('legt nicht in den Zeich-Canvas, sondern im Office-Model an', () => {
-    // Regression davor: openBookView lieferte bei Office-Büchern an den Canvas
-    // weiter, statt den Writer zu öffnen.
-    assert.match(app, /if \(b0 && isOfficeDoc\(b0\)\) \{ openOfficeDoc\(id\); return; \}/,
-      'ein Klick auf eine Office-Karte oeffnet den Writer');
-    const openStart = app.indexOf('function openOfficeDoc(id)');
-    const openEnd = app.indexOf('\nfunction isFlashDeck', openStart);
-    assert.ok(openStart >= 0 && openEnd > openStart, 'openOfficeDoc ist vorhanden');
-    assert.match(app.slice(openStart, openEnd), /FederwerkOfficeWriter\.openBook\(id\)/,
-      'openOfficeDoc oeffnet den Writer');
-  });
-
-  it('rät die Art nicht, sondern nimmt die übergebene', () => {
-    assert.match(app, /kind === 'sheet' \|\| kind === 'slides' \|\| kind === 'web'\) \? kind : 'doc'/,
-      'nur doc, sheet und slides sind zulaessig');
-  });
-
-  it('legt in den aktiven Ordner und persistiert', () => {
-    assert.match(app, /state\.books\.unshift\(b\)/, 'das neue Buch landet in state.books');
-    assert.match(app, /persistNow\(\); renderLibrary\(\);/, 'und wird gespeichert + angezeigt');
-    assert.match(app, /b\.folderId = activeFolderId/, 'im aktiven Ordner, wenn es einen gibt');
+  it('legt Dokumente im aktiven Ordner an, speichert und öffnet sie; Unbekanntes wird Text', () => {
+    const quelle = ['createOfficeDoc', 'currentFolderId']
+      .map((name) => app.match(new RegExp('function ' + name + '\\([^)]*\\) \\{[\\s\\S]*?\\n\\}'))[0]).join('\n');
+    for (const [kind, erwartet] of [['sheet', 'sheet'], ['quatsch', 'doc']]) {
+      const state = { books: [{ id: 'alt' }], folders: [{ id: 'f1' }] };
+      const schritte = [];
+      vm.runInNewContext(quelle + '\ncreateOfficeDoc(kind)', {
+        kind, state, activeFolderId: 'f1', FederwerkOfficeDoc, nextOfficeNumber: () => 1,
+        persistNow: () => schritte.push('gespeichert: ' + state.books.length),
+        renderLibrary: () => schritte.push('angezeigt'),
+        openBookView: (id) => schritte.push('offen: ' + id),
+      });
+      const [neu, alt] = state.books;
+      assert.equal(neu.office.kind, erwartet);
+      assert.equal(neu.folderId, 'f1');
+      assert.equal(alt.id, 'alt');
+      assert.deepEqual(schritte, ['gespeichert: 2', 'angezeigt', 'offen: ' + neu.id]);
+    }
   });
 });

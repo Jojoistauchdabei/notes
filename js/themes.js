@@ -2,14 +2,14 @@
  *
  * Laedt zur Laufzeit genau ein Design-Stylesheet nach und setzt die
  * Design-Tokens der App. Ohne Auswahl bleibt alles beim Standard-
- * "Papier"-Thema aus css/styles.css – dann wird gar nichts nachgeladen.
+ * "Papier"-Thema aus css/styles.css, ergaenzt um css/themes/papier.css.
  *
  * Ablauf:
  *   1. Dieses Skript laeuft synchron im <head> (index.html, present.html,
  *      agent.html) und setzt data-theme/data-scheme VOR dem ersten Paint,
  *      damit die Seite nicht kurz im Standard-Theme aufblitzt.
- *   2. Beim ersten Anzeigen des Auswahl-Dialogs wird der Knopf in die
- *      Kopfzeile gesetzt.
+ *   2. Nach dem Parsen (DOMContentLoaded) wird der Knopf in die Kopfzeile
+ *      gesetzt.
  *   3. Reihenfolge im Dokument bleibt:
  *         css/styles.css -> css/themes/_shared.css -> css/themes/<thema>.css
  *      styles.css hat die schwachsten, das Thema die staerksten Regeln.
@@ -30,7 +30,7 @@
   var THEMES_DIR = 'css/themes/';
 
   /* id, Anzeigename, Dateiname, Kurzbeschreibung, Farbfelder fuer die
-   * Vorschau. Der Standard ('papier') hat keine eigene Datei. */
+   * Vorschau. noAdapter: ohne css/themes/_shared.css (nur 'papier'). */
   var LIST = [
     { id: 'papier', name: 'Papier', file: 'papier', noAdapter: true, desc: 'Federwerks Original: warmes Papier, Ocker, Serifenschrift.', sw: ['#faf6ee', '#8b5a2b', '#c9a87c', '#654321', '#2a1a0e'] },
     { id: '01-crayon', name: 'Buntstift', file: '01-crayon', desc: 'Dicke Konturen, schiefe Ecken, Buntpapier.', sw: ['#fff3cf', '#e2574c', '#f7a325', '#2a6f97', '#2f2a26'] },
@@ -77,25 +77,13 @@
    * Seitenaufruf, ohne es zu speichern. Damit laesst sich ein Design
    * verlinken und ansehen, ohne die eigene Auswahl zu veraendern – und
    * so lassen sich die Themes pruefen. */
-  function params() {
-    var q = {};
-    try {
-      (location.search || '').replace(/^\?/, '').split('&').forEach(function (pair) {
-        if (!pair) return;
-        var i = pair.indexOf('=');
-        var k = i < 0 ? pair : pair.slice(0, i);
-        var v = i < 0 ? '' : pair.slice(i + 1);
-        try { q[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) {}
-      });
-    } catch (e) {}
-    return q;
-  }
+  function param(k) { return new URLSearchParams(location.search).get(k); }
   function paramTheme() {
-    var v = params().theme;
+    var v = param('theme');
     return v && byId(v) ? v : null;
   }
   function paramScheme() {
-    var v = (params().scheme || '').toLowerCase();
+    var v = (param('scheme') || '').toLowerCase();
     if (v === 'hell' || v === 'light') return 'light';
     if (v === 'dunkel' || v === 'dark') return 'dark';
     if (v === 'auto' || v === 'system') return 'auto';
@@ -123,27 +111,17 @@
     if (el && el.parentNode) el.parentNode.removeChild(el);
   }
 
-  function base() {
-    /* Vom <base> bzw. vom aktuellen Verzeichnis ausgehen: die App laeuft
-     * sowohl unter / als auch in einem Unterordner. */
-    var b = document.querySelector('base[href]');
-    if (b && b.href) return b.href;
-    var path = location.pathname;
-    var dir = path.slice(0, path.lastIndexOf('/') + 1);
-    return dir || './';
-  }
-
   function applyTheme(id, opts) {
     var t = byId(id) || byId('papier');
     var root = document.documentElement;
 
-    /* Der Adapter gehoert zu den 15 Design-Themen. Beim Standard-Design
+    /* Der Adapter gehoert zu den 16 Design-Themen. Beim Standard-Design
      * "Papier" wuerde er den Look von css/styles.css veraendern, deshalb
      * wird er dort nicht geladen (und wieder entfernt, falls er von einem
      * Design-Thema her noch im Dokument haengt). */
     if (t.noAdapter) dropLink('fw-theme-shared');
-    else ensureLink('stylesheet', base() + SHARED, 'fw-theme-shared');
-    ensureLink('stylesheet', base() + THEMES_DIR + t.file + '.css', 'fw-theme-css');
+    else ensureLink('stylesheet', SHARED, 'fw-theme-shared');
+    ensureLink('stylesheet', THEMES_DIR + t.file + '.css', 'fw-theme-css');
     root.setAttribute('data-theme', t.id);
 
     if (!opts || opts.persist !== false) {
@@ -153,7 +131,6 @@
       if (t.id === 'papier') { try { localStorage.removeItem(STORE); } catch (e) {} }
     }
     syncButton();
-    dispatch();
     return t;
   }
 
@@ -173,7 +150,6 @@
     writeStore(STORE_SCHEME, s === 'light' || s === 'dark' ? s : 'auto');
     document.documentElement.setAttribute('data-scheme', resolveScheme(s));
     syncButton();
-    dispatch();
   }
 
   /* Folgt das System, solange der Nutzer nichts erzwungen hat. */
@@ -195,12 +171,6 @@
   function activeScheme() {
     var p = paramScheme();
     return p || savedScheme();
-  }
-
-  var listeners = [];
-  function dispatch() {
-    var s = current();
-    listeners.forEach(function (fn) { try { fn(s); } catch (e) {} });
   }
 
   function current() {
@@ -321,10 +291,6 @@
   function closePicker() {
     if (modal) modal.classList.remove('active');
   }
-  function togglePicker() {
-    if (modal && modal.classList.contains('active')) closePicker();
-    else openPicker();
-  }
 
   document.addEventListener('keydown', function (ev) {
     if (ev.key === 'Escape' && modal && modal.classList.contains('active')) closePicker();
@@ -336,18 +302,7 @@
     current: current,
     apply: function (id) { return applyTheme(id); },
     setScheme: applyScheme,
-    openPicker: openPicker,
-    togglePicker: togglePicker,
-    closePicker: closePicker,
-    onChange: function (fn) { if (typeof fn === 'function') listeners.push(fn); },
-    /* Nur zum Testen/Verlinken: erzwingt Theme bzw. Helligkeit fuer die
-     * aktuelle Seite, ohne in den localStorage zu schreiben. */
-    preview: function (id, scheme) {
-      if (id !== undefined && byId(id)) applyTheme(id, { persist: false });
-      document.documentElement.setAttribute('data-scheme', resolveScheme(scheme === undefined ? 'auto' : scheme));
-      syncButton();
-      dispatch();
-    }
+    openPicker: openPicker
   };
 
   /* ---------- Boot (laeuft synchron im <head>) ----------------------- */

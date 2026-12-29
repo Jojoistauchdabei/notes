@@ -1,20 +1,19 @@
-/* Federwerk Autoupdate-Banner (Web + Tauri-Android).
+/* Federwerk Autoupdate-Banner (Tauri-Desktop + Tauri-Android).
  *
  * Desktop (Linux/Windows): Rust lädt das Update (src-tauri/src/update.rs
  * gegen latest.json). Installiert und neu gestartet wird erst, wenn hier
- * „Jetzt neu starten“ gewählt wurde und alles gespeichert ist. Android-APK (GitHub-Releases, kein Play Store) und
- * Web/PWA: Prüfung gegen die GitHub-Releases-API, Banner mit Aktion.
+ * „Jetzt neu starten“ gewählt wurde und alles gespeichert ist. Android-APK
+ * (GitHub-Releases, kein Play Store): Prüfung gegen die GitHub-Releases-API,
+ * Banner mit Aktion.
  *
  * Kein Build nötig, keine Dependencies. Intervall: max. 1 Check / 24 h
- * (localStorage), ausgelöst verzögert nach Seitenstart + manuell über
- * window.FederwerkUpdate.check().
+ * (localStorage), ausgelöst verzögert nach Seitenstart.
  */
 (function () {
   'use strict';
   var REPO = 'Jojoistauchdabei/notes';
   var API_URL = 'https://api.github.com/repos/' + REPO + '/releases/latest';
   var CHECK_KEY = 'federwerk-update-last-check';
-  var SEEN_KEY = 'federwerk-update-seen';
   var DAY_MS = 24 * 60 * 60 * 1000;
   var LATER_KEY = 'federwerk-update-later';
   var BAR_CSS =
@@ -23,23 +22,15 @@
     'background:#3b2b1a;color:#faf6ee;border-bottom:2px solid #8b5a2b;';
 
   function isTauri() {
-    try {
-      return (
-        typeof window.__TAURI__ !== 'undefined' ||
-        typeof window.__TAURI_INTERNALS__ !== 'undefined' ||
-        (navigator.userAgent && navigator.userAgent.indexOf('Tauri') !== -1)
-      );
-    } catch (e) {
-      return false;
-    }
+    return (
+      typeof window.__TAURI__ !== 'undefined' ||
+      typeof window.__TAURI_INTERNALS__ !== 'undefined' ||
+      (navigator.userAgent && navigator.userAgent.indexOf('Tauri') !== -1)
+    );
   }
 
   function isAndroid() {
-    try {
-      return /android/i.test(navigator.userAgent || '');
-    } catch (e) {
-      return false;
-    }
+    return /android/i.test(navigator.userAgent || '');
   }
 
   function cmpVersions(a, b) {
@@ -142,25 +133,7 @@
       );
       return;
     }
-    if (isTauri()) {
-      showBanner('<span>⬆ Federwerk <b>' + tag + '</b> verfügbar – siehe GitHub-Releases.</span>');
-      return;
-    }
-    showBanner(
-      '<span>⬆ Federwerk <b>' + tag + '</b> verfügbar (diese Seite: v' + current + ').</span>' +
-      '<button id="fw-update-reload" style="background:#8b5a2b;border:none;color:#fff;border-radius:6px;padding:4px 12px;cursor:pointer">Neu laden</button>'
-    );
-    var btn = document.getElementById('fw-update-reload');
-    if (btn) btn.onclick = function () {
-      try {
-        if ('serviceWorker' in navigator) {
-          navigator.serviceWorker.getRegistrations().then(function (rs) {
-            rs.forEach(function (r) { r.update(); });
-            location.reload();
-          }).catch(function () { location.reload(); });
-        } else location.reload();
-      } catch (e) { location.reload(); }
-    };
+    showBanner('<span>⬆ Federwerk <b>' + tag + '</b> verfügbar – siehe GitHub-Releases.</span>');
   }
 
   /* ---------- Desktop: laden -> fragen -> speichern -> neu starten ---------- */
@@ -284,12 +257,12 @@
     return desktopUpdate.start();
   }
 
-  function check(force) {
+  function check() {
     if (!isTauri() || !navigator.onLine) return Promise.resolve(null);
     if (isDesktop()) return checkDesktop();
     try {
       var last = parseInt(localStorage.getItem(CHECK_KEY) || '0', 10);
-      if (!force && Date.now() - last < DAY_MS) return Promise.resolve(null);
+      if (Date.now() - last < DAY_MS) return Promise.resolve(null);
     } catch (e) {}
     return fetch(API_URL, { headers: { Accept: 'application/vnd.github+json' } })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
@@ -299,19 +272,14 @@
         if (!/^\d+\.\d+\.\d+/.test(latest)) return null;
         var cur = currentVersion();
         if (cmpVersions(cur, latest) >= 0) return null;
-        try {
-          var seen = localStorage.getItem(SEEN_KEY);
-          if (!force && seen === rel.tag_name) return null;
-        } catch (e) {}
         bannerFor(rel, latest, cur);
         return rel;
       })
       .catch(function () { return null; });
   }
 
+  // Für tests/desktop-update.test.js.
   window.FederwerkUpdate = {
-    check: function () { return check(true); },
-    checkAuto: function () { return check(false); },
     _internals: { createDesktopUpdate: createDesktopUpdate, saveEverything: saveEverything }
   };
 
@@ -342,11 +310,5 @@
   }
 
   // Verzögerter Autocheck, damit der App-Start nicht blockiert.
-  if (document.readyState === 'complete' || document.readyState === 'interactive') {
-    setTimeout(function () { check(false); }, 6000);
-  } else {
-    document.addEventListener('DOMContentLoaded', function () {
-      setTimeout(function () { check(false); }, 6000);
-    });
-  }
+  setTimeout(check, 6000);
 })();

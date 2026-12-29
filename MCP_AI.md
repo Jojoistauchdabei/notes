@@ -1,11 +1,8 @@
 # Federwerk MCP – Installations- und Nutzungsanleitung für KI-Modelle
 
 > **Für ein Sprachmodell:** Diese Datei ist die vollständige Anleitung, um den
-> Federwerk-MCP-Server zu installieren, anzumelden und zu benutzen. Sie wird
-> unter `/mcp` als `text/markdown` ausgeliefert. Nutzer-facing Doku (deutsch)
-> steht unter `/agent` bzw. `docs/mcp.md`.
->
-> Nutzer-Anleitung (deutsch, klickbar): `https://notes.ponnet.org/agent`
+> Federwerk-MCP-Server zu installieren, anzumelden und zu benutzen. Die
+> Anleitung für Nutzer (deutsch) steht in `agent.html` und `docs/mcp.md`.
 
 Federwerk ist eine offline-first Handschrift-Notizbuch-App. Der MCP-Server
 liest **und schreibt** in den Notizen des angemeldeten Benutzers: Notizen,
@@ -17,9 +14,9 @@ Ordner, Karteikarten-Decks (SM-2), Volltext-/Query-Suche und Wikilink-Graph.
 |---|---|
 | Protokoll | MCP / JSON-RPC 2.0, `protocolVersion` 2024-11-05 |
 | Servername | `federwerk-appwrite` v1.1.0 |
-| Tools | 24 (3 Login + 6 Lesen + 5 Notizen + 3 Ordner + 7 Karteikarten) |
+| Tools | Anmeldung, Lesen, Notizen, Ordner, Karteikarten, Lernen mit LLM (Abschnitt 3) |
 | Transports | `stdio` (empfohlen), HTTP (`--http <port>`) |
-| Backend | Appwrite (Cloud) oder flüchtiges In-Memory-Demo |
+| Backend | Appwrite (Cloud) oder flüchtiges Demo. Der Federwerk-Server bietet dieselben Werkzeuge unter `POST /api/mcp`, nur mit dem Session-Cookie einer angemeldeten Sitzung |
 | Anmeldung | E-Mail + Passwort → Session (Cookie) wird vom Server selbst erzeugt |
 | Abhängigkeiten | keine (Node.js ≥ 18 reicht) |
 
@@ -155,6 +152,15 @@ SM-2-Regeln (identisch zur App): `again` → Reset, `lapses+1`, in ~10 Min
 fällig; `hard` → Intervall ×1,2; `good` → ×Ease (ab 2. Wiederholung fix 6 Tage);
 `easy` → ×Ease×1,3. Ease 1,3–2,8, Start 2,5.
 
+### 3.6 Lernen mit LLM
+
+| Tool | Parameter | Verhalten |
+|---|---|---|
+| `ask_tutor` | `prompt` (Pflicht), `deckId`, `mode` (`explain`\|`socratic`\|`solve`\|`quiz`) | Tutor-Antwort, optional mit einem Deck als Kontext. Default `explain` |
+| `generate_cards` | `prompt` (Pflicht), `deckId`, `sourceDeckId`, `count` (1–100) | Erzeugt Karten (Default 10) in `deckId`; ohne `deckId` entsteht ein neues Deck |
+
+Beide brauchen ein auf dem Server konfiguriertes LLM.
+
 ## 4. Query-Sprache (`advanced_search`)
 
 - Leerzeichen = UND, `A OR B` = Alternativen (GROSS geschrieben)
@@ -217,10 +223,10 @@ printf '%s\n' \
  | node mcpserver/cli.js
 ```
 
-Erwartet: `initialize` mit `federwerk-appwrite` und `tools/list` mit 24 Tools.
+Erwartet: `initialize` mit `federwerk-appwrite` und `tools/list` mit den Werkzeugen aus Abschnitt 3.
 
 ## 8. Weiterführend
 
-- `docs/mcp.md` – vollständige Doku (deutsch, inkl. Worker-/curl-Legacy-API)
-- `/agent` – Nutzer-Seite in der App
+- `docs/mcp.md` – vollständige Doku (deutsch, inkl. curl-API)
+- `agent.html` – Nutzer-Seite in der App
 - `FEDERWERK_FORMAT.md`, `federwerk.schema.json`, `llms.txt` – Notizformat

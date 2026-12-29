@@ -30,7 +30,7 @@
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
   ]);
 
-  const HEX = '0123456789abcdef';
+  const hex32 = n => n.toString(16).padStart(8, '0');
   const W = new Uint32Array(64);
 
   function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
@@ -85,12 +85,6 @@
 
     return hex32(h0) + hex32(h1) + hex32(h2) + hex32(h3) +
            hex32(h4) + hex32(h5) + hex32(h6) + hex32(h7);
-  }
-
-  function hex32(n) {
-    let s = '';
-    for (let i = 7; i >= 0; i--) s += HEX[(n >>> (i * 4)) & 15];
-    return s;
   }
 
   if (typeof module !== 'undefined' && module.exports) module.exports = sha256;

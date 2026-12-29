@@ -65,6 +65,5 @@ CREATE TABLE IF NOT EXISTS file_refs (
 CREATE INDEX IF NOT EXISTS idx_files_hot_last_used
   ON files (last_used_at) WHERE tier = 'hot';
 
--- Der GC-Aufruf: "welche Dateien hat gar keine Referenz mehr?"
--- Index auf sha256 genuegt; die Hauptabfrage laeuft ueber NOT EXISTS.
+-- Zum Entfernen aller Referenzen eines Dokuments (DELETE ... WHERE doc_id = ?).
 CREATE INDEX IF NOT EXISTS idx_file_refs_doc ON file_refs (doc_id);

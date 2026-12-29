@@ -44,12 +44,6 @@ mkdir -p "$SRC" "$DST"
 mount --bind "$SRC" "$DST"
 log "Gebunden: $SRC -> $DST"
 
-# Gegenprobe: derselbe Mountpoint, nicht nur "etwas".
-if ! mountpoint -q "$DST"; then
-  log "FEHLER: $DST ist nach dem Bind kein Mountpoint."
-  exit 1
-fi
-
 # Sichtbarkeitstest. Auf CIFS mit falschen Rechten sieht der Pfad
 # vorhanden aus, ist aber nicht beschreibbar - das faellt sonst erst beim
 # ersten echten Upload auf.

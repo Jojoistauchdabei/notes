@@ -24,12 +24,7 @@ class FakeElement {
   }
 
   set innerHTML(value) {
-    this._html = value;
     this.children = [];
-  }
-
-  get innerHTML() {
-    return this._html || '';
   }
 
   querySelector(selector) {
@@ -141,8 +136,6 @@ function createAssistant() {
 
 test('template text and correctly spelled words do not show irrelevant suggestions', async () => {
   const app = await createAssistant();
-  const focus = { target: app.input };
-  for (const listener of listeners.get('focusin') || []) listener(focus);
   app.type('Erkläre mir ein schwieriges Thema einfach');
   const bar = app.body.children.find(element => element.id === 'fw-autocorrect-bar');
   assert.ok(bar);

@@ -15,7 +15,6 @@
  */
 
 const clients = new Set();
-let nextId = 1;
 
 /* Wer schaut auf welche Freigabe? Ohne das kaeme eine Benachrichtigung nur
  * beim Besitzer an, und Gaeste saehen neue Striche erst beim naechsten Poll -
@@ -37,15 +36,12 @@ function removeWatch(shareId, userId) {
 /* Alle angemeldeten Nutzer, die diese Freigabe offen haben. */
 function notifyShare(shareId, userId) {
   const watchers = watch.get(shareId);
-  if (!watchers || !watchers.size) return 0;
-  const self = userId;
-  let n = 0;
+  if (!watchers || !watchers.size) return;
   // Auch der Absender sieht sein eigenes Ereignis nicht ueber den Kanal -
   // er hat es gerade geschrieben, und ein Echo erzeugt bei jedem Strich eine
   // zweite, identische Zeichnung auf dem Sendegerät.
-  const targets = [...watchers].filter((u) => u !== self);
-  for (const u of targets) n += notify(u, ['share_events'], shareId);
-  return n;
+  const targets = [...watchers].filter((u) => u !== userId);
+  for (const u of targets) notify(u, ['share_events'], shareId);
 }
 
 /* Kennung einer geladenen Seite. Kommt ungeprueft aus dem Browser, dient nur
@@ -61,7 +57,7 @@ function subscribe(res, userId, channels, shareId, page, session) {
   });
   res.write('retry: 5000\n\n');
 
-  const client = { id: nextId++, res, userId, channels, shareId: shareId || null, page: pageId(page), session, alive: true };
+  const client = { res, userId, channels, shareId: shareId || null, page: pageId(page), session, alive: true };
   clients.add(client);
   if (client.shareId) addWatch(client.shareId, userId);
 
@@ -74,7 +70,6 @@ function subscribe(res, userId, channels, shareId, page, session) {
   const cleanup = () => { clearInterval(beat); drop(client); };
   res.on('close', cleanup);
   res.on('error', cleanup);
-  return client;
 }
 
 function drop(client) {
@@ -93,7 +88,6 @@ function drop(client) {
 function notify(userId, channels, shareId, sender, session) {
   let skip = pageId(sender);
   if (skip && [...clients].some((c) => c.userId === userId && c.session === session && c.page !== skip)) skip = null;
-  let n = 0;
   for (const c of [...clients]) {
     if (!c.alive || c.userId !== userId) continue;
     if (skip && c.page === skip) continue;
@@ -102,16 +96,18 @@ function notify(userId, channels, shareId, sender, session) {
     try {
       const payload = JSON.stringify({ channels, at: Date.now() });
       c.res.write(`event: change\ndata: ${payload}\n\n`);
-      n++;
     } catch {
       drop(c);
     }
   }
-  return n;
+}
+
+function disconnect(userId) {
+  for (const c of [...clients]) if (c.userId === userId) drop(c);
 }
 
 const stats = () => ({ clients: clients.size, watching: watch.size });
 
 const shutdown = () => { for (const c of [...clients]) drop(c); watch.clear(); };
 
-module.exports = { subscribe, notify, notifyShare, stats, shutdown };
+module.exports = { subscribe, notify, notifyShare, disconnect, stats, shutdown };

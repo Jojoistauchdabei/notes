@@ -15,14 +15,14 @@
  * Bedienung: ←/→ blättern, Pos1/Ende springen, B schwarz, L Laser auf dem
  * Schirm, F Vollbild, Esc beendet. Die Leiste blendet nach Ruhe selbst aus.
  *
- * Kein Build, plain <script> (global `FederwerkPresentView`).
+ * Kein Build, plain <script>.
  */
 (function () {
   'use strict';
 
-  var F = (typeof FederwerkPresentFlow !== 'undefined') ? FederwerkPresentFlow : null;
-  var Laser = (typeof GrimoireLaser !== 'undefined') ? GrimoireLaser : null;
-  var Ink = (typeof FederwerkInk !== 'undefined') ? FederwerkInk : null;
+  var F = FederwerkPresentFlow;
+  var Laser = GrimoireLaser;
+  var Ink = FederwerkInk;
 
   /* Höchstzahl Pixel im Canvas-Backing. Ohne Deckel würde eine 2400px-Seite auf
    * einem 4K-Schirm ein 2400×3400-Backing verlangen – der Browser weigert sich
@@ -36,19 +36,14 @@
 
   var conn = null;        // PresentationConnection
   var bc = null;          // BroadcastChannel
-  var transport = 'none';
 
-  var deck = null;        // { ids, count, loop, title }
   var slide = null;       // aktuell angezeigte Folie
-  var cache = {};         // vorgecachte Nachbarfolien (Prefetch), je Index
   var count = 0;          // Länge von deck.ids, 0 = noch nichts angekommen
-  var idx = -1;           // angezeigter Index, -1 = noch nichts
   var black = false;
   var laserEnabled = false;
   var trail = [];
   var laserRaf = 0;
   var barTimer = 0;
-  var lastActivity = 0;
 
   var el = {};
   function $(id) { return document.getElementById(id); }
@@ -62,7 +57,7 @@
 
   function send(msg) {
     if (!msg) return;
-    if (conn) { try { conn.send(msg); } catch { /* Verbindung zu */ } }
+    if (conn) { try { conn.send(JSON.stringify(msg)); } catch { /* Verbindung zu */ } }
     if (bc) { try { bc.postMessage(msg); } catch { /* Kanal zu */ } }
   }
 
@@ -70,7 +65,6 @@
    * Steuergerät-Anschluss zu kommen. Schlägt das fehl (kein Receiver im
    * Kontext – der Normalfall im zweiten Fenster), auf den BroadcastChannel. */
   function connect() {
-    if (!F) { setWait('Diese Ansicht benötigt js/presentflow.js.'); return; }
     if (isReceiverContext()) {
       try {
         navigator.presentation.receiver.connectionList.then(function (list) {
@@ -94,7 +88,6 @@
   function bind(c) {
     if (!c) return;
     conn = c;
-    transport = 'presentation';
     try {
       c.addEventListener('message', function (ev) { onMessage(ev && ev.data); });
       c.addEventListener('close', function () { setWait('Die Verbindung zum Hauptfenster wurde getrennt.'); teardown(); });
@@ -108,7 +101,6 @@
       return;
     }
     try { bc = new BroadcastChannel(F.CHANNEL); } catch (e) { setWait('Kanal nicht verfügbar: ' + (e && e.message ? e.message : e)); return; }
-    transport = 'window';
     try { bc.addEventListener('message', function (ev) { onMessage(ev && ev.data); }); } catch { /* ignore */ }
     send({ t: 'hello' });
   }
@@ -121,11 +113,12 @@
   /* -------------------------------------------------------------- Nachrichten */
 
   function onMessage(data) {
+    // Die Presentation API transportiert nur Text, der BroadcastChannel Objekte.
+    if (typeof data === 'string') { try { data = JSON.parse(data); } catch { return; } }
     if (!data || typeof data !== 'object') return;
     switch (data.t) {
       case 'deck': onDeck(data); break;
       case 'slide': showSlide(data); break;
-      case 'prefetch': if (data.slide && typeof data.slide.k === 'number') cache[data.slide.k] = data.slide; break;
       case 'laser': onLaser(data); break;
       case 'black': setBlack(!!data.on, true); break;
       case 'bye': leave(); break;
@@ -135,12 +128,8 @@
   }
 
   function onDeck(d) {
-    deck = d;
     count = Array.isArray(d.ids) ? d.ids.length : 0;
-    // Der Steuergerät nennt seine Position; eine gecachte Folie sofort zeigen
-    // vermeidet das Warten auf das erneute Auflösen von Bildern.
-    if (typeof d.index === 'number' && cache[d.index]) showSlide(cache[d.index]);
-    else setCount(d.index);
+    setCount(d.index);
     if (el.title) el.title.textContent = d.title || '';
     if (!slide) el.wait.hidden = !!count;
   }
@@ -152,10 +141,7 @@
   function showSlide(s) {
     if (!s || typeof s !== 'object') return;
     slide = s;
-    if (typeof s.k === 'number') {
-      idx = s.k;
-      setCount(idx);
-    }
+    if (typeof s.k === 'number') setCount(s.k);
     try { el.wait.hidden = true; } catch { /* ignore */ }
     render(s);
   }
@@ -170,25 +156,18 @@
 
   /* Maße kommen aus der Leitung und sind damit nicht vertrauenswürdig –
    * `safeDims` lässt Müll durchfallen, statt die Seite zu sprengen. */
-  function dimsOf(s) { return (F && F.safeDims(s)) || (F ? F.DEFAULT_DIMS : { w: 1000, h: 1414 }); }
+  function dimsOf(s) { return F.safeDims(s) || F.DEFAULT_DIMS; }
 
   /* Seite in den Schirm einpassen. Anders als im Hauptfenster (dort leitet
    * `measureFlow` die Breite aus der Höhe ab) wird hier gegen BEIDE Achsen
    * gerechnet – auf einem 16:9-Fernseher darf eine A4-Seite weder oben und
-   * unten noch seitlich abgeschnitten werden.
-   *
-   * `guard` schützt vor der Rechnung mit 0: die Bühne misst `inset: 0`, also
-   * den Sichtbereich – solange css/styles.css noch nicht angewendet ist, ist
-   * sie 0 hoch und fitPage liefert den Platzhalter 1×1. Genau das passiert, wenn
-   * die erste Folie schneller da ist als das Stylesheet. Deshalb wird
-   * zurückgestellt und nach dem Laden nachgeholt. */
-  function fit(guard) {
+   * unten noch seitlich abgeschnitten werden. */
+  function fit() {
     if (!slide) return;
     var d = dimsOf(slide);
     var root = el.root;
     var w = (root && root.clientWidth) || window.innerWidth || 0;
     var h = (root && root.clientHeight) || window.innerHeight || 0;
-    if (guard && !(w > 0 && h > 0)) { retryFit(); return; }
     var size = F.fitPage(d, w, h, 24);
     var page = el.page;
     if (!page) return;
@@ -197,24 +176,6 @@
     sizeCanvas(el.canvas, d);
     sizeCanvas(el.laser, d);
   }
-
-  /* Nachholen, sobald die Bühne wirklich eine Größe hat – in der Praxis kommt
-   * das mit dem Stylesheet oder dem ersten Bildlauf. */
-  function retryFit() {
-    if (fitPending) return;
-    fitPending = true;
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(function () {
-        fitPending = false;
-        var root = el.root;
-        if (root && root.clientWidth > 0 && root.clientHeight > 0) fit(false);
-        else setTimeout(function () { fitPending = false; fit(false); }, 120);
-      });
-    } else {
-      setTimeout(function () { fitPending = false; fit(false); }, 120);
-    }
-  }
-  var fitPending = false;
 
   function sizeCanvas(cv, d) {
     if (!cv) return null;
@@ -237,9 +198,17 @@
     return ctx;
   }
 
+  function clearCanvas(cv) {
+    var ctx = cv && cv.getContext('2d');
+    if (!ctx) return;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.restore();
+  }
+
   function render(s) {
-    var d = dimsOf(s);
-    fit(true);
+    fit();
 
     // Papier-Optik: die Klasse `.stage` plus die Vorlagen-Klassen des Dokuments
     // kommen aus css/styles.css, damit Schirm und Notizbuch gleich aussehen.
@@ -253,13 +222,8 @@
     // Tinte
     if (el.canvas) {
       var ctx = el.canvas.getContext('2d');
-      if (ctx) {
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, el.canvas.width, el.canvas.height);
-        ctx.restore();
-      }
-      if (Ink && Ink.drawStroke && Array.isArray(s.strokes)) {
+      clearCanvas(el.canvas);
+      if (Array.isArray(s.strokes)) {
         s.strokes.forEach(function (st) { try { Ink.drawStroke(ctx, st); } catch { /* kaputter Strich */ } });
       }
     }
@@ -323,8 +287,7 @@
     if (!laserEnabled) return;
     if (!d || !isFinite(d.nx) || !isFinite(d.ny)) return;
     var dim = dimsOf(slide);
-    if (Laser) trail = Laser.push(trail, { x: d.nx * dim.w, y: d.ny * dim.h, t: Date.now() });
-    else { trail.push({ x: d.nx * dim.w, y: d.ny * dim.h, t: Date.now() }); while (trail.length > 24) trail.shift(); }
+    trail = Laser.push(trail, { x: d.nx * dim.w, y: d.ny * dim.h, t: Date.now() });
     scheduleLaser();
   }
 
@@ -340,24 +303,20 @@
     if (!cv) return;
     var ctx = cv.getContext('2d');
     if (!ctx) return;
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, cv.width, cv.height);
-    ctx.restore();
+    clearCanvas(cv);
     var dim = dimsOf(slide);
     var now = Date.now();
-    var fade = (Laser && Laser.FADE_MS) || 700;
-    if (Laser) trail = Laser.prune(trail, now, fade);
-    else trail = trail.filter(function (p) { return (now - p.t) <= fade; });
+    var fade = Laser.FADE_MS;
+    trail = Laser.prune(trail, now, fade);
     if (!trail.length) return;
-    var col = (Laser && Laser.COLOR) || '#ff2211';
-    var dot = (Laser && Laser.DOT_R) || 9;
+    var col = Laser.COLOR;
+    var dot = Laser.DOT_R;
     ctx.save();
     ctx.lineWidth = Math.max(3, dim.w * 0.006);
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.strokeStyle = col;
     for (var i = 1; i < trail.length; i++) {
-      var a = Laser ? Laser.alphaFor(now - trail[i].t, fade) : 1 - (now - trail[i].t) / fade;
+      var a = Laser.alphaFor(now - trail[i].t, fade);
       if (a <= 0) continue;
       ctx.globalAlpha = a * 0.6;
       ctx.beginPath();
@@ -366,7 +325,7 @@
       ctx.stroke();
     }
     var head = trail[trail.length - 1];
-    var ha = Laser ? Laser.alphaFor(now - head.t, fade) : 1 - (now - head.t) / fade;
+    var ha = Laser.alphaFor(now - head.t, fade);
     if (ha > 0) {
       ctx.globalAlpha = ha;
       ctx.fillStyle = col;
@@ -381,14 +340,7 @@
   function clearLaser() {
     trail = [];
     if (laserRaf) { try { cancelAnimationFrame(laserRaf); } catch { /* ignore */ } laserRaf = 0; }
-    var cv = el.laser;
-    if (!cv) return;
-    var ctx = cv.getContext('2d');
-    if (!ctx) return;
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, cv.width, cv.height);
-    ctx.restore();
+    clearCanvas(el.laser);
   }
 
   function toggleLaser() {
@@ -425,9 +377,7 @@
   /* ---------------------------------------------------------------- Leiste */
 
   function wake() {
-    lastActivity = Date.now();
     if (el.bar) el.bar.hidden = false;
-    el.root && el.root.classList.remove('present-idle');
     if (barTimer) { try { clearTimeout(barTimer); } catch { /* ignore */ } }
     barTimer = setTimeout(function () {
       if (el.bar && count) el.bar.hidden = true;
@@ -495,14 +445,7 @@
     document.addEventListener('mousemove', wake);
     document.addEventListener('touchstart', wake, { passive: true });
 
-    window.addEventListener('resize', function () { fit(false); });
-    window.addEventListener('orientationchange', function () { fit(false); });
-    if (window.screen) {
-      try { window.screen.orientation && window.screen.orientation.addEventListener('change', function () { fit(false); }); } catch { /* ignore */ }
-    }
-    // Seitenwechsel im Hauptfenster erzwingen ein erneutes Einpassen (Schirm
-    // drehen, Fenstergröße ändern, Vollbild).
-    document.addEventListener('fullscreenchange', function () { fit(false); });
+    window.addEventListener('resize', fit);
 
     connect();
     wake();
@@ -512,8 +455,4 @@
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
-
-  if (typeof window !== 'undefined') {
-    window.FederwerkPresentView = { nav: nav, setBlack: setBlack, toggleLaser: toggleLaser, leave: leave, fit: fit };
-  }
 })();

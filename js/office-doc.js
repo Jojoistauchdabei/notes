@@ -22,15 +22,8 @@
     return prefix + '-' + Date.now().toString(36) + '-' + seq.toString(36);
   }
 
-  // Absatztypen, die in der Outline zaehlen (fuer die Seitenleiste).
-  const HEADING_TYPES = ['h1', 'h2', 'h3'];
-
   function isOfficeBook(b) {
     return !!(b && b.office && typeof b.office === 'object' && Object.hasOwn(KINDS, b.office.kind));
-  }
-
-  function kindOf(b) {
-    return isOfficeBook(b) ? b.office.kind : null;
   }
 
   /* Text ohne HTML. Federwerk hat stripHtml in js/app.js, das ist aber nicht
@@ -52,12 +45,6 @@
       .replace(/[ \t]+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
-  }
-
-  function escapeHtml(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   function block(type, html) {
@@ -97,10 +84,8 @@
         const t = b && BLOCK_TYPES.includes(b.type) ? b.type : 'p';
         return { id: (b && b.id) || uid('b'), type: t, html: String((b && b.html) || '') };
       });
-      if (!o.blocks.some((b) => String(b.html || '').trim())) {
-        // Eine komplett leere Liste laesst die Toolbar nicht greifen.
-        o.blocks = [block('p', '')];
-      }
+      // Trennlinien sind nicht editierbar: sonst gaebe es nichts zum Tippen.
+      if (o.blocks.every((b) => b.type === 'hr')) o.blocks.push(block('p', ''));
     } else if (o.kind === 'sheet') {
       if (!Array.isArray(o.sheets) || !o.sheets.length) {
         o.sheets = [{ id: uid('s'), name: 'Tabelle1', rows: 40, cols: 12, cells: {} }];
@@ -200,18 +185,23 @@
     return KINDS[kind] || 'Office';
   }
 
-  /* Outline fuer eine moegliche Seitenleiste (Stufe 2). */
-  function outline(book) {
-    if (!isOfficeBook(book) || book.office.kind !== 'doc') return [];
-    return (book.office.blocks || [])
-      .filter((b) => HEADING_TYPES.includes(b.type))
-      .map((b) => ({ id: b.id, level: Number(b.type.slice(1)), text: stripHtml(b.html) }));
+  /* Der Sync hat das geöffnete Dokument ersetzt: Die neuere Fassung bleibt im
+   * Original, der Stand des Editors (`changes`) kommt als Konflikt-Kopie dazu. */
+  function keepConflictCopy(book, changes) {
+    const sync = window.FederwerkSync;
+    const now = Date.now();
+    const copy = Object.assign(JSON.parse(JSON.stringify(book)), changes, { id: uid('k'), updatedAt: now });
+    copy.title = sync.makeConflictTitle(copy.title, now);
+    delete copy.cloudRowId;
+    state.books.unshift(copy);
+    sync.recordConflictCopies([{ id: copy.id, title: copy.title, at: now, sourceId: book.id }]);
+    return copy;
   }
 
   const OfficeDoc = {
-    KINDS, BLOCK_TYPES, HEADING_TYPES,
-    isOfficeBook, kindOf, create, normalize, plainText, stripHtml, escapeHtml,
-    wordCount, stats, kindLabel, outline, block,
+    KINDS, BLOCK_TYPES,
+    isOfficeBook, create, normalize, plainText, stripHtml,
+    wordCount, stats, kindLabel, block, keepConflictCopy,
   };
 
   if (typeof window !== 'undefined') window.FederwerkOfficeDoc = OfficeDoc;

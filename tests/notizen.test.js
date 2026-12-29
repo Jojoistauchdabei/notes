@@ -60,10 +60,10 @@ describe('Notizen.goodnotes Import/Export', async () => {
 describe('Notizen.goodnotes Export-Roundtrip', async () => {
 
   // Buch bauen wie buildBookFromGN in app.js (ohne DOM/Bilder)
-  function bookFromDoc() {
+  function bookFromDoc(d) {
     return {
-      title: doc.title,
-      pages: doc.pages.map(pg => {
+      title: d.title,
+      pages: d.pages.map(pg => {
         const m = GoodNotes.mapPage(pg);
         return {
           strokes: m.strokes,
@@ -75,7 +75,7 @@ describe('Notizen.goodnotes Export-Roundtrip', async () => {
   }
 
   it('import -> export -> import: inhalte ueberleben', async () => {
-    const book = bookFromDoc();
+    const book = bookFromDoc(doc);
     const zip = GoodNotes.exportGoodNotes(book);
     assert.ok(zip instanceof Uint8Array);
     assert.equal(zip[0], 0x50); // PK
@@ -104,16 +104,10 @@ describe('Notizen.goodnotes Export-Roundtrip', async () => {
   });
 
   it('zweiter roundtrip bleibt stabil', async () => {
-    const book = bookFromDoc();
+    const book = bookFromDoc(doc);
     const zip1 = GoodNotes.exportGoodNotes(book);
     const doc2 = GoodNotes.parseDocument(await GNZip.readZip(zip1), 'Notizen');
-    const book2 = {
-      title: doc2.title,
-      pages: doc2.pages.map(pg => {
-        const m = GoodNotes.mapPage(pg);
-        return { strokes: m.strokes, texts: m.texts.map(t => ({ x: t.x, y: t.y, html: t.html })), images: [] };
-      })
-    };
+    const book2 = bookFromDoc(doc2);
     const zip2 = GoodNotes.exportGoodNotes(book2);
     const doc3 = GoodNotes.parseDocument(await GNZip.readZip(zip2), 'Notizen');
     assert.equal(doc3.pages.length, 2);

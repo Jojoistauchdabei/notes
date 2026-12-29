@@ -8,9 +8,12 @@ test('IServ document cache walks Home and Wolke, updates, expires and clears',as
   t.after(()=>fs.rm(dir,{recursive:true,force:true}));
   let now=Date.now(),version=1;
   t.mock.method(Date,'now',()=>now);
+  const home=u=>path.join(dir,'home',u);
+  await fs.mkdir(home('alice'),{recursive:true});
+  await fs.writeFile(path.join(home('alice'),'.secret'),'test secret');
   const reads=[];
   const cache=require('../iserv-cache')({
-    file:u=>path.join(dir,u),
+    file:u=>path.join(dir,u),home,
     list:async(u,c,folder)=>({content:{data:{
       Files:[{name:{text:'Schule'},type:{id:'Folder'}}],
       'Files/Schule':[{name:'Blatt.pdf',date:version}],
@@ -23,7 +26,7 @@ test('IServ document cache walks Home and Wolke, updates, expires and clears',as
   assert.deepEqual(reads,['Wolke/Mail.txt','Files/Schule/Blatt.pdf']);
   assert.equal(String(await cache.get('alice','Wolke/Mail.txt')),'private data 1');
   assert.equal(await cache.get('bob','Wolke/Mail.txt'),undefined);
-  const person=path.join(dir,'documents','alice');
+  const person=path.join(home('alice'),'IServ');
   assert.equal(await fs.readFile(path.join(person,'Home','Schule','Blatt.pdf'),'utf8'),'private data 1');
   assert.equal(await fs.readFile(path.join(person,'Wolke','Mail.txt'),'utf8'),'private data 1');
   now+=610000;

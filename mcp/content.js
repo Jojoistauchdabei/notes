@@ -1,10 +1,11 @@
 'use strict';
 /* Federwerk MCP-Content-Helpers (DOM-frei, ohne Dependencies).
  *
- * Selbst-contained, damit es an drei Stellen läuft:
+ * Selbst-contained, damit es an vier Stellen läuft:
  *  1) mcpserver/index.js (Protokoll-Validierung),
  *  2) mcp/index.js (Appwrite Function – dort gibt es KEIN ../js/*),
- *  3) mcpserver/cli.js (lokales Demo-Backend).
+ *  3) mcpserver/cli.js (lokales Demo-Backend),
+ *  4) server/mcp.js (POST /api/mcp).
  *
  * Das Fassungsvermögen ist bewusst ein "MCP-lite":
  *  - Markdown <-> Seiten-HTML ist eine Teilmenge von js/markdown.js
@@ -17,10 +18,11 @@
  *
  * Content-Envelope (Appwrite notes.content):
  *  - v1 (Web-Client, Bestand): {v:1, pages} – nur Notizseiten.
- *  - v2 (MCP): {v:2, pages, kind, cards, deckOptions, reviewLog}.
- *  Alte Clients ignorieren v2-Zusatzfelder beim Lesen, würden sie beim
- *  nächsten Push aber verwerfen – Decks daher bevorzugt per MCP pflegen,
- *  bis js/appwrite-sync.js v2 persistiert.
+ *  - v2 (Decks): {v:2, pages, kind, cards, deckOptions, reviewLog}.
+ *  - v3 (Office/Zeichnung): {v:3, pages, office} bzw. {v:3, pages, drawing}.
+ *  Felder, die der MCP nicht selbst bearbeitet (office, drawing und alles
+ *  Unbekannte), trägt decodeContent() in `extra`; encodeContent() schreibt
+ *  sie unverändert zurück.
  */
 
 var OFFLOAD_BYTES = 40000;
@@ -33,40 +35,16 @@ var INLINE_MARKDOWN_MAX = 8000;
 var CONTENT_MAX_BYTES = 200000;
 var TITLE_MAX = 200;
 var BULK_CARDS_MAX = 100;
-var ROW_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,35}$/;
 
-function nowMs() { return Date.now(); }
-function nowIso(ms) {
-  try { return new Date(ms == null ? Date.now() : ms).toISOString(); }
-  catch { return new Date(0).toISOString(); }
-}
+function nowIso() { return new Date().toISOString(); }
 function num(v, fb) { var n = Number(v); return isFinite(n) ? n : fb; }
 
 function newId(prefix) {
-  var p = prefix || 'n';
-  try {
-    if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-      return p + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-    }
-  } catch { /* fallback */ }
-  try {
-    var c = require('crypto');
-    return p + c.randomBytes(8).toString('hex').slice(0, 12);
-  } catch { /* fallback */ }
-  return p + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  return (prefix || 'n') + require('crypto').randomUUID().replace(/-/g, '').slice(0, 12);
 }
 
-// Appwrite Row-ID: ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,35}$ – sonst mappen.
-function rowIdFor(id, prefix) {
-  var s = String(id || '');
-  if (ROW_ID_RE.test(s)) return s;
-  var clean = s.toLowerCase().replace(/[^a-z0-9._-]/g, '').replace(/^[^a-z0-9]+/, '');
-  return ((prefix || 'b') + (clean || 'doc')).slice(0, 36);
-}
-
-function normTitle(t, fallback) {
-  var s = String(t == null ? '' : t).trim().slice(0, TITLE_MAX);
-  return s || (fallback || 'Unbenannt');
+function normTitle(t) {
+  return String(t == null ? '' : t).trim().slice(0, TITLE_MAX) || 'Unbenannt';
 }
 
 function escHtml(s) {
@@ -110,7 +88,6 @@ function mdToHtmlLite(src) {
     var t = blk.trim();
     if (!t) return '';
     if (/^<(h[1-6]|ul|ol|pre|blockquote|hr)/i.test(t)) return t;
-    if (/^<li>/i.test(t)) return '<ul>' + t + '</ul>';
     return '<p>' + t.replace(/\n/g, '<br>') + '</p>';
   }).filter(Boolean);
   var out = parts.join('\n');
@@ -124,7 +101,6 @@ function htmlToMdLite(html) {
   s = s.replace(/<input[^>]*>/gi, function (im) {
     var dm = /data-marker="([ xX\/])"/.exec(im);
     var mk = dm ? dm[1].toLowerCase() : (/checked/i.test(im) ? 'x' : ' ');
-    if (mk === 'X') mk = 'x';
     return mk === 'x' ? '- [x] ' : '- [ ] ';
   });
   s = s.replace(/<li[^>]*>/gi, '- ');
@@ -155,11 +131,6 @@ function blankPage() {
 function contentToPages(content, format) {
   var fmt = String(format || 'markdown').toLowerCase();
   if (!content || !String(content).trim()) return [blankPage()];
-  if (fmt === 'pages') {
-    var pages = content && content.pages ? content.pages : content;
-    if (Array.isArray(pages) && pages.length) return pages;
-    return [blankPage()];
-  }
   var html = (fmt === 'html') ? String(content) : mdToHtmlLite(content);
   var page = blankPage();
   page.texts = [{ id: newId('t'), x: 0.08, y: 0.05, html: html }];
@@ -186,17 +157,6 @@ function stripTagsLite(h) {
   return String(h == null ? '' : h).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function pageText(p) {
-  var parts = [];
-  var texts = (p && Array.isArray(p.texts)) ? p.texts : [];
-  for (var i = 0; i < texts.length; i++) {
-    var t = texts[i];
-    var html = (t && typeof t.html === 'string') ? t.html : (typeof t === 'string' ? t : '');
-    if (html) parts.push(stripTagsLite(html));
-  }
-  return parts.join('\n');
-}
-
 function encodeContent(opts) {
   var o = opts || {};
   var pages = Array.isArray(o.pages) ? o.pages : [];
@@ -207,19 +167,20 @@ function encodeContent(opts) {
   var hasDeck = isDeck
     || (Array.isArray(o.cards) && o.cards.length > 0)
     || (Array.isArray(o.reviewLog) && o.reviewLog.length > 0);
-  if (!hasDeck) return JSON.stringify({ v: 1, pages: pages });
-  return JSON.stringify({
-    v: 2,
-    pages: pages,
+  var extra = (o.extra && typeof o.extra === 'object') ? o.extra : {};
+  var base = extra.office || extra.drawing ? 3 : hasDeck ? 2 : 1;
+  var envelope = Object.assign({ v: base, pages: pages }, extra, { v: Math.max(base, num(extra.v, 0)) });
+  if (!hasDeck) return JSON.stringify(o.kind === 'pdf' ? Object.assign(envelope, { kind: 'pdf' }) : envelope);
+  return JSON.stringify(Object.assign(envelope, {
     kind: 'flashcards',
     cards: Array.isArray(o.cards) ? o.cards.map(function (c) { return normalizeCard(c); }) : [],
     deckOptions: normalizeDeckOptions(o.deckOptions),
     reviewLog: normalizeReviewLog(o.reviewLog),
-  });
+  }));
 }
 
 function decodeContent(contentStr) {
-  var out = { pages: [], kind: 'notebook', cards: [], deckOptions: null, reviewLog: [] };
+  var out = { pages: [], kind: 'notebook', cards: [], deckOptions: null, reviewLog: [], extra: {} };
   if (!contentStr) return out;
   var p = null;
   try { p = JSON.parse(contentStr); } catch { return out; }
@@ -227,28 +188,19 @@ function decodeContent(contentStr) {
   if (Array.isArray(p.pages)) out.pages = p.pages;
   else if (Array.isArray(p)) out.pages = p;
   if (p.kind === 'flashcards' || p.kind === 'deck') out.kind = 'flashcards';
+  else if (p.kind === 'pdf') out.kind = 'pdf';
   if (Array.isArray(p.cards)) out.cards = p.cards;
   if (p.deckOptions && typeof p.deckOptions === 'object') out.deckOptions = p.deckOptions;
   if (Array.isArray(p.reviewLog)) out.reviewLog = p.reviewLog;
+  if (!Array.isArray(p)) {
+    out.extra = Object.assign({}, p);
+    ['pages', 'cards', 'deckOptions', 'reviewLog'].forEach(function (key) { delete out.extra[key]; });
+    if (['notebook', 'flashcards', 'deck', 'pdf'].indexOf(p.kind) >= 0) delete out.extra.kind;
+  }
   return out;
 }
 
-function docText(doc) {
-  var parts = [];
-  if (doc && doc.title) parts.push(String(doc.title));
-  var md = pagesToMarkdown(doc && doc.pages);
-  if (md) parts.push(md);
-  var cards = (doc && Array.isArray(doc.cards)) ? doc.cards : [];
-  for (var i = 0; i < cards.length; i++) {
-    var c = cards[i] || {};
-    if (c.front) parts.push(stripTagsLite(c.front));
-    if (c.back) parts.push(stripTagsLite(c.back));
-  }
-  return parts.join('\n');
-}
-
-function snippetFor(text, tokens, maxLen) {
-  maxLen = maxLen || 160;
+function snippetFor(text, tokens) {
   var low = String(text || '').toLowerCase();
   var ix = -1;
   for (var i = 0; i < tokens.length; i++) {
@@ -256,10 +208,10 @@ function snippetFor(text, tokens, maxLen) {
     if (at >= 0 && (ix < 0 || at < ix)) ix = at;
   }
   var flat = String(text || '').replace(/\s+/g, ' ').trim();
-  if (flat.length <= maxLen) return flat;
-  if (ix < 0) return flat.slice(0, maxLen) + ' …';
+  if (flat.length <= 160) return flat;
+  if (ix < 0) return flat.slice(0, 160) + ' …';
   var from = Math.max(0, ix - 60);
-  return (from > 0 ? '… ' : '') + flat.slice(from, from + maxLen) + ' …';
+  return (from > 0 ? '… ' : '') + flat.slice(from, from + 160) + ' …';
 }
 
 /* Row (Appwrite) <-> Doc (MCP) */
@@ -281,9 +233,8 @@ function docFromRow(row, opts) {
     doc.truncated = md.length > INLINE_MARKDOWN_MAX + 500;
   }
   if (dec.kind === 'flashcards') {
-    var max = Math.max(1, Math.min(200, num(o.cardsLimit, 200)));
-    doc.cards = dec.cards.slice(0, max).map(function (c) { return normalizeCard(c); });
-    doc.cardsTruncated = dec.cards.length > max;
+    doc.cards = dec.cards.slice(0, 200).map(function (c) { return normalizeCard(c); });
+    doc.cardsTruncated = dec.cards.length > 200;
     doc.cardsTotal = dec.cards.length;
     doc.deckOptions = normalizeDeckOptions(dec.deckOptions);
   }
@@ -298,8 +249,9 @@ function rowDataFromDocParts(parts, userId, existing) {
     cards: parts.cards !== undefined ? parts.cards : ex.cards,
     deckOptions: parts.deckOptions !== undefined ? parts.deckOptions : ex.deckOptions,
     reviewLog: parts.reviewLog !== undefined ? parts.reviewLog : ex.reviewLog,
+    extra: parts.extra !== undefined ? parts.extra : ex.extra,
   });
-  var t = nowMs();
+  var t = nowIso();
   return {
     content: content,
     data: {
@@ -308,8 +260,8 @@ function rowDataFromDocParts(parts, userId, existing) {
       content: content,
       contentFileId: ex.contentFileId || null,
       folderId: parts.folderId !== undefined ? (parts.folderId || null) : (ex.folderId || null),
-      createdAt: ex.createdAt || nowIso(t),
-      updatedAt: nowIso(t),
+      createdAt: ex.createdAt || t,
+      updatedAt: t,
       deletedAt: null,
     },
   };
@@ -319,7 +271,6 @@ function rowDataFromDocParts(parts, userId, existing) {
 
 var EASE_START = 2.5, EASE_MIN = 1.3, EASE_MAX = 2.8;
 var AGAIN_DELAY_MS = 10 * 60 * 1000, DAY_MS = 24 * 60 * 60 * 1000;
-var GRADES = ['again', 'hard', 'good', 'easy'];
 var GRADE_Q = { again: 0, hard: 3, good: 4, easy: 5 };
 
 function clampEase(e) {
@@ -339,7 +290,7 @@ function normalizeGrade(g) {
 }
 
 function newCard(front, back, t) {
-  t = (typeof t === 'number' && isFinite(t)) ? t : nowMs();
+  t = (typeof t === 'number' && isFinite(t)) ? t : Date.now();
   return {
     id: newId('c'), front: String(front == null ? '' : front), back: String(back == null ? '' : back),
     frontImg: null, backImg: null, createdAt: t, updatedAt: t,
@@ -349,7 +300,7 @@ function newCard(front, back, t) {
 }
 
 function normalizeCard(card, t) {
-  t = (typeof t === 'number' && isFinite(t)) ? t : nowMs();
+  t = (typeof t === 'number' && isFinite(t)) ? t : Date.now();
   if (!card || typeof card !== 'object') return newCard('', '', t);
   var c = card;
   if (typeof c.id !== 'string' || !c.id) c.id = newId('c');
@@ -421,7 +372,7 @@ function previewIntervals(card) {
 function gradeCardInPlace(card, grade, t) {
   var g = normalizeGrade(grade);
   if (!g || !card || typeof card !== 'object') return null;
-  t = (typeof t === 'number' && isFinite(t)) ? t : nowMs();
+  t = (typeof t === 'number' && isFinite(t)) ? t : Date.now();
   normalizeCard(card, t);
   var q = GRADE_Q[g];
   if (g === 'again') {
@@ -440,12 +391,12 @@ function gradeCardInPlace(card, grade, t) {
 
 function isDue(card, t) {
   if (!card || card.suspended) return false;
-  t = (typeof t === 'number' && isFinite(t)) ? t : nowMs();
+  t = (typeof t === 'number' && isFinite(t)) ? t : Date.now();
   return num(card.due, 0) <= t;
 }
 
 function deckStats(cards, reviewLog, t) {
-  t = (typeof t === 'number' && isFinite(t)) ? t : nowMs();
+  t = (typeof t === 'number' && isFinite(t)) ? t : Date.now();
   var list = Array.isArray(cards) ? cards : [];
   var s = { total: list.length, active: 0, suspended: 0, fresh: 0, due: 0, learned: 0, leeches: 0, accuracy: null };
   var ok = 0, all = 0;
@@ -475,16 +426,14 @@ function deckStats(cards, reviewLog, t) {
   }
   // Streak aus reviewLog (aufeinanderfolgende Tage bis heute/gestern).
   s.streak = 0;
-  try {
-    var days = {};
-    normalizeReviewLog(reviewLog).forEach(function (e) {
-      var dk = new Date(e.t); dk.setHours(0, 0, 0, 0);
-      days[dk.getTime()] = true;
-    });
-    var cur = new Date(t); cur.setHours(0, 0, 0, 0);
-    if (!days[cur.getTime()]) cur = new Date(cur.getTime() - DAY_MS);
-    while (days[cur.getTime()]) { s.streak++; cur = new Date(cur.getTime() - DAY_MS); }
-  } catch { /* streak bleibt 0 */ }
+  var days = {};
+  normalizeReviewLog(reviewLog).forEach(function (e) {
+    var dk = new Date(e.t); dk.setHours(0, 0, 0, 0);
+    days[dk.getTime()] = true;
+  });
+  var cur = new Date(t); cur.setHours(0, 0, 0, 0);
+  if (!days[cur.getTime()]) cur = new Date(cur.getTime() - DAY_MS);
+  while (days[cur.getTime()]) { s.streak++; cur = new Date(cur.getTime() - DAY_MS); }
   return s;
 }
 
@@ -523,7 +472,7 @@ function parseQueryLite(q) {
       var op = null, val = text;
       var cm = /^(file|path|tag|task-todo|task-done|task):(.*)$/i.exec(text);
       if (cm) { op = cm[1].toLowerCase(); val = cm[2]; }
-      tokens.push({ text: val.toLowerCase(), negated: neg, op: op, raw: text });
+      tokens.push({ text: val.toLowerCase(), negated: neg, op: op });
     }
     return tokens;
   }).filter(function (g) { return g.length > 0; });
@@ -561,7 +510,7 @@ function matchDoc(doc, groups) {
       } else if (tk.text.charAt(0) === '#') {
         var nt = tk.text.slice(1);
         hit = tags.some(function (t) { return t.indexOf(nt) === 0; });
-        w = hit && title.indexOf(tk.text) >= 0 ? 10 : 5;
+        w = 5;
         if (title.indexOf(tk.text) >= 0) { hit = true; w = 10; }
       } else {
         var inTitle = title.indexOf(tk.text) >= 0;
@@ -608,8 +557,6 @@ var WIKILINK_RE = /\[\[([^\]]+)\]\]/g;
 function extractWikilinks(input) {
   var out = [];
   var s = String(input == null ? '' : input);
-  if (!s) return out;
-  WIKILINK_RE.lastIndex = 0;
   var m;
   while ((m = WIKILINK_RE.exec(s)) !== null) {
     var inner = m[1];
@@ -679,10 +626,6 @@ function checkContentBytes(contentStr) {
   }
 }
 function checkCards(cards, required) {
-  if (cards === undefined) {
-    if (required) throw new Error('cards fehlt (Array aus {front, back})');
-    return [];
-  }
   if (!Array.isArray(cards)) throw new Error('cards muss ein Array sein');
   if (!cards.length && required) throw new Error('cards ist leer');
   if (cards.length > BULK_CARDS_MAX) throw new Error('max ' + BULK_CARDS_MAX + ' Karten pro Aufruf');
@@ -696,13 +639,13 @@ module.exports = {
   OFFLOAD_BYTES: OFFLOAD_BYTES, INLINE_ROW_MAX: INLINE_ROW_MAX,
   INLINE_MARKDOWN_MAX: INLINE_MARKDOWN_MAX,
   TITLE_MAX: TITLE_MAX, BULK_CARDS_MAX: BULK_CARDS_MAX,
-  nowMs: nowMs, nowIso: nowIso, newId: newId, rowIdFor: rowIdFor, normTitle: normTitle,
+  nowIso: nowIso, newId: newId, normTitle: normTitle,
   escHtml: escHtml, mdToHtmlLite: mdToHtmlLite, htmlToMdLite: htmlToMdLite,
   blankPage: blankPage, contentToPages: contentToPages, pagesToMarkdown: pagesToMarkdown,
-  stripTagsLite: stripTagsLite, pageText: pageText,
-  encodeContent: encodeContent, decodeContent: decodeContent, docText: docText, snippetFor: snippetFor,
+  stripTagsLite: stripTagsLite,
+  encodeContent: encodeContent, decodeContent: decodeContent, snippetFor: snippetFor,
   docFromRow: docFromRow, rowDataFromDocParts: rowDataFromDocParts,
-  GRADES: GRADES, normalizeGrade: normalizeGrade, newCard: newCard, normalizeCard: normalizeCard,
+  normalizeGrade: normalizeGrade, newCard: newCard, normalizeCard: normalizeCard,
   normalizeDeckOptions: normalizeDeckOptions, normalizeReviewLog: normalizeReviewLog,
   previewIntervals: previewIntervals, gradeCardInPlace: gradeCardInPlace, isDue: isDue, deckStats: deckStats,
   extractTagsLite: extractTagsLite, extractTasksLite: extractTasksLite,

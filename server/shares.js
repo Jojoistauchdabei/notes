@@ -4,13 +4,8 @@
  * Freigabe-Code ist die Zeilen-ID (wie bisher s + 11 Zeichen), damit ein
  * geteilter Link keine zweite Zuordnung braucht.
  *
- * Der Sicherheitskern dieser Datei ist readShare() plus appendEvent(). In
- * Appwrite hat das eine Function erzwungen (functions/share-events-guard):
- * share_events waren fuer jeden angemeldeten Nutzer lesbar, aber nur ueber
- * eine Function beschreibbar, die Session und Freigabestatus selbst prueft.
- * Hier laeuft beides im selben Prozess - die Pruefung ist damit nicht mehr
- * von einem erreichbaren Nebenpfad abhaengig, sondern vom einen Weg, den der
- * Code auch wirklich nimmt.
+ * Der Sicherheitskern dieser Datei ist readShare() plus appendEvent(): jedes
+ * Event geht durch dieselbe Pruefung von Session und Freigabestatus.
  *
  * ---- Warum eine geteilte Datenbank ----
  * Freigaben sind die einzige Datenklasse, die nutzeruebergreifend ist: der
@@ -80,21 +75,13 @@ function shareCode() {
     if (bytes[i] >= CODE_REJECT_AT) continue;
     out += CODE_ALPHABET[bytes[i] % 36];
   }
-  // 32 Zufallsbytes reichen fuer 11 Zeichen praktisch immer; die Schleife
-  // kann theoretisch zu kurz bleiben, dann wird schlicht neu gewuerfelt.
-  return out.length === 11 ? 's' + out : 's' + crypto.randomBytes(9).toString('hex').slice(0, 11);
+  return 's' + out;
 }
-
-// Der Client-Pfad. server/test/share-code.test.js haelt beides zusammen.
-const CODE_RE = /^s[a-z0-9]{11}$/;
-
-const ensure = () => db.social();
 
 function bad(msg) { const e = new Error(msg); e.status = 400; return e; }
 function forbidden(msg) { const e = new Error(msg || 'Kein Zugriff.'); e.status = 403; return e; }
 
 function rowToShare(r) {
-  if (!r) return null;
   return {
     shareId: r.share_id,
     bookId: r.book_id,
@@ -114,7 +101,7 @@ function rowToShare(r) {
 /* Freigabe lesen. Erlaubt fuer jeden angemeldeten Nutzer, sofern sie nicht
  * abgelaufen oder widerrufen ist - so war es auch vorher (read("users")). */
 function readShare(userId, shareId) {
-  const s = ensure().prepare('SELECT * FROM shares WHERE share_id = ?').get(String(shareId || ''));
+  const s = db.social().prepare('SELECT * FROM shares WHERE share_id = ?').get(String(shareId || ''));
   if (!s) { const e = new Error('Freigabe nicht gefunden.'); e.status = 404; throw e; }
   const share = rowToShare(s);
   if (share.revoked) throw forbidden('Diese Freigabe wurde widerrufen.');
@@ -129,7 +116,7 @@ function ownShare(userId, shareId) {
 }
 
 function create(userId, input) {
-  const d = ensure();
+  const d = db.social();
   const bookId = String((input && input.bookId) || '');
   if (!bookId || bookId.length > 64) throw bad('bookId fehlt.');
   const mode = (input && input.mode) === 'edit' ? 'edit' : 'read';
@@ -155,7 +142,7 @@ function create(userId, input) {
 
 function patch(userId, shareId, input) {
   const cur = ownShare(userId, shareId);
-  const d = ensure();
+  const d = db.social();
   const now = Date.now();
   const mode = input && input.mode ? (input.mode === 'edit' ? 'edit' : 'read') : cur.mode;
   const revoked = input && input.revoked !== undefined ? (input.revoked ? 1 : 0) : (cur.revoked ? 1 : 0);
@@ -168,13 +155,18 @@ function patch(userId, shareId, input) {
 
 function revoke(userId, shareId) {
   const cur = ownShare(userId, shareId);
-  ensure().prepare('UPDATE shares SET revoked = 1, updated_at = ? WHERE share_id = ?')
+  db.social().prepare('UPDATE shares SET revoked = 1, updated_at = ? WHERE share_id = ?')
     .run(Date.now(), cur.shareId);
   return { shareId: cur.shareId, revoked: true };
 }
 
+function revokeAll(userId) {
+  db.social().prepare('UPDATE shares SET revoked = 1, updated_at = ? WHERE owner_id = ? AND revoked = 0')
+    .run(Date.now(), userId);
+}
+
 function listOwned(userId) {
-  return ensure().prepare('SELECT * FROM shares WHERE owner_id = ? ORDER BY created_at DESC')
+  return db.social().prepare('SELECT * FROM shares WHERE owner_id = ? ORDER BY created_at DESC')
     .all(userId).map(rowToShare);
 }
 
@@ -200,7 +192,7 @@ function appendEvent(userId, shareId, input) {
     : JSON.stringify((input && input.payload) || {});
   if (Buffer.byteLength(payload, 'utf8') > MAX_PAYLOAD) throw bad('Ereignis zu gross.');
 
-  const d = ensure();
+  const d = db.social();
   const now = Date.now();
   d.prepare(
     'INSERT INTO share_events (share_id, user_id, user_name, user_color, kind, payload, created_at) VALUES (?,?,?,?,?,?,?)'
@@ -224,7 +216,7 @@ function appendEvent(userId, shareId, input) {
 function events(userId, shareId, afterSeq, limit) {
   const share = readShare(userId, shareId);
   const lim = Math.min(Math.max(Number(limit) || 200, 1), 1000);
-  const rows = ensure().prepare(
+  const rows = db.social().prepare(
     'SELECT seq, share_id, user_id, user_name, user_color, kind, payload, created_at FROM share_events WHERE share_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?'
   ).all(share.shareId, Number(afterSeq) || 0, lim);
   return rows.map((r) => ({
@@ -239,13 +231,7 @@ function events(userId, shareId, afterSeq, limit) {
   }));
 }
 
-const cursor = (userId, shareId) => {
-  const share = readShare(userId, shareId);
-  const r = ensure().prepare('SELECT max(seq) AS m FROM share_events WHERE share_id = ?').get(share.shareId);
-  return r && r.m ? r.m : 0;
-};
-
 module.exports = {
-  ensure, create, readShare, ownShare, patch, revoke, appendEvent,
-  events, cursor, listOwned, rowToShare, KINDS,
+  create, readShare, patch, revoke, revokeAll, appendEvent,
+  events, listOwned, KINDS,
 };

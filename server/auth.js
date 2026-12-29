@@ -17,6 +17,9 @@
 const crypto = require('crypto');
 const db = require('./db.js');
 const { createLimiter } = require('./ratelimit.js');
+const events = require('./events.js');
+const mobile = require('./mobile.js');
+const shares = require('./shares.js');
 
 const SESSION_DAYS = Number(process.env.FW_SESSION_DAYS || 90);
 const COOKIE = 'fw_session';
@@ -60,6 +63,7 @@ const registerLimiter = createLimiter({
   maxEntries: Number(process.env.FW_RATELIMIT_MAX_ENTRIES || 10000),
 });
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const normMail = (v) => String(v || '').trim().toLowerCase();
 
 function loginKeys(email, clientIp) {
@@ -106,14 +110,14 @@ function verifyPassword(password, hash, salt) {
 const tokenHash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 
 function validateCredentials(email, password) {
-  const e = String(email || '').trim().toLowerCase();
+  const e = normMail(email);
   const p = String(password || '');
   if (!e || !p) throw httpError(400, 'E-Mail und Passwort erforderlich.');
   // Gleiche Obergrenze wie im Client (js/appwrite-files.js:validateRegister),
   // damit die Validierung nicht von der Seite des Clients abhaengt.
   if (p.length < 8) throw httpError(400, 'Passwort muss mindestens 8 Zeichen haben.');
   if (p.length > 512) throw httpError(400, 'Passwort ist zu lang.');
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw httpError(400, 'Ungültige E-Mail-Adresse.');
+  if (!EMAIL_RE.test(e)) throw httpError(400, 'Ungültige E-Mail-Adresse.');
   return { email: e, password: p };
 }
 
@@ -151,26 +155,42 @@ function createUser(email, password, name, clientIp) {
   }
 }
 
-function getUserByEmail(email) {
-  const row = db.auth().prepare('SELECT id, email, name FROM users WHERE email = ?').get(normMail(email));
-  return row ? { id: row.id, email: row.email, name: row.name } : null;
-}
+const randomPassword = () => hashPassword(crypto.randomBytes(48).toString('hex'));
 
+/* Konto zu einer Adresse, die der SSO-Anbieter bestaetigt hat.
+ *
+ * Die Registrierung mit Passwort prueft die Adresse nicht: das Konto kann
+ * jemand anderes angelegt haben. Beim ersten SSO-Login verlieren deshalb alle
+ * bisherigen Zugaenge ihre Gueltigkeit. Notizen bleiben, und der Inhaber der
+ * Adresse kommt ueber SSO jederzeit hinein. */
 function createFederatedUser(email, name) {
   const normalized = normMail(email);
-  if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) throw httpError(400, 'Ungültige E-Mail-Adresse.');
-  const existing = getUserByEmail(normalized);
-  if (existing) return existing;
-  const salt = crypto.randomBytes(16).toString('hex');
-  const { hash } = hashPassword(crypto.randomBytes(48).toString('hex'), salt);
-  const id = 'u_' + crypto.randomBytes(12).toString('hex');
-  try {
-    db.auth().prepare('INSERT INTO users (id, email, name, pass_hash, pass_salt, created_at) VALUES (?,?,?,?,?,?)')
-      .run(id, normalized, String(name || '').slice(0, 128), hash, salt, Date.now());
-  } catch (error) {
-    if (!String(error.message).includes('UNIQUE')) throw error;
+  if (!EMAIL_RE.test(normalized)) throw httpError(400, 'Ungültige E-Mail-Adresse.');
+  const a = db.auth();
+  const row = a.prepare('SELECT id, email_verified_at FROM users WHERE email = ?').get(normalized);
+  if (!row) {
+    const { hash, salt } = randomPassword();
+    const id = 'u_' + crypto.randomBytes(12).toString('hex');
+    const now = Date.now();
+    a.prepare('INSERT INTO users (id, email, name, pass_hash, pass_salt, created_at, email_verified_at) VALUES (?,?,?,?,?,?,?)')
+      .run(id, normalized, String(name || '').slice(0, 128), hash, salt, now, now);
+    return getUser(id);
   }
-  return getUserByEmail(normalized);
+  if (!row.email_verified_at) revokeAccess(row.id);
+  return getUser(row.id);
+}
+
+/* email_verified_at kommt zuletzt: bricht vorher etwas ab, laeuft beim
+ * naechsten SSO-Login alles noch einmal. */
+function revokeAccess(userId) {
+  mobile.dropCodes(userId);
+  shares.revokeAll(userId);
+  const { hash, salt } = randomPassword();
+  const a = db.auth();
+  a.prepare('UPDATE users SET pass_hash = ?, pass_salt = ? WHERE id = ?').run(hash, salt, userId);
+  a.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+  events.disconnect(userId);
+  a.prepare('UPDATE users SET email_verified_at = ? WHERE id = ?').run(Date.now(), userId);
 }
 
 function getUser(id) {
@@ -224,13 +244,7 @@ function issue(userId, userAgent) {
   return { token, user: getUser(userId) };
 }
 
-/* Loescht alle abgelaufenen Sessions und gibt die Anzahl zurueck.
- *
- * Bewusst eigenstaendig und exportiert, damit server/index.js sie entweder
- * direkt beim Start oder in einem Intervall aufrufen kann (z.B. stuendlich
- * per setInterval). Hier wird sie NICHT eingebunden - das gehoert in den
- * Server, der die Lebensdauer des Prozesses kennt.
- */
+/* Loescht alle abgelaufenen Sessions und gibt die Anzahl zurueck. */
 function purgeSessions() {
   const r = db.auth().prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
   return r.changes;
@@ -283,7 +297,7 @@ function cookieHeader(token, maxAgeSeconds) {
 const clearCookie = () => cookieHeader('', 0);
 
 module.exports = {
-  COOKIE, createUser, createFederatedUser, getUser, getUserByEmail, login, logout, resolve,
+  COOKIE, createUser, createFederatedUser, getUser, login, logout, resolve,
   issue, parseCookies, cookieHeader, clearCookie, httpError, validateCredentials,
   purgeSessions,
   /* Nur fuer Tests und Diagnose: die Limiter selbst und ein Zuruecksetzen.

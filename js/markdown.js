@@ -6,9 +6,6 @@
  *   ul/ol, Links/Autolinks, Code, ==highlight==, %%Kommentar%% (unsichtbar),
  *   [[Wikilinks]] (als Text erhalten), Tasks "- [ ]", Callouts "> [!note]").
  * - htmlToMd: Editor-HTML (contenteditable) -> Markdown-Quelle.
- * - isMarkdown: Heuristik, ob ein String Markdown-Quelle ist (HTML -> false,
- *   damit alte HTML-Textboxen unverändert laden und nur beim Toggle
- *   konvertiert wird).
  * - Kein Eval, kein CDN, kein Crash bei kaputter Syntax (Plain-Text-Fallback).
  */
 var GrimoireMarkdown = (function () {
@@ -164,8 +161,7 @@ var GrimoireMarkdown = (function () {
         var items = [];
         var hasTask = false;
         while (i < lines.length && /^\s*[*+-]\s+/.test(lines[i])) {
-          var um = lines[i].match(/^\s*[*+-]\s+(.*)$/);
-          var content = um ? um[1] : '';
+          var content = lines[i].match(/^\s*[*+-]\s+(.*)$/)[1];
           var tm = content.match(/^\[([ xX\/])\]\s*(.*)$/);
           if (tm) { hasTask = true; items.push({ task: true, marker: tm[1], text: tm[2] }); }
           else items.push({ task: false, text: content });
@@ -231,12 +227,7 @@ var GrimoireMarkdown = (function () {
     t = t.replace(/<(code|tt)[^>]*>([\s\S]*?)<\/(code|tt)>/gi, function (m, o, inner) {
       return '`' + stripTags(inner) + '`';
     });
-    t = t.replace(/<input[^>]*type="checkbox"[^>]*>/gi, function (im) {
-      var dmm = im.match(/data-marker="([ xX\/])"/);
-      var mk = dmm ? dmm[1].toLowerCase() : (/checked/i.test(im) ? 'x' : ' ');
-      if (mk === 'X') mk = 'x';
-      return '[' + mk + '] ';
-    });
+    t = t.replace(/<input[^>]*type="checkbox"[^>]*>/gi, function (im) { return '[' + checkboxMarker(im) + '] '; });
     // Wikilink-Spans -> reiner [[...]]-Text; sonstige Spans/Fonts/Unterstrichen -> Inhalt
     t = t.replace(/<span[^>]*class="[^"]*wikilink[^"]*"[^>]*>([\s\S]*?)<\/span>/gi, '$1');
     t = t.replace(/<(span|font|u)[^>]*>([\s\S]*?)<\/\1>/gi, '$2');
@@ -248,7 +239,7 @@ var GrimoireMarkdown = (function () {
   function checkboxMarker(inputHtml) {
     var dmm = String(inputHtml).match(/data-marker="([ xX\/])"/);
     var mk = dmm ? dmm[1].toLowerCase() : (/checked/i.test(String(inputHtml)) ? 'x' : ' ');
-    return mk === 'X' ? 'x' : mk;
+    return mk;
   }
 
   /* ---------- htmlToMd ---------- */
@@ -322,45 +313,9 @@ var GrimoireMarkdown = (function () {
     return cleaned.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
   }
 
-  /* ---------- isMarkdown ---------- */
-  var MD_PATTERNS = [
-    /^#{1,3}\s+\S/m,
-    /\*\*[^*\n]+\*\*/,
-    /(^|[^\w*])\*[^*\n]+\*([^\w*]|$)/,
-    /__[^_\n]+__/,
-    /(^|[^\w])_[^_\n]+_([^\w]|$)/,
-    /~~[^~\n]+~~/,
-    /==[^=\n]+==/,
-    /`[^`\n]+`/,
-    /```/,
-    /^\s*[-*+]\s+\[[ xX\/]\]/m,
-    /^\s*([-*+]\s+|\d+[.)]\s+)\S/m,
-    /\[[^\]\n]+\]\([^)\s]+\)/,
-    /\[\[[^\[\]\n]+\]\]/,
-    /^>\s*\[!/m,
-    /^>/m,
-    /%%[^%]+%%/,
-    /^\s*---\s*$/m
-  ];
-
-  function isMarkdown(src) {
-    if (src == null) return false;
-    var t = String(src);
-    if (!t.trim()) return false;
-    // Gerendertes/gespeichertes Editor-HTML ist kein Markdown (alte Boxen laden unveraendert).
-    if (/<\/(p|div|h[1-6]|ul|ol|li|table|blockquote)>/i.test(t)) return false;
-    for (var k = 0; k < MD_PATTERNS.length; k++) {
-      if (MD_PATTERNS[k].test(t)) return true;
-    }
-    return false;
-  }
-
   return {
     mdToHtml: mdToHtml,
-    htmlToMd: htmlToMd,
-    markdownToHtml: mdToHtml,
-    htmlToMarkdown: htmlToMd,
-    isMarkdown: isMarkdown
+    htmlToMd: htmlToMd
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = GrimoireMarkdown;

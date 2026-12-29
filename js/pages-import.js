@@ -10,7 +10,6 @@
   'use strict';
 
   const MAX_IMAGE_LONG_EDGE = 1600;
-  const PDF_TARGET_W = 1000;
   const OFFLINE_PHRASE = 'PDF-Hintergrund offline nicht ladbar';
 
   /* ---------- Seitenformate: unterschiedlich große Seiten in einem Dokument ----------
@@ -122,63 +121,8 @@
     return { w: Math.max(1, Math.round(w * dpr)), h: Math.max(1, Math.round(h * dpr)), dpr };
   }
 
-  function optimizer() {
-    try {
-      if (typeof window !== 'undefined' && window.FederwerkOptimize) return window.FederwerkOptimize;
-      if (typeof globalThis !== 'undefined' && globalThis.FederwerkOptimize) return globalThis.FederwerkOptimize;
-    } catch { /* ignore */ }
-    return null;
-  }
-
-  /* Bild-dataURL beim Import komprimieren (Seiten-Kontext, Aufgabe 4).
-   * Nutzt die zentrale Lib, fällt ohne Canvas/Lib auf das Original zurück.
-   * Rein aufrufbar, DOM-frei testbar (Fallback-Pfad ohne Canvas). */
-  async function compressImageDataUrl(dataUrl, context) {
-    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return dataUrl;
-    try {
-      const O = optimizer();
-      if (O && O.downscaleDataUrl) return await O.downscaleDataUrl(dataUrl, context || 'page');
-    } catch { /* ignore, Fallback unten */ }
-    return dataUrl;
-  }
-
   function isFiniteNum(n) {
     return typeof n === 'number' && isFinite(n);
-  }
-
-  /* Skalierungsfaktor, damit lange Kante <= limit (nie hochskalieren). */
-  function scaleForLongEdge(w, h, limit) {
-    limit = limit || MAX_IMAGE_LONG_EDGE;
-    if (!isFiniteNum(w) || !isFiniteNum(h) || w <= 0 || h <= 0) return 1;
-    if (!isFiniteNum(limit) || limit <= 0) return 1;
-    const longest = Math.max(w, h);
-    if (longest <= limit) return 1;
-    return limit / longest;
-  }
-
-  /* Zielgröße (gerundet, mind. 1px) für Limit der langen Kante. */
-  function scaledSizeForLimit(w, h, limit) {
-    limit = limit || MAX_IMAGE_LONG_EDGE;
-    const sc = scaleForLongEdge(w, h, limit);
-    return {
-      w: Math.max(1, Math.round(w * sc)),
-      h: Math.max(1, Math.round(h * sc)),
-      scale: sc,
-    };
-  }
-
-  /* Contain-Fit: Quelle proportional in Ziel-Rechteck einpassen (z. B. Canvas).
-   * Gibt { w, h, scale, dx, dy } zurück (dx/dy = zentrierte Offsets im Ziel).
-   * Skaliert auch hoch (für Thumbnails); ungültige Eingaben -> Nullen. */
-  function calcContainSize(srcW, srcH, dstW, dstH) {
-    if (!isFiniteNum(srcW) || !isFiniteNum(srcH) || srcW <= 0 || srcH <= 0 ||
-        !isFiniteNum(dstW) || !isFiniteNum(dstH) || dstW <= 0 || dstH <= 0) {
-      return { w: 0, h: 0, scale: 0, dx: 0, dy: 0 };
-    }
-    const scale = Math.min(dstW / srcW, dstH / srcH);
-    const w = srcW * scale;
-    const h = srcH * scale;
-    return { w, h, scale, dx: (dstW - w) / 2, dy: (dstH - h) / 2 };
   }
 
   function genId() {
@@ -189,27 +133,11 @@
   }
 
   /* Neues leeres Seitenmodell (Ink leer, Layer-Trennung: bg separat).
-   * opts: undefined | string (wird als id genutzt, leer -> generieren)
-   *     | { id?, bg?, title?, size? } (title wird als optionales Label abgelegt,
-   *       NICHT als Textbox – Ink bleibt leer; size = {w,h} oder Preset-Key,
-   *       null/Default = A4-Hoch und wird nicht persistiert). */
-  function buildNewPageModel(opts) {
-    let id = null;
-    let bg = null;
-    let title = null;
-    let size = null;
-    if (typeof opts === 'string') {
-      if (opts) id = opts;
-    } else if (opts && typeof opts === 'object') {
-      if (typeof opts.id === 'string' && opts.id) id = opts.id;
-      if (typeof opts.bg === 'string' && opts.bg) bg = opts.bg;
-      else if (opts.bg == null) bg = null;
-      if (typeof opts.title === 'string' && opts.title) title = opts.title;
-      if (opts.size != null) size = sanitizePageSize(opts.size);
-    }
-    const page = { id: id || genId(), strokes: [], texts: [], images: [], bg };
-    if (size) page.size = size;
-    if (title) page.title = title;
+   * size = {w,h} oder Preset-Key; Default (A4-Hoch) wird nicht persistiert. */
+  function buildNewPageModel({ bg, size } = {}) {
+    const page = { id: genId(), strokes: [], texts: [], images: [], bg: (typeof bg === 'string' && bg) || null };
+    const pageSize = sanitizePageSize(size);
+    if (pageSize) page.size = pageSize;
     return page;
   }
 
@@ -251,8 +179,6 @@
     }
     return Array.from(out).sort((x, y) => x - y);
   }
-  // Alias in SPEC-32-Wording („pageRangeParser „1-3,5"")
-  const pageRangeParser = parsePageRange;
 
   /* Hinweis-HTML für Offline-Fallback (enthält OFFLINE_PHRASE). */
   function offlinePdfFallbackHtml(fileName, pageNo) {
@@ -260,7 +186,7 @@
     if (fileName) bits.push(String(fileName));
     if (pageNo != null) bits.push('Seite ' + pageNo);
     const suffix = bits.length ? ' (' + bits.join(', ') + ')' : '';
-    const e = String(suffix).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const e = escapeText(suffix);
     return '<p><i>' + OFFLINE_PHRASE + e + ' – pdf.js konnte nicht geladen werden.</i></p>';
   }
 
@@ -309,17 +235,9 @@
     });
   }
 
-  function buildTemplatePage(sourcePage) {
-    const src = (sourcePage && typeof sourcePage === 'object') ? sourcePage : null;
-    const page = buildNewPageModel({});
-    page.bg = (src && typeof src.bg === 'string') ? src.bg : null;
+  function buildTemplatePage(src) {
     // Vorlage übernimmt das Seitenformat (sonst wäre sie kein Abbild der Seite)
-    const size = sanitizePageSize(src && src.size);
-    if (size) page.size = size;
-    page.strokes = [];
-    page.texts = [];
-    page.images = [];
-    return page;
+    return buildNewPageModel({ bg: src && src.bg, size: src && src.size });
   }
 
   // Unified local document import. Office and HTML are deliberately text-only:
@@ -420,10 +338,6 @@
   const api = {
     DOCUMENT_LIMIT, documentKind, archiveKind, officeSections, htmlToText, documentTextPages,
     MAX_IMAGE_LONG_EDGE,
-    PDF_TARGET_W,
-    OFFLINE_PHRASE,
-    PAGE_DEFAULT_W,
-    PAGE_DEFAULT_H,
     PAGE_FORMATS,
     sanitizePageSize,
     pageDims,
@@ -432,13 +346,8 @@
     sizeForImage,
     retargetStrokes,
     backingForPage,
-    scaleForLongEdge,
-    scaledSizeForLimit,
-    calcContainSize,
-    compressImageDataUrl,
     buildNewPageModel,
     parsePageRange,
-    pageRangeParser,
     offlinePdfFallbackHtml,
     pdfImportStatus,
     clonePagesForImport,

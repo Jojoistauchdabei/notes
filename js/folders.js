@@ -101,13 +101,9 @@
     }
     healParents(cleanFolders);
     state.folders = cleanFolders;
-    const validAfter = new Set(state.folders.map(f => f.id));
     for (const b of state.books) {
       if (!b || typeof b !== 'object') continue;
-      if (b.folderId != null && (typeof b.folderId !== 'string' || !validAfter.has(b.folderId))) {
-        b.folderId = null;
-      }
-      if (b.folderId === undefined) b.folderId = null;
+      if (typeof b.folderId !== 'string' || !valid.has(b.folderId)) b.folderId = null;
     }
     // Sortierung: alphabetisch (stabile UI), behält aber createdAt bei
     state.folders.sort(byNameDe);
@@ -149,12 +145,8 @@
   // Löscht Ordner + Nachfahren; Bücher des gelöschten Teilbaums -> Unsortiert.
   function deleteFolder(state, id) {
     if (!state || !Array.isArray(state.folders)) return false;
-    const ix = state.folders.findIndex(f => f && f.id === id);
-    if (ix < 0) return false;
-    const doomed = new Set([id]);
-    for (const d of getDescendants(state.folders, id)) {
-      if (d && d.id) doomed.add(d.id);
-    }
+    if (!state.folders.some(f => f && f.id === id)) return false;
+    const doomed = new Set([id, ...getDescendants(state.folders, id).map(f => f.id)]);
     state.folders = state.folders.filter(f => !(f && doomed.has(f.id)));
     // Bücher nicht löschen – nur ent-ordnen ("Unsortiert")
     for (const b of state.books || []) {
@@ -167,13 +159,9 @@
     if (!Array.isArray(books)) return false;
     const b = books.find(x => x && x.id === bookId);
     if (!b) return false;
-    if (folderIdOrNull == null || folderIdOrNull === '' || folderIdOrNull === 'unsorted') {
-      b.folderId = null;
-      b.updatedAt = Date.now();
-      return true;
-    }
-    if (Array.isArray(folders) && !folders.some(f => f && f.id === folderIdOrNull)) return false;
-    b.folderId = folderIdOrNull;
+    const target = (folderIdOrNull == null || folderIdOrNull === '' || folderIdOrNull === 'unsorted') ? null : folderIdOrNull;
+    if (target !== null && Array.isArray(folders) && !folders.some(f => f && f.id === target)) return false;
+    b.folderId = target;
     b.updatedAt = Date.now();
     return true;
   }
@@ -185,26 +173,7 @@
     const pid = normParentId(parentId);
     return (Array.isArray(folders) ? folders : [])
       .filter(f => f && normParentId(f.parentId) === pid)
-      .slice()
       .sort(byNameDe);
-  }
-
-  // Verschachtelter Baum: [{...folder, children:[...]}], Wurzeln sortiert.
-  function buildTree(folders) {
-    const list = Array.isArray(folders) ? folders : [];
-    const byParent = new Map(); // pidKey -> [folders]
-    for (const f of list) {
-      if (!f || !f.id) continue;
-      const key = normParentId(f.parentId) || '\0root';
-      if (!byParent.has(key)) byParent.set(key, []);
-      byParent.get(key).push(f);
-    }
-    for (const arr of byParent.values()) arr.sort(byNameDe);
-    const visit = (pid) => {
-      const kids = byParent.get(pid || '\0root') || [];
-      return kids.map(f => Object.assign({}, f, { children: visit(f.id) }));
-    };
-    return visit(null);
   }
 
   // Alle Nachfahren (transitiv) eines Ordners, Dokument-Reihenfolge (BFS).
@@ -223,11 +192,7 @@
     const seen = new Set([String(id)]);
     while (queue.length) {
       const cur = queue.shift();
-      if (!cur || seen.has(cur.id) && out.includes(cur)) continue;
-      if (seen.has(cur.id) && cur.id !== String(id)) {
-        // bereits besucht (Zyklus-Schutz)
-        continue;
-      }
+      if (seen.has(cur.id)) continue; // Zyklus-Schutz
       seen.add(cur.id);
       out.push(cur);
       const next = kids.get(cur.id) || [];
@@ -237,18 +202,7 @@
   }
 
   function isDescendant(folders, id, ancestorId) {
-    if (!id || !ancestorId || id === ancestorId) return false;
-    const list = Array.isArray(folders) ? folders : [];
-    const byId = byIdMap(list);
-    let cur = byId.get(String(id));
-    const seen = new Set();
-    while (cur && cur.parentId) {
-      if (seen.has(cur.id)) return false; // Zyklus-Schutz
-      seen.add(cur.id);
-      if (cur.parentId === ancestorId) return true;
-      cur = byId.get(cur.parentId);
-    }
-    return false;
+    return id !== ancestorId && getPath(folders, id).some(f => f.id === ancestorId);
   }
 
   // Pfad Wurzel -> ... -> Ordner (inklusive). Leer wenn unbekannt.
@@ -292,11 +246,16 @@
   // Flache Liste in Baum-Reihenfolge sortieren (in place): nach vollem Pfad.
   function sortTree(folders) {
     if (!Array.isArray(folders)) return folders;
-    const byId = byIdMap(folders);
-    const pathKey = (f) => getPath(folders, f.id).map(x => String(x.name || '').toLowerCase()).join('\0');
-    // Falls getPath wegen defekter Refs leer ist, Fallback auf Namen.
-    const withKey = folders.map(f => ({ f, k: (byId.has(f.id) && f) ? (pathKey(f) || String(f.name || '').toLowerCase()) : '' }));
-    withKey.sort((a, b) => String(a.k).localeCompare(String(b.k), 'de'));
+    const withKey = folders.map(f => ({ f, k: getPath(folders, f.id).map(x => String(x.name || '').toLowerCase()) }));
+    // Segmentweise: localeCompare ignoriert Trennzeichen wie \0, ein
+    // zusammengesetzter Schluessel wuerde "a/z" hinter "ab" einsortieren.
+    withKey.sort((a, b) => {
+      for (let i = 0; i < Math.min(a.k.length, b.k.length); i++) {
+        const c = a.k[i].localeCompare(b.k[i], 'de');
+        if (c) return c;
+      }
+      return a.k.length - b.k.length;
+    });
     for (let i = 0; i < withKey.length; i++) folders[i] = withKey[i].f;
     return folders;
   }
@@ -305,14 +264,6 @@
     if (folderId == null) return 'Unsortiert';
     const f = (Array.isArray(folders) ? folders : []).find(x => x && x.id === folderId);
     return f ? f.name : 'Unsortiert';
-  }
-
-  // Pfad-Label "Arbeit / Uni" für Breadcrumb/Titel.
-  function folderPathName(folders, folderId, sep) {
-    if (folderId == null) return 'Unsortiert';
-    const p = getPath(folders, folderId);
-    if (!p.length) return 'Unsortiert';
-    return p.map(f => f.name || 'Ordner').join(sep || ' / ');
   }
 
   function countByFolder(books) {
@@ -331,27 +282,9 @@
     const direct = countByFolder(books);
     const out = { all: direct.all, unsorted: direct.unsorted, byId: {} };
     const list = Array.isArray(folders) ? folders : [];
-    const kids = new Map();
-    for (const f of list) {
-      if (!f || !f.id) continue;
-      const key = normParentId(f.parentId) || '\0root';
-      if (!kids.has(key)) kids.set(key, []);
-      kids.get(key).push(f.id);
-    }
-    const memo = new Map();
-    const sum = (id, stack) => {
-      if (memo.has(id)) return memo.get(id);
-      if (stack && stack.has(id)) return 0; // Zyklus-Schutz
-      const st = stack || new Set();
-      st.add(id);
-      let n = direct.byId[id] || 0;
-      for (const c of kids.get(String(id)) || []) n += sum(c, st);
-      st.delete(id);
-      memo.set(id, n);
-      return n;
-    };
-    for (const f of list) {
-      if (f && f.id) out.byId[f.id] = sum(f.id, new Set());
+    for (const f of list) if (f && f.id) out.byId[f.id] = 0;
+    for (const id of Object.keys(direct.byId)) {
+      for (const f of getPath(list, id)) out.byId[f.id] += direct.byId[id];
     }
     return out;
   }
@@ -367,15 +300,9 @@
 
   // Filter inkl. Unterordner (OS-artig): Ordner zeigt rekursiv den Teilbaum.
   function filterBooksTree(books, folderFilter, folders) {
+    if (!folderFilter || folderFilter === 'all' || folderFilter === 'unsorted') return filterBooks(books, folderFilter);
     const list = Array.isArray(books) ? books : [];
-    if (!folderFilter || folderFilter === 'all') return list;
-    if (folderFilter === 'unsorted') {
-      return list.filter(b => !b || !b.folderId);
-    }
-    const ids = new Set([String(folderFilter)]);
-    for (const d of getDescendants(folders, folderFilter)) {
-      if (d && d.id) ids.add(d.id);
-    }
+    const ids = new Set([String(folderFilter), ...getDescendants(folders, folderFilter).map(f => f.id)]);
     return list.filter(b => b && typeof b.folderId === 'string' && ids.has(b.folderId));
   }
 
@@ -390,17 +317,7 @@
   }
 
   function fromMirror(mirror) {
-    const out = [];
-    const m = (mirror && typeof mirror === 'object') ? mirror : {};
-    for (const id of Object.keys(m)) {
-      const e = m[id];
-      if (!e || e.deleted) continue;
-      const n = normalizeFolder({ id, name: e.name, parentId: e.parentId, updatedAt: e.updatedAtMs, createdAt: e.updatedAtMs });
-      if (n) out.push(n);
-    }
-    healParents(out);
-    out.sort((a, b) => a.name.localeCompare(b.name, 'de'));
-    return out;
+    return mergeFolders([], mirror);
   }
 
   // Merge: Cloud-Mirror + lokale Ordner (neueste updatedAt gewinnt, lokale
@@ -433,9 +350,9 @@
 
   const api = {
     ensureFolders, normalizeFolder, createFolder, renameFolder, deleteFolder,
-    moveBook, folderName, folderPathName, countByFolder, countSubtree,
+    moveBook, folderName, countByFolder, countSubtree,
     filterBooks, filterBooksTree, toMirror, fromMirror, mergeFolders,
-    childrenOf, buildTree, getDescendants, isDescendant, getPath,
+    childrenOf, getDescendants, isDescendant, getPath,
     moveFolder, sortTree,
   };
 

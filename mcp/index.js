@@ -474,13 +474,16 @@ async function loadDocParts(config, id) {
       cards: dec.cards.map((c) => C.normalizeCard(c)),
       deckOptions: C.normalizeDeckOptions(dec.deckOptions),
       reviewLog: C.normalizeReviewLog(dec.reviewLog),
+      extra: dec.extra,
       createdAt: row.createdAt || row.$createdAt || null,
       contentFileId: row.contentFileId || null,
+      contentMissing: !row.content && !!row.contentFileId,
     },
   };
 }
 
 async function saveDocParts(config, rowId, parts) {
+  if (parts.contentMissing) throw new Error('Inhalt konnte nicht geladen werden – bitte erneut versuchen');
   const built = C.rowDataFromDocParts(parts, config.userId, {
     title: parts.title, folderId: parts.folderId,
     pages: parts.pages, kind: parts.kind, cards: parts.cards,
@@ -603,7 +606,7 @@ function buildTutorUserPrompt(mode, prompt, ctx) {
 
 async function upsertDeckWithCards(config, userId, title, cards) {
   C.checkTitle(title);
-  const rowId = C.rowIdFor(C.newId('n'), 'b');
+  const rowId = C.newId('n');
   await saveDocParts(config, rowId, {
     title: C.normTitle(title),
     folderId: null,
@@ -615,7 +618,7 @@ async function upsertDeckWithCards(config, userId, title, cards) {
     createdAt: Date.now(),
   });
   const { row } = await loadDocParts(config, rowId);
-  return C.docFromRow(row, { cardsLimit: 200 });
+  return C.docFromRow(row);
 }
 
 async function addCardsToDeck(config, userId, deckId, cards) {
@@ -692,7 +695,7 @@ function createAppwriteHandler(config) {
     getDocument: async (id) => {
       const { row } = await loadDocParts(config, id);
       // Volle Karten nur hier (list/search bleiben schlank).
-      return C.docFromRow({ ...row }, { cardsLimit: 200 });
+      return C.docFromRow({ ...row });
     },
     listFolders: async () => {
       const all = await rows(config, config.foldersTableId, [query('orderAsc', [], '$updatedAt')]);
@@ -743,7 +746,7 @@ function createAppwriteHandler(config) {
       await ensureFolder(config, input.folderId);
       const kind = input.kind === 'flashcards' ? 'flashcards' : 'notebook';
       const pages = C.contentToPages(input.content || '', input.contentFormat || 'markdown');
-      const rowId = C.rowIdFor(C.newId('n'), 'b');
+      const rowId = C.newId('n');
       await saveDocParts(config, rowId, {
         title: C.normTitle(input.title),
         folderId: input.folderId ? String(input.folderId) : null,
@@ -757,14 +760,15 @@ function createAppwriteHandler(config) {
     },
     updateDocument: async (id, input = {}) => {
       const { parts } = await loadDocParts(config, id);
+      const changed = {};
       if (input.title !== undefined) {
         C.checkTitle(input.title);
-        parts.title = C.normTitle(input.title);
+        parts.title = changed.title = C.normTitle(input.title);
       }
       if (input.folderId !== undefined) {
         const fid = String(input.folderId || '').trim();
         await ensureFolder(config, fid || null);
-        parts.folderId = fid || null;
+        parts.folderId = changed.folderId = fid || null;
       }
       if (input.content !== undefined) {
         const pages = C.contentToPages(input.content || '', input.contentFormat || 'markdown');
@@ -777,8 +781,10 @@ function createAppwriteHandler(config) {
         } else {
           parts.pages = pages;
         }
+        await saveDocParts(config, id, parts);
+      } else {
+        await patchRow(config, config.notesTableId, id, { ...changed, updatedAt: C.nowIso() });
       }
-      await saveDocParts(config, id, parts);
       const { row } = await loadDocParts(config, id);
       return C.docFromRow(row);
     },
@@ -798,7 +804,7 @@ function createAppwriteHandler(config) {
     duplicateDocument: async (id, input = {}) => {
       const { parts } = await loadDocParts(config, id);
       if (input && input.title !== undefined) C.checkTitle(input.title);
-      const rowId = C.rowIdFor(C.newId('n'), 'b');
+      const rowId = C.newId('n');
       const title = input && input.title ? C.normTitle(input.title) : `${parts.title} (Kopie)`;
       const fresh = {
         ...parts,
@@ -812,11 +818,10 @@ function createAppwriteHandler(config) {
       return C.docFromRow(row);
     },
     moveDocument: async (id, folderId) => {
-      const { parts } = await loadDocParts(config, id);
+      await loadDocParts(config, id); // Existenz-Check (404 bei fremd/gelöscht)
       const fid = String(folderId || '').trim();
       await ensureFolder(config, fid || null);
-      parts.folderId = fid || null;
-      await saveDocParts(config, id, parts);
+      await patchRow(config, config.notesTableId, id, { folderId: fid || null, updatedAt: C.nowIso() });
       const { row } = await loadDocParts(config, id);
       return C.docFromRow(row);
     },
@@ -824,7 +829,7 @@ function createAppwriteHandler(config) {
       const name = String(input.name || '').trim().slice(0, 60);
       if (!name) throw new Error('name ist erforderlich');
       if (input.parentId) await ensureFolder(config, String(input.parentId));
-      const id = C.rowIdFor(C.newId('f'), 'f');
+      const id = C.newId('f');
       await upsertRow(config, config.foldersTableId, id,
         folderRowFor(config, { name, parentId: input.parentId ? String(input.parentId) : null }));
       return { id, name, parentId: input.parentId ? String(input.parentId) : null };
@@ -858,7 +863,7 @@ function createAppwriteHandler(config) {
       C.checkTitle(input.title);
       await ensureFolder(config, input.folderId);
       const cards = C.checkCards(input.cards || [], false);
-      const rowId = C.rowIdFor(C.newId('n'), 'b');
+      const rowId = C.newId('n');
       await saveDocParts(config, rowId, {
         title: C.normTitle(input.title),
         folderId: input.folderId ? String(input.folderId) : null,
@@ -869,12 +874,12 @@ function createAppwriteHandler(config) {
         reviewLog: [],
       });
       const { row } = await loadDocParts(config, rowId);
-      return C.docFromRow(row, { cardsLimit: 200 });
+      return C.docFromRow(row);
     },
     listCards: async (deckId, filter, limit) => {
       const { parts } = await loadDocParts(config, deckId);
       if (parts.kind !== 'flashcards') throw new Error('Document is not a deck');
-      const t = C.nowMs();
+      const t = Date.now();
       const max = Math.min(Math.max(Number(limit) || 100, 1), 100);
       let list = parts.cards;
       if (filter === 'due') list = list.filter((c) => C.isDue(c, t));
@@ -897,7 +902,7 @@ function createAppwriteHandler(config) {
       if (input.front !== undefined) card.front = String(input.front);
       if (input.back !== undefined) card.back = String(input.back);
       if (input.suspended !== undefined) card.suspended = !!input.suspended;
-      card.updatedAt = C.nowMs();
+      card.updatedAt = Date.now();
       C.normalizeCard(card);
       await saveDocParts(config, deckId, parts);
       return card;
@@ -919,7 +924,7 @@ function createAppwriteHandler(config) {
       const { normalizeGrade } = C;
       if (!normalizeGrade(grade)) throw new Error('grade muss again|hard|good|easy sein');
       C.gradeCardInPlace(card, grade);
-      parts.reviewLog = C.normalizeReviewLog([...parts.reviewLog, { t: C.nowMs(), g: normalizeGrade(grade), id: cardId }]);
+      parts.reviewLog = C.normalizeReviewLog([...parts.reviewLog, { t: Date.now(), g: normalizeGrade(grade), id: cardId }]);
       await saveDocParts(config, deckId, parts);
       return { card, preview: C.previewIntervals(card) };
     },

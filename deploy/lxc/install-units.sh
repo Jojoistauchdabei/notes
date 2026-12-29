@@ -10,18 +10,7 @@
 set -euo pipefail
 
 # Quelle: Argument, dann SRC-Env, dann das Verzeichnis dieses Scripts.
-# Beim Pipen via stdin (cat install-units.sh | bash -) gibt es kein
-# BASH_SOURCE - deshalb die Reihenfolge und kein set -u-Fehlschlag.
-if [ $# -ge 1 ]; then
-  SRC="$(cd "$1" && pwd)"
-elif [ -n "${SRC:-}" ]; then
-  SRC="$(cd "$SRC" && pwd)"
-elif [ -n "${BASH_SOURCE[0]:-}" ]; then
-  SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-else
-  echo "FEHLER: Quelle nicht ermittelbar - mit Argument oder SRC= aufrufen." >&2
-  exit 1
-fi
+SRC="$(cd "${1:-${SRC:-$(dirname "${BASH_SOURCE[0]:-$0}")}}" && pwd)"
 APP_ROOT="${APP_ROOT:-/srv/federwerk}"
 APP_USER="${APP_USER:-federwerk}"
 
@@ -48,15 +37,8 @@ if [ ! -f /etc/federwerk/env ]; then
   SECRET="$(head -c 48 /dev/urandom | base64 | tr -d '\n/+=' | head -c 48)"
   cat > /etc/federwerk/env <<EOF
 # Federwerk App-Konfiguration. 0600, enthaelt Geheimnisse.
-NODE_ENV=production
-FW_DATA_DIR=$APP_ROOT/data
-FW_FILES_DIR=$APP_ROOT/files
-FW_BACKUP_DIR=$APP_ROOT/backups
-FW_HOST=127.0.0.1
-FW_PORT=8080
 FW_SESSION_SECRET=$SECRET
 # Hinter Cloudflare-Tunnel: der Host dort ist origin.example.org.
-# FW_TRUST_PROXY=1
 # FW_PUBLIC_URL=https://notes.example.org
 EOF
   chmod 600 /etc/federwerk/env
@@ -87,4 +69,4 @@ log "Backup-Timer aktiv: $(systemctl list-timers federwerk-backup.timer --no-pag
 # App-Dienst: installiert, aber nicht gestartet (kein Server-Code vorhanden).
 systemctl enable federwerk.service >/dev/null 2>&1 || true
 
-log "Fertig. Naechster Schritt: QNAP-Share mounten, dann GitHub-Runner."
+log "Fertig. Naechster Schritt: QNAP-Share mounten, dann enable-qnap.sh."

@@ -80,14 +80,10 @@ function notFound(what) {
 
 /* ---------- Lesezugriffe auf die Nutzer-DB ---------- */
 
-function allRows(userId) {
+function liveRows(userId) {
   return db.docs(userId).prepare(
     'SELECT id, title, folder_id, content, created_at, updated_at, deleted_at FROM docs'
-  ).all();
-}
-
-function liveRows(userId) {
-  return allRows(userId).filter(live);
+  ).all().filter(live);
 }
 
 function getRow(userId, id) {
@@ -103,23 +99,19 @@ function fullDocs(userId) {
   const docs = [];
   for (const row of liveRows(userId)) {
     try {
-      const d = C.docFromRow(toMcpRow(row));
-      // Die App-Suche sieht den vollen Text; fuer MCP reicht eine harte
-      // Obergrenze, sonst schleppt ein 2-MB-Dokument durch jeden Aufruf.
-      d.markdown = (d.markdown || '').slice(0, 20000);
-      docs.push(d);
-    } catch { /* unlesbares Envelope ueberspringen, nicht die Suche killen */ }
+      docs.push(C.docFromRow(toMcpRow(row)));
+    } catch { /* Zeitstempel ausserhalb des Datumsbereichs: Zeile ueberspringen, nicht die Suche killen */ }
   }
   return docs;
 }
 
-/* Row -> Arbeitskopie. Alles Schreibende arbeitet auf `parts` und schreibt
- * ueber saveDocParts() zurueck - damit gibt es genau einen Codepfad von
- * Seite/Decks hin zur Zeile und keine veralteten Zwischenstaende. */
+/* Row -> Arbeitskopie. Wer Seiten oder Karten aendert, arbeitet auf `parts`
+ * und schreibt ueber saveDocParts() zurueck. `extra` traegt dabei die Felder,
+ * die der MCP nicht kennt (Office-Dokument, Zeichnung, ...). */
 function loadDocParts(userId, id) {
   const row = getRow(userId, id);
   if (!row) throw notFound('Document not found');
-  if (!live(row)) throw newFoundDeleted();
+  if (!live(row)) throw notFound('Document has been deleted');
   const dec = C.decodeContent(row.content || '');
   return {
     row,
@@ -131,44 +123,36 @@ function loadDocParts(userId, id) {
       cards: dec.cards.map((c) => C.normalizeCard(c)),
       deckOptions: C.normalizeDeckOptions(dec.deckOptions),
       reviewLog: C.normalizeReviewLog(dec.reviewLog),
-      createdAt: row.created_at,
+      extra: dec.extra,
     },
   };
 }
 
-function notFoundDeleted() {
-  const e = new Error('Document has been deleted');
-  e.status = 404;
-  return e;
+function saveDocParts(userId, rowId, parts) {
+  const content = C.encodeContent(parts);
+  C.checkContentBytes(content);
+  return storeDoc(userId, rowId, parts, content);
 }
 
-function saveDocParts(userId, rowId, parts) {
-  const content = C.encodeContent({
-    pages: parts.pages || [],
-    kind: parts.kind,
-    cards: parts.cards,
-    deckOptions: parts.deckOptions,
-    reviewLog: parts.reviewLog,
-  });
-  C.checkContentBytes(content);
+/* Schreibt `content` unveraendert. Umbenennen, Verschieben und Kopieren gehen
+ * direkt hierher: was den Inhalt nicht betrifft, soll ihn auch nicht neu
+ * kodieren. */
+function storeDoc(userId, rowId, { title, folderId }, content) {
   // docs.js kappt den Titel, aktualisiert den GC-Referenzindex und schuetzt
   // per Last-Write-Wins vor aelteren Geraete-Pushes. Wir geben die Zeit
   // bewusst mit: ohne sie waere der Push ein "unbekanntes Alter" und
   // koennte stillschweigend verworfen werden.
-  const now = Date.now();
-  return docsApi.upsert(userId, {
-    id: rowId,
-    title: parts.title,
-    folderId: parts.folderId,
-    content,
-    updatedAt: now,
-  });
+  docsApi.upsert(userId, { id: rowId, title, folderId, content, updatedAt: Date.now() });
+  return C.docFromRow(toMcpRow(getRow(userId, rowId)));
 }
 
-function newDocId() {
-  // Gleiche ID-Regel wie vorher Appwrite (^[a-zA-Z0-9][a-zA-Z0-9._-]{0,35}$),
-  // damit alte Links und mitgeschleppte IDs nicht brechen.
-  return C.rowIdFor(C.newId('n'), 'b');
+/* Unlesbarer Inhalt dekodiert zu "keine Seiten". Anhaengen wuerde ihn dann
+ * durch den neuen Text ersetzen. */
+function assertReadable(row) {
+  if (!row.content) return;
+  let parsed = null;
+  try { parsed = JSON.parse(row.content); } catch { /* unten */ }
+  if (!parsed || typeof parsed !== 'object') throw new Error('Dokumentinhalt ist nicht lesbar, Anhaengen abgebrochen.');
 }
 
 function ensureFolder(userId, folderId) {
@@ -239,32 +223,6 @@ function buildTutorUserPrompt(mode, prompt, ctx) {
   return lines.join('\n');
 }
 
-async function upsertDeckWithCards(userId, title, cards) {
-  C.checkTitle(title);
-  const rowId = newDocId();
-  saveDocParts(userId, rowId, {
-    title: C.normTitle(title),
-    folderId: null,
-    pages: [C.blankPage()],
-    kind: 'flashcards',
-    cards: cards,
-    deckOptions: C.normalizeDeckOptions(null),
-    reviewLog: [],
-    createdAt: Date.now(),
-  });
-  const { row } = loadDocParts(userId, rowId);
-  return C.docFromRow(toMcpRow(row), { cardsLimit: 200 });
-}
-
-async function addCardsToDeck(userId, deckId, cards) {
-  const fresh = C.checkCards(cards, true);
-  const { parts } = loadDocParts(userId, deckId);
-  if (parts.kind !== 'flashcards') throw new Error('Document is not a deck');
-  for (var i = 0; i < fresh.length; i++) parts.cards.push(fresh[i]);
-  saveDocParts(userId, deckId, parts);
-  return fresh;
-}
-
 /* ---------- Fabrik ---------- */
 
 /**
@@ -273,23 +231,18 @@ async function addCardsToDeck(userId, deckId, cards) {
  * @param {object}  [opts]
  * @param {string}  [opts.userId]        Aus der HTTP-Session aufgeloeste Nutzer-ID.
  * @param {string}  [opts.email]         Nur Anzeigezweck.
- * @param {string}  [opts.sessionToken]  Token, das der MCP selbst verwaltet.
- * @param {object}  [opts.credentials]   {email, password} fuer das login-Tool.
  */
 function createMcpDeps(opts = {}) {
-  // Bewusst veränderlich: nur login/logout schreiben hier hinein. Alle
-  // Datenoperationen lesen requireUser(state) - das schlägt fehl, statt
+  // Alle Datenoperationen lesen requireUser(state) - das schlägt fehl, statt
   // auf ein undefined-Handle zuzugreifen.
   const state = {
     userId: opts.userId ? String(opts.userId) : '',
     email: opts.email ? String(opts.email) : '',
-    sessionToken: opts.sessionToken ? String(opts.sessionToken) : '',
-    ownedSession: !!opts.ownedSession,
   };
 
   const sessionInfo = (extra = {}) => ({
     authenticated: !!state.userId,
-    ownedByMcp: state.ownedSession,
+    ownedByMcp: false,
     userId: state.userId,
     email: state.email,
     expiresAt: null,
@@ -298,45 +251,19 @@ function createMcpDeps(opts = {}) {
     ...extra,
   });
 
-  return {
+  const deps = {
     /* ---------- Sitzung ---------- */
 
     sessionInfo: async () => sessionInfo(),
 
-    // Ein Anmeldewerkzeug gibt es hier bewusst nur fuer den Sonderfall, dass
-    // jemand den MCP ueber stdio ohne Server-Session benutzt. Im regulaeren
-    // HTTP-Betrieb ist die Identitaet schon gesetzt - und eine zusaetzliche
-    // Session wuerde nur eine zweite Sitzung desselben Nutzers erzeugen.
-    login: async () => {
-      const c = opts.credentials;
-      if (!c || !c.email || !c.password) {
-        return sessionInfo({ loggedIn: false, note: 'Keine Zugangsdaten hinterlegt. Im Serverbetrieb wird die Session vom Client mitgeschickt; createMcpDeps({userId}) genuegt.' });
-      }
-      const auth = require('./auth.js');
-      const s = auth.login(c.email, c.password, 'mcp');
-      state.userId = s.user.id;
-      state.email = s.user.email || '';
-      state.sessionToken = s.token;
-      state.ownedSession = true;
-      return sessionInfo({ loggedIn: true, token: s.token });
-    },
+    // Die Identitaet kommt aus der HTTP-Session und gehoert dem Aufrufer: der
+    // MCP meldet weder an noch ab, sonst wuerfe ein KI-Agent den Browser aus.
+    login: async () => sessionInfo({
+      loggedIn: false,
+      note: 'Keine Zugangsdaten hinterlegt. Im Serverbetrieb wird die Session vom Client mitgeschickt; createMcpDeps({userId}) genuegt.',
+    }),
 
-    logout: async () => {
-      if (!state.sessionToken) return sessionInfo({ loggedOut: false, note: 'Keine Session aktiv' });
-      if (!state.ownedSession) {
-        return sessionInfo({
-          loggedOut: false,
-          note: 'Session gehoert nicht dem MCP (vom Server durchgereicht) - nicht geloescht, damit die App angemeldet bleibt.',
-        });
-      }
-      require('./auth.js').logout(state.sessionToken);
-      const was = state.userId;
-      state.sessionToken = '';
-      state.ownedSession = false;
-      state.userId = '';
-      state.email = '';
-      return sessionInfo({ loggedOut: true, previousUserId: was });
-    },
+    logout: async () => sessionInfo({ loggedOut: false, note: 'Keine Session aktiv' }),
 
     /* ---------- Lesen ---------- */
 
@@ -362,7 +289,7 @@ function createMcpDeps(opts = {}) {
       const userId = requireUser(state);
       const { row } = loadDocParts(userId, id);
       // Volle Karten nur hier - Liste und Suche bleiben schlank.
-      return C.docFromRow(toMcpRow(row), { cardsLimit: 200 });
+      return C.docFromRow(toMcpRow(row));
     },
 
     listFolders: async () => {
@@ -423,8 +350,7 @@ function createMcpDeps(opts = {}) {
       C.checkTitle(input.title);
       ensureFolder(userId, input.folderId);
       const kind = input.kind === 'flashcards' ? 'flashcards' : 'notebook';
-      const rowId = newDocId();
-      saveDocParts(userId, rowId, {
+      return saveDocParts(userId, C.newId('n'), {
         title: C.normTitle(input.title),
         folderId: input.folderId ? String(input.folderId) : null,
         pages: C.contentToPages(input.content || '', input.contentFormat || 'markdown'),
@@ -432,15 +358,12 @@ function createMcpDeps(opts = {}) {
         cards: [],
         deckOptions: C.normalizeDeckOptions(null),
         reviewLog: [],
-        createdAt: Date.now(),
       });
-      const { row } = loadDocParts(userId, rowId);
-      return C.docFromRow(toMcpRow(row));
     },
 
     updateDocument: async (id, input = {}) => {
       const userId = requireUser(state);
-      const { parts } = loadDocParts(userId, id);
+      const { row, parts } = loadDocParts(userId, id);
       if (input.title !== undefined) {
         C.checkTitle(input.title);
         parts.title = C.normTitle(input.title);
@@ -450,23 +373,21 @@ function createMcpDeps(opts = {}) {
         ensureFolder(userId, fid || null);
         parts.folderId = fid || null;
       }
-      if (input.content !== undefined) {
-        const pages = C.contentToPages(input.content || '', input.contentFormat || 'markdown');
-        if (input.append) {
-          // Anhaengen statt ersetzen: ein neues Textfeld auf der letzten
-          // Seite, damit der bisherige Inhalt im Editor sichtbar bleibt.
-          const html = pages.length && pages[0].texts.length ? pages[0].texts[0].html : '';
-          if (!parts.pages.length) parts.pages = [C.blankPage()];
-          const last = parts.pages[parts.pages.length - 1];
-          last.texts = Array.isArray(last.texts) ? last.texts : [];
-          last.texts.push({ id: C.newId('t'), x: 0.08, y: 0.05, html: html || '<p></p>' });
-        } else {
-          parts.pages = pages;
-        }
+      if (input.content === undefined) return storeDoc(userId, id, parts, row.content);
+      const pages = C.contentToPages(input.content || '', input.contentFormat || 'markdown');
+      if (input.append) {
+        assertReadable(row);
+        // Anhaengen statt ersetzen: ein neues Textfeld auf der letzten
+        // Seite, damit der bisherige Inhalt im Editor sichtbar bleibt.
+        const html = pages.length && pages[0].texts.length ? pages[0].texts[0].html : '';
+        if (!parts.pages.length) parts.pages = [C.blankPage()];
+        const last = parts.pages[parts.pages.length - 1];
+        last.texts = Array.isArray(last.texts) ? last.texts : [];
+        last.texts.push({ id: C.newId('t'), x: 0.08, y: 0.05, html: html || '<p></p>' });
+      } else {
+        parts.pages = pages;
       }
-      saveDocParts(userId, id, parts);
-      const { row } = loadDocParts(userId, id);
-      return C.docFromRow(toMcpRow(row));
+      return saveDocParts(userId, id, parts);
     },
 
     deleteDocument: async (id, input = {}) => {
@@ -490,31 +411,26 @@ function createMcpDeps(opts = {}) {
 
     duplicateDocument: async (id, input = {}) => {
       const userId = requireUser(state);
-      const { parts } = loadDocParts(userId, id);
+      const { row, parts } = loadDocParts(userId, id);
       if (input && input.title !== undefined) C.checkTitle(input.title);
-      const rowId = newDocId();
+      const rowId = C.newId('n');
       const title = input && input.title ? C.normTitle(input.title) : `${parts.title} (Kopie)`;
-      saveDocParts(userId, rowId, {
+      if (!parts.cards.length) return storeDoc(userId, rowId, { ...parts, title }, row.content);
+      return saveDocParts(userId, rowId, {
         ...parts,
         title,
         // Karten-IDs neu vergeben: sonst teilen sich Original und Kopie
         // dieselben IDs und die Review-Zuordnung laeuft auf die falsche Karte.
         cards: parts.cards.map((c) => ({ ...C.normalizeCard(c), id: C.newId('c') })),
-        createdAt: Date.now(),
       });
-      const { row } = loadDocParts(userId, rowId);
-      return C.docFromRow(toMcpRow(row));
     },
 
     moveDocument: async (id, folderId) => {
       const userId = requireUser(state);
-      const { parts } = loadDocParts(userId, id);
+      const { row, parts } = loadDocParts(userId, id);
       const fid = String(folderId || '').trim();
       ensureFolder(userId, fid || null);
-      parts.folderId = fid || null;
-      saveDocParts(userId, id, parts);
-      const { row } = loadDocParts(userId, id);
-      return C.docFromRow(toMcpRow(row));
+      return storeDoc(userId, id, { ...parts, folderId: fid || null }, row.content);
     },
 
     /* ---------- Ordner ---------- */
@@ -525,7 +441,7 @@ function createMcpDeps(opts = {}) {
       if (!name) throw new Error('name ist erforderlich');
       const parentId = input.parentId ? String(input.parentId) : null;
       if (parentId) ensureFolder(userId, parentId);
-      const id = C.rowIdFor(C.newId('f'), 'f');
+      const id = C.newId('f');
       docsApi.upsertFolder(userId, { id, name, parentId, updatedAt: Date.now() });
       return { id, name, parentId };
     },
@@ -568,8 +484,7 @@ function createMcpDeps(opts = {}) {
       C.checkTitle(input.title);
       ensureFolder(userId, input.folderId);
       const cards = C.checkCards(input.cards || [], false);
-      const rowId = newDocId();
-      saveDocParts(userId, rowId, {
+      return saveDocParts(userId, C.newId('n'), {
         title: C.normTitle(input.title),
         folderId: input.folderId ? String(input.folderId) : null,
         pages: [C.blankPage()],
@@ -577,17 +492,14 @@ function createMcpDeps(opts = {}) {
         cards,
         deckOptions: C.normalizeDeckOptions(null),
         reviewLog: [],
-        createdAt: Date.now(),
       });
-      const { row } = loadDocParts(userId, rowId);
-      return C.docFromRow(toMcpRow(row), { cardsLimit: 200 });
     },
 
     listCards: async (deckId, filter, limit) => {
       const userId = requireUser(state);
       const { parts } = loadDocParts(userId, deckId);
       if (parts.kind !== 'flashcards') throw new Error('Document is not a deck');
-      const t = C.nowMs();
+      const t = Date.now();
       const max = Math.min(Math.max(Number(limit) || 100, 1), 100);
       let list = parts.cards;
       if (filter === 'due') list = list.filter((c) => C.isDue(c, t));
@@ -614,7 +526,7 @@ function createMcpDeps(opts = {}) {
       if (input.front !== undefined) card.front = String(input.front);
       if (input.back !== undefined) card.back = String(input.back);
       if (input.suspended !== undefined) card.suspended = !!input.suspended;
-      card.updatedAt = C.nowMs();
+      card.updatedAt = Date.now();
       C.normalizeCard(card);
       saveDocParts(userId, deckId, parts);
       return card;
@@ -642,7 +554,7 @@ function createMcpDeps(opts = {}) {
       C.gradeCardInPlace(card, g);
       // Verlauf anhaengen, nicht ersetzen: er ist die einzige Quelle fuer
       // den Streak in den Deck-Statistiken.
-      parts.reviewLog = C.normalizeReviewLog([...parts.reviewLog, { t: C.nowMs(), g, id: cardId }]);
+      parts.reviewLog = C.normalizeReviewLog([...parts.reviewLog, { t: Date.now(), g, id: cardId }]);
       saveDocParts(userId, deckId, parts);
       return { card, preview: C.previewIntervals(card) };
     },
@@ -661,11 +573,7 @@ function createMcpDeps(opts = {}) {
       const prompt = String((input && input.prompt) || '');
       const modeRaw = String((input && input.mode) || 'explain');
       const mode = ['explain', 'socratic', 'solve', 'quiz'].indexOf(modeRaw) >= 0 ? modeRaw : 'explain';
-      const llm = createLlm({
-        baseUrl: process.env.DEEPSEEK_BASE_URL,
-        apiKey: process.env.DEEPSEEK_API_KEY,
-        model: process.env.DEEPSEEK_MODEL,
-      });
+      const llm = createLlm();
       const ctx = await tutorContext(userId, deckId);
       const systemPrompt = buildTutorSystemPrompt(mode);
       const userPrompt = buildTutorUserPrompt(mode, prompt, ctx);
@@ -681,11 +589,7 @@ function createMcpDeps(opts = {}) {
       const prompt = String((input && input.prompt) || '');
       const sourceDeckId = String((input && input.sourceDeckId) || '');
       const count = Math.max(1, Math.min(100, Math.round(Number((input && input.count) || 10)) || 10));
-      const llm = createLlm({
-        baseUrl: process.env.DEEPSEEK_BASE_URL,
-        apiKey: process.env.DEEPSEEK_API_KEY,
-        model: process.env.DEEPSEEK_MODEL,
-      });
+      const llm = createLlm();
       const ctx = await tutorContext(userId, sourceDeckId);
       const systemPrompt = [
         'Du erstellst Karteikarten fuer einen Lern-Deck.',
@@ -702,21 +606,15 @@ function createMcpDeps(opts = {}) {
       ], { temperature: 0.2, maxTokens: 3000 });
       const cards = parseCards(gen.content).slice(0, count);
       if (!cards || !cards.length) throw new Error('LLM hat keine Karten zurueckgegeben');
-      const fresh = C.checkCards(cards, true);
-      let targetDeckId = String(deckId || '');
-      let created = false;
-      let added = fresh;
-      if (!targetDeckId) {
-        const deck = await upsertDeckWithCards(userId, 'KI-Karten: ' + String(prompt || 'Unbenannt').slice(0, 40), fresh);
-        targetDeckId = String(deck.id);
-        created = true;
-      } else {
-        added = await addCardsToDeck(userId, targetDeckId, fresh);
+      if (deckId) {
+        const added = await deps.addCards(deckId, cards);
+        return { created: false, deckId: String(deckId), added: added.length, cards: added };
       }
-      return { created: created, deckId: targetDeckId, added: added.length, cards: added };
+      const deck = await deps.createDeck({ title: 'KI-Karten: ' + String(prompt || 'Unbenannt').slice(0, 40), cards });
+      return { created: true, deckId: deck.id, added: deck.cards.length, cards: deck.cards };
     },
   };
+  return deps;
 }
 
 module.exports = createMcpDeps;
-module.exports.createMcpDeps = createMcpDeps;

@@ -21,11 +21,6 @@ describe('office-doc/isOfficeBook', () => {
     assert.equal(Doc.isOfficeBook(null), false);
     assert.equal(Doc.isOfficeBook(undefined), false);
   });
-
-  it('kindOf liefert die Art oder null', () => {
-    assert.equal(Doc.kindOf(Doc.create('sheet')), 'sheet');
-    assert.equal(Doc.kindOf({ id: 'b' }), null);
-  });
 });
 
 describe('office-doc/create', () => {
@@ -86,6 +81,15 @@ describe('office-doc/normalize', () => {
     Doc.normalize(b);
     assert.equal(b.office.blocks.length, 1);
     assert.equal(b.office.blocks[0].html, '');
+  });
+
+  it('behält Trennlinien eines Dokuments ohne Text und gibt ihm einen Absatz zum Tippen', () => {
+    const b = Doc.create('doc');
+    b.office.blocks = [{ id: 'l1', type: 'hr', html: '' }, { id: 'l2', type: 'hr', html: '' }];
+    Doc.normalize(b);
+    assert.deepEqual(b.office.blocks.map((x) => x.type), ['hr', 'hr', 'p']);
+    Doc.normalize(b);
+    assert.equal(b.office.blocks.length, 3);
   });
 
   it('lässt nichtleere Inhalte unangetastet', () => {
@@ -151,16 +155,6 @@ describe('office-doc/stripHtml', () => {
   });
 });
 
-describe('office-doc/escapeHtml', () => {
-  it('maskiert alles Gefährliche', () => {
-    assert.equal(Doc.escapeHtml('<b>&"\''), '&lt;b&gt;&amp;&quot;&#39;');
-  });
-
-  it('null wird zu leerem String', () => {
-    assert.equal(Doc.escapeHtml(null), '');
-  });
-});
-
 describe('office-doc/plainText', () => {
   it('holt den Text aus Writer-Blöcken', () => {
     const b = Doc.create('doc');
@@ -213,24 +207,6 @@ describe('office-doc/stats + wordCount', () => {
 
     assert.ok(Doc.stats(Doc.create('sheet')).unit.includes('Blatt'));
     assert.ok(Doc.stats(Doc.create('slides')).unit.includes('Folie'));
-  });
-});
-
-describe('office-doc/outline', () => {
-  it('liefert nur Überschriften mit Ebene', () => {
-    const b = Doc.create('doc');
-    b.office.blocks = [
-      { id: 'a', type: 'h1', html: 'Kapitel' },
-      { id: 'b', type: 'p', html: 'Fließtext' },
-      { id: 'c', type: 'h3', html: 'Detail' },
-    ];
-    const o = Doc.outline(b);
-    assert.deepEqual(o, [{ id: 'a', level: 1, text: 'Kapitel' }, { id: 'c', level: 3, text: 'Detail' }]);
-  });
-
-  it('andere Arten haben keine Outline', () => {
-    assert.deepEqual(Doc.outline(Doc.create('sheet')), []);
-    assert.deepEqual(Doc.outline({ id: 'b' }), []);
   });
 });
 

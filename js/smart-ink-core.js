@@ -36,10 +36,6 @@
     }
     if (count > 5000) fail('Die Schreibprobe ist zu lang.');
     finite(sample.advance, 0.12, 16, 'Breite');
-    finite(sample.entry.x, -4, 16, 'Einstieg x');
-    finite(sample.entry.y, -6, 6, 'Einstieg y');
-    finite(sample.exit.x, -4, 16, 'Ausstieg x');
-    finite(sample.exit.y, -6, 6, 'Ausstieg y');
     return sample;
   }
   function validateProfile(profile) {
@@ -91,6 +87,7 @@
     return {
       strokes: normalized,
       advance: Math.min(16, Math.max(0.35, (maxX - minX) / em + 0.16)),
+      // Ältere App-Versionen lehnen Proben ohne entry/exit ab.
       entry: { x: first.x, y: first.y },
       exit: { x: last.x, y: last.y }
     };
@@ -193,11 +190,10 @@
       for (const item of run) place(item);
     }
     if (missing.size) fail('Nicht gelernt: ' + [...missing].join(' ') + '. Ergänze diese Zeichen in Einstellungen → Smart Ink.');
-    if (points > MAX_POINTS || strokes.length > 4000) fail('Der Text erzeugt zu viele Striche. Kürze den Text.');
     const allPoints = strokes.flatMap(stroke => stroke.points);
-    const minY = allPoints.length ? Math.min(...allPoints.map(point => point.y)) : 0;
-    const maxY = allPoints.length ? Math.max(...allPoints.map(point => point.y)) : em;
-    const maxX = allPoints.length ? Math.max(...allPoints.map(point => point.x)) : em;
+    const minY = Math.min(...allPoints.map(point => point.y));
+    const maxY = Math.max(...allPoints.map(point => point.y));
+    const maxX = Math.max(...allPoints.map(point => point.x));
     return { strokes, width: Math.max(em, maxX), height: Math.max(em, maxY - minY), minY, maxY, maxX, points, seed };
   }
   function profileBytes(profile) { return new TextEncoder().encode(JSON.stringify(profile)).byteLength; }

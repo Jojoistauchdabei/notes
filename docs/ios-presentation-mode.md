@@ -37,12 +37,11 @@ In der Expo-App ([ios/](../ios)) gibt es auf dem Blatt-Screen („Neues Blatt“
     `makeKeyAndVisible()` – das Hauptfenster bleibt key.
   - JS-Wrapper [ios/services/externalDisplay.ts](../ios/services/externalDisplay.ts):
     `startPresentationMode`, `stopPresentationMode`, `setExternalImageBase64`,
-    `setExternalImageUri`, `addExternalDisplayListener`, …; sichere No-Ops ohne
+    `addExternalDisplayListener`, …; sichere No-Ops ohne
     natives Modul (Web / Expo Go).
   - Seiteninhalt kommt aus `ExpoPencilkit.exportImage()` (PNG-Base64) – dieselbe
     Quelle wie beim Speichern.
-- Events: `onConnected`, `onDisconnected`, `onAvailabilityChange`,
-  `onPresentationChange`.
+- Events: `onConnected`, `onDisconnected`, `onAvailabilityChange`.
 
 ## Build
 

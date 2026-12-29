@@ -7,7 +7,7 @@ Tag-Auswahl und als Teil von Auto-Release.
 
 ## GitHub Releases
 
-Der macOS-26-Runner baut beide WASM-Module und prüft das iPhoneOS-SDK auf Version
+Der macOS-26-Runner baut das Office-WASM und prüft das iPhoneOS-SDK auf Version
 26 oder höher. Der Rust-Cache ist nach aktivem Xcode-Build, iPhoneOS-SDK und
 Runner-Image partitioniert, damit keine Build-Artefakte mit alten absoluten
 Toolchain-Pfaden übernommen werden. Das App-Icon entsteht aus dem Federwerk-SVG

@@ -45,19 +45,12 @@ describe('register/passwordStrength', () => {
     const mittel = F.passwordStrength('Abcdefgh');
     const stark = F.passwordStrength('Abcdefgh1!');
     const top = F.passwordStrength('Abcdefghij12!$');
-    assert.ok(schwach.score <= mittel.score, 'monoton');
-    assert.ok(mittel.score <= stark.score, 'monoton');
-    assert.ok(stark.score <= top.score, 'monoton');
+    assert.equal(schwach.score, 1);
+    assert.equal(mittel.score, 2);
+    assert.equal(stark.score, 3);
     assert.equal(top.score, 4);
     assert.equal(top.label, 'sehr stark');
     assert.ok(schwach.hint && stark.hint);
-  });
-  it('liefert Score 0–4 mit Label', () => {
-    for (const pw of ['', 'a', 'abcdefgh', 'Abcdefgh1!', 'SehrLangesPasswort123!$']) {
-      const s = F.passwordStrength(pw);
-      assert.ok(s.score >= 0 && s.score <= 4);
-      assert.ok(typeof s.label === 'string' && s.label.length > 0);
-    }
   });
 });
 
@@ -79,12 +72,7 @@ describe('register/registerAccount', () => {
     F._internals._resetLs();
   });
 
-  /* Frueher: POST /account mit userId 'unique()' und danach ein zweiter
-   *   Aufruf fuer die Session, deren Secret in den localStorage wanderte.
-   * Jetzt: EIN Aufruf. Der Server vergibt die ID und legt die Session in
-   * einem Rutsch an; das HttpOnly-Cookie nimmt der Browser entgegen. Der
-   * Test prueft deshalb jetzt das Wegbleiben des Secrets - ein Secret im
-   * localStorage waere fuer jeden XSS-Pfad auslesbar. */
+  // Ein Secret im localStorage waere fuer jeden XSS-Pfad auslesbar.
   it('registriert mit einem Aufruf und legt kein Secret ab', async () => {
     const calls = [];
     global.fetch = async (url, opts) => {
@@ -106,31 +94,8 @@ describe('register/registerAccount', () => {
     const j = await F.registerAccount({ name: 'Neu', email: 'neu@beispiel.de', password: 'Geheim123!' });
     assert.equal(j.user.id, 'u1');
     assert.equal(j.secret, undefined, 'kein Secret in der Antwort');
-    assert.equal(F.loadSession(), null, 'kein Secret im localStorage');
+    assert.equal(mem.size, 0, 'kein Secret im localStorage');
     assert.equal(calls.length, 1, 'Registrierung und Anmeldung fallen zusammen');
-  });
-
-  it('meldet bei bereits vergebener Adresse die Anmeldung statt eines Fehlers', async () => {
-    // Der Server meldet 409. Ein erneuter Registrierungsklick soll den
-    // Nutzer nicht mit "gibt es schon" abschrecken, sondern einloggen.
-    const calls = [];
-    global.fetch = async (url, opts) => {
-      calls.push(url);
-      if (url.endsWith('/api/auth/register')) {
-        return { ok: false, status: 409, headers: { get: () => 'application/json' }, json: async () => ({ error: 'bereits registriert' }) };
-      }
-      if (url.endsWith('/api/auth/login')) {
-        return {
-          ok: true, status: 200,
-          headers: { get: (k) => (k === 'content-type' ? 'application/json' : null) },
-          json: async () => ({ user: { id: 'u1', email: 'neu@beispiel.de' } }),
-        };
-      }
-      throw new Error('unerwarteter Call ' + url);
-    };
-    const j = await F.registerAccount({ email: 'neu@beispiel.de', password: 'Geheim123!' });
-    assert.equal(j.user.id, 'u1');
-    assert.equal(calls.length, 2, 'zuerst 409, dann der Anmeldeversuch');
   });
 
   it('validiert vor dem Netz: ohne E-Mail/Passwort und kurzes Passwort', async () => {

@@ -130,16 +130,4 @@ else
   exit 1
 fi
 
-# _headers-Eintraege fuer das WASM: der richtige MIME-Typ ist Pflicht, sonst
-# scheitert instantiateStreaming und der Browser faellt auf einen langsameren
-# Weg zurueck.
-cat > "$out/office_wasm.headers" <<'HEADERS'
-/office_wasm_bg.wasm
-  Content-Type: application/wasm
-  Cache-Control: public, max-age=31536000, immutable
-
-/office_wasm.js
-  Cache-Control: public, max-age=31536000, immutable
-HEADERS
-
 echo "fertig: $out"

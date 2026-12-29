@@ -2,7 +2,7 @@
 
 - Quelle: Obsidian
 - Kategorie: Dokumentformat
-- Status: Vorschlag
+- Status: weitgehend umgesetzt (`js/markdown.js`, `js/md-render.js`); `![[Notiz]]` erscheint als Link, nicht eingebettet
 
 ## 1. Beschreibung
 
@@ -56,25 +56,3 @@ Als Grimoire-Nutzerin möchte ich Obsidian-Notizen mit Wikilinks, Embeds und Cal
 - [ ] `==highlight==` und `%%comment%%` (nicht gerendert) funktionieren; Roundtrip verändert die Quelle nicht.
 - [ ] Roundtrip-Test: Parsen → Serialisieren ist für alle Beispiel-Snippets byte-identisch.
 - [ ] Unbekannte/fehlerhafte OFM-Syntax (z. B. `[[offen`) crasht nicht, sondern fällt auf Plain-Text zurück.
-
-## 5. Verifikation
-
-Manuell:
-
-1. Beispiel-Notiz mit allen Snippets aus §2 in Grimoire öffnen → Lesemodus prüfen (Links klickbar, Bild 300px, Callouts, Highlight sichtbar, Kommentar unsichtbar).
-2. In Quellmodus wechseln, speichern ohne Änderung → Datei-Diff gegen Original muss leer sein.
-3. Kaputte Syntax (`[[offen`, `> [!fancy]`, `==offen`) eingeben → kein Crash, Plain-Text-Fallback.
-
-Automatisiert (`tests/obsidian-markdown.test.js`):
-
-- Unit-Tests für Wikilink-Parsing (Ziel/Alias/Header/Block), Embed-Breite, Callout-Typ + Faltung, Highlight, Kommentar, Tasks.
-- Roundtrip-Tests (parse → serialize = identisch) über Fixture-Datei mit allen Snippets.
-- Prüfen mit `npm test`.
-
-## 6. Grimoire-Aufwand (S/M/L)
-
-M — eigener OFM-Layer über bestehendem Markdown-Renderer; kein Editor-Neubau, aber Tokenizer + Roundtrip-Tests sind substanziell. Live-Preview wäre L (separat speccen).
-
-## 7. Offene Entscheidung
-
-Eigener minimaler OFM-Parser (volle Roundtrip-Kontrolle, mehr Aufwand) vs. bestehende Library (z. B. remark-Erweiterung) + Custom-Serializer — Library spart Zeit, riskiert aber Serialisierungs-Drift bei Wikilinks/Embeds.

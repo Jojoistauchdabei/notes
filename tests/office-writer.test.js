@@ -11,7 +11,6 @@ const Doc = require('../js/office-doc.js');
 
 const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-const css = fs.readFileSync(path.join(root, 'css', 'styles.css'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8');
 
 /* Minimale Attrappe für einen contenteditable-Block: nur die Felder, die
@@ -98,24 +97,12 @@ describe('office-writer/readBack', () => {
     Writer.readBack(b, host);
     assert.deepEqual(b.office.blocks, [{ id: 'b9', type: 'p', html: 'echt' }]);
   });
-
-  it('macht null zu leerem Text', () => {
-    const b = leeresBuch();
-    const host = { children: [fakeBlock('b1', 'p', null)] };
-    Writer.readBack(b, host);
-    assert.equal(b.office.blocks[0].html, '');
-  });
 });
 
-describe('office-writer/sanitize + stripTags', () => {
+describe('office-writer/sanitize', () => {
   it('lässt HTML ohne Sanitizer unverändert (Node hat keinen)', () => {
     assert.equal(Writer.sanitize('<b>x</b>'), '<b>x</b>');
     assert.equal(Writer.sanitize(null), '');
-  });
-
-  it('stripTags holt reinen Text', () => {
-    assert.equal(Writer.stripTags('<b>fett</b> <i>kursiv</i>'), 'fett kursiv');
-    assert.equal(Writer.stripTags(null), '');
   });
 });
 
@@ -138,11 +125,6 @@ describe('office-writer/Tabellen', () => {
       assert.ok(Doc.BLOCK_TYPES.includes(t.type), 'Modell kennt den Typ nicht: ' + t.type);
       assert.ok(t.label);
     }
-  });
-
-  it('der Autosave ist kurz genug und noch als Timer erkennbar', () => {
-    assert.ok(Writer.SAVE_DEBOUNCE >= 200 && Writer.SAVE_DEBOUNCE <= 2000,
-      'Autosave-Fenster unplausibel: ' + Writer.SAVE_DEBOUNCE);
   });
 });
 
@@ -175,50 +157,22 @@ describe('office/HTML-Anbindung', () => {
     assert.ok(iDoc < iWriter, 'office-doc.js muss vor office-writer.js laden');
     assert.ok(iWriter < iApp, 'app.js braucht isOfficeDoc() beim Rendern der Karten');
   });
-
-  it('die Skripte sind als einfache Tags geschrieben, damit sie gebündelt werden', () => {
-    // build-dist.js bündelt nur <script src="js/..."> ohne Zusatzattribute.
-    assert.match(html, /<script src="js\/office-doc\.js"><\/script>/);
-    assert.match(html, /<script src="js\/office-writer\.js"><\/script>/);
-  });
-
-  it('der Anlege-Knopf ruft createOfficeDoc', () => {
-    assert.match(html, /createOfficeDoc\('doc'\)/);
-  });
-
-  it('styles.css trägt die Office-Klassen (kein zweites Stylesheet)', () => {
-    for (const sel of ['.fw-office-page', '.fw-office-paper', '.fw-office-toolbar', '.fw-office-block', '.fw-office-b-h1', '.fw-office-hr']) {
-      assert.ok(css.includes(sel), 'CSS fehlt: ' + sel);
-    }
-  });
 });
 
 describe('office/app.js-Anbindung', () => {
   it('openBookView leitet Office-Bücher um, bevor es an den Zeichen-Canvas geht', () => {
     const iOpen = app.indexOf('function openBookView');
     const iRoute = app.indexOf('isOfficeDoc(b0)', iOpen);
-    // Ab openBookView suchen: 'const api = splitApi();' kommt im File 13-mal,
-    // die erste Stelle liegt vor der Funktion und würde den Vergleich kippen.
-    const iSplit = app.indexOf('const api = splitApi();', iOpen);
+    const iSplit = app.indexOf('GrimoireSplit.setPaneDoc(', iOpen);
     assert.ok(iOpen > 0 && iRoute > 0, 'Office-Umleitung nicht gefunden');
     assert.ok(iSplit > 0, 'Canvas-Pfad nicht gefunden');
     assert.ok(iRoute > iOpen && iRoute < iSplit,
       'Office-Umleitung muss vor dem Canvas-Pfad stehen');
   });
 
-  it('die Bibliothekskarte behandelt Office gesondert von Decks und Heft', () => {
-    assert.match(app, /const office = isOfficeDoc\(b\);/);
-    assert.match(app, /const deck = !office && isFlashDeck\(b\);/);
-  });
-
   it('Office-Karten bieten weder Split noch GoodNotes-Export', () => {
     // Beides setzt Handschriftseiten voraus, die ein Office-Dokument nicht hat.
     assert.match(app, /\(deck \|\| office(?:\s*\|\| drawingDoc)? \? deckActions :/);
     assert.match(app, /\(deck \|\| office(?:\s*\|\| drawingDoc)? \? '' :/);
-  });
-
-  it('die Karten-Vorschau nutzt den Klartext aus dem Modell', () => {
-    assert.match(app, /OD\.plainText\(b\)/);
-    assert.match(app, /OD\.stats\(b\)/);
   });
 });

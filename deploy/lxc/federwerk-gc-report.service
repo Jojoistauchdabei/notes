@@ -23,7 +23,7 @@ Environment=FW_ARCHIVE_DIR=/mnt/qnap/federwerk/archive
 Environment=FW_ORPHAN_DAYS=90
 Environment=FW_COLD_DAYS=180
 EnvironmentFile=-/etc/federwerk/gc.env
-ExecStart=/usr/bin/node /srv/federwerk/app/gc.js
+ExecStart=/usr/bin/node /srv/federwerk/app/server/gc.js
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=federwerk-gc

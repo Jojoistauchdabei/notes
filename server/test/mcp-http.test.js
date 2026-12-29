@@ -19,8 +19,6 @@ process.env.FW_FILES_DIR = path.join(TMP, 'files');
 process.env.FW_ARCHIVE_DIR = path.join(TMP, 'archive');
 process.env.FW_PORT = '0';
 process.env.FW_HOST = '127.0.0.1';
-fs.mkdirSync(process.env.FW_FILES_DIR, { recursive: true });
-fs.mkdirSync(process.env.FW_ARCHIVE_DIR, { recursive: true });
 
 const { server } = require('../index.js');
 
@@ -34,14 +32,10 @@ function ok(name, cond, extra) {
 function client() {
   let cookie = '';
   return {
-    get cookie() { return cookie; },
-    async call(method, p, body, wantCookie) {
-      const headers = {};
+    async call(method, p, body) {
+      const headers = { 'Content-Type': 'application/json' };
       if (cookie) headers.cookie = cookie;
-      let payload;
-      if (body instanceof FormData) payload = body;
-      else if (body !== undefined) { payload = JSON.stringify(body); headers['Content-Type'] = 'application/json'; }
-      const r = await fetch(base + p, { method, headers, body: payload, credentials: 'same-origin' });
+      const r = await fetch(base + p, { method, headers, body: JSON.stringify(body) });
       const sc = r.headers.get('set-cookie');
       if (sc) cookie = sc.split(';')[0];
       const ct = r.headers.get('content-type') || '';
@@ -64,13 +58,11 @@ function client() {
   ok('ohne Session abgelehnt', !!r.data.error, JSON.stringify(r.data).slice(0, 90));
 
   await a.call('POST', '/api/auth/register', { email: 'a@example.org', password: 'passwort123', name: 'A' });
-  await b_register();
-  async function b_register() {
-    const b = client();
-    await b.call('POST', '/api/auth/register', { email: 'b@example.org', password: 'passwort123', name: 'B' });
-    return b;
-  }
-  let b = await b_register();
+  const b = client();
+  const registerB = () => b.call('POST', '/api/auth/register', { email: 'b@example.org', password: 'passwort123', name: 'B' });
+  await registerB();
+  r = await registerB();
+  ok('erneute Registrierung mit richtigem Passwort meldet an', r.status === 200, 'status=' + r.status);
 
   console.log('\n== Tool-Liste ==');
   r = await a.rpc('tools/list');
@@ -113,6 +105,32 @@ function client() {
 
   r = await a.rpc('tools/call', { name: 'list_folders', arguments: {} });
   ok('list_folders zeigt den Ordner', textOf(r).includes('Schule'), textOf(r).slice(0, 120));
+
+  console.log('\n== Unbekannte Inhaltsfelder ==');
+  {
+    const content = { v: 7, craftType: 'notebook', cards: [], pages: [{ id: 'p1', type: 'text', paper: 'blank', text: 'Hallo', strokes: [], neu: 1 }],
+      office: { kind: 'word', key: 'k1' }, drawing: { elements: [{ id: 'e1' }] }, conflictSource: 'c1', zukunft: { a: [1] } };
+    const extras = (c) => JSON.stringify([c.v, c.office, c.drawing, c.conflictSource, c.zukunft]);
+    const load = async (id) => JSON.parse((await a.call('GET', '/api/docs/' + id)).data.doc.content);
+    const tool = (name, args) => a.rpc('tools/call', { name, arguments: args });
+    await a.call('PUT', '/api/docs', { id: 'voll', title: 'Voll', content: JSON.stringify(content), updatedAt: Date.now() });
+
+    await tool('update_document', { id: 'voll', title: 'Umbenannt' });
+    ok('Umbenennen laesst den Inhalt unveraendert', JSON.stringify(await load('voll')) === JSON.stringify(content));
+    await tool('move_document', { id: 'voll', folderId: '' });
+    ok('Verschieben laesst den Inhalt unveraendert', JSON.stringify(await load('voll')) === JSON.stringify(content));
+    r = await tool('duplicate_document', { id: 'voll' });
+    const copyId = (textOf(r).match(/"id"\s*:\s*"([^"]+)"/) || [])[1];
+    ok('Kopie behaelt alle Felder', !!copyId && copyId !== 'voll' && extras(await load(copyId)) === extras(content), textOf(r).slice(0, 160));
+    r = await tool('update_document', { id: 'voll', content: 'Neue Zeile', append: true });
+    const appended = await load('voll');
+    ok('Anhaengen ergaenzt nur Text', extras(appended) === extras(content) && JSON.stringify(appended.pages).includes('Neue Zeile'), textOf(r).slice(0, 160));
+
+    await a.call('PUT', '/api/docs', { id: 'defekt', title: 'Defekt', content: '{kaputt', updatedAt: Date.now() });
+    r = await tool('update_document', { id: 'defekt', content: 'x', append: true });
+    const raw = (await a.call('GET', '/api/docs/defekt')).data.doc.content;
+    ok('Anhaengen an unlesbaren Inhalt wird verweigert', (!!r.data.error || r.data.result.isError) && raw === '{kaputt', raw);
+  }
 
   console.log('\n== Fehlerpfad ==');
   r = await a.rpc('tools/call', { name: 'gibt_es_nicht', arguments: {} });

@@ -14,18 +14,7 @@ test('home has only header AI and initially hidden movable timer, no toolbox', (
     assert.equal(html.split('id="'+id+'"').length,2);
   }
   assert.match(html,/class="dash-ai" aria-label="KI-Chat öffnen"/);
-  assert.match(read('css/dashboard.css'), /dashboard-timer \{position:fixed/);
-  assert.match(read('js/app.js'), /panel\.hidden = !state\.running/);
-});
-test('editor uses one share disclosure for original actions and supports Escape', () => {
-  const js = read('js/ink-editor.js');
-  assert.match(js,/Teilen und Präsentieren/);
-  assert.match(js,/get\('presentBtn'\)/);
-  assert.match(js,/shareBody\.append\(action\)/);
-  assert.match(js,/e\.key === 'Escape' && share\.open/);
-  assert.match(js,/shareToggle\.focus\(\)/);
-  assert.match(read('js/app.js'), /e\.key === 'Escape' && menu\.open/);
-  assert.doesNotMatch(read('index.html'), /class="app-menu-body" role="menu"/);
+  assert.doesNotMatch(html, /class="app-menu-body" role="menu"/);
 });
 
 test('empty library offers creation, filtered views offer recovery in place', () => {

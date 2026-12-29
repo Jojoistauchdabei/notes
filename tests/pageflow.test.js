@@ -12,10 +12,8 @@ const read = f => fs.readFileSync(path.join(root, f), 'utf8');
  * Scroller liegen, das Modul muss geladen werden, und der alte Wheel-Hijack
  * darf nicht zurueckkommen (er wuerde das native Scrollen wieder schlucken). */
 describe('pageflow/einbau', () => {
-  it('js/pageflow.js existiert und ist in index.html + sw.js eingebunden', () => {
-    assert.ok(fs.existsSync(path.join(root, 'js/pageflow.js')), 'js/pageflow.js existiert');
+  it('js/pageflow.js ist in index.html eingebunden', () => {
     assert.ok(read('index.html').includes('js/pageflow.js'), 'index.html laedt pageflow.js');
-    assert.ok(read('sw.js').includes('js/pageflow.js'), 'sw.js cacht pageflow.js (offline nutzbar)');
   });
 
   it('die Buehne liegt in einem Scroll-Container, nicht direkt in .stage-wrap', () => {
@@ -33,9 +31,6 @@ describe('pageflow/einbau', () => {
     const app = read('js/app.js');
     assert.match(app, /sc\.addEventListener\('wheel',[\s\S]*?if \(!e\.ctrlKey && !e\.metaKey\) return;[\s\S]*?e\.preventDefault\(\)/,
       'wheel events ohne Ctrl oder Meta werden nicht abgefangen');
-    assert.ok(!app.includes('scrollNavEnabled'), 'kein Scroll-Nav-Status mehr');
-    assert.ok(!app.includes('GrimoireScrollNav'), 'keine Referenz auf das alte Modul');
-    assert.ok(!fs.existsSync(path.join(root, 'js/scrollnav.js')), 'js/scrollnav.js geloescht');
   });
 
   it('das Scroller-Styling ist im CSS vorhanden', () => {
@@ -157,22 +152,6 @@ describe('pageflow/windowRange', () => {
   });
 });
 
-describe('pageflow/dominantPageIndex', () => {
-  it('die am staerksten sichtbare Seite gewinnt', () => {
-    const l = layout(5, 100, 0);
-    assert.equal(PF.dominantPageIndex(l, 0, 100), 0);
-    assert.equal(PF.dominantPageIndex(l, 100, 150), 1);
-    assert.equal(PF.dominantPageIndex(l, 300, 100), 3);
-  });
-  it('bei Gleichstand gewinnt die oberste sichtbare Seite', () => {
-    // Zwei Seiten vollstaendig sichtbar, exakt gleich viel -> die obere.
-    assert.equal(PF.dominantPageIndex(layout(5, 100, 0), 0, 200), 0);
-  });
-  it('leerer Stack -> -1', () => {
-    assert.equal(PF.dominantPageIndex(PF.buildLayout([]), 0, 100), -1);
-  });
-});
-
 describe('pageflow/offsetForPage', () => {
   it('holt eine Seite an die Fokuslinie', () => {
     const l = layout(5, 100, 20); // tops 0,120,240,360,480 – height 580
@@ -228,5 +207,22 @@ describe('pageflow/neighborIndex', () => {
     assert.equal(PF.neighborIndex(-1, 1, 5), null);
     assert.equal(PF.neighborIndex(2, 0, 5), null);
     assert.equal(PF.neighborIndex(2, 1, 0), null);
+  });
+});
+
+describe('app/measureFlow', () => {
+  it('begrenzt die Seitenbreite auf eine ganz sichtbare Seite', () => {
+    const app = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'js', 'app.js'), 'utf8');
+    const source = app.match(/^function measureFlow\(i\) \{[\s\S]*?\r?\n\}/m)[0];
+    const set = {};
+    const slot = { offsetHeight: 500, style: { setProperty: (name, value) => { set[name] = value; } } };
+    const flow = { slots: [slot] };
+    const scroller = { clientHeight: 826, parentElement: { clientWidth: 1200 }, style: {} };
+    const book = { pages: [{}], paper: 'blank-a4' };
+    const measure = new Function('flowOf', 'pageFlowApi', 'scrollerFor', 'paneBook', 'pageDimsOf', 'PAGE_GAP',
+      source + '\nreturn measureFlow;')(() => flow, () => PF, () => scroller, () => book, () => ({ w: 700, h: 1000 }), 12);
+    assert.ok(measure(0));
+    assert.equal(set['--slot-max-w'], '560px');
+    assert.equal(scroller.style.maxWidth, '582px');
   });
 });

@@ -21,14 +21,6 @@ describe('flashcards/datei', () => {
     assert.ok(!/\bindexedDB\b/.test(SRC), 'kein indexedDB');
     assert.ok(!/\balert\b/.test(SRC), 'kein alert');
   });
-  it('exportiert die vereinbarte API', () => {
-    for (const k of ['newCard', 'normalizeCard', 'ensureDeck', 'gradeCard',
-      'previewIntervals', 'formatInterval', 'isDue', 'dueCards', 'newCards',
-      'buildSession', 'deckStats', 'forecastDue', 'cardText', 'deckText',
-      'parseCardCsv', 'cardToCsvRow', 'isDeck']) {
-      assert.equal(typeof FC[k], 'function', k);
-    }
-  });
 });
 
 describe('flashcards/modell', () => {
@@ -132,6 +124,7 @@ describe('flashcards/queue-stats', () => {
     ]);
     const due = FC.dueCards(b, T0);
     assert.deepEqual(due.map((c) => c.front), ['c', 'a']);
+    assert.deepEqual(b.cards.map((c) => FC.isDue(c, T0)), [true, false, true]);
   });
   it('buildSession: Fällige zuerst, Neue bis Limit', () => {
     const cards = [];
@@ -161,14 +154,6 @@ describe('flashcards/queue-stats', () => {
     assert.equal(s.due, 1);
     assert.equal(s.retention, 100);
   });
-  it('forecastDue verteilt auf Tage (0 = heute/überfällig)', () => {
-    const a = FC.newCard('a', 'x', T0); a.due = T0 - DAY;
-    const b2 = FC.newCard('b', 'x', T0); b2.due = T0 + DAY + 1000;
-    const b = deckWith([a, b2]);
-    const f = FC.forecastDue(b, 3, T0);
-    assert.equal(f[0], 1);
-    assert.equal(f[2], 1);
-  });
 });
 
 describe('flashcards/text-csv', () => {
@@ -185,6 +170,30 @@ describe('flashcards/text-csv', () => {
   });
   it('cardToCsvRow quotet bei Bedarf', () => {
     assert.equal(FC.cardToCsvRow({ front: 'a;b', back: 'c' }), '"a;b";c');
+  });
+  it('Export und Import erhalten Kommas, Tabs, Semikolons, Quotes und Umbrüche', () => {
+    const cards = [
+      { front: 'rot, grün', back: 'blau, gelb' },
+      { front: 'x', back: 'a;b' },
+      { front: 'sagt "ja", oder?', back: 'zwei\nZeilen' },
+      { front: '1,5', back: '' },
+    ];
+    assert.deepEqual(FC.parseCardCsv(cards.map(FC.cardToCsvRow).join('\n') + '\n'), cards);
+    // stripTags macht aus dem Tab beim Export ein Leerzeichen, die Spalten bleiben heil
+    assert.deepEqual(FC.parseCardCsv(FC.cardToCsvRow({ front: 'a\tb', back: 'c' })), [{ front: 'a b', back: 'c' }]);
+  });
+  it('liest frühere Exporte mit ungequoteten Kommas und Tabs', () => {
+    assert.deepEqual(FC.parseCardCsv('Vorderseite;Rückseite\nrot, grün;blau, gelb\na\tb;c\n'), [
+      { front: 'Vorderseite', back: 'Rückseite' },
+      { front: 'rot, grün', back: 'blau, gelb' },
+      { front: 'a\tb', back: 'c' },
+    ]);
+  });
+  it('erkennt Komma- und Tab-Dateien am häufigsten Trennzeichen', () => {
+    assert.deepEqual(FC.parseCardCsv('a,b\nc,"d, e"\nf,g; h\n'), [
+      { front: 'a', back: 'b' }, { front: 'c', back: 'd, e' }, { front: 'f', back: 'g; h' },
+    ]);
+    assert.deepEqual(FC.parseCardCsv('a, b\tc\nd\te\n'), [{ front: 'a, b', back: 'c' }, { front: 'd', back: 'e' }]);
   });
 });
 

@@ -24,8 +24,6 @@ var GrimoireSearch = (function () {
   var SCORE_TAG = 5;
   var SCORE_TASK = 3;
   var SCORE_TEXT = 1;
-  // Anzeige-Limit für ```query-Blöcke (gilt in js/app.js, nur Anzeige, max 5).
-  var QUERY_MAX_RESULTS = 5;
 
   /* ---------- kleine Helfer (rein, ohne Browser-APIs) ---------- */
 
@@ -267,22 +265,17 @@ var GrimoireSearch = (function () {
     var title = bookTitleOf(book);
     var htmls = bookHtmls(book);
     var plain = htmls.map(stripHtml).join('\n');
-    var pageCount = 0;
-    try { pageCount = (book && Array.isArray(book.pages)) ? book.pages.length : 0; } catch (e) { pageCount = 0; }
+    var pageCount = (book && Array.isArray(book.pages)) ? book.pages.length : 0;
     var labels = [];
     for (var k = 1; k <= pageCount; k++) labels.push('seite ' + k);
-    var tasks = { todo: [], done: [] };
-    try {
-      var r = extractTasks(htmls, plain);
-      tasks = { todo: r.todo.map(normLower), done: r.done.map(normLower) };
-    } catch (e) { tasks = { todo: [], done: [] }; }
+    var tasks = extractTasks(htmls, plain);
     return {
       titleLower: normLower(title),
       fileHayLower: normLower(title + ' ' + labels.join(' ')),
       textLower: normLower(plain),
       tags: extractTags(title + '\n' + plain),
-      todo: tasks.todo,
-      done: tasks.done
+      todo: tasks.todo.map(normLower),
+      done: tasks.done.map(normLower)
     };
   }
 
@@ -355,10 +348,7 @@ var GrimoireSearch = (function () {
         var grp = p.groups[g];
         var ok = true;
         for (var t = 0; t < grp.length; t++) {
-          var hit = true;
-          try { hit = matchTerm(cp, grp[t]); } catch (e) { hit = true; }
-          if (grp[t].negated) hit = !hit;
-          if (!hit) { ok = false; break; }
+          if (matchTerm(cp, grp[t]) === !!grp[t].negated) { ok = false; break; }
         }
         if (ok) return true;
       }
@@ -366,36 +356,23 @@ var GrimoireSearch = (function () {
     } catch (e) { return true; }
   }
 
+  var FIELD_SCORE = {
+    file: SCORE_TITLE, path: SCORE_TITLE, tag: SCORE_TAG,
+    task: SCORE_TASK, 'task-todo': SCORE_TASK, 'task-done': SCORE_TASK
+  };
+
   // Score eines (nicht-negierten) Terms im Korpus.
   function scoreTerm(cp, term) {
     if (term.negated) return 0;
+    var fieldScore = FIELD_SCORE[term.field];
+    if (fieldScore) return matchTerm(cp, term) ? fieldScore : 0;
     var vl = normLower(term.value);
-    if (!vl) {
-      if (term.field === 'task-todo') return cp.todo.length ? SCORE_TASK : 0;
-      if (term.field === 'task-done') return cp.done.length ? SCORE_TASK : 0;
-      if (term.field === 'task') return (cp.todo.length + cp.done.length) ? SCORE_TASK : 0;
-      return 0;
-    }
-    switch (term.field) {
-      case 'file':
-      case 'path':
-        return matchesPrefix(cp.fileHayLower, vl) ? SCORE_TITLE : 0;
-      case 'tag':
-        return tagMatch(cp.tags, vl) ? SCORE_TAG : 0;
-      case 'task-todo':
-        return taskListMatch(cp.todo, vl) ? SCORE_TASK : 0;
-      case 'task-done':
-        return taskListMatch(cp.done, vl) ? SCORE_TASK : 0;
-      case 'task':
-        return (taskListMatch(cp.todo, vl) || taskListMatch(cp.done, vl)) ? SCORE_TASK : 0;
-      default: {
-        var s = 0;
-        if (cp.titleLower.indexOf(vl) !== -1) s += SCORE_TITLE;
-        if (tagMatch(cp.tags, vl)) s += SCORE_TAG;
-        if (cp.textLower.indexOf(vl) !== -1) s += SCORE_TEXT;
-        return s;
-      }
-    }
+    if (!vl) return 0;
+    var s = 0;
+    if (cp.titleLower.indexOf(vl) !== -1) s += SCORE_TITLE;
+    if (tagMatch(cp.tags, vl)) s += SCORE_TAG;
+    if (cp.textLower.indexOf(vl) !== -1) s += SCORE_TEXT;
+    return s;
   }
 
   function scoreBook(book, parsed) {
@@ -420,18 +397,9 @@ var GrimoireSearch = (function () {
     try {
       var list = Array.isArray(books) ? books : [];
       var p = (typeof query === 'string' || query == null) ? parseQuery(query) : query;
-      if (!p || p.isEmpty || !Array.isArray(p.groups) || !p.groups.length) {
-        return list.map(function (b, i) { return { book: b, score: 0, index: i }; });
-      }
       var out = [];
       list.forEach(function (b, i) {
-        var ok = false;
-        try { ok = matchBook(b, p); } catch (e) { ok = true; }
-        if (ok) {
-          var s = 0;
-          try { s = scoreBook(b, p); } catch (e) { s = 0; }
-          out.push({ book: b, score: s, index: i });
-        }
+        if (matchBook(b, p)) out.push({ book: b, score: scoreBook(b, p), index: i });
       });
       out.sort(function (a, b) { return (b.score - a.score) || (a.index - b.index); });
       return out;
@@ -446,8 +414,7 @@ var GrimoireSearch = (function () {
     dropCorpusCache: dropCorpusCache,
     stripHtml: stripHtml,
     extractTags: extractTags,
-    extractTasks: extractTasks,
-    QUERY_MAX_RESULTS: QUERY_MAX_RESULTS
+    extractTasks: extractTasks
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = GrimoireSearch;

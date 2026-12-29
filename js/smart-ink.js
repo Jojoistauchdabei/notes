@@ -16,8 +16,8 @@
   let guideTarget = '';
   let captured = [];
   let activePointer = null;
-  let previewSeed = 'federwerk-preview';
   let previewStrokes = [];
+  let previewBounds = null;
   let previewTarget = '';
   let lastTrigger = null;
 
@@ -57,7 +57,6 @@
         </div>
       </section>
       <section data-panel="insert" class="smart-ink-panel" hidden>
-        <p class="smart-ink-hint" data-insert-empty hidden>Lege zuerst in den Einstellungen ein eigenes Profil an. </p>
         <div data-insert-controls>
           <label>Profil<select data-insert-profile aria-label="Profil für Einfügen"></select></label>
           <label>Text<textarea data-insert-text maxlength="5000" rows="5" placeholder="Text eingeben oder aus dem Zwischenspeicher einfügen."></textarea></label>
@@ -132,7 +131,6 @@
     $('[data-delete-profile]').disabled = !available;
     $('[data-insert-controls]').hidden = !available;
     $('[data-insert-no-profile]').hidden = available;
-    $('[data-insert-empty]').hidden = available;
     for (const row of dialog.querySelectorAll('.smart-ink-profile-row')) row.hidden = !available;
     if (available) renderTraining();
   }
@@ -161,7 +159,6 @@
       button.onclick = () => { currentMode = 'glyph'; currentGlyph = char; syncTrainingMode(); trainingCanvas.scrollIntoView({ block: 'center', behavior: 'smooth' }); };
       missingGrid.append(button);
     }
-    if (!Core.CHARS.includes(currentGlyph)) currentGlyph = missing[0] || Core.CHARS[0];
     glyphSelect.replaceChildren();
     const groups = [
       ['Kleinbuchstaben', Core.CHARS.filter(char => /^[a-zäöüß]$/.test(char))],
@@ -249,7 +246,6 @@
     trainingContext.beginPath(); trainingContext.moveTo(8, BASELINE - X_HEIGHT); trainingContext.lineTo(592, BASELINE - X_HEIGHT); trainingContext.stroke();
     trainingContext.font = '14px sans-serif'; trainingContext.fillStyle = 'rgba(80, 70, 60, .35)';
     trainingContext.fillText('x-Höhe', 12, BASELINE - X_HEIGHT - 5); trainingContext.fillText('Grundlinie', 12, BASELINE + 16);
-    trainingContext.setLineDash([]);
     for (const stroke of captured) drawCaptureStroke(trainingContext, stroke);
   }
   function drawCaptureStroke(ctx, stroke) {
@@ -316,7 +312,6 @@
     try {
       const target = trainingTarget();
       if (!target) throw new Error('Gib zuerst die Wortprobe ein.');
-      if (currentMode === 'glyph' && Array.from(target).length !== 1) throw new Error('Wähle genau ein Zeichen.');
       if (currentMode === 'word' && (Array.from(target).length > 40 || /\s/.test(target))) throw new Error('Eine Wortprobe darf höchstens 40 Zeichen und keine Leerzeichen enthalten.');
       if (captured.length && /[\p{L}\p{N}]/u.test(target) && captured.every(stroke => stroke.points.length === 1))
         throw new Error('Schreibe die Probe mit einem Strich auf die Fläche.');
@@ -349,7 +344,6 @@
   }
   $('[data-cancel-delete]').onclick = () => { $('[data-confirm-delete]').hidden = true; };
   $('[data-remove]').onclick = () => {
-    if ($('[data-confirm-delete]').hidden) return;
     profiles = profiles.filter(item => item.id !== selectedId);
     try {
       store(); guideTarget = ''; resetCapture(); updateProfileLists();
@@ -387,10 +381,7 @@
       $('[data-x]').value = Math.round(context.dimensions.width * 0.08);
       $('[data-y]').value = Math.round(context.dimensions.height * 0.22);
       if (context.color) $('[data-color]').value = context.color;
-      previewStrokes = [];
-      previewTarget = '';
       $('[data-insert-status]').textContent = '';
-      $('[data-commit]').disabled = true;
     } catch (error) {
       $('[data-insert-status]').textContent = error.message;
     }
@@ -411,9 +402,10 @@
       const width = Math.max(em, context.dimensions.width - Number($('[data-x]').value) - 40);
       const generated = Core.generate(profile, text, {
         em, maxWidth: width, lineGap: Number($('[data-line-gap]').value),
-        color: $('[data-color]').value, seed: previewSeed
+        color: $('[data-color]').value
       });
       previewStrokes = generated.strokes;
+      previewBounds = generated;
       previewTarget = context.book.id + '/' + context.page.id;
       const ctx = previewContext;
       ctx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
@@ -423,9 +415,6 @@
       if (!draw) throw new Error('Der Tinten-Renderer ist nicht verfügbar.');
       generated.strokes.forEach(stroke => draw(ctx, stroke));
       ctx.restore();
-      previewCanvas.dataset.scale = String(scale);
-      previewCanvas.dataset.generatedWidth = String(generated.width);
-      previewCanvas.dataset.generatedHeight = String(generated.height);
       $('[data-insert-status]').textContent =
         generated.strokes.length + ' editierbare Striche · ' + generated.points + ' Punkte' +
         ' · ' + Math.round(Core.profileBytes(profile) / 1024) + ' KB Profil';
@@ -443,13 +432,9 @@
       const context = getHost();
       if (context.book.id + '/' + context.page.id !== previewTarget) throw new Error('Die aktuelle Seite wurde geändert. Erstelle die Vorschau erneut.');
       const x = Number($('[data-x]').value), y = Number($('[data-y]').value);
-      const width = Number(previewCanvas.dataset.generatedWidth);
-      const height = Number(previewCanvas.dataset.generatedHeight);
-      const minY = Math.min(...previewStrokes.flatMap(stroke => stroke.points.map(point => point.y)));
-      const maxY = Math.max(...previewStrokes.flatMap(stroke => stroke.points.map(point => point.y)));
-      const maxX = Math.max(...previewStrokes.flatMap(stroke => stroke.points.map(point => point.x)));
+      const { width, minY, maxY } = previewBounds;
       if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y + minY < 0
-        || x + Math.max(width, maxX) > context.dimensions.width || y + maxY > context.dimensions.height)
+        || x + width > context.dimensions.width || y + maxY > context.dimensions.height)
         throw new Error('Die Vorschau passt nicht an die gewählte Position. Ändere Position, Größe oder Zeilenumbruch.');
       const strokes = previewStrokes.map(stroke => ({
         ...stroke, id: crypto.randomUUID ? crypto.randomUUID() : 'ink-' + Date.now() + '-' + Math.random().toString(36).slice(2),
@@ -471,9 +456,10 @@
 
   $('[data-mode="guide"]').onclick = () => { currentMode = 'guide'; syncTrainingMode(); };
   $('[data-word-input]').oninput = syncTrainingMode;
-  $('[data-try]').onclick = () => {
+  $('[data-try]').onclick = async () => {
     const input = $('[data-insert-text]');
-    if (input.value && input.value !== Core.LESSON && !window.confirm('Bisherigen Entwurf durch den Übungssatz ersetzen?')) return;
+    if (input.value && input.value !== Core.LESSON
+      && !await window.FederwerkDialog.confirm('Bisherigen Entwurf durch den Übungssatz ersetzen?', { okLabel: 'Ersetzen' })) return;
     invalidatePreview();
     input.value = Core.LESSON;
     switchTab('insert');

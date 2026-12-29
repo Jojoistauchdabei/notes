@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /* Federwerk: Ausschuss und Kalt-Ablage fuer Dateien.
  *
- *   node server/gc.js [--data DIR] [--report | --delete] [--cold | --restore-cold]
- *                     [--orphan-days N] [--cold-days N] [--json] [--yes]
+ *   node server/gc.js [--data DIR] [--delete] [--cold | --restore-cold]
+ *                     [--orphan-days N] [--cold-days N] [--json]
  *
  * GRUNDREGEL: Standard ist reine Anzeige. Es wird nichts geloescht oder
  * verschoben, was nicht ausdruecklich befohlen wurde. Grund ist nicht
@@ -54,9 +54,8 @@ const day = 86400000;
 const now = Date.now();
 const log = (...a) => { if (!JSON_OUT) console.log(...a); };
 
-/* Spiegelt extForMime() aus js/appwrite-files.js:65. Beide Seiten MUESSEN
- * dieselbe Endung liefern, sonst findet der GC die Datei nicht, die der
- * Server hingelegt hat. */
+// Muss dieselbe Endung liefern wie extForMime() in files.js, sonst findet der GC
+// die abgelegten Dateien nicht.
 function extFromMime(mime) {
   switch (String(mime || '').toLowerCase().split(';')[0].trim()) {
     case 'image/jpeg': return 'jpg';
@@ -109,11 +108,6 @@ function hasFileSchema(db) {
  * welchem Dokument" nie aufgezeichnet wurde. Fuer ein LOESCHEN ist das
  * ein Blocker. Fuer einen Bericht nicht - es ist eine Tatsache, die man
  * kennen sollte, aber kein Grund, die Auswertung abzubrechen.
- *
- * Frueher stand hier pauschal eine Verweigerung, und die Folge war: bei
- * einem frischen Server, auf dem noch kein Dokument eine Datei referenziert,
- * wurde der komplette Nutzer uebersprungen - inklusive der Kalt-Ablage,
- * die gar nichts mit dem Referenzindex zu tun hat und trotzdem nie ablief.
  * --------------------------------------------------------------------- */
 function indexState(db) {
   const f = db.prepare('SELECT count(*) AS n FROM files').get();

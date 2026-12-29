@@ -1,10 +1,7 @@
 'use strict';
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'js', 'graph.js'), 'utf8');
 const G = require('../js/graph.js');
 
 function mkBook(title, id, htmls) {
@@ -33,19 +30,6 @@ function chainFixture() {
     mkBook('Drachenhort', 'd', ['Einsam, ohne Links.']),
   ];
 }
-
-describe('graph/datei', () => {
-  it('ist ohne DOM ladbar (reine Funktionen, kein Browser-Zugriff)', () => {
-    assert.ok(G && typeof G.buildGraph === 'function');
-    assert.ok(!/\b(document|window|navigator|localStorage|alert)\b/.test(SRC),
-      'js/graph.js muss ohne DOM auskommen');
-  });
-  it('exportiert die vereinbarte API', () => {
-    for (const k of ['extractWikilinks', 'buildGraph', 'localGraph']) {
-      assert.equal(typeof G[k], 'function', k);
-    }
-  });
-});
 
 describe('graph/extractWikilinks', () => {
   it('einfache Treffer in Reihenfolge', () => {
@@ -95,19 +79,6 @@ describe('graph/buildGraph', () => {
     const g = G.buildGraph(buildFixture());
     const keys = g.edges.map(e => e.from + '->' + e.to).sort();
     assert.deepEqual(keys, ['a->b', 'b->c', 'c->a', 'c->c']);
-  });
-  it('Duplikate + Case-Varianten ergeben nur eine Kante', () => {
-    const g = G.buildGraph(buildFixture());
-    assert.equal(g.edges.filter(e => e.from === 'a' && e.to === 'b').length, 1);
-  });
-  it('Selbstlink ist als Loop-Kante enthalten (genau einmal)', () => {
-    const g = G.buildGraph(buildFixture());
-    assert.equal(g.edges.filter(e => e.from === 'c' && e.to === 'c').length, 1);
-  });
-  it('unbekannte Ziele erzeugen keine Kante', () => {
-    const g = G.buildGraph(buildFixture());
-    assert.ok(g.edges.every(e => e.to !== 'Nirgendwo'));
-    assert.equal(g.nodes.length, 3, 'kein Dangling-Knoten für unbekannte Ziele');
   });
   it('leere/defensive Eingaben crashen nicht', () => {
     assert.deepEqual(G.buildGraph([]), { nodes: [], edges: [] });

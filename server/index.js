@@ -1,15 +1,9 @@
 'use strict';
 /* Federwerk: HTTP-Server.
  *
- * Dependency-frei auf node:http - kein Express. Passt zum Repo und heisst
- * fuenf Abhaengigkeiten weniger auf einem LXC mit 512 MB.
- *
- * Laeuft auf 127.0.0.1 und wird ueber den Cloudflare-Tunnel erreicht. Der
- * Grund ist nicht Misstrauen in die eigene Firewall, sondern: die
- * Authentifizierung laeuft bei HTTPS plus Hostname-Check, und ein
- * Reverse-Proxy vor dem Prozess ist die Stelle, an der man Header setzt,
- * Logs sammelt und spaeter TLS beendet. Der Prozess selbst muss davon
- * nichts wissen.
+ * Direkt auf node:http - kein Express. TLS und Zugriffslogs gehoeren zum
+ * Reverse-Proxy (Cloudflare-Tunnel) davor, der Prozess selbst muss davon
+ * nichts wissen. Zur Bind-Adresse siehe HOST.
  */
 
 const http = require('http');
@@ -47,8 +41,6 @@ const MAX_BODY = 64 * 1024 * 1024;
 const workosStates = new Map();
 const log = (...a) => console.log('[federwerk]', ...a);
 
-/* ------------------------------------------------------------------ */
-
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
@@ -70,8 +62,15 @@ function send(res, status, body, headers) {
   res.end(buf);
 }
 
-const sendJson = (res, status, obj, headers) =>
-  send(res, status, JSON.stringify(obj), Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, headers || {}));
+const sendJson = (res, status, obj, headers) => send(res, status, JSON.stringify(obj), headers);
+
+/* Kopfzeilen vertragen nur Latin-1: der volle Name steht nach RFC 6266 in
+ * filename*, filename ist der ASCII-Ersatz fuer alte Clients. */
+function contentDisposition(type, name) {
+  const ascii = name.replace(/[^\x20-\x7e]|["\\%]/g, '_');
+  const encoded = encodeURIComponent(name.toWellFormed()).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+  return `${type}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
 
 function fail(req, res, e) {
   const status = e && e.status ? e.status : 500;
@@ -81,7 +80,16 @@ function fail(req, res, e) {
   return sendJson(res, status, { error: (e && e.message) || 'Server-Fehler' });
 }
 
-function readBody(req, max) {
+/* Der Rumpf darf beliebig langsam eintreffen (requestTimeout = 0). Wurde die
+ * Anfrage vorher mit requireUser() zugelassen, gilt das deshalb erst nach
+ * erneuter Pruefung: die Sitzung kann inzwischen beendet sein. */
+async function readBody(req, max) {
+  const raw = await collectBody(req, max);
+  if (req.user && requireUser(req).id !== req.user.id) throw Object.assign(new Error('Nicht angemeldet.'), { status: 401 });
+  return raw;
+}
+
+function collectBody(req, max) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -126,11 +134,10 @@ function aiMessages(body) {
  * Kein Busboy, keine Abhaengigkeit - der Client schickt genau zwei Felder
  * (sha256 als Text, dann die Datei). Ein voller Parser waere hier Arbeit
  * ohne Nutzen, ein minimaler dafuer angreifbar, wenn man ihn nicht streng
- * begrenzt: deshalb MAX_BODY im Vorfeld, harte Grenze pro Teil, und jede
- * unerwartete Struktur ist ein Fehler statt einer Deutung.
+ * begrenzt: deshalb MAX_BODY im Vorfeld, und jede unerwartete Struktur ist
+ * ein Fehler statt einer Deutung.
  */
-function parseMultipart(buf, boundary, limit) {
-  const max = limit || MAX_BODY;
+function parseMultipart(buf, boundary) {
   const parts = {};
   const dash = Buffer.from('--' + boundary);
   let i = buf.indexOf(dash);
@@ -151,12 +158,9 @@ function parseMultipart(buf, boundary, limit) {
     const value = buf.slice(bodyStart, end);
     if (name) parts[name] = value;
     i = bodyEnd + dash.length;
-    if (value.length > max) throw Object.assign(new Error('Feld zu gross.'), { status: 413 });
   }
   return parts;
 }
-
-/* ------------------------------------------------------------------ */
 
 const sessionOf = (req) => auth.parseCookies(req.headers.cookie)[auth.COOKIE];
 
@@ -167,10 +171,17 @@ function requireUser(req) {
   if (expected !== undefined && expected !== user.id) {
     throw Object.assign(new Error('Konto gewechselt.'), { status: 409 });
   }
+  req.user ??= user;
   return user;
 }
 
-/* ------------------------------------------------------------------ */
+const guestFrom = (req) => guestShares.resolve(req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1]);
+
+function requireJson(req) {
+  if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
+    throw Object.assign(new Error('JSON erforderlich.'), { status: 415 });
+  }
+}
 
 // Groessere Dateien gehen ohne ETag raus: der erste Abruf wartet auf den Hash.
 const ETAG_MAX_BYTES = 64 * 1024 * 1024;
@@ -258,8 +269,6 @@ async function serveStatic(req, res, pathname) {
   pipeline(fh.createReadStream({ start: 0 }), res, () => {});
   return true;
 }
-
-/* ------------------------------------------------------------------ */
 
 async function handleApi(req, res, u) {
   const p = u.pathname;
@@ -358,53 +367,42 @@ async function handleApi(req, res, u) {
 
   if (p === '/api/auth/me' && m === 'GET') {
     const user = requireUser(req);
-    return sendJson(res, 200, { user }, { 'Cache-Control': 'no-store' });
+    return sendJson(res, 200, { user });
   }
 
-  // ---- Alles ab hier braucht eine Session ----
   // Guest routes deliberately precede the ordinary account authorization. They
   // are scoped capabilities, never accepted by requireUser() or normal APIs.
   if (p === '/api/guest/join' && m === 'POST') {
-    const raw = await readBody(req, 4096);
-    let body;
-    try { body = JSON.parse(raw.toString('utf8')); }
-    catch { throw Object.assign(new Error('Ungültiges JSON.'), { status: 400 }); }
+    const body = await readJson(req, 4096);
     return sendJson(res, 200, guestShares.join(body?.invitationToken, req.socket.remoteAddress || 'unknown'));
   }
   if (p === '/api/guest-office/content') {
-    const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || '');
-    const g = guestShares.resolve(bearer && bearer[1]);
+    const g = guestFrom(req);
     if (m === 'GET') return sendJson(res,200,{copy:sharedOffice.getGuest(g)});
     if (m === 'PUT') {
       const body=await readJson(req);
-      const current=guestShares.resolve(bearer && bearer[1]);
+      const current=guestFrom(req);
       return sendJson(res,200,{copy:sharedOffice.saveGuest(current,body)});
     }
     throw Object.assign(new Error('Ungültiger Office-Gastpfad.'),{status:404});
   }
   if (p === '/api/guest-web/content' || p === '/api/guest-web/status') {
-    const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || '');
-    const g = guestShares.resolve(bearer && bearer[1]);
+    const g = guestFrom(req);
     if (m !== 'GET') throw Object.assign(new Error('Nur Lesen erlaubt.'), { status: 403 });
     return sendJson(res, 200, guestShares.webContent(g, p === '/api/guest-web/content'));
   }
   if (p === '/api/guest/share' || p === '/api/guest/events') {
-    const authHeader = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || '');
-    const g = guestShares.resolve(authHeader && authHeader[1]);
+    const g = guestFrom(req);
     if (g.kind !== 'notebook') throw Object.assign(new Error('Keine Notizbuchfreigabe.'), { status: 403 });
     if (p === '/api/guest/share' && m === 'GET') return sendJson(res, 200, { share: g.share, guest: { id: g.id, name: g.name } });
     if (p === '/api/guest/events' && m === 'GET') return sendJson(res, 200, {
       share: g.share,
       items: shares.events(g.id, g.share.shareId, u.searchParams.get('after'), u.searchParams.get('limit')),
-      cursor: shares.cursor(g.id, g.share.shareId),
     });
     if (p === '/api/guest/events' && m === 'POST') {
-      const raw = await readBody(req, 300 * 1024);
-      let body;
-      try { body = JSON.parse(raw.toString('utf8')); }
-      catch { throw Object.assign(new Error('Ungültiges JSON.'), { status: 400 }); }
+      const body = await readJson(req, 300 * 1024);
       // A slow request body must not survive expiry/revocation during upload.
-      const current = guestShares.resolve(authHeader && authHeader[1]);
+      const current = guestFrom(req);
       const r = guestShares.append(current, body);
       events.notifyShare(r.shareId, current.id);
       return sendJson(res, 201, r);
@@ -429,7 +427,7 @@ async function handleApi(req, res, u) {
     return res.end();
   }
   if (p==='/api/mobile/redeem' && m==='POST') {
-    if (!/^application\/json/i.test(req.headers['content-type']||'')) return sendJson(res,415,{error:'JSON erforderlich.'});
+    requireJson(req);
     const pairing=await readJson(req,1024);
     const id=require('./mobile').redeem(pairing.code);
     if (pairing.owner && pairing.owner!==id) return sendJson(res,409,{error:'Dieses iPad ist mit einem anderen Konto verbunden.'});
@@ -440,7 +438,7 @@ async function handleApi(req, res, u) {
   if (p === '/api/p2p' && m === 'POST') {
     const body = await readJson(req, 1024);
     const token = auth.parseCookies(req.headers.cookie)[auth.COOKIE];
-    return sendJson(res, 200, require('./p2p').pair(token, body), { 'Cache-Control': 'no-store' });
+    return sendJson(res, 200, require('./p2p').pair(token, body));
   }
   if (p==='/api/mobile/pair' && m==='POST') return sendJson(res,200,require('./mobile').pair(user.id));
   const mobile=/^\/api\/mobile\/(notes|craft_imports|ios_devices)(?:\/([^/]+))?$/.exec(p);
@@ -452,38 +450,30 @@ async function handleApi(req, res, u) {
   }
   const chatAction = /^\/api\/ai\/chatgpt\/(status|start|finish|disconnect|send)$/.exec(p);
   if (chatAction && m === 'POST') {
-    if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
-      return sendJson(res, 415, { error: 'JSON erforderlich.' });
+    requireJson(req);
     const body = await readJson(req);
     if (chatAction[1] === 'send') body.messages = aiMessages(body);
     const result = await require('./chatgpt')(chatAction[1], user.id, auth.parseCookies(req.headers.cookie)[auth.COOKIE], body, { origin: req.headers.origin });
-    return sendJson(res, 200, result, { 'Cache-Control': 'no-store' });
+    return sendJson(res, 200, result);
   }
 
   // ---- IServ workspace ----
-  const noStore = { 'Cache-Control': 'no-store' };
   if (p.startsWith('/api/iserv/') && u.searchParams.has('fwAccount') &&
       u.searchParams.get('fwAccount') !== user.id) {
-    return sendJson(res, 409, {error:'Konto gewechselt.'}, noStore);
+    return sendJson(res, 409, {error:'Konto gewechselt.'});
   }
   if (p === '/api/iserv/matrix-session' && m === 'GET') {
-    return sendJson(res, 200, require('./iserv.js').matrixSession(user.id), { ...noStore, 'Vary': 'Cookie' });
+    return sendJson(res, 200, require('./iserv.js').matrixSession(user.id), { 'Vary': 'Cookie' });
   }
-  const iservContent = p === '/api/iserv/content' && m === 'GET';
-  if (iservContent) { const result = await require('./iserv.js').fileContent(user.id, u.searchParams.get('path')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Content-Disposition': 'inline; filename=\"' + result.filename.replace(/[\"\r\n]/g, '_') + '\"', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie' }); }
-  const iservEmailAttachment = p === '/api/iserv/email/attachment' && m === 'GET';
-  if (iservEmailAttachment) { const result = await require('./iserv.js').emailAttachment(user.id, u.searchParams.get('mailbox'), u.searchParams.get('uid'), u.searchParams.get('part')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Content-Disposition': 'attachment; filename=\"' + result.filename + '\"', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }); }
-  const iservThumbnail = p === '/api/iserv/thumbnail' && m === 'GET';
-  if (iservThumbnail) { const result = await require('./iserv.js').thumbnail(user.id, u.searchParams.get('ref')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff' }); }
-  const iservMessageMedia = p === '/api/iserv/messages/media' && m === 'GET';
-  if (iservMessageMedia) { const result = await require('./iserv.js').messageMedia(user.id, u.searchParams.get('mxc')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff' }); }
-  const iservEncryptedMessageMedia = p === '/api/iserv/messages/encrypted-media' && m === 'GET';
-  if (iservEncryptedMessageMedia) { const result = await require('./iserv.js').encryptedMessageMedia(user.id, u.searchParams.get('mxc')); return send(res, 200, result.bytes, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie', 'X-Content-Type-Options': 'nosniff' }); }
-  const iservPreview = p === '/api/iserv/preview' && m === 'GET';
-  if (iservPreview) { const result = await require('./iserv.js').preview(user.id, u.searchParams.get('path')); return sendJson(res, 200, result, { 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie' }); }
-  if (p === '/api/iserv/tasks/submit' && m === 'POST') { if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'JSON erforderlich.' }); const body = await readJson(req, 8 * 1024 * 1024); const result = await require('./iserv.js').submitExercise(user.id, body.path, body.attachment, body.comment); return sendJson(res, 200, result, { 'Cache-Control': 'no-store' }); }
-  if (p === '/api/iserv/email/send' && m === 'POST') { if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'JSON erforderlich.' }); const body = await readJson(req, 8 * 1024 * 1024); const result = await require('./iserv.js').sendEmail(user.id, body); return sendJson(res, 200, result, { 'Cache-Control': 'no-store' }); }
-  if (p === '/api/iserv/messages/send' && m === 'POST') { if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'JSON erforderlich.' }); const body = await readJson(req, 8 * 1024 * 1024); const result = await require('./iserv.js').sendMessage(user.id, body.roomId, body.text, body.attachment); return sendJson(res, 200, result, { 'Cache-Control': 'no-store' }); }
+  if (p === '/api/iserv/content' && m === 'GET') { const result = await require('./iserv.js').fileContent(user.id, u.searchParams.get('path')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Content-Disposition': contentDisposition('inline', result.filename), 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie' }); }
+  if (p === '/api/iserv/email/attachment' && m === 'GET') { const result = await require('./iserv.js').emailAttachment(user.id, u.searchParams.get('mailbox'), u.searchParams.get('uid'), u.searchParams.get('part')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Content-Disposition': contentDisposition('attachment', result.filename), 'Cache-Control': 'private, no-store' }); }
+  if (p === '/api/iserv/thumbnail' && m === 'GET') { const result = await require('./iserv.js').thumbnail(user.id, u.searchParams.get('ref')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie' }); }
+  if (p === '/api/iserv/messages/media' && m === 'GET') { const result = await require('./iserv.js').messageMedia(user.id, u.searchParams.get('mxc')); return send(res, 200, result.bytes, { 'Content-Type': result.mime, 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie' }); }
+  if (p === '/api/iserv/messages/encrypted-media' && m === 'GET') { const result = await require('./iserv.js').encryptedMessageMedia(user.id, u.searchParams.get('mxc')); return send(res, 200, result.bytes, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie' }); }
+  if (p === '/api/iserv/preview' && m === 'GET') { const result = await require('./iserv.js').preview(user.id, u.searchParams.get('path')); return sendJson(res, 200, result, { 'Cache-Control': 'private, max-age=60', 'Vary': 'Cookie' }); }
+  if (p === '/api/iserv/tasks/submit' && m === 'POST') { requireJson(req); const body = await readJson(req, 8 * 1024 * 1024); const result = await require('./iserv.js').submitExercise(user.id, body.path, body.attachment, body.comment); return sendJson(res, 200, result); }
+  if (p === '/api/iserv/email/send' && m === 'POST') { requireJson(req); const body = await readJson(req, 8 * 1024 * 1024); const result = await require('./iserv.js').sendEmail(user.id, body); return sendJson(res, 200, result); }
+  if (p === '/api/iserv/messages/send' && m === 'POST') { requireJson(req); const body = await readJson(req, 8 * 1024 * 1024); const result = await require('./iserv.js').sendMessage(user.id, body.roomId, body.text, body.attachment); return sendJson(res, 200, result); }
   const iservRoute = /^\/api\/iserv\/(config|connect|disconnect|folders|files|wolke|messages|email|email-folders|tasks|calendar)$/.exec(p);
   if (iservRoute) {
     const iserv = require('./iserv.js');
@@ -491,17 +481,16 @@ async function handleApi(req, res, u) {
     if (action === 'config' && m === 'GET') {
       const config = iserv.config(user.id);
       return sendJson(res, 200, { config: u.searchParams.get('checkAddress') === '1'
-        ? await iserv.checkAddress(config) : config }, noStore);
+        ? await iserv.checkAddress(config) : config });
     }
-    if (m === 'POST' && !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
-      return sendJson(res, 415, { error: 'JSON erforderlich.' }, noStore);
-    if (action === 'connect' && m === 'POST') return sendJson(res, 200, { config: await iserv.connect(user.id, await readJson(req, 16 * 1024)) }, noStore);
-    if (action === 'disconnect' && m === 'POST') return sendJson(res, 200, iserv.disconnect(user.id), noStore);
+    if (m === 'POST') requireJson(req);
+    if (action === 'connect' && m === 'POST') return sendJson(res, 200, { config: await iserv.connect(user.id, await readJson(req, 16 * 1024)) });
+    if (action === 'disconnect' && m === 'POST') return sendJson(res, 200, iserv.disconnect(user.id));
     if (['folders','files','wolke','messages','email','email-folders','tasks','calendar'].includes(action) && m === 'GET') {
       const query = Object.fromEntries(u.searchParams);
       const result = await iserv.request(user.id, action, query);
       if (['folders','files','wolke'].includes(action)) iserv.warmDocuments(user.id);
-      return sendJson(res, 200, result, noStore);
+      return sendJson(res, 200, result);
     }
   }
 
@@ -515,28 +504,24 @@ async function handleApi(req, res, u) {
   if (timetableRoute) {
     const timetable = require('./webuntis.js');
     const action = timetableRoute[1];
-    const noStore = { 'Cache-Control': 'no-store' };
-    if ((m === 'PUT' || m === 'POST' || m === 'PATCH') &&
-        !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
-      return sendJson(res, 415, { error: 'JSON erforderlich.' }, noStore);
-    }
+    if (m === 'PUT' || m === 'POST' || m === 'PATCH') requireJson(req);
     if (action === 'config' && m === 'GET') {
-      return sendJson(res, 200, { config: timetable.getConfig(user.id) }, noStore);
+      return sendJson(res, 200, { config: timetable.getConfig(user.id) });
     }
     if (action === 'config' && (m === 'PUT' || m === 'POST')) {
       const body = await readJson(req, 32 * 1024);
-      return sendJson(res, 200, { config: await timetable.saveConfig(user.id, body) }, noStore);
+      return sendJson(res, 200, { config: await timetable.saveConfig(user.id, body) });
     }
     if (action === 'config' && m === 'DELETE') {
-      return sendJson(res, 200, { config: await timetable.deleteConfig(user.id) }, noStore);
+      return sendJson(res, 200, { config: await timetable.deleteConfig(user.id) });
     }
     if (action === 'preferences' && (m === 'PUT' || m === 'POST' || m === 'PATCH')) {
       const body = await readJson(req, 8 * 1024);
-      return sendJson(res, 200, { config: timetable.savePreferences(user.id, body) }, noStore);
+      return sendJson(res, 200, { config: timetable.savePreferences(user.id, body) });
     }
     if (action === 'test' && m === 'POST') {
       const body = await readJson(req, 32 * 1024);
-      return sendJson(res, 200, await timetable.testConfig(user.id, body), noStore);
+      return sendJson(res, 200, await timetable.testConfig(user.id, body));
     }
     if (action === 'current' && m === 'GET') {
       const data = await timetable.getTimetable(user.id, {
@@ -545,17 +530,18 @@ async function handleApi(req, res, u) {
         to: u.searchParams.get('to') || undefined,
         refresh: u.searchParams.get('refresh') === '1' || u.searchParams.get('refresh') === 'true',
       });
-      return sendJson(res, 200, data, noStore);
+      return sendJson(res, 200, data);
     }
   }
 
   // ---- Dokumente ----
   if (p === '/api/docs' && m === 'GET') {
-    const kind = u.searchParams.get('kind') || 'note';
-    const since = u.searchParams.get('since');
-    const limit = u.searchParams.get('limit');
-    const metadataOnly = u.searchParams.get('metadata') === '1';
-    return sendJson(res, 200, { items: docsApi.since(user.id, since, kind, limit, metadataOnly) });
+    return sendJson(res, 200, docsApi.page(user.id, {
+      since: u.searchParams.get('since'),
+      limit: u.searchParams.get('limit'),
+      after: u.searchParams.get('after'),
+      metadataOnly: u.searchParams.get('metadata') === '1',
+    }));
   }
   if (p === '/api/docs' && m === 'PUT') {
     const body = await readJson(req);
@@ -605,16 +591,9 @@ async function handleApi(req, res, u) {
     const f = filesApi.get(user.id, fileSha[1]);
     return send(res, 200, f.buf, {
       'Content-Type': f.mime || 'application/octet-stream',
-      'Content-Length': f.buf.length,
       'ETag': '"' + fileSha[1] + '"',
       'Cache-Control': 'private, max-age=31536000, immutable',
     });
-  }
-  if (fileSha && m === 'HEAD') {
-    const row = filesApi.list(user.id).find((f) => f.sha256 === fileSha[1]);
-    if (!row) throw Object.assign(new Error('Datei unbekannt.'), { status: 404 });
-    res.writeHead(200, { 'Content-Type': row.mime, 'Content-Length': row.size, 'ETag': '"' + row.sha256 + '"' });
-    return res.end();
   }
 
   // ---- Freigaben (Liveshare) ----
@@ -662,7 +641,6 @@ async function handleApi(req, res, u) {
     const after = u.searchParams.get('after') || 0;
     return sendJson(res, 200, {
       items: shares.events(user.id, shareEvents[1], after, u.searchParams.get('limit')),
-      cursor: shares.cursor(user.id, shareEvents[1]),
     });
   }
   if (shareEvents && m === 'POST') {
@@ -688,9 +666,6 @@ async function handleApi(req, res, u) {
     const deps = createMcpDeps({
       userId: user.id,
       email: user.email,
-      // Die Session gehoert dem Aufrufer, nicht diesem MCP: logout darf sie
-      // nicht beenden, sonst wirft ein KI-Agent den Browser aus.
-      ownedSession: false,
     });
     const handle = createMcpHandler(deps);
     const result = await handle(body);
@@ -781,8 +756,6 @@ async function handleApi(req, res, u) {
   throw Object.assign(new Error('Unbekannte Route: ' + p), { status: 404 });
 }
 
-/* ------------------------------------------------------------------ */
-
 const server = http.createServer(async (req, res) => {
   // Same-Origin ueber den Tunnel. Ohne diese Liste koennte eine fremde Seite
   // per fetch mit dem Cookie antworten lassen - CORS schuetzt nur vor dem
@@ -794,7 +767,7 @@ const server = http.createServer(async (req, res) => {
     if (!sameHost && !(allowed && origin === allowed)) {
       return sendJson(res, 403, { error: 'Herkunft nicht erlaubt.' });
     }
-    res.setHeader('Access-Control-Allow-Origin', allowed && origin === allowed ? allowed : origin);
+    res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Federwerk-Client');
@@ -804,11 +777,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     const u = new URL(req.url, 'http://localhost');
-    if (u.pathname.startsWith('/api/')) {
-      const r = await handleApi(req, res, u);
-      if (r !== undefined && !res.writableEnded) return r;
-      return undefined;
-    }
+    if (u.pathname.startsWith('/api/')) return await handleApi(req, res, u);
     if (await serveStatic(req, res, u.pathname)) return undefined;
     // SPA-Fallback: alle uebrigen Pfade liefern die App-Shell.
     if (!u.pathname.includes('.') && await serveStatic(req, res, '/index.html')) return undefined;

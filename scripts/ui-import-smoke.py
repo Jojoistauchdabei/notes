@@ -86,8 +86,8 @@ def main():
                 page.on('pageerror',lambda e:errs.append(str(e)))
                 try:
                     page.goto(url,wait_until='domcontentloaded')
-                    page.locator('#createMenu summary').click()
-                    page.get_by_role('button',name='Notizbuch',exact=True).click()
+                    page.locator('#createMenu').click()
+                    page.locator('#creationWheel button',has_text='Notizbuch').click()
                     page.locator('.ink-page-add').click()
                     with page.expect_file_chooser() as info:
                         page.get_by_role('button',name='Dateien als Seiten importieren').click()

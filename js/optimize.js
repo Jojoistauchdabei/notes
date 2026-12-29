@@ -1,17 +1,12 @@
 /* Federwerk Bild-/Bibliotheks-Optimierung (Aufgabe 4).
  *
- * Zentrale, kontextabhängige Größenoptimierung:
- * - Adaptive Bild-Kompression: maxLongEdge pro Kontext
- *   (Thumbnail 400, Seite 1600, Export 2048), Formatwahl JPEG/WebP nach
- *   Alpha, Qualität iterativ (Binary Search auf targetBytes,
- *   z. B. 350KB Seite / 120KB Thumb), EXIF-Orientation beachtet
- *   (createImageBitmap mit imageOrientation:'from-image', Maß-Swap 5-8).
+ * Zentrale Größenoptimierung:
+ * - Adaptive Bild-Kompression: lange Kante max. 1600px, JPEG für opake und
+ *   WebP für transparente Bilder, Qualität iterativ (Binary Search auf 350KB),
+ *   EXIF-Orientation beachtet (createImageBitmap mit 'from-image').
  * - Stroke-Simplifizierung: Ramer-Douglas-Peucker für s.points
  *   (Epsilon aus penSize), Pressure (p) bleibt erhalten (Punkt-Objekte
  *   werden referenziert, nicht neu gebaut), Duplikate entfernt.
- * - Dedupe via SHA-256 (fileIdForHash-Schema `fw`+32 Hex, kompatibel zu
- *   js/appwrite-files.js).
- * - estimateSize(), optimizeBookStats() für "X MB gespart"-Anzeige.
  *
  * Kein Build, plain <script> (global `FederwerkOptimize` +
  * `FederwerkOptimizeUI`) + Node-export für Tests. DOM-frei testbar:
@@ -21,17 +16,11 @@
 (function () {
   'use strict';
 
-  const MAX_EDGE = { thumbnail: 400, page: 1600, export: 2048 };
-  const TARGET_BYTES = {
-    thumbnail: 120 * 1024,
-    page: 350 * 1024,
-    export: 700 * 1024,
-  };
+  const MAX_EDGE = 1600;
+  const TARGET_BYTES = 350 * 1024;
   const DEFAULT_Q = { 'image/jpeg': 0.82, 'image/webp': 0.85 };
   const MIN_Q = 0.4;
-  const MAX_Q = 0.92;
   const SMALL_RECOMPRESS = 200 * 1024; // nie über diesem Schwellwert anfangen
-  const FILE_PREFIX = 'fw';
 
   /* ---------- kleine Helfer ---------- */
 
@@ -40,84 +29,15 @@
     if (m === 'image/jpg') return 'image/jpeg';
     return m;
   }
-  function maxEdgeFor(context) {
-    return MAX_EDGE[context] || MAX_EDGE.page;
-  }
-  function targetBytesFor(context) {
-    return TARGET_BYTES[context] || TARGET_BYTES.page;
-  }
   function defaultQualityFor(mime) {
     return DEFAULT_Q[normalizeMime(mime)] || 0.82;
-  }
-  // EXIF-Orientation 5-8 = transponiert (Breit/Hoch vertauscht).
-  function orientedSize(w, h, orientation) {
-    w = Math.max(1, Math.round(Number(w) || 1));
-    h = Math.max(1, Math.round(Number(h) || 1));
-    const o = Number(orientation) || 1;
-    if (o >= 5 && o <= 8) return { w: h, h: w, swapped: true };
-    return { w, h, swapped: false };
   }
   function scaledSize(w, h, limit) {
     w = Math.max(1, Math.round(Number(w) || 1));
     h = Math.max(1, Math.round(Number(h) || 1));
-    limit = Number(limit) || MAX_EDGE.page;
+    limit = Number(limit) || MAX_EDGE;
     const sc = Math.min(1, limit / Math.max(w, h));
     return { w: Math.max(1, Math.round(w * sc)), h: Math.max(1, Math.round(h * sc)), scale: sc };
-  }
-
-  /* ---------- Formatwahl (rein, testbar) ---------- */
-
-  // Alpha -> WebP (klein, mit Transparenz), opak -> JPEG. GIF/PDF nie anfassen.
-  function chooseOutputMime(origMime, hasAlpha) {
-    const m = normalizeMime(origMime);
-    if (m === 'image/gif' || m === 'application/pdf') return m;
-    if (hasAlpha === true) return 'image/webp';
-    if (hasAlpha === false) return 'image/jpeg';
-    // Unbekannt: verlustfrei wirkende Quelle bevorzugt WebP, Rest JPEG.
-    if (m === 'image/png' || m === 'image/webp') return 'image/webp';
-    return 'image/jpeg';
-  }
-  // Reine Upload-/Recompress-Entscheidung (ohne Pixel), kontextsensitiv.
-  // Kompatibel zur alten Heuristik: Seite >= 200KB -> recompress.
-  function pickTarget(mime, sizeBytes, context) {
-    mime = normalizeMime(mime);
-    sizeBytes = Number(sizeBytes) || 0;
-    const maxEdge = maxEdgeFor(context);
-    const targetBytes = targetBytesFor(context);
-    if (mime === 'application/pdf' || mime === 'image/gif') {
-      return { mime, recompress: false, reason: 'keep', targetBytes, maxEdge };
-    }
-    if (mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp') {
-      const threshold = Math.min(SMALL_RECOMPRESS, Math.floor(targetBytes / 2));
-      if (sizeBytes >= threshold) return { mime, recompress: true, reason: 'large', targetBytes, maxEdge };
-      return { mime, recompress: false, reason: 'small', targetBytes, maxEdge };
-    }
-    return { mime, recompress: false, reason: 'unknown', targetBytes, maxEdge };
-  }
-
-  /* ---------- Qualitäts-Binary-Search (rein, testbar) ---------- */
-
-  // probe(q) -> Bytes (monoton steigend in q). Sucht max. q mit bytes <= target.
-  // q-Range [lo, hi], n Iterationen. Fällt alles darüber, bleibt lo (kleinstes).
-  function searchBestQuality(targetBytes, probe, lo, hi, iterations) {
-    lo = lo == null ? MIN_Q : lo;
-    hi = hi == null ? MAX_Q : hi;
-    iterations = iterations || 6;
-    let bestQ = lo;
-    let bestBytes = probe(lo);
-    if (bestBytes > targetBytes) return { quality: lo, bytes: bestBytes, fits: false };
-    let l = lo, h = hi;
-    bestQ = lo;
-    for (let i = 0; i < iterations; i++) {
-      const mid = (l + h) / 2;
-      const b = probe(mid);
-      if (b <= targetBytes) { bestQ = mid; bestBytes = b; l = mid; }
-      else h = mid;
-    }
-    // Einmal Hi prüfen (Schleife nähert nur an): passt hi, nimm hi.
-    const hiBytes = probe(hi);
-    if (hiBytes <= targetBytes) return { quality: hi, bytes: hiBytes, fits: true };
-    return { quality: bestQ, bytes: bestBytes, fits: true };
   }
 
   /* ---------- Stroke-Simplifizierung: Ramer-Douglas-Peucker ---------- */
@@ -182,17 +102,6 @@
     for (let i = 0; i < clean.length; i++) if (keep[i]) out.push(clean[i]);
     return out;
   }
-  // Stroke -> Kopie mit vereinfachten Punkten (Farbe/Größe/Tool unangetastet).
-  function simplifyStroke(stroke, epsilon) {
-    if (!stroke || !Array.isArray(stroke.points)) return stroke;
-    const eps = epsilon == null ? epsilonForPenSize(stroke.size) : Number(epsilon);
-    const before = stroke.points.length;
-    const pts = simplifyPoints(stroke.points, eps);
-    if (pts.length === before) return stroke; // nichts zu holen: Referenz behalten
-    const copy = Object.assign({}, stroke);
-    copy.points = pts;
-    return copy;
-  }
   // Buch-Mutation in place + Statistik (Bibliotheks-Optimierung).
   function simplifyBookStrokes(book, opts) {
     opts = opts || {};
@@ -218,25 +127,7 @@
     return { strokes, removed, kept };
   }
 
-  /* ---------- Dedupe via SHA-256 ---------- */
-
-  function fileIdForHash(hash) {
-    const h = String(hash || '').toLowerCase().replace(/[^0-9a-f]/g, '');
-    if (h.length < 32) throw new Error('hash zu kurz');
-    return FILE_PREFIX + h.slice(0, 32);
-  }
-  async function sha256Hex(bytes) {
-    let subtle = null;
-    try {
-      if (typeof crypto !== 'undefined' && crypto.subtle) subtle = crypto.subtle;
-      else if (typeof require === 'function') subtle = require('crypto').webcrypto.subtle;
-    } catch { subtle = null; }
-    if (!subtle) throw new Error('kein subtle crypto');
-    const d = await subtle.digest('SHA-256', bytes);
-    return Array.from(new Uint8Array(d)).map((b) => b.toString(16).padStart(2, '0')).join('');
-  }
-
-  /* ---------- Größenschätzung + Stats ---------- */
+  /* ---------- Größenangabe ---------- */
 
   function formatBytes(n) {
     n = Math.max(0, Math.round(Number(n) || 0));
@@ -249,50 +140,6 @@
     const mb = n / (1024 * 1024);
     const v = mb >= 100 ? String(Math.round(mb * 10) / 10) : String(Math.round(mb * 100) / 100);
     return v.replace('.', ',') + ' MB';
-  }
-  // Byte-Schätzung für heterogene Eingaben (rein, testbar).
-  function estimateSize(v) {
-    if (v == null) return 0;
-    if (v instanceof Uint8Array) return v.length;
-    if (typeof v === 'string') {
-      const m = /^data:([^;,]+)?(;base64)?,(.*)$/.exec(v);
-      if (m && m[2]) return Math.floor(m[3].length * 3 / 4);
-      return v.length;
-    }
-    if (typeof v === 'object') {
-      try {
-        const s = JSON.stringify(v);
-        return s ? s.length : 0;
-      } catch { return 0; }
-    }
-    return 0;
-  }
-  // Grobe Buch-Statistik (JSON-Bytes ohne ausgelagerte Blobs + Zählwerte).
-  function estimateBookSize(book) {
-    let points = 0, strokes = 0, images = 0;
-    try {
-      if (book && Array.isArray(book.pages)) {
-        for (const p of book.pages) {
-          if (p && Array.isArray(p.strokes)) {
-            strokes += p.strokes.length;
-            for (const s of p.strokes) if (s && Array.isArray(s.points)) points += s.points.length;
-          }
-          if (p && Array.isArray(p.images)) images += p.images.length;
-          if (p && p.bg) images += 1;
-        }
-      }
-    } catch { /* ignore */ }
-    return { jsonBytes: estimateSize(book), points, strokes, images };
-  }
-  function optimizeBookStats(beforeBytes, afterBytes) {
-    beforeBytes = Math.max(0, Math.round(Number(beforeBytes) || 0));
-    afterBytes = Math.max(0, Math.round(Number(afterBytes) || 0));
-    const savedBytes = Math.max(0, beforeBytes - afterBytes);
-    const savedPct = beforeBytes > 0 ? Math.round((savedBytes / beforeBytes) * 1000) / 10 : 0;
-    return {
-      beforeBytes, afterBytes, savedBytes, savedPct,
-      label: formatBytes(savedBytes) + ' gespart',
-    };
   }
 
   /* ---------- Adaptive Bild-Kompression (Browser + mockbar) ---------- */
@@ -322,30 +169,14 @@
     }
     return { mime, bytes };
   }
-  function bytesToDataUrl(bytes, mime) {
-    mime = mime || 'image/jpeg';
-    if (typeof Buffer !== 'undefined') {
-      return 'data:' + mime + ';base64,' + Buffer.from(bytes).toString('base64');
+  // Bitmap + Maße; EXIF Orientation beachtet (from-image, Fallback ohne).
+  async function defaultDecode(bytes, mime) {
+    const blob = new Blob([bytes], { type: mime });
+    try {
+      return await createImageBitmap(blob, { imageOrientation: 'from-image' });
+    } catch {
+      return createImageBitmap(blob);
     }
-    let bin = '';
-    const CH = 8192;
-    for (let i = 0; i < bytes.length; i += CH) {
-      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
-    }
-    return 'data:' + mime + ';base64,' + btoa(bin);
-  }
-  function defaultDecode(bytes, mime) {
-    // Bitmap + Maße; EXIF Orientation beachtet (from-image, Fallback ohne).
-    return (async () => {
-      const blob = new Blob([bytes], { type: mime });
-      let bmp = null;
-      try {
-        bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
-      } catch {
-        bmp = await createImageBitmap(blob);
-      }
-      return bmp;
-    })();
   }
   function drawToCanvas(bmp, w, h) {
     const canvas = document.createElement('canvas');
@@ -357,44 +188,24 @@
   }
   function detectCanvasAlpha(ctx, w, h) {
     try {
-      const step = Math.max(1, Math.floor(((w * h) || 1) / 20000));
       const d = ctx.getImageData(0, 0, w, h).data;
-      for (let i = 3; i < d.length; i += 4 * step) {
+      for (let i = 3; i < d.length; i += 4) {
         if (d[i] < 250) return false; // transparent -> nicht opak
       }
       return true;
     } catch { return null; } // unbekannt (z. B. getImageData blockiert)
   }
-  function canvasEncode(canvas, mime, quality) {
-    return new Promise((resolve) => {
-      try {
-        canvas.toBlob((b) => {
-          if (!b) { resolve(null); return; }
-          if (b.arrayBuffer) {
-            b.arrayBuffer().then(
-              (ab) => resolve({ bytes: new Uint8Array(ab), mime: normalizeMime(b.type || mime) }),
-              () => resolve(null)
-            );
-          } else {
-            const r = new FileReader();
-            r.onload = () => resolve({ bytes: new Uint8Array(r.result), mime: normalizeMime(b.type || mime) });
-            r.onerror = () => resolve(null);
-            r.readAsArrayBuffer(b);
-          }
-        }, mime, quality);
-      } catch { resolve(null); }
-    });
+  async function canvasEncode(canvas, mime, quality) {
+    const b = await new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
+    return b && { bytes: new Uint8Array(await b.arrayBuffer()), mime: normalizeMime(b.type || mime) };
   }
-  // Kern: skaliert auf Kontext-Kante, wählt Format nach Alpha, sucht Qualität
-  // per Binary Search auf targetBytes. deps injizierbar für Tests:
-  // { decode(bytes,mime)->{width,height,close?}|Bitmap, draw自然?, encode(canvas,mime,q)->{bytes,mime}, detectAlpha(ctx,w,h)->bool|null }
-  async function optimizeImageAdaptive(bytes, mime, opts, deps) {
-    opts = opts || {};
+  // Kern: skaliert auf MAX_EDGE, wählt Format nach Alpha, sucht Qualität
+  // per Binary Search auf TARGET_BYTES. deps injizierbar für Tests:
+  // { decode(bytes,mime)->{width,height,close?}|Bitmap, draw?(bmp,w,h)->{canvas,ctx},
+  //   encode(canvas,mime,q)->{bytes,mime}, detectAlpha(ctx,w,h)->bool|null (true = opak) }
+  async function optimizeImageAdaptive(bytes, mime, deps) {
     deps = deps || {};
     mime = normalizeMime(mime);
-    const context = opts.context || 'page';
-    const maxEdge = opts.maxEdge || maxEdgeFor(context);
-    const targetBytes = opts.targetBytes || targetBytesFor(context);
     if (!(bytes instanceof Uint8Array)) {
       try { bytes = new Uint8Array(bytes); }
       catch { return { bytes, mime, optimized: false, reason: 'bad-input' }; }
@@ -420,13 +231,10 @@
       const bw = (bmp && (bmp.width || bmp.naturalWidth)) || 0;
       const bh = (bmp && (bmp.height || bmp.naturalHeight)) || 0;
       if (!bw || !bh) return { bytes, mime, optimized: false, reason: 'no-size' };
-      // EXIF: decode liefert bereits orientiert (from-image); reine
-      // Breite/Höhe-Orientierung zusätzlich über orientedSize absicherbar.
-      const os = orientedSize(bw, bh, opts.exifOrientation || 1);
-      const sc = scaledSize(os.w, os.h, maxEdge);
-      const smallEnough = bytes.length < Math.min(SMALL_RECOMPRESS, Math.floor(targetBytes / 2));
-      if (sc.scale >= 1 && smallEnough && opts.force !== true) {
-        return { bytes, mime, optimized: false, reason: 'small', w: os.w, h: os.h };
+      const sc = scaledSize(bw, bh, MAX_EDGE);
+      const smallEnough = bytes.length < Math.min(SMALL_RECOMPRESS, Math.floor(TARGET_BYTES / 2));
+      if (sc.scale >= 1 && smallEnough) {
+        return { bytes, mime, optimized: false, reason: 'small', w: bw, h: bh };
       }
       // Zeichnen: Mock-deps liefern canvas-ähnliches Objekt direkt.
       let canvas = null, ctx = null;
@@ -441,98 +249,63 @@
       }
       let opaque = null;
       try {
-        if (opts.hasAlpha === true) opaque = false;
-        else if (opts.hasAlpha === false) opaque = true;
-        else if (ctx) opaque = detectAlpha(ctx, sc.w, sc.h);
+        if (ctx) opaque = detectAlpha(ctx, sc.w, sc.h);
         if (opaque == null) opaque = !(mime === 'image/png' || mime === 'image/webp');
       } catch { opaque = !(mime === 'image/png' || mime === 'image/webp'); }
-      const primary = chooseOutputMime(mime, opaque ? false : true);
-      const order = opaque ? ['image/jpeg'] : [primary, 'image/jpeg'];
-      const tried = new Set();
-      for (const tm of order) {
-        if (tried.has(tm)) continue;
-        tried.add(tm);
-        if (tm !== 'image/jpeg' && tm !== 'image/webp' && tm !== 'image/png') continue;
-        const q0 = defaultQualityFor(tm);
-        const first = await encode(canvas, tm, tm === 'image/png' ? undefined : q0);
-        if (!first || !first.bytes || !first.bytes.length) continue;
-        // Kein Gewinn gegenüber Original? Nächste Option versuchen.
-        if (first.bytes.length >= bytes.length && sc.scale >= 1) continue;
-        if (tm === 'image/png' || first.bytes.length <= targetBytes) {
-          if (first.bytes.length < bytes.length || sc.scale < 1) {
-            return {
-              bytes: first.bytes, mime: normalizeMime(first.mime || tm),
-              optimized: first.bytes.length < bytes.length,
-              reason: first.bytes.length < bytes.length ? (opaque ? 'jpeg' : 'alpha') : 'no-gain',
-              w: sc.w, h: sc.h, quality: q0,
-            };
-          }
-          continue;
-        }
-        // Über Ziel: Binary Search nach unten (mockbar, synchroner probe-Ansatz
-        // ist hier async; daher eigene Schleife statt searchBestQuality).
-        let lo = MIN_Q, hi = q0;
-        let best = null;
-        for (let i = 0; i < 5; i++) {
-          const mid = (lo + hi) / 2;
-          const out = await encode(canvas, tm, mid);
-          if (out && out.bytes && out.bytes.length <= targetBytes) { best = { out, q: mid }; lo = mid; }
-          else hi = mid;
-        }
-        if (best && best.out.bytes.length < bytes.length) {
-          return {
-            bytes: best.out.bytes, mime: normalizeMime(best.out.mime || tm),
-            optimized: true, reason: opaque ? 'jpeg-target' : 'alpha-target',
-            w: sc.w, h: sc.h, quality: best.q,
-          };
-        }
-        // Auch Minimum zu groß: nimm kleinstes, wenn überhaupt kleiner.
-        const minOut = await encode(canvas, tm, MIN_Q);
-        if (minOut && minOut.bytes && minOut.bytes.length < bytes.length) {
-          return {
-            bytes: minOut.bytes, mime: normalizeMime(minOut.mime || tm),
-            optimized: true, reason: opaque ? 'jpeg-min' : 'alpha-min',
-            w: sc.w, h: sc.h, quality: MIN_Q,
-          };
-        }
+      // Transparente Bilder nie als JPEG: das würde sie schwarz hinterlegen.
+      const tm = opaque ? 'image/jpeg' : 'image/webp';
+      const noGain = { bytes, mime, optimized: false, reason: 'no-gain', w: sc.w, h: sc.h };
+      const q0 = defaultQualityFor(tm);
+      const first = await encode(canvas, tm, q0);
+      if (!first || !first.bytes || !first.bytes.length) return noGain;
+      if (first.bytes.length >= bytes.length && sc.scale >= 1) return noGain;
+      if (first.bytes.length <= TARGET_BYTES) {
+        const smaller = first.bytes.length < bytes.length;
+        return {
+          bytes: first.bytes, mime: normalizeMime(first.mime || tm),
+          optimized: smaller,
+          reason: smaller ? (opaque ? 'jpeg' : 'alpha') : 'no-gain',
+          w: sc.w, h: sc.h, quality: q0,
+        };
       }
-      return { bytes, mime, optimized: false, reason: 'no-gain', w: sc.w, h: sc.h };
+      // Über Ziel: Binary Search nach unten.
+      let lo = MIN_Q, hi = q0;
+      let best = null;
+      for (let i = 0; i < 5; i++) {
+        const mid = (lo + hi) / 2;
+        const out = await encode(canvas, tm, mid);
+        if (out && out.bytes && out.bytes.length <= TARGET_BYTES) { best = { out, q: mid }; lo = mid; }
+        else hi = mid;
+      }
+      if (best && best.out.bytes.length < bytes.length) {
+        return {
+          bytes: best.out.bytes, mime: normalizeMime(best.out.mime || tm),
+          optimized: true, reason: opaque ? 'jpeg-target' : 'alpha-target',
+          w: sc.w, h: sc.h, quality: best.q,
+        };
+      }
+      // Auch Minimum zu groß: nimm kleinstes, wenn überhaupt kleiner.
+      const minOut = await encode(canvas, tm, MIN_Q);
+      if (minOut && minOut.bytes && minOut.bytes.length < bytes.length) {
+        return {
+          bytes: minOut.bytes, mime: normalizeMime(minOut.mime || tm),
+          optimized: true, reason: opaque ? 'jpeg-min' : 'alpha-min',
+          w: sc.w, h: sc.h, quality: MIN_Q,
+        };
+      }
+      return noGain;
     } finally {
       try { if (bmp && bmp.close) bmp.close(); } catch { /* ignore */ }
     }
   }
-  // Bequemlichkeit: Bytes -> Bytes (Kontext-Default 'page').
-  async function downscaleBytes(bytes, mime, context, opts) {
-    return optimizeImageAdaptive(bytes, mime, Object.assign({}, opts, { context: context || 'page' }));
-  }
-  // Bequemlichkeit: dataURL -> dataURL (Store-/Import-Pfade).
-  async function downscaleDataUrl(dataUrl, context, opts) {
-    let parsed;
-    try { parsed = parseDataUrl(dataUrl); }
-    catch { return dataUrl; }
-    const pick = pickTarget(parsed.mime, parsed.bytes.length, context);
-    if (!pick.recompress && !(opts && opts.force)) return dataUrl;
-    try {
-      const out = await optimizeImageAdaptive(parsed.bytes, parsed.mime, Object.assign({}, opts, { context: context || 'page' }));
-      if (out && out.optimized && out.bytes && out.bytes.length < parsed.bytes.length) {
-        return bytesToDataUrl(out.bytes, out.mime);
-      }
-    } catch { /* Fallback: Original */ }
-    return dataUrl;
-  }
 
   const Optimize = {
-    MAX_EDGE, TARGET_BYTES, DEFAULT_Q, MIN_Q, MAX_Q,
-    normalizeMime, maxEdgeFor, targetBytesFor, defaultQualityFor,
-    orientedSize, scaledSize,
-    chooseOutputMime, pickTarget, searchBestQuality,
+    MAX_EDGE, TARGET_BYTES, DEFAULT_Q, MIN_Q,
+    normalizeMime, defaultQualityFor, scaledSize,
     ptXY, perpDist, dedupePoints, epsilonForPenSize,
-    simplifyPoints, simplifyStroke, simplifyBookStrokes,
-    fileIdForHash, sha256Hex,
-    formatBytes, estimateSize, estimateBookSize, optimizeBookStats,
-    hasCanvas, parseDataUrl, bytesToDataUrl,
-    optimizeImageAdaptive, downscaleBytes, downscaleDataUrl,
-    compressDataUrl: downscaleDataUrl,
+    simplifyPoints, simplifyBookStrokes,
+    formatBytes, hasCanvas, parseDataUrl,
+    optimizeImageAdaptive,
   };
 
   /* ---------- UI-Glue: Bibliothek optimieren (nur Browser) ---------- */
@@ -596,18 +369,13 @@
               const parsed = parseDataUrl(du);
               if (parsed.mime === 'application/pdf') continue;
               const before = parsed.bytes.length;
-              const out = await optimizeImageAdaptive(parsed.bytes, parsed.mime, { context: 'page' });
+              const out = await optimizeImageAdaptive(parsed.bytes, parsed.mime);
               if (out && out.optimized && out.bytes && out.bytes.length < before) {
-                const rec = { mime: out.mime, bytes: out.bytes };
                 let newRef = null;
                 try {
-                  if (typeof Blob !== 'undefined' && store.putBlob) {
-                    newRef = await store.putBlob(new Blob([rec.bytes], { type: rec.mime }));
-                    // putBlob ohne IDB fällt auf dataURL zurück – ok.
-                    if (newRef && !newRef.startsWith('blob:') && !newRef.startsWith('data:')) newRef = null;
-                  } else if (store.putDataUrl) {
-                    newRef = await store.putDataUrl(bytesToDataUrl(rec.bytes, rec.mime));
-                  }
+                  newRef = await store.putBlob(new Blob([out.bytes], { type: out.mime }));
+                  // putBlob ohne IDB fällt auf dataURL zurück – ok.
+                  if (newRef && !newRef.startsWith('blob:') && !newRef.startsWith('data:')) newRef = null;
                 } catch { newRef = null; }
                 if (newRef) {
                   slot.obj[slot.key] = newRef;
@@ -629,8 +397,7 @@
       label: formatBytes(savedBytes) + ' gespart',
     };
     try {
-      if (store && store.saveSoon) store.saveSoon(state);
-      else if (store && store.saveNow) await store.saveNow(state);
+      if (store) await store.saveNow(state);
     } catch { /* ignore */ }
     try {
       if (W.renderLibrary) W.renderLibrary();
@@ -646,15 +413,6 @@
   if (typeof window !== 'undefined') {
     window.FederwerkOptimize = Optimize;
     window.FederwerkOptimizeUI = { optimizeLibrary };
-    try {
-      document.addEventListener('DOMContentLoaded', () => {
-        // Anzeige initialisieren, falls Button/Span eingebunden sind.
-        savedSay({ label: '–' });
-      });
-    } catch { /* ignore */ }
-  }
-  if (typeof globalThis !== 'undefined' && typeof window === 'undefined') {
-    try { globalThis.FederwerkOptimize = Optimize; } catch { /* ignore */ }
   }
   if (typeof module !== 'undefined' && module.exports) module.exports = Optimize;
 })();

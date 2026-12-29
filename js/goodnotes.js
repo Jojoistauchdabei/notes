@@ -7,10 +7,10 @@
    Lasso-Offsets, Seiten, Shapes (Typ 31/35 + F9-Rechtecke, Export als
    Typ-35-Polygon mit Farbe/Füllung/Dash), getippte Textboxen (Runs mit Stil,
    inkl. Zeilenumbrüchen) mit Canvas-Roundtrip (normiert ↔ GoodNotes-pt),
-   Sticky Notes, Bild-Elemente inkl. Crop/Rotation, Titel, PDF-MediaBox.
-   Export: UUID-Record-IDs, Pfade notes/<uuid>/pageN.pb + attachments/<uuid>
-   (SPEC-34), Marker mit Alpha 0.35, Textstile, Bildmaße (PNG/JPEG),
-   Seiten-Hintergrund als Contain-Bild, Canvas→pt-Sync (Kehrwert von mapPage,
+   Sticky Notes, Bild-Elemente inkl. Crop (Rotation wird gelesen, aber nicht
+   angewendet), Titel, PDF-MediaBox.
+   Export: UUID-Record-IDs, Pfade notes/<uuid> + attachments/<uuid>, Marker mit Alpha 0.35, Textstile, Bildmaße (PNG/JPEG),
+   Seiten-Hintergrund als seitenfüllendes Bild, Canvas→pt-Sync (Kehrwert von mapPage,
    Strokes/Texte/Bilder/Breiten maßstabsgetreu). Limits: kein Deflate
    (Stored-ZIP), kein Per-Punkt-Pressure im Export (eine Breite pro Stroke),
    keine PDF-Vektor-Hintergründe (Import rastern, Export Bild), blob:-Refs
@@ -67,23 +67,6 @@ var GoodNotes = (function () {
     for (let i = 0; i < bytes.length; i++) c = CRC32_TBL[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
     return (c ^ 0xffffffff) >>> 0;
   }
-  /* Lokaler stripHtml-Fallback (app.js definiert global eins mit DOM;
-     für Node-Tests ohne document Tags per Regex entfernen). DOMParser ist
-     inert: keine Ressourcen, keine Event-Handler aus Import-Inhalten. */
-  function stripHtml(h) {
-    const s = String(h == null ? '' : h);
-    if (typeof DOMParser !== 'undefined') {
-      try {
-        const doc = new DOMParser().parseFromString('<body>' + s + '</body>', 'text/html');
-        if (doc && doc.body) {
-          const t = doc.body.textContent;
-          if (typeof t === 'string') return t;
-        }
-      } catch { /* fall through to regex */ }
-    }
-    return s.replace(/<br\s*\/?>/gi, '\n').replace(/<\/?(p|div|h[1-6]|li|ul|ol|tr)[^>]*>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
-  }
-
   /* ---------- Protobuf Wire ---------- */
   function readVarint(d, pos) {
     let v = 0, s = 0;
@@ -134,11 +117,25 @@ var GoodNotes = (function () {
     }
     return out;
   }
-  function byNumber(msg, n) { return msg.fields.filter(f => f.n === n); }
-  function fixedFloat(f) {
-    if (!f) return null;
-    if (f.wt === 5) return u32ToF32(f.v);
-    return null;
+  function byNumber(msg, n) { return msg ? msg.fields.filter(f => f.n === n) : []; }
+  function fixedFloat(f) { return f && f.wt === 5 ? u32ToF32(f.v) : null; }
+  // Zugriffe auf das jeweils erste Feld n; null, wenn msg oder Feld fehlt
+  // oder der Typ nicht passt.
+  function firstField(msg, n) { return msg ? msg.fields.find(f => f.n === n) : undefined; }
+  function bytesOf(msg, n) { const f = firstField(msg, n); return f && f.v instanceof Uint8Array ? f.v : null; }
+  function intOf(msg, n) { const f = firstField(msg, n); return f && !(f.v instanceof Uint8Array) ? f.v : null; }
+  function floatOf(msg, n) { return fixedFloat(firstField(msg, n)); }
+  function subMsg(msg, ...path) {
+    for (const n of path) msg = tryDecode(bytesOf(msg, n));
+    return msg;
+  }
+  // {f1: x, f2: y} -> [x, y]; null, wenn eines der Felder fehlt
+  function pairOf(msg) {
+    return firstField(msg, 1) && firstField(msg, 2) ? [floatOf(msg, 1) || 0, floatOf(msg, 2) || 0] : null;
+  }
+  function uuidOf(msg, n) {
+    const b = bytesOf(msg, n), s = b && bytesToStr(b);
+    return looksLikeUuid(s) ? s : null;
   }
 
   /* ---------- Apple LZ4 (bv41 / bv4- / bv4$) ---------- */
@@ -269,6 +266,13 @@ var GoodNotes = (function () {
   }
   function F(u) { return typeof u === 'number' ? u32ToF32(u) : u; }
 
+  // Punkt anhängen, wenn gültig und nicht deckungsgleich mit dem letzten
+  function pushPoint(g, x, y, p) {
+    if (!validCoord(x) || !validCoord(y)) return;
+    const last = g[g.length - 1];
+    if (!last || Math.hypot(x - last.x, y - last.y) >= 1e-3) g.push({ x, y, p });
+  }
+
   function extractPoints(tpl) {
     const fmt = tpl.format, V = tpl.values;
     const groups = [];
@@ -327,22 +331,15 @@ var GoodNotes = (function () {
         let g = []; let seg = 0;
         if (V.length > 3 && Array.isArray(V[3])) {
           for (const pr of V[3]) {
-            if (Array.isArray(pr) && pr.length >= 2) {
-              const x0 = F(pr[0]), y0 = F(pr[1]);
-              if (validCoord(x0) && validCoord(y0) && (!g.length || Math.hypot(x0 - g[g.length - 1].x, y0 - g[g.length - 1].y) >= 1e-3))
-                g.push({ x: x0, y: y0, p: R });
-            }
+            if (Array.isArray(pr) && pr.length >= 2) pushPoint(g, F(pr[0]), F(pr[1]), R);
           }
         }
         for (const q of V[4]) {
           seg++;
           if (!(Array.isArray(q) && q.length >= 4)) continue;
           if (visOk && seg < vis.length && vis[seg] === 0 && g.length) { groups.push(g); g = []; }
-          const x1 = F(q[0]), y1 = F(q[1]), x2 = F(q[2]), y2 = F(q[3]);
-          if (validCoord(x1) && validCoord(y1) && (!g.length || Math.hypot(x1 - g[g.length - 1].x, y1 - g[g.length - 1].y) >= 1e-3))
-            g.push({ x: x1, y: y1, p: R });
-          if (validCoord(x2) && validCoord(y2) && (!g.length || Math.hypot(x2 - g[g.length - 1].x, y2 - g[g.length - 1].y) >= 1e-3))
-            g.push({ x: x2, y: y2, p: R });
+          pushPoint(g, F(q[0]), F(q[1]), R);
+          pushPoint(g, F(q[2]), F(q[3]), R);
         }
         if (g.length) groups.push(g);
         const vg = groups.filter(x => x.length >= 2);
@@ -351,41 +348,27 @@ var GoodNotes = (function () {
       if (V.length > 3 && Array.isArray(V[3]) && V[3].length > 0) {
         const g = [];
         for (const pr of V[3]) {
-          if (Array.isArray(pr) && pr.length >= 2) {
-            const x = F(pr[0]), y = F(pr[1]);
-            if (validCoord(x) && validCoord(y) && (!g.length || Math.hypot(x - g[g.length - 1].x, y - g[g.length - 1].y) >= 1e-3))
-              g.push({ x, y, p: R });
-          }
+          if (Array.isArray(pr) && pr.length >= 2) pushPoint(g, F(pr[0]), F(pr[1]), R);
         }
         // >=1: Einzelpunkt-Strokes (Dots) überleben (vom Renderer als Punkt gezeichnet)
         if (g.length >= 1) return { groups: [g], width: defaultWidth };
       }
     }
 
+    const press = (v) => { const p = F(v); return validPress(p) ? p : R; };
     // 2. Schema 2: ...A(S(uuuuuuuuuuu... (11-Tupel)
     if (fmt.includes('A(S(uuuuuuuuuuu')) {
       if (V.length > 4 && Array.isArray(V[4]) && V[4].length > 0) {
         const g = [];
         if (V.length > 3 && Array.isArray(V[3]) && V[3].length > 0) {
           for (const p5 of V[3]) {
-            if (Array.isArray(p5) && p5.length >= 5) {
-              const x0 = F(p5[0]), y0 = F(p5[1]);
-              let p0 = F(p5[4]); if (!validPress(p0)) p0 = R;
-              if (validCoord(x0) && validCoord(y0) && (!g.length || Math.hypot(x0 - g[g.length - 1].x, y0 - g[g.length - 1].y) >= 1e-3))
-                g.push({ x: x0, y: y0, p: p0 });
-            }
+            if (Array.isArray(p5) && p5.length >= 5) pushPoint(g, F(p5[0]), F(p5[1]), press(p5[4]));
           }
         }
         for (const p11 of V[4]) {
           if (Array.isArray(p11) && p11.length >= 11) {
-            const x1 = F(p11[1]), y1 = F(p11[2]);
-            const x2 = F(p11[6]), y2 = F(p11[7]);
-            let p1 = F(p11[5]); if (!validPress(p1)) p1 = R;
-            let p2 = F(p11[10]); if (!validPress(p2)) p2 = R;
-            if (validCoord(x1) && validCoord(y1) && (!g.length || Math.hypot(x1 - g[g.length - 1].x, y1 - g[g.length - 1].y) >= 1e-3))
-              g.push({ x: x1, y: y1, p: p1 });
-            if (validCoord(x2) && validCoord(y2) && (!g.length || Math.hypot(x2 - g[g.length - 1].x, y2 - g[g.length - 1].y) >= 1e-3))
-              g.push({ x: x2, y: y2, p: p2 });
+            pushPoint(g, F(p11[1]), F(p11[2]), press(p11[5]));
+            pushPoint(g, F(p11[6]), F(p11[7]), press(p11[10]));
           }
         }
         if (g.length >= 2) return { groups: [g], width: defaultWidth };
@@ -397,32 +380,15 @@ var GoodNotes = (function () {
     const flat = (v) => Array.isArray(v) && v.length && typeof v[0] === 'number';
     V.forEach((v, idx) => {
       if (idx > 5 || !flat(v)) return;
-      if (v.length >= 3 && v.length % 3 === 0) {
+      for (const [stride, hp] of [[3, 1], [5, 1], [2, 0]]) {
+        if (v.length % stride) continue;
         const ps = []; let ok = true;
-        for (let k = 0; k < v.length; k += 3) {
-          const x = F(v[k]), y = F(v[k + 1]), p = F(v[k + 2]);
-          if (!(validCoord(x) && validCoord(y) && validPress(p))) { ok = false; break; }
-          if (!ps.length || Math.hypot(x - ps[ps.length - 1].x, y - ps[ps.length - 1].y) >= 1e-3) ps.push({ x, y, p });
+        for (let k = 0; k < v.length; k += stride) {
+          const x = F(v[k]), y = F(v[k + 1]), p = hp ? F(v[k + 2]) : R;
+          if (!(validCoord(x) && validCoord(y) && (!hp || validPress(p)))) { ok = false; break; }
+          pushPoint(ps, x, y, p);
         }
-        if (ok && ps.length) cands.push({ hp: 1, n: ps.length, idx, ps });
-      }
-      if (v.length >= 5 && v.length % 5 === 0) {
-        const ps = []; let ok = true;
-        for (let k = 0; k < v.length; k += 5) {
-          const x = F(v[k]), y = F(v[k + 1]), p = F(v[k + 2]);
-          if (!(validCoord(x) && validCoord(y) && validPress(p))) { ok = false; break; }
-          if (!ps.length || Math.hypot(x - ps[ps.length - 1].x, y - ps[ps.length - 1].y) >= 1e-3) ps.push({ x, y, p });
-        }
-        if (ok && ps.length) cands.push({ hp: 1, n: ps.length, idx, ps });
-      }
-      if (v.length >= 2 && v.length % 2 === 0) {
-        const ps = []; let ok = true;
-        for (let k = 0; k < v.length; k += 2) {
-          const x = F(v[k]), y = F(v[k + 1]);
-          if (!(validCoord(x) && validCoord(y))) { ok = false; break; }
-          if (!ps.length || Math.hypot(x - ps[ps.length - 1].x, y - ps[ps.length - 1].y) >= 1e-3) ps.push({ x, y, p: R });
-        }
-        if (ok && ps.length) cands.push({ hp: 0, n: ps.length, idx, ps });
+        if (ok && ps.length) cands.push({ hp, n: ps.length, idx, ps });
       }
     });
     if (cands.length) {
@@ -435,15 +401,11 @@ var GoodNotes = (function () {
       const normal = best.filter(p => !(p.x < 10 && p.y < 10));
       if (normal.length >= 1) best = normal;
       groups.push(best);
-      return { groups, width: defaultWidth };
     }
     return { groups, width: defaultWidth };
   }
 
   function splitChains(pts, th) {
-    if (!pts.length) return [];
-    if (pts.length < 2) return [pts];
-    th = th == null ? 300 : th;
     const out = []; let cur = [pts[0]];
     for (let i = 1; i < pts.length; i++) {
       if (Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) > th) { out.push(cur); cur = [pts[i]]; }
@@ -455,36 +417,14 @@ var GoodNotes = (function () {
 
   /* ---------- Trailer: Farbe + Lasso-Offset ---------- */
   function trailerColor(t) {
-    if (!t || !t.length) return ['#000000', 1];
-    try {
-      const msg = decodeMessage(t);
-      for (const f of msg.fields) {
-        if (f.n === 4 && f.v instanceof Uint8Array) {
-          const cm = decodeMessage(f.v);
-          const g = (n) => { const a = byNumber(cm, n); return a.length ? fixedFloat(a[0]) : null; };
-          let r = g(1) || 0, gg = g(2) || 0, b = g(3) || 0;
-          const al = byNumber(cm, 4);
-          const a = al.length && fixedFloat(al[0]) != null ? fixedFloat(al[0]) : 1;
-          const hx = (v) => Math.min(255, Math.max(0, Math.round(v * 255))).toString(16).padStart(2, '0');
-          return ['#' + hx(r) + hx(gg) + hx(b), a];
-        }
-      }
-    } catch { /* ignore */ }
-    return ['#000000', 1];
+    const cm = subMsg(tryDecode(t), 4);
+    if (!cm) return ['#000000', 1];
+    const { color, alpha } = shapeRgb(cm);
+    return [color, alpha];
   }
   function trailerOffset(t) {
-    if (!t || !t.length) return [0, 0];
-    try {
-      const msg = decodeMessage(t);
-      for (const f of msg.fields) {
-        if (f.n === 6 && f.v instanceof Uint8Array && f.v.length) {
-          const om = decodeMessage(f.v);
-          const dx = byNumber(om, 1), dy = byNumber(om, 2);
-          return [(dx.length ? fixedFloat(dx[0]) : 0) || 0, (dy.length ? fixedFloat(dy[0]) : 0) || 0];
-        }
-      }
-    } catch { /* ignore */ }
-    return [0, 0];
+    const om = subMsg(tryDecode(t), 6);
+    return [floatOf(om, 1) || 0, floatOf(om, 2) || 0];
   }
 
   function parseStrokeField(uuid, fieldData) {
@@ -505,7 +445,7 @@ var GoodNotes = (function () {
     const out = [];
     for (const g of groups)
       for (const ch of splitChains(g, 300))
-        if (ch.length) out.push({ uuid, points: ch, color, alpha, width, highlighter: hl, dot: ch.length === 1, format: tpl.format });
+        out.push({ uuid, points: ch, color, alpha, width, highlighter: hl });
     return out;
   }
 
@@ -513,61 +453,24 @@ var GoodNotes = (function () {
   function parseImageElements(records) {
     const imgs = [];
     records.forEach((rec, i) => {
-      let att = null;
-      for (const fn of [7, 4]) {
-        const fs = byNumber(rec, fn);
-        if (fs.length && fs[0].v instanceof Uint8Array) {
-          const s = bytesToStr(fs[0].v);
-          if (looksLikeUuid(s)) { att = s; break; }
-        }
-      }
+      const att = uuidOf(rec, 7) || uuidOf(rec, 4);
       if (!att) return;
-      const f3 = byNumber(rec, 3);
-      if (f3.length && !(f3[0].v instanceof Uint8Array) && f3[0].v === 1) return; // Tombstone
-      let recUuid = '';
-      const f1 = byNumber(rec, 1);
-      if (f1.length && f1[0].v instanceof Uint8Array) {
-        const s = bytesToStr(f1[0].v);
-        if (looksLikeUuid(s)) recUuid = s;
-      }
+      if (intOf(rec, 3) === 1) return; // Tombstone
       let ox = 0, oy = 0, ow = 0, oh = 0, rot = 0, cx = 0, cy = 0, cw = 0, ch = 0, crop = false, found = false;
       const candRecs = [rec].concat(i + 1 < records.length ? [records[i + 1]] : []);
       outer: for (const cand of candRecs) {
         for (const f of cand.fields) {
           if (!(f.v instanceof Uint8Array)) continue;
           const msg = tryDecode(f.v);
-          if (!msg) continue;
-          const m2 = byNumber(msg, 2), m3 = byNumber(msg, 3);
-          if (m2.length && m2[0].v instanceof Uint8Array) {
-            const mm = tryDecode(m2[0].v);
-            if (mm) {
-              const a1 = byNumber(mm, 1), a2 = byNumber(mm, 2);
-              // orig box: m2.f1 = xy-Msg, m2.f2 = wh-Msg
-              if (a1.length && a1[0].v instanceof Uint8Array) {
-                const mx = tryDecode(a1[0].v);
-                if (mx) { const X = byNumber(mx, 1), Y = byNumber(mx, 2); if (X.length && Y.length) { ox = fixedFloat(X[0]) || 0; oy = fixedFloat(Y[0]) || 0; } }
-              }
-              if (a2.length && a2[0].v instanceof Uint8Array) {
-                const mw = tryDecode(a2[0].v);
-                if (mw) { const W = byNumber(mw, 1), H = byNumber(mw, 2); if (W.length && H.length) { ow = fixedFloat(W[0]) || 0; oh = fixedFloat(H[0]) || 0; found = true; } }
-              }
-            }
-          }
-          if (m3.length && m3[0].v instanceof Uint8Array) {
-            const m = tryDecode(m3[0].v);
-            if (m) {
-              const c1 = byNumber(m, 1), c2 = byNumber(m, 2), c3 = byNumber(m, 3);
-              if (c1.length && c1[0].v instanceof Uint8Array) {
-                const mc = tryDecode(c1[0].v);
-                if (mc) { const X = byNumber(mc, 1), Y = byNumber(mc, 2); if (X.length && Y.length) { cx = fixedFloat(X[0]) || 0; cy = fixedFloat(Y[0]) || 0; } }
-              }
-              if (c2.length && c2[0].v instanceof Uint8Array) {
-                const mc = tryDecode(c2[0].v);
-                if (mc) { const W = byNumber(mc, 1), H = byNumber(mc, 2); if (W.length && H.length) { cw = fixedFloat(W[0]) || 0; ch = fixedFloat(H[0]) || 0; crop = true; } }
-              }
-              if (c3.length && fixedFloat(c3[0]) != null) rot = fixedFloat(c3[0]);
-            }
-          }
+          // orig box: m2.f1 = xy-Msg, m2.f2 = wh-Msg
+          const xy = pairOf(subMsg(msg, 2, 1)), wh = pairOf(subMsg(msg, 2, 2));
+          if (xy) [ox, oy] = xy;
+          if (wh) { [ow, oh] = wh; found = true; }
+          const m3 = subMsg(msg, 3);
+          const center = pairOf(subMsg(m3, 1)), size = pairOf(subMsg(m3, 2)), r = floatOf(m3, 3);
+          if (center) [cx, cy] = center;
+          if (size) { [cw, ch] = size; crop = true; }
+          if (r != null) rot = r;
           if (found) break outer;
         }
       }
@@ -577,13 +480,12 @@ var GoodNotes = (function () {
         fx = cx > 0 ? cx - cw / 2 : ox;
         fy = cy > 0 ? cy - ch / 2 : oy;
       } else { fx = ox; fy = oy; fw = ow; fh = oh; }
-      if (fw > 0 && fh > 0) imgs.push({ uuid: recUuid || att, attachment: att, x: fx, y: fy, w: fw, h: fh, rot });
+      if (fw > 0 && fh > 0) imgs.push({ uuid: uuidOf(rec, 1) || att, attachment: att, x: fx, y: fy, w: fw, h: fh, rot });
     });
     return imgs;
   }
 
   /* ---------- Shapes (Port von shape.py) ---------- */
-  function shapeFixedOf(msg, n) { const a = byNumber(msg, n); return a.length ? fixedFloat(a[0]) : null; }
   function shapeExtractPoint(msg) {
     const fs = msg.fields.slice().sort((a, b) => a.n - b.n);
     const vals = [];
@@ -652,524 +554,220 @@ var GoodNotes = (function () {
     }
     return pts;
   }
-  function shapeUuid(msg) {
-    const a = byNumber(msg, 1);
-    if (a.length && a[0].v instanceof Uint8Array) {
-      const s = bytesToStr(a[0].v);
-      if (looksLikeUuid(s)) return s;
-    }
-    return null;
-  }
   function shapeRgb(m) {
-    const g = (n) => { const a = byNumber(m, n); return a.length ? fixedFloat(a[0]) : null; };
     const hx = (v) => Math.min(255, Math.max(0, Math.round((v || 0) * 255))).toString(16).padStart(2, '0');
-    const r = g(1), gg = g(2), b = g(3), a = g(4);
+    const r = floatOf(m, 1), gg = floatOf(m, 2), b = floatOf(m, 3), a = floatOf(m, 4);
     return { color: '#' + hx(r) + hx(gg) + hx(b), alpha: a == null ? 1 : a };
   }
   function shapeMoveOffset(msg) {
     for (const fn of [14, 6]) {
-      const f = byNumber(msg, fn);
-      if (f.length && f[0].v instanceof Uint8Array && f[0].v.length) {
-        try {
-          const om = decodeMessage(f[0].v);
-          const dx = shapeFixedOf(om, 1), dy = shapeFixedOf(om, 2);
-          if (dx != null || dy != null) return [dx || 0, dy || 0];
-        } catch { /* ignore */ }
-      }
+      const om = subMsg(msg, fn);
+      const dx = floatOf(om, 1), dy = floatOf(om, 2);
+      if (dx != null || dy != null) return [dx || 0, dy || 0];
     }
     return [0, 0];
   }
-  function type31Shape(msg) {
-    const uuid = shapeUuid(msg);
-    const vi = (n) => { const a = byNumber(msg, n); return (a.length && !(a[0].v instanceof Uint8Array)) ? a[0].v : 0; };
-    let pts = [];
-    const f21 = byNumber(msg, 21);
-    if (f21.length && f21[0].v instanceof Uint8Array) {
-      const m21 = tryDecode(f21[0].v);
-      if (m21) pts = parseCurves(m21);
+  function movePoints(pts, dx, dy) { return dx || dy ? pts.map(p => [p[0] + dx, p[1] + dy]) : pts; }
+  // Linienstil: f1 = Breite, f2/f2 = Dash-Längen, f3/f1 = Farb-Message
+  function shapeLine(m) {
+    const md = subMsg(m, 2, 2);
+    const dash = md ? md.fields.map(fixedFloat).filter(v => v != null) : [];
+    return { width: floatOf(m, 1) || 1, dash: dash.length ? dash : null, paint: subMsg(m, 3, 1) };
+  }
+  function ellipsePoints(cx, cy, rx, ry, rot) {
+    const pts = [], N = 144, cr = Math.cos(rot), sr = Math.sin(rot);
+    for (let i = 0; i < N; i++) {
+      const t = 2 * Math.PI * i / N, ct = Math.cos(t), st = Math.sin(t);
+      pts.push([cx + rx * ct * cr - ry * st * sr, cy + rx * ct * sr + ry * st * cr]);
     }
+    pts.push(pts[0].slice());
+    return pts;
+  }
+  function type31Shape(msg) {
+    const curves = subMsg(msg, 21);
+    let pts = curves ? parseCurves(curves) : [];
     if (!pts.length) {
-      const f20 = byNumber(msg, 20);
-      if (f20.length && f20[0].v instanceof Uint8Array) {
-        const m20 = tryDecode(f20[0].v);
-        if (m20) for (const sf of byNumber(m20, 2)) {
-          if (!(sf.v instanceof Uint8Array)) continue;
-          const mp = tryDecode(sf.v);
-          if (mp && byNumber(mp, 1).length && byNumber(mp, 2).length) {
-            const fx = fixedFloat(byNumber(mp, 1)[0]), fy = fixedFloat(byNumber(mp, 2)[0]);
-            if (fx != null && fy != null) pts.push([fx, fy]);
-          }
-        }
+      for (const sf of byNumber(subMsg(msg, 20), 2)) {
+        const mp = tryDecode(sf.v), x = floatOf(mp, 1), y = floatOf(mp, 2);
+        if (x != null && y != null) pts.push([x, y]);
       }
     }
     if (!pts.length) return null;
-    let width = 1, color = '#1e1b1b', dash = null;
-    const f32 = byNumber(msg, 32);
-    if (f32.length && f32[0].v instanceof Uint8Array) {
-      const m32 = tryDecode(f32[0].v);
-      if (m32) {
-        if (byNumber(m32, 1).length) width = fixedFloat(byNumber(m32, 1)[0]) || 1;
-        const d2 = byNumber(m32, 2);
-        if (d2.length && d2[0].v instanceof Uint8Array) {
-          const m2 = tryDecode(d2[0].v);
-          if (m2 && byNumber(m2, 2).length && byNumber(m2, 2)[0].v instanceof Uint8Array) {
-            const md = tryDecode(byNumber(m2, 2)[0].v);
-            if (md) {
-              const dv = md.fields.map(f => fixedFloat(f)).filter(v => v != null);
-              if (dv.length) dash = dv;
-            }
-          }
-        }
-        const c3 = byNumber(m32, 3);
-        if (c3.length && c3[0].v instanceof Uint8Array) {
-          const mc = tryDecode(c3[0].v);
-          if (mc && byNumber(mc, 1).length && byNumber(mc, 1)[0].v instanceof Uint8Array) {
-            const mrgb = tryDecode(byNumber(mc, 1)[0].v);
-            if (mrgb) color = shapeRgb(mrgb).color;
-          }
-        }
-      }
-    }
-    const [dx, dy] = shapeMoveOffset(msg);
-    if (dx || dy) pts = pts.map(p => [p[0] + dx, p[1] + dy]);
-    return { uuid, points: pts, width, color, alpha: 1, fill: null, fillAlpha: 0, type: 'polyline', dash, closed: false };
+    const { width, dash, paint } = shapeLine(subMsg(msg, 32));
+    const color = paint ? shapeRgb(paint).color : '#1e1b1b';
+    pts = movePoints(pts, ...shapeMoveOffset(msg));
+    return { uuid: uuidOf(msg, 1), points: pts, width, color, alpha: 1, fill: null, fillAlpha: 0, type: 'polyline', dash, closed: false };
   }
   function type35Shape(msg) {
-    const uuid = shapeUuid(msg);
-    let px = 0, py = 0;
-    const f20 = byNumber(msg, 20);
-    if (f20.length && f20[0].v instanceof Uint8Array) {
-      const m20 = tryDecode(f20[0].v);
-      if (m20 && byNumber(m20, 1).length && byNumber(m20, 1)[0].v instanceof Uint8Array) {
-        const mp = tryDecode(byNumber(m20, 1)[0].v);
-        if (mp) { px = fixedFloat(byNumber(mp, 1)[0]) || 0; py = fixedFloat(byNumber(mp, 2)[0]) || 0; }
-      }
-    }
-    let w = 0, h = 0;
-    const f21s = byNumber(msg, 21);
-    if (f21s.length && f21s[0].v instanceof Uint8Array) {
-      const m21 = tryDecode(f21s[0].v);
-      if (m21 && byNumber(m21, 2).length && byNumber(m21, 2)[0].v instanceof Uint8Array) {
-        const ms = tryDecode(byNumber(m21, 2)[0].v);
-        if (ms) { w = fixedFloat(byNumber(ms, 1)[0]) || 0; h = fixedFloat(byNumber(ms, 2)[0]) || 0; }
-      }
-    }
+    const pos = subMsg(msg, 20, 1), size = subMsg(msg, 21, 2);
+    const px = floatOf(pos, 1) || 0, py = floatOf(pos, 2) || 0;
+    const w = floatOf(size, 1) || 0, h = floatOf(size, 2) || 0;
     if (!(w > 0 && h > 0)) return null;
     let color = '#1e1b1b', fillAlpha = 0;
-    const f30 = byNumber(msg, 30);
-    if (f30.length && f30[0].v instanceof Uint8Array) {
-      const m30 = tryDecode(f30[0].v);
-      if (m30 && byNumber(m30, 1).length && byNumber(m30, 1)[0].v instanceof Uint8Array) {
-        const mc = tryDecode(byNumber(m30, 1)[0].v);
-        if (mc && byNumber(mc, 1).length && byNumber(mc, 1)[0].v instanceof Uint8Array) {
-          const mrgb = tryDecode(byNumber(mc, 1)[0].v);
-          if (mrgb) {
-            const c = shapeRgb(mrgb);
-            color = c.color;
-            fillAlpha = Math.max(0, Math.min(1, c.alpha));
-          }
-        }
-      }
+    const fill = subMsg(msg, 30, 1, 1);
+    if (fill) {
+      const c = shapeRgb(fill);
+      color = c.color;
+      fillAlpha = Math.max(0, Math.min(1, c.alpha));
     }
-    let width = 1, alpha = 1, dash = null;
-    const f31 = byNumber(msg, 31);
-    if (f31.length && f31[0].v instanceof Uint8Array) {
-      const m31 = tryDecode(f31[0].v);
-      if (m31) {
-        if (byNumber(m31, 1).length) width = fixedFloat(byNumber(m31, 1)[0]) || 1;
-        const d2 = byNumber(m31, 2);
-        if (d2.length && d2[0].v instanceof Uint8Array) {
-          const m2 = tryDecode(d2[0].v);
-          if (m2 && byNumber(m2, 2).length && byNumber(m2, 2)[0].v instanceof Uint8Array) {
-            const md = tryDecode(byNumber(m2, 2)[0].v);
-            if (md) {
-              const dv = md.fields.map(f => fixedFloat(f)).filter(v => v != null);
-              if (dv.length) dash = dv;
-            }
-          }
-        }
-        const c3 = byNumber(m31, 3);
-        if (c3.length && c3[0].v instanceof Uint8Array) {
-          const m3 = tryDecode(c3[0].v);
-          if (m3 && byNumber(m3, 1).length && byNumber(m3, 1)[0].v instanceof Uint8Array) {
-            const m1 = tryDecode(byNumber(m3, 1)[0].v);
-            if (m1 && byNumber(m1, 4).length) {
-              const av = fixedFloat(byNumber(m1, 4)[0]);
-              if (av != null) alpha = Math.max(0, Math.min(1, av));
-            }
-          }
-        }
+    const { width, dash, paint } = shapeLine(subMsg(msg, 31));
+    const lineAlpha = floatOf(paint, 4);
+    const alpha = lineAlpha == null ? 1 : Math.max(0, Math.min(1, lineAlpha));
+    let type = 'rectangle';
+    const norm = [];
+    const geo = subMsg(msg, 22);
+    if (bytesOf(geo, 3)) {
+      for (const item of byNumber(subMsg(geo, 3, 1), 1)) {
+        const p = pairOf(subMsg(tryDecode(item.v), 1));
+        if (p) norm.push(p);
       }
-    }
-    let type = 'rectangle', norm = [];
-    const f22 = byNumber(msg, 22);
-    if (f22.length && f22[0].v instanceof Uint8Array) {
-      const m22 = tryDecode(f22[0].v);
-      if (m22) {
-        const g3 = byNumber(m22, 3);
-        if (g3.length && g3[0].v instanceof Uint8Array) {
-          const m3 = tryDecode(g3[0].v);
-          if (m3 && byNumber(m3, 1).length && byNumber(m3, 1)[0].v instanceof Uint8Array) {
-            const m1 = tryDecode(byNumber(m3, 1)[0].v);
-            if (m1) for (const item of byNumber(m1, 1)) {
-              if (!(item.v instanceof Uint8Array)) continue;
-              const mp = tryDecode(item.v);
-              if (!mp) continue;
-              const fi = byNumber(mp, 1);
-              if (fi.length && fi[0].v instanceof Uint8Array) {
-                const mxy = tryDecode(fi[0].v);
-                if (mxy && byNumber(mxy, 1).length && byNumber(mxy, 2).length)
-                  norm.push([fixedFloat(byNumber(mxy, 1)[0]) || 0, fixedFloat(byNumber(mxy, 2)[0]) || 0]);
-              }
-            }
-          }
-          if (norm.length) type = 'polygon';
-        } else if (byNumber(m22, 2).length) type = 'ellipse';
-        else if (byNumber(m22, 1).length && byNumber(m22, 1)[0].v instanceof Uint8Array) {
-          const m1 = tryDecode(byNumber(m22, 1)[0].v);
-          const rv = (m1 && byNumber(m1, 1).length) ? (fixedFloat(byNumber(m1, 1)[0]) || 0) : 0;
-          type = rv >= 50 ? 'capsule' : 'rectangle';
-        }
-      }
-    }
-    const cx = px + w / 2, cy = py + h / 2, rx = w / 2, ry = h / 2;
+      if (norm.length) type = 'polygon';
+    } else if (firstField(geo, 2)) type = 'ellipse';
+    else if (floatOf(subMsg(geo, 1), 1) >= 50) type = 'capsule';
     let pts;
-    if (type === 'ellipse') {
-      pts = [];
-      for (let i = 0; i < 144; i++) {
-        const t = 2 * Math.PI * i / 144;
-        pts.push([cx + rx * Math.cos(t), cy + ry * Math.sin(t)]);
-      }
-      pts.push(pts[0].slice());
-    } else if (type === 'polygon' && norm.length) {
+    if (type === 'ellipse') pts = ellipsePoints(px + w / 2, py + h / 2, w / 2, h / 2, 0);
+    else if (type === 'polygon') {
       pts = norm.map(n => [px + n[0] * w, py + n[1] * h]);
       pts.push(pts[0].slice());
-    } else {
-      pts = [[px, py], [px + w, py], [px + w, py + h], [px, py + h], [px, py]];
-      if (type !== 'capsule') type = 'rectangle';
-    }
-    const [dx, dy] = shapeMoveOffset(msg);
-    if (dx || dy) pts = pts.map(p => [p[0] + dx, p[1] + dy]);
-    const filled = fillAlpha > 0;
-    return { uuid, points: pts, width, color, alpha, fill: filled ? color : null, fillAlpha, type, dash, closed: true };
+    } else pts = [[px, py], [px + w, py], [px + w, py + h], [px, py + h], [px, py]];
+    pts = movePoints(pts, ...shapeMoveOffset(msg));
+    return { uuid: uuidOf(msg, 1), points: pts, width, color, alpha, fill: fillAlpha > 0 ? color : null, fillAlpha, type, dash, closed: true };
   }
   function geometryFromField9(m) {
     const geom = { points: [], type: 'polygon', cx: null, cy: null, rx: null, ry: null, rot: 0 };
-    const cont = byNumber(m, 1).concat(byNumber(m, 2));
-    if (cont.length && cont[0].v instanceof Uint8Array) {
-      const c = tryDecode(cont[0].v);
-      if (c) {
-        const pts = parseCurves(c);
-        if (pts.length >= 2) { geom.points = pts; return geom; }
-      }
+    const pointAt = (...path) => { const p = subMsg(m, ...path); return p && shapeExtractPoint(p); };
+    const cont = subMsg(m, firstField(m, 1) ? 1 : 2);
+    if (cont) {
+      const pts = parseCurves(cont);
+      if (pts.length >= 2) { geom.points = pts; return geom; }
     }
-    const f4 = byNumber(m, 4);
-    if (f4.length && f4[0].v instanceof Uint8Array) {
-      try {
-        const sub = decodeMessage(f4[0].v);
-        const c1 = byNumber(sub, 1), c2 = byNumber(sub, 2), c3 = byNumber(sub, 3);
-        if (c1.length && c2.length && c1[0].v instanceof Uint8Array && c2[0].v instanceof Uint8Array) {
-          const m1 = tryDecode(c1[0].v), m2 = tryDecode(c2[0].v);
-          const ce = m1 && shapeExtractPoint(m1), ra = m2 && shapeExtractPoint(m2);
-          if (ce && ra) {
-            geom.cx = ce[0]; geom.cy = ce[1]; geom.rx = ra[0]; geom.ry = ra[1];
-            if (c3.length) geom.rot = fixedFloat(c3[0]) || 0;
-            geom.type = 'ellipse';
-            const pts = [], N = 144, cr = Math.cos(geom.rot), sr = Math.sin(geom.rot);
-            for (let i = 0; i < N; i++) {
-              const t = 2 * Math.PI * i / N, ct = Math.cos(t), st = Math.sin(t);
-              pts.push([geom.cx + geom.rx * ct * cr - geom.ry * st * sr, geom.cy + geom.rx * ct * sr + geom.ry * st * cr]);
-            }
-            pts.push(pts[0].slice());
-            geom.points = pts;
-            return geom;
-          }
-        }
-      } catch { /* ignore */ }
+    const center = pointAt(4, 1), radii = pointAt(4, 2);
+    if (center && radii) {
+      const [cx, cy] = center, [rx, ry] = radii, rot = floatOf(subMsg(m, 4), 3) || 0;
+      return { points: ellipsePoints(cx, cy, rx, ry, rot), type: 'ellipse', cx, cy, rx, ry, rot };
     }
-    const f3 = byNumber(m, 3);
-    if (f3.length && f3[0].v instanceof Uint8Array) {
-      try {
-        const sub = decodeMessage(f3[0].v);
-        const c1 = byNumber(sub, 1), c2 = byNumber(sub, 2);
-        if (c1.length && c2.length && c1[0].v instanceof Uint8Array && c2[0].v instanceof Uint8Array) {
-          const m1 = tryDecode(c1[0].v), m2 = tryDecode(c2[0].v);
-          const ce = m1 && shapeExtractPoint(m1), sz = m2 && shapeExtractPoint(m2);
-          if (ce && sz) {
-            const cx = ce[0], cy = ce[1], w = sz[0], h = sz[1];
-            geom.type = 'rectangle';
-            geom.cx = cx; geom.cy = cy; geom.rx = w / 2; geom.ry = h / 2;
-            geom.points = [[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2], [cx - w / 2, cy - h / 2]];
-            return geom;
-          }
-        }
-      } catch { /* ignore */ }
+    const mid = pointAt(3, 1), size = pointAt(3, 2);
+    if (mid && size) {
+      const [cx, cy] = mid, rx = size[0] / 2, ry = size[1] / 2;
+      geom.type = 'rectangle';
+      geom.cx = cx; geom.cy = cy; geom.rx = rx; geom.ry = ry;
+      geom.points = [[cx - rx, cy - ry], [cx + rx, cy - ry], [cx + rx, cy + ry], [cx - rx, cy + ry], [cx - rx, cy - ry]];
     }
     return geom;
   }
-  function parseShapeRecord(ri, record, hasText) {
-    const f22 = byNumber(record, 22);
-    if (f22.length && f22[0].v instanceof Uint8Array) {
-      const m22 = tryDecode(f22[0].v);
-      if (m22 && byNumber(m22, 2).length && !(byNumber(m22, 2)[0].v instanceof Uint8Array) && byNumber(m22, 2)[0].v === 31) {
-        const t = type31Shape(m22);
-        if (t) return t;
-      }
-    }
-    const f21 = byNumber(record, 21);
-    if (f21.length && f21[0].v instanceof Uint8Array && !hasText) {
-      const m21 = tryDecode(f21[0].v);
-      if (m21) {
-        const t = type35Shape(m21);
-        if (t) return t;
-      }
-    }
-    const f7 = byNumber(record, 7);
-    if (!f7.length || !(f7[0].v instanceof Uint8Array)) return null;
-    const outer = tryDecode(f7[0].v);
-    if (!outer) return null;
-    const o22 = byNumber(outer, 22);
-    if (o22.length && o22[0].v instanceof Uint8Array) {
-      const m22 = tryDecode(o22[0].v);
-      if (m22 && byNumber(m22, 2).length && !(byNumber(m22, 2)[0].v instanceof Uint8Array) && byNumber(m22, 2)[0].v === 31) {
-        const t = type31Shape(m22);
-        if (t) return t;
-      }
-    }
-    const o21 = byNumber(outer, 21);
-    if (o21.length && o21[0].v instanceof Uint8Array && !hasText) {
-      const m21 = tryDecode(o21[0].v);
-      if (m21) {
-        const t = type35Shape(m21);
-        if (t) return t;
-      }
-    }
-    const f9 = byNumber(outer, 9);
-    if (!f9.length || !(f9[0].v instanceof Uint8Array)) return null;
-    const sm = tryDecode(f9[0].v);
+  // Typ 31 (f22) bzw. Typ 35 (f21) direkt in msg
+  function typedShape(msg, hasText) {
+    const m22 = subMsg(msg, 22);
+    const line = intOf(m22, 2) === 31 ? type31Shape(m22) : null;
+    if (line) return line;
+    const m21 = hasText ? null : subMsg(msg, 21);
+    return m21 && type35Shape(m21);
+  }
+  function parseShapeRecord(record, hasText) {
+    const direct = typedShape(record, hasText);
+    if (direct) return direct;
+    const outer = subMsg(record, 7);
+    const nested = typedShape(outer, hasText);
+    if (nested) return nested;
+    const sm = subMsg(outer, 9);
     if (!sm) return null;
     const geom = geometryFromField9(sm);
     if (geom.points.length < 2) return null;
-    let dx = 0, dy = 0;
-    const off = shapeMoveOffset(outer);
-    if (off[0] || off[1]) { dx = off[0]; dy = off[1]; }
-    else { const off2 = shapeMoveOffset(record); dx = off2[0]; dy = off2[1]; }
-    let pts = geom.points;
-    if (dx || dy) pts = pts.map(p => [p[0] + dx, p[1] + dy]);
-    let width = 1;
-    const wf = byNumber(sm, 15);
-    if (wf.length) width = fixedFloat(wf[0]) || 1;
+    let off = shapeMoveOffset(outer);
+    if (!off[0] && !off[1]) off = shapeMoveOffset(record);
+    const pts = movePoints(geom.points, ...off);
     let color = '#1e1b1b', alpha = 1;
-    const cf = byNumber(outer, 4);
-    if (cf.length && cf[0].v instanceof Uint8Array) {
-      try {
-        const cm = decodeMessage(cf[0].v);
-        const c = shapeRgb(cm);
-        color = c.color; alpha = c.alpha;
-      } catch { /* ignore */ }
+    const paint = bytesOf(outer, 4);
+    if (paint) {
+      // Eine leere Farb-Message ist gültig (alle Werte 0 = Schwarz).
+      try { ({ color, alpha } = shapeRgb(decodeMessage(paint))); } catch { /* Standardfarbe */ }
     }
     let dash = null;
-    const d5 = byNumber(sm, 5);
-    if (d5.length && d5[0].v instanceof Uint8Array) {
-      const m5 = tryDecode(d5[0].v);
-      if (m5 && byNumber(m5, 1).length && byNumber(m5, 1)[0].v instanceof Uint8Array) {
-        const bv = byNumber(m5, 1)[0].v;
-        if (bv.length >= 8) {
-          const dv = new DataView(bv.buffer, bv.byteOffset, bv.length);
-          const vals = [];
-          for (let o = 0; o + 4 <= bv.length; o += 4) vals.push(dv.getFloat32(o, true));
-          if (vals.some(v => v > 0)) dash = vals;
-        }
-      }
+    const bv = bytesOf(subMsg(sm, 5), 1);
+    if (bv && bv.length >= 8) {
+      const dv = new DataView(bv.buffer, bv.byteOffset, bv.length);
+      const vals = [];
+      for (let o = 0; o + 4 <= bv.length; o += 4) vals.push(dv.getFloat32(o, true));
+      if (vals.some(v => v > 0)) dash = vals;
     }
     const closed = geom.type !== 'polygon' || Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 1e-6;
-    return { uuid: shapeUuid(outer), points: pts, width, color, alpha, fill: null, fillAlpha: 0, type: geom.type, dash, closed, cx: geom.cx, cy: geom.cy, rx: geom.rx, ry: geom.ry, rot: geom.rot };
+    return { uuid: uuidOf(outer, 1), points: pts, width: floatOf(sm, 15) || 1, color, alpha, fill: null, fillAlpha: 0, type: geom.type, dash, closed, cx: geom.cx, cy: geom.cy, rx: geom.rx, ry: geom.ry, rot: geom.rot };
   }
 
   /* ---------- Typed Text (Port von text.py) ---------- */
+  function textFont(m, dflt) {
+    const name = bytesOf(m, 30), size = floatOf(m, 40);
+    return { font: (name && bytesToStr(name)) || dflt.font, size: size > 0 ? size : dflt.size };
+  }
   function parseTextRuns(decMsg, dflt) {
     const runs = [];
     for (const field of decMsg.fields) {
-      if (!(field.v instanceof Uint8Array)) continue;
       const item = tryDecode(field.v);
-      if (!item) continue;
-      const t1 = byNumber(item, 1);
-      if (!t1.length || !(t1[0].v instanceof Uint8Array)) continue;
-      const txt = bytesToStr(t1[0].v);
-      if (!txt) continue;
-      const run = { text: txt, bold: false, italic: false, underline: false, strike: false, list: null, align: 'left', font: dflt.font, size: dflt.size, color: dflt.color };
-      const f2 = byNumber(item, 2);
-      if (f2.length && f2[0].v instanceof Uint8Array) {
-        const m2 = tryDecode(f2[0].v);
-        if (m2) {
-          const is1 = (n) => { const a = byNumber(m2, n); return a.length && !(a[0].v instanceof Uint8Array) && a[0].v === 1; };
-          if (is1(1)) run.strike = true;
-          if (is1(2)) run.underline = true;
-          if (is1(50)) run.italic = true;
-          const s30 = byNumber(m2, 30);
-          if (s30.length && s30[0].v instanceof Uint8Array) run.font = bytesToStr(s30[0].v) || run.font;
-          const s40 = byNumber(m2, 40);
-          if (s40.length && fixedFloat(s40[0]) > 0) run.size = fixedFloat(s40[0]);
-          const s60 = byNumber(m2, 60);
-          if ((s60.length && !(s60[0].v instanceof Uint8Array) && s60[0].v >= 18446744073709551000) || /bold/i.test(run.font)) run.bold = true;
-          const c3 = byNumber(m2, 3);
-          if (c3.length && c3[0].v instanceof Uint8Array) {
-            const cm = tryDecode(c3[0].v);
-            if (cm) {
-              const c = shapeRgb(cm);
-              run.color = c.color;
-            }
-          }
-        }
-      }
-      const f3 = byNumber(item, 3);
-      if (f3.length && f3[0].v instanceof Uint8Array) {
-        const m3 = tryDecode(f3[0].v);
-        if (m3) {
-          const l3 = byNumber(m3, 3);
-          if (l3.length && l3[0].v instanceof Uint8Array) {
-            if (l3[0].v.length === 0) run.list = 'bullet';
-            else {
-              const mm = tryDecode(l3[0].v);
-              if (mm && byNumber(mm, 1).length && !(byNumber(mm, 1)[0].v instanceof Uint8Array) && byNumber(mm, 1)[0].v === 1) run.list = 'numbered';
-              else if (mm && !mm.fields.length) run.list = 'bullet';
-            }
-          }
-          const al = byNumber(m3, 4);
-          if (al.length && !(al[0].v instanceof Uint8Array)) {
-            const c = +al[0].v;
-            run.align = c === 2 ? 'center' : c === 3 ? 'right' : 'left';
-          }
-        }
-      }
-      runs.push(run);
+      const raw = bytesOf(item, 1), text = raw && bytesToStr(raw);
+      if (!text) continue;
+      const style = subMsg(item, 2), para = subMsg(item, 3), paint = subMsg(style, 3);
+      const { font, size } = textFont(style, dflt);
+      const list = bytesOf(para, 3), align = intOf(para, 4);
+      runs.push({
+        text,
+        bold: !!style && (intOf(style, 60) >= 18446744073709551000 || /bold/i.test(font)),
+        italic: intOf(style, 50) === 1,
+        underline: intOf(style, 2) === 1,
+        strike: intOf(style, 1) === 1,
+        list: !list ? null : !list.length ? 'bullet' : intOf(tryDecode(list), 1) === 1 ? 'numbered' : null,
+        align: align === 2 ? 'center' : align === 3 ? 'right' : 'left',
+        font, size,
+        color: paint ? shapeRgb(paint).color : dflt.color
+      });
     }
     return runs;
   }
+  // Runs aus einem Feld mit Apple-LZ4-Block; leer, wenn keiner lesbar ist
+  function decodeTextRuns(bytes, dflt) {
+    const pos = bytes instanceof Uint8Array ? findBytes(bytes, BV41, 0) : -1;
+    if (pos < 0) return [];
+    let dec;
+    try { dec = tryDecode(decodeAppleLz4(bytes.subarray(pos)).bytes); } catch { return []; }
+    return dec ? parseTextRuns(dec, dflt) : [];
+  }
   function textBoxPos(msg) {
     // msg = f21-Payload (Typ 35): f20 -> f1 -> {f1 x, f2 y}
-    const f20 = byNumber(msg, 20);
-    if (f20.length && f20[0].v instanceof Uint8Array) {
-      const m20 = tryDecode(f20[0].v);
-      if (m20 && byNumber(m20, 1).length && byNumber(m20, 1)[0].v instanceof Uint8Array) {
-        const mp = tryDecode(byNumber(m20, 1)[0].v);
-        if (mp && byNumber(mp, 1).length && byNumber(mp, 2).length)
-          return [fixedFloat(byNumber(mp, 1)[0]) || 0, fixedFloat(byNumber(mp, 2)[0]) || 0];
-      }
-    }
-    return [0, 0];
+    return pairOf(subMsg(msg, 20, 1)) || [0, 0];
   }
   function textBoxBg(msg) {
-    const f30 = byNumber(msg, 30);
-    if (f30.length && f30[0].v instanceof Uint8Array) {
-      const m30 = tryDecode(f30[0].v);
-      if (m30 && byNumber(m30, 1).length && byNumber(m30, 1)[0].v instanceof Uint8Array) {
-        const mf = tryDecode(byNumber(m30, 1)[0].v);
-        if (mf && byNumber(mf, 1).length && byNumber(mf, 1)[0].v instanceof Uint8Array) {
-          const bg = tryDecode(byNumber(mf, 1)[0].v);
-          if (bg) {
-            const c = shapeRgb(bg);
-            if (c.alpha > 0) return { color: c.color, alpha: c.alpha };
-          }
-        }
-      }
-    }
-    return null;
+    const bg = subMsg(msg, 30, 1, 1);
+    const c = bg && shapeRgb(bg);
+    return c && c.alpha > 0 ? c : null;
   }
   function parseTexts(records) {
     const boxes = [], byRecord = new Set();
     const dflt = { font: 'Helvetica Neue', size: 24, color: '#000000' };
     records.forEach((record, ri) => {
-      const f1 = byNumber(record, 1);
-      let recUuid = '';
-      if (f1.length && f1[0].v instanceof Uint8Array) {
-        const s = bytesToStr(f1[0].v);
-        if (looksLikeUuid(s)) recUuid = s;
-      }
-      const f21 = byNumber(record, 21);
-      if (!f21.length || !(f21[0].v instanceof Uint8Array)) return;
-      const msg = tryDecode(f21[0].v);
-      if (!msg) return;
-      const [x, y] = textBoxPos(msg);
-      const f32 = byNumber(msg, 32);
-      if (!f32.length || !(f32[0].v instanceof Uint8Array)) return;
-      const msg32 = tryDecode(f32[0].v);
+      const msg = subMsg(record, 21), msg32 = subMsg(msg, 32);
       if (!msg32) return;
-      let w = 0, h = 0;
-      const d2 = byNumber(msg32, 2);
-      if (d2.length && d2[0].v instanceof Uint8Array) {
-        const md = tryDecode(d2[0].v);
-        if (md) { w = fixedFloat(byNumber(md, 1)[0]) || 0; h = fixedFloat(byNumber(md, 2)[0]) || 0; }
-      }
-      const f10 = byNumber(msg32, 10);
-      if (f10.length && f10[0].v instanceof Uint8Array) {
-        const m10 = tryDecode(f10[0].v);
-        if (m10 && byNumber(m10, 1).length && byNumber(m10, 2).length) {
-          w += 2 * (fixedFloat(byNumber(m10, 1)[0]) || 0);
-          h += 2 * (fixedFloat(byNumber(m10, 2)[0]) || 0);
-        }
-      }
-      const font = { ...dflt };
-      const f5 = byNumber(msg32, 5);
-      if (f5.length && f5[0].v instanceof Uint8Array) {
-        const m5 = tryDecode(f5[0].v);
-        if (m5 && byNumber(m5, 1).length && byNumber(m5, 1)[0].v instanceof Uint8Array) {
-          const m51 = tryDecode(byNumber(m5, 1)[0].v);
-          if (m51) {
-            const s30 = byNumber(m51, 30);
-            if (s30.length && s30[0].v instanceof Uint8Array) font.font = bytesToStr(s30[0].v) || font.font;
-            const s40 = byNumber(m51, 40);
-            if (s40.length && fixedFloat(s40[0]) > 0) font.size = fixedFloat(s40[0]);
-          }
-        }
-      }
-      const m1 = byNumber(msg32, 1);
-      if (!m1.length || !(m1[0].v instanceof Uint8Array)) return;
-      const mm1 = tryDecode(m1[0].v);
-      if (!mm1) return;
-      const b2 = byNumber(mm1, 2);
-      if (!b2.length || !(b2[0].v instanceof Uint8Array)) return;
-      if (findBytes(b2[0].v, BV41, 0) < 0) return;
-      let dec = null;
-      try {
-        const lz = decodeAppleLz4(b2[0].v.subarray(findBytes(b2[0].v, BV41, 0)));
-        dec = tryDecode(lz.bytes);
-      } catch { return; }
-      if (!dec) return;
-      const runs = parseTextRuns(dec, font);
+      const [x, y] = textBoxPos(msg);
+      const dims = subMsg(msg32, 2), inset = pairOf(subMsg(msg32, 10)) || [0, 0];
+      const w = (floatOf(dims, 1) || 0) + 2 * inset[0], h = (floatOf(dims, 2) || 0) + 2 * inset[1];
+      const font = { ...dflt, ...textFont(subMsg(msg32, 5, 1), dflt) };
+      const runs = decodeTextRuns(bytesOf(subMsg(msg32, 1), 2), font);
       if (!runs.length) return;
-      boxes.push({ uuid: recUuid, x, y, w, h, runs, bg: textBoxBg(msg), sticky: false });
+      boxes.push({ uuid: uuidOf(record, 1) || '', x, y, w, h, runs, bg: textBoxBg(msg), sticky: false });
       byRecord.add(ri);
     });
     // Sticky Notes (Typ 35 in record.f20)
     records.forEach((record, ri) => {
       for (const f of byNumber(record, 20)) {
-        if (!(f.v instanceof Uint8Array)) continue;
         const msg = tryDecode(f.v);
-        if (!msg) continue;
-        if (!byNumber(msg, 2).some(x => !(x.v instanceof Uint8Array) && x.v === 35)) continue;
-        const f1 = byNumber(msg, 1);
-        const ustr = (f1.length && f1[0].v instanceof Uint8Array) ? bytesToStr(f1[0].v) : '';
-        const [nx, ny] = textBoxPos(msg);
+        if (!byNumber(msg, 2).some(x => x.v === 35)) continue;
+        const id = bytesOf(msg, 1), uuid = id ? bytesToStr(id) : '';
+        const [x, y] = textBoxPos(msg);
         for (const f31 of byNumber(msg, 31)) {
-          if (!(f31.v instanceof Uint8Array)) continue;
-          const m31 = tryDecode(f31.v);
-          if (!m31) continue;
-          for (const it1 of byNumber(m31, 1)) {
-            if (!(it1.v instanceof Uint8Array)) continue;
-            const m311 = tryDecode(it1.v);
-            if (!m311) continue;
-            for (const it2 of byNumber(m311, 2)) {
-              if (!(it2.v instanceof Uint8Array) || findBytes(it2.v, BV41, 0) < 0) continue;
-              try {
-                const lz = decodeAppleLz4(it2.v.subarray(findBytes(it2.v, BV41, 0)));
-                const dec = tryDecode(lz.bytes);
-                if (!dec) continue;
-                const runs = parseTextRuns(dec, { font: 'Helvetica Neue', size: 14, color: '#000000' });
-                if (!runs.length) continue;
-                boxes.push({ uuid: ustr, x: nx, y: ny, w: 256, h: 256, runs, bg: { color: '#FAE778', alpha: 1 }, sticky: true });
-                byRecord.add(ri);
-              } catch { /* ignore */ }
+          for (const it1 of byNumber(tryDecode(f31.v), 1)) {
+            for (const it2 of byNumber(tryDecode(it1.v), 2)) {
+              const runs = decodeTextRuns(it2.v, { font: 'Helvetica Neue', size: 14, color: '#000000' });
+              if (!runs.length) continue;
+              boxes.push({ uuid, x, y, w: 256, h: 256, runs, bg: { color: '#FAE778', alpha: 1 }, sticky: true });
+              byRecord.add(ri);
             }
           }
         }
@@ -1275,7 +873,14 @@ var GoodNotes = (function () {
 
     const title = guessTitle(members) || fallbackName || 'GoodNotes-Import';
     const pages = [];
-    let pdfBg = false, imgCount = 0;
+    let imgCount = 0;
+    // PDF-Anhänge gelten dokumentweit: Maße aus der MediaBox, sonst Letter (pt @72dpi)
+    const pdfs = Object.keys(members)
+      .filter(k => k.startsWith('attachments/') && members[k].length > 5 && members[k][0] === 0x25 && members[k][1] === 0x50)
+      .map(k => members[k]);
+    let dim = null;
+    for (const pdf of pdfs) if ((dim = pdfMediaBox(pdf))) break;
+    dim = dim || { w: 612, h: 792 };
 
     for (const e of entries) {
       let records;
@@ -1285,17 +890,13 @@ var GoodNotes = (function () {
       // Metadaten: UUID -> radiert? + alle Record-UUIDs
       const erased = {}, allUuids = new Set();
       for (const rec of records) {
-        const f1 = byNumber(rec, 1);
-        if (f1.length && f1[0].v instanceof Uint8Array) {
-          const s = bytesToStr(f1[0].v);
-          if (looksLikeUuid(s)) {
-            allUuids.add(s);
-            // Nur Metadata-Records mit f3 ändern das Flag (Stroke-Records
-            // ohne f3 dürfen ein früheres „radiert“ nicht zurücksetzen)
-            const f3 = byNumber(rec, 3);
-            if (f3.length && !(f3[0].v instanceof Uint8Array)) erased[s] = (f3[0].v === 1);
-          }
-        }
+        const s = uuidOf(rec, 1);
+        if (!s) continue;
+        allUuids.add(s);
+        // Nur Metadata-Records mit f3 ändern das Flag (Stroke-Records
+        // ohne f3 dürfen ein früheres „radiert“ nicht zurücksetzen)
+        const f3 = intOf(rec, 3);
+        if (f3 != null) erased[s] = f3 === 1;
       }
 
       // Typed Text + Stickies (vor Shapes: Textbox-Hintergründe unterdrücken)
@@ -1309,23 +910,10 @@ var GoodNotes = (function () {
       const uuidRe = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;
       records.forEach(rec => {
         if (!byNumber(rec, 21).length) return; // nur f21-Records scannen (linear statt quadratisch)
-        let recUuid = null;
-        const top1 = byNumber(rec, 1);
-        if (top1.length && top1[0].v instanceof Uint8Array) {
-          const s = bytesToStr(top1[0].v);
-          if (looksLikeUuid(s)) recUuid = s;
-        }
+        const recUuid = uuidOf(rec, 1);
         for (const f of byNumber(rec, 21)) {
           if (!(f.v instanceof Uint8Array)) continue;
-          const inner = tryDecode(f.v);
-          let innerUuid = null;
-          if (inner) {
-            const i1 = byNumber(inner, 1);
-            if (i1.length && i1[0].v instanceof Uint8Array) {
-              const s = bytesToStr(i1[0].v);
-              if (looksLikeUuid(s)) innerUuid = s;
-            }
-          }
+          const innerUuid = uuidOf(tryDecode(f.v), 1);
           uuidRe.lastIndex = 0;
           const s = bytesToStr(f.v);
           let m;
@@ -1342,12 +930,7 @@ var GoodNotes = (function () {
       const strokes = [];
       const seen = new Set();
       records.forEach((rec, ri) => {
-        const f1 = byNumber(rec, 1);
-        let recUuid = 'r' + ri;
-        if (f1.length && f1[0].v instanceof Uint8Array) {
-          const s = bytesToStr(f1[0].v);
-          if (looksLikeUuid(s)) recUuid = s;
-        }
+        const recUuid = uuidOf(rec, 1) || 'r' + ri;
         const handle = (val, sub) => {
           let su = recUuid + sub;
           if (val.length >= 38 && val[0] === 10 && val[1] === 36) {
@@ -1378,7 +961,7 @@ var GoodNotes = (function () {
       const shapes = [];
       records.forEach((rec, ri) => {
         let sh = null;
-        try { sh = parseShapeRecord(ri, rec, textRecords.has(ri)); } catch { return; }
+        try { sh = parseShapeRecord(rec, textRecords.has(ri)); } catch { return; }
         if (!sh || !sh.points.length) return;
         if (sh.uuid && erased[sh.uuid]) return;
         if (sh.type === 'rectangle' && sh.points.length >= 4) {
@@ -1399,33 +982,15 @@ var GoodNotes = (function () {
         let mime = null;
         if (bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50) mime = 'image/png';
         else if (bytes.length > 2 && bytes[0] === 0xff && bytes[1] === 0xd8) mime = 'image/jpeg';
-        else if (bytes.length > 4 && bytes[0] === 0x25 && bytes[1] === 0x50) { pdfBg = true; continue; }
         if (!mime) continue;
         imgCount++;
         images.push({ ie, bytes, mime });
-      }
-      // PDF-Hintergrund generell erkennen
-      if (!pdfBg) {
-        for (const k of Object.keys(members)) {
-          if (k.startsWith('attachments/') && members[k].length > 5 &&
-            members[k][0] === 0x25 && members[k][1] === 0x50) { pdfBg = true; break; }
-        }
-      }
-
-      // Maße: PDF-MediaBox oder Letter-Default (pt @72dpi)
-      let dim = { w: 612, h: 792 };
-      for (const k of Object.keys(members)) {
-        if (k.startsWith('attachments/') && members[k].length > 5 &&
-          members[k][0] === 0x25 && members[k][1] === 0x50) {
-          const mb = pdfMediaBox(members[k]);
-          if (mb) { dim = mb; break; }
-        }
       }
       pages.push({ uuid: e.uuid, strokes, shapes, textBoxes, images, dim });
     }
     const nShapes = pages.reduce((n, p) => n + p.shapes.length, 0);
     const nTexts = pages.reduce((n, p) => n + p.textBoxes.length, 0);
-    return { title, pages, stats: { shapes: nShapes, texts: nTexts, pdfBg, imgCount } };
+    return { title, pages, stats: { shapes: nShapes, texts: nTexts, pdfBg: pdfs.length > 0, imgCount } };
   }
 
   /* ---------- Mapping auf Federwerk-Modell (A4-Canvas 1000×1414) ---------- */
@@ -1492,7 +1057,6 @@ var GoodNotes = (function () {
     if (wt === 0) body = wvarint(v);
     else if (wt === 5) { const b = new Uint8Array(4); new DataView(b.buffer).setFloat32(0, v, true); body = b; }
     else if (wt === 2) body = new Uint8Array([...wvarint(v.length), ...v]);
-    else if (wt === 1) { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(v) << 32n >> 32n, true); body = b; }
     else throw new Error('wt ' + wt);
     return new Uint8Array([...key, ...body]);
   }
@@ -1500,55 +1064,10 @@ var GoodNotes = (function () {
   function wdelimited(frames) { return concatU8(frames.map(f => concatU8([wvarint(f.length), f]))); }
   function concatU8(arr) { const total = arr.reduce((s, a) => s + a.length, 0); const out = new Uint8Array(total); let o = 0; for (const a of arr) { out.set(a, o); o += a.length; } return out; }
   function strToBytes(s) { return new TextEncoder().encode(s); }
-  function f32bytes(f) { const b = new Uint8Array(4); new DataView(b.buffer).setFloat32(0, f, true); return b; }
-  function f64bytes(f) { const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, f, true); return b; }
   function u32bytes(n) { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n >>> 0, true); return b; }
-  function f32bits(f) { return new DataView(f32bytes(f).buffer).getUint32(0, true); }
-
-  /* ---------- TPL Encoder ---------- */
-  function tplEncode(fmt, vals) {
-    const nodes = []; let pos = 0;
-    function grp(term) {
-      const nodes = [];
-      while (pos < fmt.length) {
-        const t = fmt[pos++];
-        if (t === ')') { if (!term) throw new Error('tpl )'); return nodes; }
-        if (t === 'A' || t === 'S') { if (fmt[pos] !== '(') throw new Error('tpl grp'); pos++; nodes.push([t, grp(')')]); }
-        else if ('jviuIUcsfB'.includes(t)) nodes.push(t);
-        else throw new Error('tpl tok ' + t);
-      }
-      if (term) throw new Error('tpl offen');
-      return nodes;
-    }
-    const top = grp(null);
-    function tplVal(node, val) {
-      if (Array.isArray(node)) {
-        const [kind, kids] = node;
-        if (kind === 'S') return concatU8(kids.map((k, i) => tplVal(k, val[i])));
-        const items = val.map(it => kids.length === 1 ? tplVal(kids[0], it) : concatU8(kids.map((k, i) => tplVal(k, it[i]))));
-        return concatU8([u32bytes(val.length), ...items]);
-      }
-      if (node === 'u') return u32bytes(val);
-      if (node === 'v') { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, val, true); return b; }
-      if (node === 'i') { const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, val, true); return b; }
-      if (node === 'f') return f64bytes(val);
-      if (node === 'c') return new Uint8Array([val & 0xff]);
-      if (node === 'j') { const b = new Uint8Array(2); new DataView(b.buffer).setInt16(0, val, true); return b; }
-      if (node === 'U') return u32bytes(val);
-      throw new Error('tpl node ' + node);
-    }
-    function u32bytes(n) { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n >>> 0, true); return b; }
-    const payload = concatU8(top.map((n, i) => tplVal(n, vals[i])));
-    const fmtBytes = strToBytes(fmt);
-    const head = concatU8([new Uint8Array([0x74, 0x70, 0x6c, 0x00]), u32bytes(0), fmtBytes, new Uint8Array([0])]);
-    const total = concatU8([head, payload]);
-    total.set(u32bytes(total.length), 4);
-    return total;
-  }
 
   /* ---------- LZ4 / Apple LZ4 (bv4) Encoder ---------- */
   function lz4Literals(raw) {
-    if (!(raw instanceof Uint8Array)) raw = new Uint8Array(raw);
     const out = []; let rest = raw.length;
     if (rest < 15) out.push(rest << 4);
     else { out.push(0xf0); rest -= 15; while (rest >= 255) { out.push(255); rest -= 255; } out.push(rest); }
@@ -1569,13 +1088,12 @@ var GoodNotes = (function () {
   // canvas_Breite = pt_Breite * EX_WSC. Damit überlebt ein
   // Federwerk→GoodNotes→Federwerk-Roundtrip die exakten Canvas-Maße.
   const PAGE_W = 612, PAGE_H = 792;
-  const EX_DPI = 132 / 72, EX_CW = 1000, EX_CH = 1414;
-  const EX_IW = PAGE_W * EX_DPI, EX_IH = PAGE_H * EX_DPI;
-  const EX_SC = EX_CW / EX_IW;
-  const EX_OFFY = (EX_CH - EX_IH * EX_SC) / 2;
-  const EX_WSC = EX_CW / PAGE_W;
+  const EX_IW = PAGE_W * DPI, EX_IH = PAGE_H * DPI;
+  const EX_SC = CW / EX_IW;
+  const EX_OFFY = (CH - EX_IH * EX_SC) / 2;
+  const EX_WSC = CW / PAGE_W;
   function canvasToPt(x, y) { return [x / EX_SC, (y - EX_OFFY) / EX_SC]; }
-  function normToPt(nx, ny) { return canvasToPt((nx || 0) * EX_CW, (ny || 0) * EX_CH); }
+  function normToPt(nx, ny) { return canvasToPt((nx || 0) * CW, (ny || 0) * CH); }
   function canvasSizeToPt(s) { return (s || 0) / EX_WSC; }
   // Eigene Seitenformate (page.size, z. B. Quer/Quadrat/Bildformat) auf den
   // A4-Exportraum normieren: Strokes werden pro Seite in 1000×1414 skaliert,
@@ -1585,8 +1103,8 @@ var GoodNotes = (function () {
     const s = page && page.size;
     const w = Math.round(Number(s && s.w)), h = Math.round(Number(s && s.h));
     if (!isFinite(w) || !isFinite(h) || w < 200 || w > 2400 || h < 200 || h > 2400) return { sx: 1, sy: 1 };
-    if (w === EX_CW && h === EX_CH) return { sx: 1, sy: 1 };
-    return { sx: EX_CW / w, sy: EX_CH / h };
+    if (w === CW && h === CH) return { sx: 1, sy: 1 };
+    return { sx: CW / w, sy: CH / h };
   }
 
   // Bildmaße aus Bytes (PNG-IHDR / JPEG-SOF), für seitenrichtige Bild-Rechtecke
@@ -1596,7 +1114,6 @@ var GoodNotes = (function () {
       const w = ((bytes[16] * 256 + bytes[17]) * 256 + bytes[18]) * 256 + bytes[19];
       const h = ((bytes[20] * 256 + bytes[21]) * 256 + bytes[22]) * 256 + bytes[23];
       if (w > 0 && h > 0 && w < 20000 && h < 20000) return { w, h };
-      return null;
     }
     if (bytes[0] === 0xff && bytes[1] === 0xd8) {
       let p = 2;
@@ -1618,7 +1135,6 @@ var GoodNotes = (function () {
         if (m === 0xda) break;
         p += 2 + len;
       }
-      return null;
     }
     return null;
   }
@@ -1644,20 +1160,29 @@ var GoodNotes = (function () {
   }
 
   /* ---------- Stroke TPL from points ---------- */
+  // Startpunkt plus ein Segment (x1,y1,x2,y2) je Folgepunkt, eine Breite pro Stroke
   function pointsToTpl(points, width) {
-    const fpts = points.map(p => [p.x != null ? p.x : 0, p.y != null ? p.y : 0]);
-    const pairs = [fpts[0]];
-    const quads = [];
-    for (let i = 1; i < fpts.length; i++) {
-      quads.push([fpts[i - 1][0], fpts[i - 1][1], fpts[i][0], fpts[i][1]]);
-    }
-    const w = width || 2.5;
-    return tplEncode('vuA(v)A(S(uu))A(S(uuuu))vA(f)', [
-      0, f32bits(w), pairs.length ? [1] : [],
-      pairs.map(P => [f32bits(P[0]), f32bits(P[1])]),
-      quads.map(Q => [f32bits(Q[0]), f32bits(Q[1]), f32bits(Q[2]), f32bits(Q[3])]),
-      0, [1.0]
-    ]);
+    const fmt = strToBytes('vuA(v)A(S(uu))A(S(uuuu))vA(f)');
+    const start = 8 + fmt.length + 1;
+    const segments = points.length - 1;
+    const out = new Uint8Array(start + 2 + 4 + (4 + 2) + (4 + 8) + (4 + 16 * segments) + 2 + (4 + 8));
+    const dv = new DataView(out.buffer);
+    out.set([0x74, 0x70, 0x6c], 0); // 'tpl'
+    dv.setUint32(4, out.length, true);
+    out.set(fmt, 8);
+    let o = start;
+    const u16 = v => { dv.setUint16(o, v, true); o += 2; };
+    const u32 = v => { dv.setUint32(o, v, true); o += 4; };
+    const f32 = v => { dv.setFloat32(o, v, true); o += 4; };
+    const point = p => { f32(p.x != null ? p.x : 0); f32(p.y != null ? p.y : 0); };
+    u16(0); f32(width || 2.5);
+    u32(1); u16(1);
+    u32(1); point(points[0]);
+    u32(segments);
+    for (let i = 1; i < points.length; i++) { point(points[i - 1]); point(points[i]); }
+    u16(0);
+    u32(1); dv.setFloat64(o, 1, true);
+    return out;
   }
 
   /* ---------- Color & Offset ---------- */
@@ -1707,10 +1232,7 @@ var GoodNotes = (function () {
   // f31 = Breite/Dash/Alpha. Unbefüllte Shapes bekommen Alpha 0, damit die
   // Strichfarbe erhalten bleibt (filled = fillAlpha > 0).
   function shapeRecord(uuid, points, color, width, opts) {
-    opts = opts || {};
-    const crgb = parseColor(color || '#1e1b1b');
-    const pts = (points || []).map(p => Array.isArray(p) ? [p[0], p[1]] : [p.x, p.y]);
-    if (pts.length < 2) return null;
+    const pts = points.map(p => [p.x, p.y]);
     const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
     const px = Math.min(...xs), py = Math.min(...ys);
     let w = Math.max(...xs) - px, h = Math.max(...ys) - py;
@@ -1743,11 +1265,7 @@ var GoodNotes = (function () {
     const wh = wmsg([[1, 2, pt(x, y)], [2, 2, pt(w, h)]]);
     return wmsg([[1, 2, strToBytes(recUuid)], [7, 2, strToBytes(attUuid)], [8, 2, wmsg([[2, 2, wh]])]]);
   }
-  function metaRecord(uuid, erased) {
-    const parts = [[1, 2, strToBytes(uuid)]];
-    if (erased) parts.push([3, 0, 1]);
-    return wmsg(parts);
-  }
+  function metaRecord(uuid) { return wmsg([[1, 2, strToBytes(uuid)]]); }
 
   /* ---------- ZIP Writer ---------- */
   function writeZip(files) {
@@ -1756,16 +1274,15 @@ var GoodNotes = (function () {
     let offset = 0;
     for (const [name, data] of files) {
       const nb = enc.encode(name);
-      if (data instanceof Uint8Array === false) data = new Uint8Array(data);
+      const crc = crc32(data);
       const lh = new Uint8Array(30);
       const dv = new DataView(lh.buffer);
       dv.setUint32(0, 0x04034b50, true); dv.setUint16(4, 20, true);
-      dv.setUint16(6, 0, true); dv.setUint16(8, 0, true);
-      dv.setUint32(14, crc32(data), true); dv.setUint32(18, data.length, true);
+      dv.setUint32(14, crc, true); dv.setUint32(18, data.length, true);
       dv.setUint32(22, data.length, true);
-      dv.setUint16(26, nb.length, true); dv.setUint16(28, 0, true);
+      dv.setUint16(26, nb.length, true);
       chunks.push(lh, nb, data);
-      central.push({ name: nb, len: data.length, crc: crc32(data), offset });
+      central.push({ name: nb, len: data.length, crc, offset });
       offset += 30 + nb.length + data.length;
     }
     const cdStart = offset; let cdSize = 0;
@@ -1773,10 +1290,9 @@ var GoodNotes = (function () {
       const h = new Uint8Array(46);
       const dv = new DataView(h.buffer);
       dv.setUint32(0, 0x02014b50, true); dv.setUint16(4, 20, true); dv.setUint16(6, 20, true);
-      dv.setUint16(8, 0, true); dv.setUint16(10, 0, true);
-      dv.setUint32(16, c.crc >>> 0, true); dv.setUint32(20, c.len, true); dv.setUint32(24, c.len, true);
-      dv.setUint16(28, c.name.length, true); dv.setUint16(30, 0, true); dv.setUint16(32, 0, true);
-      dv.setUint32(38, 0, true); dv.setUint32(42, c.offset, true);
+      dv.setUint32(16, c.crc, true); dv.setUint32(20, c.len, true); dv.setUint32(24, c.len, true);
+      dv.setUint16(28, c.name.length, true);
+      dv.setUint32(42, c.offset, true);
       chunks.push(h, c.name); cdSize += 46 + c.name.length;
     }
     const end = new Uint8Array(22);
@@ -1791,64 +1307,21 @@ var GoodNotes = (function () {
   /* ---------- Make minimal JPEG ---------- */
   // Strukturell valides 1x1-Baseline-JPEG (SOI ... EOI, JFIF/DQT/SOF0/DHT/SOS).
   const THUMB_JPEG = new Uint8Array([255,216,255,224,0,16,74,70,73,70,0,1,1,0,0,1,0,1,0,0,255,219,0,67,0,8,6,6,7,6,5,8,7,7,7,9,9,8,10,12,20,13,12,11,11,12,25,18,19,15,20,29,26,31,30,29,26,28,28,32,36,46,39,32,34,44,35,28,28,40,55,41,44,48,49,52,52,52,31,39,57,61,56,50,60,46,51,52,50,255,219,0,67,1,9,9,9,12,11,12,24,13,13,24,50,33,28,33,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,255,192,0,17,8,0,1,0,1,3,1,34,0,2,17,1,3,17,1,255,196,0,31,0,0,1,5,1,1,1,1,1,1,0,0,0,0,0,0,0,0,1,2,3,4,5,6,7,8,9,10,11,255,196,0,181,16,0,2,1,3,3,2,4,3,5,5,4,4,0,0,1,125,1,2,3,0,4,17,5,18,33,49,65,6,19,81,97,7,34,113,20,50,129,145,161,8,35,66,177,193,21,82,209,240,36,51,98,114,130,9,10,22,23,24,25,26,37,38,39,40,41,42,52,53,54,55,56,57,58,67,68,69,70,71,72,73,74,83,84,85,86,87,88,89,90,99,100,101,102,103,104,105,106,115,116,117,118,119,120,121,122,131,132,133,134,135,136,137,138,146,147,148,149,150,151,152,153,154,162,163,164,165,166,167,168,169,170,178,179,180,181,182,183,184,185,186,194,195,196,197,198,199,200,201,202,210,211,212,213,214,215,216,217,218,225,226,227,228,229,230,231,232,233,234,241,242,243,244,245,246,247,248,249,250,255,196,0,31,1,0,3,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,1,2,3,4,5,6,7,8,9,10,11,255,196,0,181,17,0,2,1,2,4,4,3,4,7,5,4,4,0,1,2,119,0,1,2,3,17,4,5,33,49,6,18,65,81,7,97,113,19,34,50,129,8,20,66,145,161,177,193,9,35,51,82,240,21,98,114,209,10,22,36,52,225,37,241,23,24,25,26,38,39,40,41,42,53,54,55,56,57,58,67,68,69,70,71,72,73,74,83,84,85,86,87,88,89,90,99,100,101,102,103,104,105,106,115,116,117,118,119,120,121,122,130,131,132,133,134,135,136,137,138,146,147,148,149,150,151,152,153,154,162,163,164,165,166,167,168,169,170,178,179,180,181,182,183,184,185,186,194,195,196,197,198,199,200,201,202,210,211,212,213,214,215,216,217,218,226,227,228,229,230,231,232,233,234,242,243,244,245,246,247,248,249,250,255,218,0,12,3,1,0,2,17,3,17,0,63,0,247,122,40,162,179,52,63,255,217]);
-  function makeThumbnail() {
-    // Browser: echtes Seiten-Thumbnail synchron via canvas rendern (falls verfügbar).
-    try {
-      if (typeof document !== 'undefined' && document && typeof document.createElement === 'function') {
-        const c = document.createElement('canvas');
-        if (c && typeof c.getContext === 'function') {
-          c.width = 100; c.height = 141;
-          const g = c.getContext('2d');
-          if (g) {
-            g.fillStyle = '#fdf6ec'; g.fillRect(0, 0, c.width, c.height);
-            if (typeof c.toDataURL === 'function') {
-              const url = c.toDataURL('image/jpeg', 0.8);
-              const comma = url.indexOf(',');
-              if (comma >= 0 && url.slice(0, comma).indexOf('image/jpeg') >= 0) {
-                const bin = atob(url.slice(comma + 1));
-                const out = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-                if (out.length > 100 && out[0] === 0xff && out[1] === 0xd8 &&
-                    out[out.length - 2] === 0xff && out[out.length - 1] === 0xd9) return out;
-              }
-            }
-          }
-        }
-      }
-    } catch { /* fall through to static JPEG */ }
-    return THUMB_JPEG.slice();
-  }
+  function makeThumbnail() { return THUMB_JPEG.slice(); }
 
   /* ---------- Document protobuf ---------- */
-  function documentPb(title, pageCount) {
-    const inner = wmsg([[1, 2, strToBytes(title)], [2, 2, u32bytes(pageCount)]]);
-    return wdelimited([inner]);
-  }
-  function documentInfoPb(title) {
-    const inner = wmsg([[1, 2, strToBytes(title)]]);
-    return wdelimited([inner]);
-  }
-  function indexNotesPb(pages) {
-    const entries = pages.map((p, i) => {
-      const uuid = p.uuid || ('page' + i);
-      const path = p.path || ('notes/' + uuid);
-      return wmsg([[1, 2, strToBytes(uuid)], [2, 2, strToBytes(path)]]);
-    });
-    return wdelimited(entries);
+  function indexPb(uuids, dir) {
+    return wdelimited(uuids.map(u => wmsg([[1, 2, strToBytes(u)], [2, 2, strToBytes(dir + u)]])));
   }
   // Echte GoodNotes-6-Dateien (tmp/ex1.goodnotes) nutzen flache notes/<uuid>-
   // Pfade plus schema.pb (1:24), index.attachments.pb, index.search.pb und
   // search/<seiten-uuid>. Ältere Federwerk-Exporte mit notes/<uuid>/pageN.pb
   // bleiben importierbar (parseDocument scannt jedes notes/*).
   function schemaPb() { return new Uint8Array([0x08, 0x18]); }
-  function indexAttachmentsPb(attUuids) {
-    return wdelimited(attUuids.map(u => wmsg([[1, 2, strToBytes(u)], [2, 2, strToBytes('attachments/' + u)]])));
-  }
   function indexSearchPb(pageUuids) {
     return wdelimited(pageUuids.map((u, i) => {
       const parts = [[1, 2, strToBytes(u)], [2, 2, strToBytes('search/' + u)]];
-      if (i > 0) parts.push([3, 0, 1]);
-      else if (pageUuids.length > 1) { /* erste ohne Flag wie in ex1 */ }
+      if (i > 0) parts.push([3, 0, 1]); // erste ohne Flag wie in ex1
       return wmsg(parts);
     }));
   }
@@ -1880,16 +1353,15 @@ var GoodNotes = (function () {
     const pages = book.pages || [];
     const uuids = pages.map(() => uuid4());
     const files = [];
-    // Flaches Real-Layout: notes/<uuid> (kein /pageN.pb-Suffix, vgl. ex1.goodnotes)
-    const pagePaths = pages.map((_, i) => 'notes/' + uuids[i]);
     const attUuids = [];
 
-    files.push(['index.notes.pb', indexNotesPb(pages.map((p, i) => ({ uuid: uuids[i], path: pagePaths[i] })))]);
+    // Flaches Real-Layout: notes/<uuid> (kein /pageN.pb-Suffix, vgl. ex1.goodnotes)
+    files.push(['index.notes.pb', indexPb(uuids, 'notes/')]);
 
     for (let pi = 0; pi < pages.length; pi++) {
       const page = pages[pi];
       const recs = [];
-      recs.push(metaRecord(uuids[pi], false));
+      recs.push(metaRecord(uuids[pi]));
       // Custom-Seitenformat -> Strokes in A4-Exportraum normieren
       const psc = pageExportScale(page);
 
@@ -1908,12 +1380,11 @@ var GoodNotes = (function () {
         const isShape = !!(s.closed || s.fill || (Array.isArray(s.dash) && s.dash.length));
         if (isShape && ptsPt.length >= 2) {
           const dashPt = Array.isArray(s.dash) ? s.dash.map(d => Math.max(0, canvasSizeToPt(d * (psc.sx + psc.sy) / 2))).filter(d => d > 0) : null;
-          const rec = shapeRecord(uuid4(), ptsPt, s.color || '#000000', wPt, {
+          recs.push(shapeRecord(uuid4(), ptsPt, s.color || '#000000', wPt, {
             dash: dashPt && dashPt.length ? dashPt : null,
             fill: s.fill || null, fillAlpha: s.fillAlpha || 0, alpha,
-          });
-          if (rec) { recs.push(rec); continue; }
-          // Fallback: als Stroke (falls entartet)
+          }));
+          continue;
         }
         recs.push(strokeRecord(uuid4(), ptsPt, s.color || '#000000', wPt, alpha));
       }
@@ -1944,23 +1415,18 @@ var GoodNotes = (function () {
         attUuids.push(attUuid);
       }
 
-      // Seiten-Hintergrund (Bild/PDF-Raster) als seitenfüllendes Bild (Contain)
+      // Seiten-Hintergrund als Bild über die ganze Canvas-Fläche: der Editor
+      // streckt bg auf die Seite, nur so bleibt die Handschrift deckungsgleich.
       const bg = dataUrlBytes(page.bg);
       if (bg) {
         const attUuid = uuid4();
-        let bw = PAGE_W, bh = PAGE_H, bx = 0, by = 0;
-        const dd = imageFileDims(bg.bytes);
-        if (dd) {
-          const s = Math.min(PAGE_W / dd.w, PAGE_H / dd.h);
-          bw = dd.w * s; bh = dd.h * s;
-          bx = (PAGE_W - bw) / 2; by = (PAGE_H - bh) / 2;
-        }
-        recs.push(imageRecord(uuid4(), attUuid, bx, by, bw, bh));
+        const q = normToPt(0, 0);
+        recs.push(imageRecord(uuid4(), attUuid, q[0], q[1], EX_IW, CH / EX_SC));
         files.push(['attachments/' + attUuid, bg.bytes]);
         attUuids.push(attUuid);
       }
 
-      if (recs.length) files.push([pagePaths[pi], wdelimited(recs)]);
+      files.push(['notes/' + uuids[pi], wdelimited(recs)]);
       // Minimaler Suchindex pro Seite (GoodNotes erwartet search/<uuid>)
       files.push(['search/' + uuids[pi], emptySearchPb()]);
     }
@@ -1969,13 +1435,11 @@ var GoodNotes = (function () {
     // Real-Layout: document.info.pb ist leer, schema.pb = 1:24, kein document.pb
     files.push(['document.info.pb', new Uint8Array(0)]);
     files.push(['schema.pb', schemaPb()]);
-    if (attUuids.length) files.push(['index.attachments.pb', indexAttachmentsPb(attUuids)]);
+    if (attUuids.length) files.push(['index.attachments.pb', indexPb(attUuids, 'attachments/')]);
     files.push(['index.search.pb', indexSearchPb(uuids)]);
 
     files.push(['thumbnail.jpg', makeThumbnail()]);
-    try {
-      files.push(['federwerk.json', strToBytes(JSON.stringify(federwerkMeta(title, pages.length)))]);
-    } catch { /* Metadaten optional – Export bleibt gültig */ }
+    files.push(['federwerk.json', strToBytes(JSON.stringify(federwerkMeta(title, pages.length)))]);
 
     return writeZip(files);
   }
@@ -2079,8 +1543,8 @@ var GoodNotes = (function () {
 
   return {
     parseDocument, mapPage, runsToHtml, exportGoodNotes, federwerkMeta,
-    _internals: { decodeMessage, decodeDelimited, decodeTpl, decodeAppleLz4, extractPoints, parseStrokeField, parseImageElements, parseShapeRecord, parseTexts, parseCurves, geometryFromField9, writeZip, strokeRecord, textRecord, imageRecord, metaRecord, indexNotesPb, indexEventsPb, documentPb, documentInfoPb, schemaPb, indexAttachmentsPb, indexSearchPb, emptySearchPb, parseHtmlToRuns, tplEncode, bv4n, lz4Literals, wvarint, wfield, wmsg, wdelimited, concatU8, stripHtml, crc32, makeThumbnail, uuid4, imageFileDims, dataUrlBytes, looksLikeUuid,
-      exportGeom: { PAGE_W, PAGE_H, EX_DPI, EX_IW, EX_IH, EX_SC, EX_OFFY, EX_WSC }, canvasToPt, normToPt, canvasSizeToPt, pageExportScale }
+    _internals: { decodeMessage, decodeDelimited, decodeTpl, decodeAppleLz4, extractPoints, parseStrokeField, parseImageElements, parseShapeRecord, parseTexts, parseCurves, geometryFromField9, writeZip, strokeRecord, textRecord, imageRecord, metaRecord, indexEventsPb, schemaPb, indexSearchPb, emptySearchPb, parseHtmlToRuns, bv4n, lz4Literals, wvarint, wfield, wmsg, wdelimited, concatU8, crc32, makeThumbnail, uuid4, imageFileDims, dataUrlBytes, looksLikeUuid,
+      exportGeom: { PAGE_W, PAGE_H, EX_IW, EX_IH, EX_SC, EX_OFFY, EX_WSC }, canvasToPt, normToPt, canvasSizeToPt, pageExportScale }
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = GoodNotes;

@@ -20,10 +20,7 @@ process.env.FW_DATA_DIR = TMP;
 process.env.FW_FILES_DIR = path.join(TMP, 'files');
 process.env.FW_ARCHIVE_DIR = path.join(TMP, 'archive');
 process.env.FW_APP_DIR = path.join(TMP, 'app');
-process.env.FW_PORT = '0'; // freier Port
 process.env.FW_HOST = '127.0.0.1';
-fs.mkdirSync(process.env.FW_FILES_DIR, { recursive: true });
-fs.mkdirSync(process.env.FW_ARCHIVE_DIR, { recursive: true });
 
 const { server } = require('../index.js');
 
@@ -183,7 +180,7 @@ async function call(method, p, body, opts = {}) {
   const originalMessageMedia = iservApi.messageMedia, originalEncryptedMessageMedia = iservApi.encryptedMessageMedia, originalFileContent = iservApi.fileContent, originalPreview = iservApi.preview;
   iservApi.messageMedia = async () => ({ bytes: Buffer.from('fake-jpeg'), mime: 'image/jpeg' });
   iservApi.encryptedMessageMedia = async () => ({ bytes: Buffer.from('ciphertext'), mime: 'application/octet-stream' });
-  iservApi.fileContent = async () => ({ bytes: Buffer.from('%PDF fake'), mime: 'application/pdf', filename: 'Heft.pdf' });
+  iservApi.fileContent = async () => ({ bytes: Buffer.from('%PDF fake'), mime: 'application/pdf', filename: 'Übung – „Heft“ 1.pdf' });
   iservApi.preview = async () => ({ data: Buffer.from('%PDF fake').toString('base64'), mime: 'application/pdf' });
   cookie = '';
   r = await call('GET', '/api/iserv/matrix-session');
@@ -205,6 +202,8 @@ async function call(method, p, body, opts = {}) {
   ok('E2EE-Medienproxy liefert Ciphertext ohne Cache-Freigabe', r.status === 200 && Buffer.from(r.data).toString() === 'ciphertext' && r.headers.get('content-type') === 'application/octet-stream' && r.headers.get('vary') === 'Cookie' && r.headers.get('cache-control') === 'private, max-age=60');
   r = await call('GET', '/api/iserv/content?path=Wolke%2FHeft.pdf');
   ok('Originaldatei-Link liefert PDF mit Cookie-Cachebindung', r.status === 200 && Buffer.from(r.data).toString() === '%PDF fake' && r.headers.get('vary') === 'Cookie' && r.headers.get('cache-control') === 'private, max-age=60');
+  ok('Dateiname mit Umlaut und Gedankenstrich kommt an',
+    r.headers.get('content-disposition') === `inline; filename="_bung _ _Heft_ 1.pdf"; filename*=UTF-8''${encodeURIComponent('Übung – „Heft“ 1.pdf')}`, r.headers.get('content-disposition'));
   r = await call('GET', '/api/iserv/preview?path=Wolke%2FHeft.pdf');
   ok('Vorschau-JSON ist an Cookie gebunden', r.status === 200 && r.data.mime === 'application/pdf' && r.headers.get('vary') === 'Cookie');
   iservApi.messageMedia = originalMessageMedia; iservApi.encryptedMessageMedia = originalEncryptedMessageMedia; iservApi.fileContent = originalFileContent; iservApi.preview = originalPreview;
@@ -248,6 +247,16 @@ async function call(method, p, body, opts = {}) {
 
   r = await call('DELETE', '/api/docs/b1');
   ok('Loeschen als Grabstein', r.status === 200 && r.data.deletedAt > 0);
+
+  r = await call('GET', '/api/docs?since=0&limit=1000&metadata=1');
+  ok('Dokumentliste einer kleinen Ablage ist vollstaendig', r.data.next === null && r.data.items.length === 1, JSON.stringify(r.data).slice(0, 120));
+  await call('PUT', '/api/docs', { id: 'b2', title: 'Zwei', content: '', updatedAt: jetzt });
+  r = await call('GET', '/api/docs?limit=1&metadata=1');
+  const first = r.data;
+  r = await call('GET', '/api/docs?limit=1&metadata=1&after=' + encodeURIComponent(first.next));
+  ok('Dokumentliste blaettert ueber next/after', [first.items[0].id, r.data.items[0].id].join() === 'b1,b2' && r.data.next === null, JSON.stringify([first, r.data]).slice(0, 200));
+  r = await call('GET', '/api/docs?after=%25%25');
+  ok('ungueltiger Cursor -> 400', r.status === 400, 'status=' + r.status);
 
   console.log('\n== Dateien ==');
   const inhalt = Buffer.from('ein bild, das man nicht sieht');
@@ -449,7 +458,6 @@ async function call(method, p, body, opts = {}) {
 
   console.log('\n== HTML-Gastlink: unveränderliche Lesekopie ==');
   const html='<h1>Mathe-Übung</h1><script>document.body.dataset.ready="yes"</script>';
-  cookie=ownerCookie;
   r=await call('POST','/api/guest-web-shares',{bookId:'web1',title:'Mathe',revision:4,source:html,expiresAt:Date.now()+3600000,mode:'edit',previous:'secret'});
   ok('Website-Lesefreigabe erstellt',r.status===201 && r.data.kind==='web' && r.data.share.mode==='read');
   const webInvitation=r.data.invitationToken, webShare=r.data.share.shareId;
@@ -480,7 +488,6 @@ async function call(method, p, body, opts = {}) {
   cookie=ownerCookie;
 
   console.log('\n== WordCraft gemeinsame Textkopie mit Revisionen ==');
-  cookie=ownerCookie;
   const sourceBefore=await call('GET','/api/docs/craft-doc');
   const docCopy=await call('POST','/api/shared-office',{bookId:'craft-doc',title:'Klassenarbeit',text:'Ausgangstext',mode:'edit',expiresAt:Date.now()+3600000,hidden:'secret'});
   ok('Owner erstellt separate gemeinsame Kopie und Edit-Link',docCopy.status===201&&docCopy.data.kind==='office'&&docCopy.data.copy.revision===1);
@@ -626,6 +633,54 @@ async function call(method, p, body, opts = {}) {
   ok('fremde Herkunft 403', r.status === 403, 'status=' + r.status);
   r = await fetch(base + '/api/docs', { headers: { cookie, origin: base } });
   ok('eigene Herkunft erlaubt', r.status === 200, 'status=' + r.status);
+
+  console.log('\n== Sitzung endet, waehrend der Rumpf noch unterwegs ist ==');
+  {
+    const auth = require('../auth.js');
+    const victim = auth.createUser('langsam@example.org', 'passwort123');
+    const { token } = auth.issue(victim.id);
+    /* Kopf und erstes Byte senden, Sitzung wie bei der SSO-Uebernahme beenden, dann den Rest. */
+    const slow = (method, p, body, type = 'application/json') => new Promise((resolve, reject) => {
+      const req = require('http').request(base + p, { method, headers: {
+        cookie: auth.COOKIE + '=' + token, 'content-type': type, 'content-length': Buffer.byteLength(body) } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode));
+      });
+      req.on('error', reject);
+      req.write(body.slice(0, 1));
+      pending.push(() => req.end(body.slice(1)));
+    });
+    const pending = [];
+    const json = JSON.stringify;
+    const sha = crypto.createHash('sha256').update('x').digest('hex');
+    const upload = `--B\r\nContent-Disposition: form-data; name="sha256"\r\n\r\n${sha}\r\n--B\r\nContent-Disposition: form-data; name="file"\r\n\r\nx\r\n--B--\r\n`;
+    let accepted = 0;
+    const count = (req) => { if (/^\/api\//.test(req.url) && req.headers.cookie?.includes(token)) accepted++; };
+    server.on('request', count);
+    const guest = { bookId: 'b1', pageId: 'p1', mode: 'edit', title: 'T', expiresAt: Date.now() + 3600000 };
+    const requests = {
+      mcp: slow('POST', '/api/mcp', json({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_documents', arguments: {} } })),
+      gastfreigabe: slow('POST', '/api/guest-shares', json(guest)),
+      freigabe: slow('POST', '/api/shares', json({ bookId: 'b1' })),
+      textkopie: slow('POST', '/api/shared-office', json({ ...guest, text: 'x' })),
+      dokument: slow('PUT', '/api/docs', json({ id: 'fremd', title: 'x', content: 'x' })),
+      ordner: slow('PUT', '/api/folders', json({ id: 'fremd', name: 'x' })),
+      mobil: slow('POST', '/api/mobile/notes', json({ id: 'fremd' })),
+      stundenplan: slow('PUT', '/api/timetable/config', json({})),
+      iserv: slow('POST', '/api/iserv/connect', json({})),
+      datei: slow('POST', '/api/files', upload, 'multipart/form-data; boundary=B'),
+    };
+    while (accepted < pending.length) await new Promise((r) => setTimeout(r, 5));
+    server.off('request', count);
+    auth.createFederatedUser('langsam@example.org', 'Echt');
+    for (const finish of pending) finish();
+    for (const [name, request] of Object.entries(requests)) {
+      const status = await request;
+      ok('beendete Sitzung: ' + name + ' -> 401', status === 401, 'status=' + status);
+    }
+    ok('nichts wurde geschrieben', require('../docs.js').page(victim.id).items.length === 0 &&
+      require('../shares.js').listOwned(victim.id).length === 0 && require('../files.js').list(victim.id).length === 0);
+  }
 
   console.log('\n== Abmelden ==');
   r = await call('POST', '/api/auth/logout');

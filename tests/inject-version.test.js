@@ -27,6 +27,10 @@ test('Release-Stempel bewahrt den gesamten Cache-Suffix und lehnt ungültige Nam
     assert.equal(result.status, 0, result.stderr);
     assert.equal(fs.readFileSync(sw, 'utf8'), declaration('1.9.95' + suffix));
   }
+  const real = fs.readFileSync(path.join(__dirname, '../sw.js'), 'utf8');
+  const stamped = stamp(real);
+  assert.equal(stamped.status, 0, stamped.stderr);
+  assert.equal(fs.readFileSync(sw, 'utf8'), real.replace(/(federwerk-v)\d+\.\d+\.\d+/, '$11.9.95'));
   for (const name of ['1..2', '1.2', '1.2.3.4', '01.2.3', '1.02.3', '1.2.03',
     '1.2.3-icons1', '1.2.3-scope', '1.2.3-scope3-icons', '1.2.3-scope3-icons1-extra',
     '1.2.3-scope3-scope4', '1.2.3-scope3-icons1-move1-icons2', '1.2.3-move1', '1.2.3-scope3-move', '1.2.3-scope3-icons1x']) {

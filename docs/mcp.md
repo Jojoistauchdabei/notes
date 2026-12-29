@@ -1,38 +1,31 @@
 # Federwerk MCP – Setup, Tools & Speicherformat
 
-Diese Seite dokumentiert beide MCP-Zugänge der Federwerk-Notiz-App:
-den **echten MCP-Server (JSON-RPC 2.0, 24 Tools)** für KI-Clients und das
-ältere **curl-API (`/mcp/*`, lesend)** auf Worker/lokalem Server.
+Diese Seite dokumentiert die MCP-Zugänge der Federwerk-Notiz-App: den
+**echten MCP-Server (JSON-RPC 2.0)** im Federwerk-Server und für Appwrite
+sowie das ältere **curl-API (`/mcp/*`, lesend)** auf einem lokalen Server.
 
-## 0. Web-Routen
+## 0. Seiten in der App
 
-| Route | Inhalt | Für wen |
-|---|---|---|
-| `/agent` | `agent.html` – Einrichtung in drei Schritten, Beispiele, Warnungen | Nutzer (in der App verlinkt: ⚙ Appwrite-Cloud) |
-| `/mcp` | `MCP_AI.md` als `text/markdown` – Installations- und Nutzungsanleitung | KI-Modelle (Adresse in den Chat kopierbar) |
-| `/mcp/tools`, `/mcp/login`, `/mcp/search`, `/mcp/read`, `/mcp/prompt`, `/mcp/health` | Legacy-API | Skripte/curl |
-
-Hinweis: `/mcp` war früher ein Alias der Tool-Liste; die Doku belegt ihn jetzt,
-die Tool-Liste liegt unter `/mcp/tools`. Die Doku-Routen kommen im Worker
-**vor** der API (`serveDocs` in `worker.js`); Quell-Dateien sind `agent.html`
-und `MCP_AI.md`, werden von `scripts/build-dist.js` nach `dist/` kopiert und
-sind über `tests/doc-routes.test.js` abgesichert.
+`agent.html` (Einrichtung in drei Schritten, in der App verlinkt) und
+`MCP_AI.md` (Anleitung für KI-Modelle) kopiert `scripts/build-dist.js` nach
+`dist/`; geprüft in `tests/doc-routes.test.js`.
 
 ## 1. Welcher Zugang wofür?
 
 | Zugang | Protokoll | Tools | Wofür |
 |---|---|---|---|
-| `mcpserver/` + `mcp/` | MCP (JSON-RPC 2.0, stdio/HTTP) | 24 (Anmeldung, lesen **+ schreiben**) | **Empfohlen**: Claude Desktop, Cursor, Opencode – KI arbeitet wie ein Mensch (Notizen, Ordner, Karteikarten, Suche, Graph) |
-| `worker.js` (`/mcp/*`) | REST per curl + Bearer | search/read/prompt (lesend) | Cloud-Suche ohne MCP-Client, Prompt-Beantwortung aus Appwrite |
+| `POST /api/mcp` (`server/mcp.js`) | MCP (JSON-RPC 2.0, HTTP) | alle | Die Notizen auf dem Federwerk-Server. Braucht das Session-Cookie einer angemeldeten Sitzung (`fw_session`) und arbeitet als dieser Nutzer |
+| `mcpserver/` + `mcp/` | MCP (JSON-RPC 2.0, stdio/HTTP) | alle (Anmeldung, lesen **+ schreiben**) | Bestehende Appwrite-Installationen: Claude Desktop, Cursor, Opencode – KI arbeitet wie ein Mensch (Notizen, Ordner, Karteikarten, Suche, Graph) |
 | `mcp-server.js` | REST per curl + Login | search/read/prompt (lesend) | Lokale Suche über Export-JSON (`--file`), ohne Cloud |
 
-## 2. Architektur (eine Quelle, drei Laufzeiten)
+## 2. Architektur (eine Quelle, vier Laufzeiten)
 
 ```text
 mcpserver/index.js    Protokoll-Kern (Tools, Validierung, JSON-RPC) – keine Deps
-mcpserver/content.js  Shared-Helfer: Markdown-lite, v1/v2-Envelope, SM-2,
+mcpserver/content.js  Shared-Helfer: Markdown-lite, v1/v2/v3-Envelope, SM-2,
                       Query-Suche, Wikilink-Graph – keine Deps, kein ../js/*
 mcp/index.js          Appwrite-Backend ( spreading Rows + Storage-Offload)
+server/mcp.js         SQLite-Backend für POST /api/mcp
 mcpserver/cli.js      stdio/HTTP-Transport; Backend = Appwrite (mit Creds)
                       oder In-Memory-Demo (ohne Creds, volles Toolset)
 scripts/build-mcp.js  spiegelt mcpserver/* nach mcp/* + baut dist/mcp-function.tar.gz
@@ -148,22 +141,6 @@ Alternative HTTP: `node mcpserver/cli.js --http 3000` (POST JSON-RPC).
   Key-Modus: `APPWRITE_USER_ID` ist Pflicht-Scope – ohne ihn liest jeder
   Token-Inhaber alle Notizen (nur für Single-User-Deployments ok).
 
-### 3.3 Cloudflare Worker (`worker.js`, Legacy-curl, lesend)
-
-Secrets: `MCP_USER`, `MCP_PASS`, `MCP_TOKEN`; für echte Suche zusätzlich
-`APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID`, `APPWRITE_DATABASE_ID`,
-`APPWRITE_API_KEY` plus Single-User-Scope `MCP_USER_ID` (oder
-`APPWRITE_USER_ID`). Ohne Appwrite antwortet die API mit 503.
-
-```bash
-curl -s https://<worker>/mcp/health
-curl -s -X POST https://<worker>/mcp/login \
-  -H 'Content-Type: application/json' -d '{"user":"...","pass":"..."}'
-curl -s -X POST https://<worker>/mcp/search \
-  -H "Authorization: Bearer <TOKEN>" -H 'Content-Type: application/json' \
-  -d '{"query":"Vokabeln","limit":5}'
-```
-
 ### 3.4 Lokaler curl-Server (`mcp-server.js`, lesend)
 
 ```bash
@@ -176,41 +153,9 @@ curl -s -X POST http://127.0.0.1:8787/mcp/prompt \
 
 Ohne `--file`: leere Trefferliste (kein Fehler). Ohne `--pass`: Login-503.
 
-## 4. Tool-Referenz (MCP, 24 Tools)
+## 4. Tool-Referenz
 
-Anmeldung: `session_info` (wer angemeldet, `ownedByMcp`, Ablauf – **ohne**
-Passwort), `login` (mit den hinterlegten Daten neu anmelden), `logout`
-(widerruft nur die eigene Session; fremde Sessions bleiben unangetastet).
-
-Lesen: `list_documents` (`limit`, `folderId`, `kind: notebook|flashcards`),
-`get_document` (`id` → Markdown + bei Decks Karten), `list_folders`,
-`search_documents` (`query` inkl. Kartentexten → `{id,title,snippet}`),
-`advanced_search` (Query-Sprache SPEC-07 light: `A OR B`, `-Ausschluss`,
-`"Phrasen"`, `file:/path:/tag:/task:/task-todo:/task-done:`; Scoring
-Titel 10 > Tag 5 > Task 3 > Text 1), `get_graph` (`[[Wikilinks]]`; mit
-`id` + `depth` 0–3 lokaler Subgraph).
-
-Schreiben (wie ein Mensch im Editor):
-`create_document` (`title` Pflicht; `content` Markdown default,
-`contentFormat: markdown|html|text`; `folderId`; `kind`),
-`update_document` (`id` + optional `title/content/folderId`;
-`append:true` hängt als neue Textbox an statt zu ersetzen),
-`delete_document` (`id`; default Tombstone wie der App-Sync,
-`permanent:true` löscht die Row), `duplicate_document` (`id`, optional
-`title`; Karten-IDs werden neu vergeben), `move_document` (`id`,
-`folderId`, leer = unsortiert).
-
-Ordner: `create_folder` (`name`, optional `parentId`), `rename_folder`,
-`delete_folder` (enthaltene Dokumente wandern nach `moveDocumentsTo`,
-default unsortiert; Anzahl in `documentsMoved`).
-
-Karteikarten (SM-2, gleiche Formeln wie `js/flashcards.js`):
-`create_deck` (`title`, optional `folderId`, `cards: [{front,back}]`),
-`list_cards` (`deckId`, `filter: all|due|new`), `add_cards`
-(max 100/Aufruf), `update_card` (`front/back/suspended`),
-`delete_card`, `review_card` (`grade: again|hard|good|easy` → aktualisierte
-Karte + Intervall-Vorschau), `deck_stats` (Bestände, Accuracy, Leeches,
-7-Tage-Vorschau, Streak).
+Alle Werkzeuge mit Parametern: [`MCP_AI.md`](../MCP_AI.md), Abschnitt 3.
 
 Beispiel-Session (JSON-RPC, je Zeile ein Request):
 
@@ -232,6 +177,9 @@ Unbekannte `folderId` werden beim Schreiben abgelehnt (nichts wird
 - **v1 (Notebooks, Bestand):** `{v:1, pages}` – unverändert kompakt.
 - **v2 (Decks, MCP + App-Sync):** `{v:2, pages, kind:"flashcards", cards,
   deckOptions, reviewLog}`.
+- **v3 (Office, Zeichnungen):** `{v:3, pages, office}` bzw.
+  `{v:3, pages, drawing}`. Der MCP bearbeitet diese Felder nicht, behält sie
+  und unbekannte Felder beim Schreiben aber unverändert bei.
 - **Offload:** Content > 40 KB soll als JSON-Datei in den Bucket
   (`content=""`, `contentFileId="fw<sha256>"`, Dedupe per Datei-ID).
   **Live gemessen:** Der Bucket `attachments` erlaubt standardmäßig nur
@@ -248,12 +196,9 @@ Unbekannte `folderId` werden beim Schreiben abgelehnt (nichts wird
   (max 200, `cardsTruncated:true`).
 - **Gelöscht:** Tombstone (`title:"(gelöscht)"`, `deletedAt` gesetzt) –
   taucht in keiner Liste/Suche mehr auf; `permanent:true` entfernt die Row.
-- **Sync-Hinweis:** Der App-Sync (`js/appwrite-sync.js`) persistiert v2
-  seit dem Deck-Fix (Änderungserkennung inkl. Karten). Der **erste Sync
-  nach dem Update schiebt jedes Buch einmal hoch** (einmalige
-  Hash-Migration). Alte Clients lesen v2 (Seiten laden, Deckfelder
-  ignorieren), schreiben sie aber ohne Deckfelder zurück – Clients
-  möglichst **gemeinsam aktualisieren**, sonst können Karten verloren gehen.
+- **Sync-Hinweis:** Alte Clients lesen v2, schreiben es aber ohne
+  Deckfelder zurück – Clients **gemeinsam aktualisieren**, sonst können
+  Karten verloren gehen.
 
 ## 6. Sicherheit
 
@@ -265,11 +210,11 @@ Unbekannte `folderId` werden beim Schreiben abgelehnt (nichts wird
   LLM-Kontext (Prompt-Logs, History). `login` nutzt den Store.
 - Session läuft ggf. ab → erneut `node mcpserver/login.js`; bei Verlust per
   `--logout` oder in der Console (Auth → Users → Sessions) entziehen.
-- Login-Rate-Limit: max 8 Versuche / 10 Min (Worker + lokaler Server).
+- Login-Rate-Limit: max 8 Versuche / 10 Min (lokaler Server).
 - Bearer-Pflicht für alle schreibenden/lesenden MCP-Routen außer
   `health`/`tools`; `OPTIONS`/CORS nur opt-in (`MCP_ALLOW_ORIGIN`).
 - Mehrnutzer-Deployments: Session-Modus ist pro Nutzer gescopet (empfohlen).
-  Key-Modus: `APPWRITE_USER_ID`-Scope setzen (Function + Worker) – sonst
+  Key-Modus: `APPWRITE_USER_ID`-Scope setzen (Function) – sonst
   liest ein Token alle Nutzer.
 
 ## 7. Troubleshooting
@@ -283,17 +228,15 @@ Unbekannte `folderId` werden beim Schreiben abgelehnt (nichts wird
 | `Login fehlgeschlagen` | E-Mail/Passwort falsch oder Appwrite-Login gedrosselt (Rate-Limit) |
 | `Session ungültig oder abgelaufen` | Erneut `node mcpserver/login.js`; bei Credentials-Modus meldet sich der MCP selbst neu an |
 | Leere Suche am lokalen Server | `--file` fehlt oder Pfad falsch (Log: "nicht lesbar") |
-| 503 am Worker | Secrets (`MCP_USER/MCP_PASS/MCP_TOKEN`) oder Appwrite-Config fehlen |
 | Karten nach Sync weg | Alter Client ohne v2-Support hat zurückgeschrieben → Clients aktualisieren (Kap. 5) |
 | `Document is not a deck` | Karten-Tool auf Notebook aufgerufen; `kind`-Filter in `list_documents` nutzen |
 | `File extension not allowed` / `storage_file_type_unsupported` | Bucket `attachments` erlaubt kein `json` → Endung in der Console freigeben (Kap. 5); MCP legt sonst inline ab, solange ≤ ~60 KB |
-| `Appwrite 400: Missing required attribute "userId"` | Sollte nicht mehr vorkommen (Teildaten-Updates werden gemerged); bei Auftreten Bucket/Tabelle prüfen |
 
 ## 8. Weiterentwickeln
 
 - Neue Tools: Schema in `mcpserver/index.js` + Handler-Slot, Logik nach
-  `mcpserver/content.js` (rein) oder Adapter (`mcp/index.js`,
-  `mcpserver/cli.js`), Tests in `tests/mcp-write.test.js`,
+  `mcpserver/content.js` (rein) oder Adapter (`server/mcp.js`,
+  `mcp/index.js`), Tests in `tests/mcp-write.test.js`,
   dann `npm run build:mcp` + `npm test`.
 - Tests: `npm test` (gesamt), `npm run test:mcp` (MCP-Kern + Function).
 - Live-Test gegen die Cloud (schreibend, räumt selbst auf): `create_folder` →

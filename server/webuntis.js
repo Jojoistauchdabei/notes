@@ -51,7 +51,6 @@ function isLocalHostname(hostname) {
   return LOCAL_HOSTS.has(h);
 }
 
-/* ------------------------------------------------------------------ */
 /* Verschlüsselte Ablage pro Nutzer                                    */
 
 let cachedKey = null;
@@ -85,14 +84,8 @@ function encryptionKey() {
   return cachedKey;
 }
 
-function configFile(userId) {
-  const name = crypto.createHash('sha256').update(String(userId)).digest('hex');
-  return path.join(STORE_DIR, name + '.json');
-}
-
-function prefsFile(userId) {
-  const name = crypto.createHash('sha256').update(String(userId)).digest('hex');
-  return path.join(STORE_DIR, name + '.prefs.json');
+function storeFile(userId, suffix) {
+  return path.join(STORE_DIR, crypto.createHash('sha256').update(String(userId)).digest('hex') + suffix);
 }
 
 const GONG_DESIGNS = ['auto', 'hell', 'dunkel', 'schwarz', 'mitternacht', 'ozean', 'wald', 'abendrot', 'glas', 'eigen'];
@@ -100,7 +93,7 @@ const DEFAULT_PREFS = Object.freeze({ enabled: true, lessonTimer: false, gongEna
 
 function loadPrefs(userId) {
   let raw;
-  try { raw = fs.readFileSync(prefsFile(userId), 'utf8'); }
+  try { raw = fs.readFileSync(storeFile(userId, '.prefs.json'), 'utf8'); }
   catch (e) {
     if (e && e.code === 'ENOENT') return { ...DEFAULT_PREFS };
     throw e;
@@ -117,13 +110,12 @@ function loadPrefs(userId) {
   } catch { return { ...DEFAULT_PREFS }; }
 }
 
-function writeJsonAtomic(file, value, mode) {
+function writeJsonAtomic(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + '.' + crypto.randomBytes(8).toString('hex');
   try {
-    fs.writeFileSync(temp, typeof value === 'string' ? value : JSON.stringify(value), { mode: mode || 0o600 });
+    fs.writeFileSync(temp, JSON.stringify(value), { mode: 0o600 });
     fs.renameSync(temp, file);
-    try { fs.chmodSync(file, mode || 0o600); } catch { /* Windows */ }
   } finally {
     try { fs.rmSync(temp, { force: true }); } catch { /* ignore */ }
   }
@@ -134,23 +126,20 @@ function savePrefs(userId, input) {
     throw badRequest('Ungültige Einstellungen für den Stundenplan.');
   }
   const next = loadPrefs(userId);
-  if ('enabled' in input) {
-    if (typeof input.enabled !== 'boolean') throw badRequest('Ungültiger Wert für die Stundenplan-Aktivierung.');
-    next.enabled = input.enabled;
-  }
-  if ('lessonTimer' in input) {
-    if (typeof input.lessonTimer !== 'boolean') throw badRequest('Ungültiger Wert für den Stundentimer.');
-    next.lessonTimer = input.lessonTimer;
-  }
-  if ('gongEnabled' in input) {
-    if (typeof input.gongEnabled !== 'boolean') throw badRequest('Ungültiger Wert für die Gong-Ansichten.');
-    next.gongEnabled = input.gongEnabled;
+  for (const [key, label] of [
+    ['enabled', 'die Stundenplan-Aktivierung'],
+    ['lessonTimer', 'den Stundentimer'],
+    ['gongEnabled', 'die Gong-Ansichten'],
+  ]) {
+    if (!(key in input)) continue;
+    if (typeof input[key] !== 'boolean') throw badRequest('Ungültiger Wert für ' + label + '.');
+    next[key] = input[key];
   }
   if ('gongDesign' in input) {
     if (typeof input.gongDesign !== 'string' || !GONG_DESIGNS.includes(input.gongDesign)) throw badRequest('Ungültiges Gong-Design.');
     next.gongDesign = input.gongDesign;
   }
-  writeJsonAtomic(prefsFile(userId), next, 0o600);
+  writeJsonAtomic(storeFile(userId, '.prefs.json'), next);
   if (next.enabled === false) invalidateUser(userId);
   return next;
 }
@@ -191,7 +180,7 @@ function decryptConfig(envelope) {
 
 function loadConfig(userId) {
   let raw;
-  try { raw = fs.readFileSync(configFile(userId), 'utf8'); }
+  try { raw = fs.readFileSync(storeFile(userId, '.json'), 'utf8'); }
   catch (e) {
     if (e && e.code === 'ENOENT') return null;
     throw e;
@@ -200,15 +189,13 @@ function loadConfig(userId) {
   catch { return null; }
 }
 
-function publicConfig(config, prefs) {
-  const p = prefs || { ...DEFAULT_PREFS };
-  if (!config) return { configured: false, enabled: p.enabled, lessonTimer: p.lessonTimer, gongEnabled: p.gongEnabled, gongDesign: p.gongDesign };
+function getConfig(userId) {
+  const config = loadConfig(userId);
+  const prefs = loadPrefs(userId);
+  if (!config) return { configured: false, ...prefs };
   return {
     configured: true,
-    enabled: p.enabled,
-    lessonTimer: p.lessonTimer,
-    gongEnabled: p.gongEnabled,
-    gongDesign: p.gongDesign,
+    ...prefs,
     server: config.server,
     school: config.school,
     username: config.username,
@@ -216,11 +203,6 @@ function publicConfig(config, prefs) {
   };
 }
 
-function configView(userId) {
-  return publicConfig(loadConfig(userId), loadPrefs(userId));
-}
-
-/* ------------------------------------------------------------------ */
 /* Eingabe validieren                                                  */
 
 function normalizeServer(raw) {
@@ -282,7 +264,6 @@ function normalizeConfigInput(input, existing) {
   return { server, school, username, password };
 }
 
-/* ------------------------------------------------------------------ */
 /* SSRF-Schutz                                                         */
 
 function isPrivateIPv4(ip) {
@@ -329,7 +310,6 @@ async function assertSafeHost(server) {
   }
 }
 
-/* ------------------------------------------------------------------ */
 /* JSON-RPC-Transport                                                  */
 
 function rpcEndpoint(server, school) {
@@ -355,13 +335,7 @@ async function readTextLimited(response, limit) {
 }
 
 function extractSessionId(response, result) {
-  let cookieHeader = '';
-  try {
-    if (typeof response.headers.getSetCookie === 'function') {
-      cookieHeader = response.headers.getSetCookie().join('; ');
-    }
-  } catch { /* ignore */ }
-  if (!cookieHeader) cookieHeader = response.headers.get('set-cookie') || '';
+  const cookieHeader = response.headers.getSetCookie().join('; ');
   const match = /(?:^|[;,\s])JSESSIONID="?([^";,\s]+)/i.exec(cookieHeader);
   if (match) return match[1];
   if (result && typeof result.sessionId === 'string' && /^[A-Za-z0-9._-]{1,200}$/.test(result.sessionId)) {
@@ -460,7 +434,6 @@ function isAuthRpcError(error) {
   return /not\s+authenticated|not\s+logged|session|login|auth/i.test(String(error.rpcMessage || ''));
 }
 
-/* ------------------------------------------------------------------ */
 /* Sitzungs- und Stundenplan-Cache                                     */
 
 const sessions = new Map();
@@ -504,9 +477,8 @@ async function getSession(userId, config, force) {
 async function callWithSession(userId, config, method, buildParams) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const session = await getSession(userId, config, attempt > 0);
-    const params = typeof buildParams === 'function' ? buildParams(session) : buildParams;
     try {
-      const { result } = await rawRpc(config, method, params, session.sessionId);
+      const { result } = await rawRpc(config, method, buildParams(session), session.sessionId);
       return result;
     } catch (e) {
       // Auch ein HTTP 401/403 auf eine Datenabfrage ist hier eine
@@ -520,10 +492,8 @@ async function callWithSession(userId, config, method, buildParams) {
       throw e;
     }
   }
-  throw httpError(502, 'WebUntis-Anfrage fehlgeschlagen.', 'webuntis_upstream');
 }
 
-/* ------------------------------------------------------------------ */
 /* Normalisierung + Datums-/Zeithelfer                                 */
 
 function pad2(n) { return String(n).padStart(2, '0'); }
@@ -556,11 +526,7 @@ function normalizeTime(value) {
 }
 
 function minutesOf(time) {
-  const match = /^(\d{2}):(\d{2})$/.exec(String(time || ''));
-  if (!match) return -1;
-  const h = Number(match[1]);
-  const m = Number(match[2]);
-  if (h > 23 || m > 59) return -1;
+  const [h, m] = time.split(':').map(Number);
   return h * 60 + m;
 }
 
@@ -585,10 +551,6 @@ function elementName(value) {
   return '';
 }
 
-function joinNames(value) {
-  return cleanText(value, 300);
-}
-
 function normalizeLessons(rawList, from, to) {
   const out = [];
   if (!Array.isArray(rawList)) return out;
@@ -602,9 +564,8 @@ function normalizeLessons(rawList, from, to) {
     if (!start || !end) continue;
     const startMinute = minutesOf(start);
     const endMinute = minutesOf(end);
-    if (startMinute < 0 || endMinute < 0) continue;
 
-    const subject = joinNames(raw.su) || 'Unterricht';
+    const subject = cleanText(raw.su, 300) || 'Unterricht';
     const code = cleanText(raw.code, 40).toLowerCase();
     const cancelled = /cancel/i.test(code);
     const irregular = /irregular/i.test(code);
@@ -625,12 +586,10 @@ function normalizeLessons(rawList, from, to) {
       startMinute,
       endMinute,
       subject: subject.slice(0, 200),
-      teachers: joinNames(raw.te),
-      rooms: joinNames(raw.ro),
-      classes: joinNames(raw.kl),
-      lessonText: cleanText(raw.lstext, 300),
-      lessonNumber: cleanText(raw.lsnumber, 80),
-      studentGroup: joinNames(raw.sg),
+      teachers: cleanText(raw.te, 300),
+      rooms: cleanText(raw.ro, 300),
+      classes: cleanText(raw.kl, 300),
+      studentGroup: cleanText(raw.sg, 300),
       note: notes.join(' · ').slice(0, 600),
       code,
       cancelled,
@@ -645,83 +604,18 @@ function normalizeLessons(rawList, from, to) {
   return out;
 }
 
-function dateTimeInZone(date, timeZone) {
-  const dt = date instanceof Date ? date : new Date(date);
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: timeZone || TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(dt);
-  const get = (type) => {
-    const part = parts.find((p) => p.type === type);
-    return part ? part.value : '';
-  };
-  return {
-    date: get('year') + '-' + get('month') + '-' + get('day'),
-    time: get('hour') + ':' + get('minute'),
-  };
+function todayInZone() {
+  // sv-SE schreibt das Datum als JJJJ-MM-TT.
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
 }
 
-function todayInZone(timeZone) {
-  return dateTimeInZone(new Date(), timeZone || TIME_ZONE).date;
-}
-
-function currentAndNext(lessons, now, timeZone) {
-  const dt = now instanceof Date ? now : (now ? new Date(now) : new Date());
-  const zoned = dateTimeInZone(dt, timeZone || TIME_ZONE);
-  const nowMinute = minutesOf(zoned.time);
-  const today = (Array.isArray(lessons) ? lessons : [])
-    .filter((l) => l && l.date === zoned.date)
-    .slice()
-    .sort((a, b) => String(a.start).localeCompare(String(b.start)));
-  let current = null;
-  let next = null;
-  for (const lesson of today) {
-    if (lesson.cancelled) continue;
-    const start = Number.isFinite(lesson.startMinute) ? lesson.startMinute : minutesOf(lesson.start);
-    const end = Number.isFinite(lesson.endMinute) ? lesson.endMinute : minutesOf(lesson.end);
-    if (start < 0 || end < 0) continue;
-    if (start <= nowMinute && nowMinute < end) current = lesson;
-    if (start > nowMinute && !next) next = lesson;
-  }
-  return { date: zoned.date, time: zoned.time, current, next };
-}
-
-function eachDate(from, to) {
-  const dates = [];
-  const start = new Date(from + 'T00:00:00Z');
-  const end = new Date(to + 'T00:00:00Z');
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) return dates;
-  for (let d = start; d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
-    dates.push(d.toISOString().slice(0, 10));
-  }
-  return dates;
-}
-
-function buildDays(from, to, lessons) {
-  const byDate = new Map();
-  for (const date of eachDate(from, to)) byDate.set(date, []);
-  for (const lesson of lessons) {
-    if (!byDate.has(lesson.date)) byDate.set(lesson.date, []);
-    byDate.get(lesson.date).push(lesson);
-  }
-  return Array.from(byDate.keys()).sort().map((date) => ({ date, lessons: byDate.get(date) }));
-}
-
-/* ------------------------------------------------------------------ */
 /* Öffentliche Operationen                                             */
-
-function getConfig(userId) {
-  return configView(userId);
-}
 
 function savePreferences(userId, input) {
   savePrefs(userId, input);
-  return configView(userId);
+  return getConfig(userId);
 }
 
 async function saveConfig(userId, input) {
@@ -730,9 +624,9 @@ async function saveConfig(userId, input) {
   const auth = await authenticate(config);
   await logoutSession(config, auth.sessionId);
   const stored = { ...config, updatedAt: Date.now() };
-  writeJsonAtomic(configFile(userId), JSON.stringify(encryptConfig(stored)), 0o600);
+  writeJsonAtomic(storeFile(userId, '.json'), encryptConfig(stored));
   invalidateUser(userId);
-  return configView(userId);
+  return getConfig(userId);
 }
 
 async function testConfig(userId, input) {
@@ -750,24 +644,14 @@ async function deleteConfig(userId) {
     if (session && session.fingerprint === configFingerprint(existing)) {
       await logoutSession(existing, session.sessionId);
     }
-    try { fs.rmSync(configFile(userId), { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(storeFile(userId, '.json'), { force: true }); } catch { /* ignore */ }
   }
   invalidateUser(userId);
-  return configView(userId);
+  return getConfig(userId);
 }
 
-function presentTimetable(base, now) {
-  const at = now instanceof Date ? now : new Date();
-  const info = currentAndNext(base.lessons, at, TIME_ZONE);
-  return {
-    ...base,
-    current: info.current,
-    next: info.next,
-    serverDate: info.date,
-    serverTime: info.time,
-    serverNow: at.getTime(),
-    timeZone: TIME_ZONE,
-  };
+function presentTimetable(base, cached) {
+  return { ...base, cached, serverDate: todayInZone(), serverNow: Date.now(), timeZone: TIME_ZONE };
 }
 
 async function fetchTimetableRange(userId, config, from, to, options) {
@@ -777,7 +661,7 @@ async function fetchTimetableRange(userId, config, from, to, options) {
   if (!refresh) {
     const hit = timetableCache.get(key);
     if (hit && hit.until > Date.now()) {
-      return Object.assign({}, presentTimetable(hit.data), { cached: true });
+      return presentTimetable(hit.data, true);
     }
   }
   if (inflight.has(key)) return inflight.get(key);
@@ -790,12 +674,9 @@ async function fetchTimetableRange(userId, config, from, to, options) {
         element: { id: session.personId, type: session.personType },
         startDate: from.replace(/-/g, ''),
         endDate: to.replace(/-/g, ''),
-        showLsText: true,
         showStudentgroup: true,
-        showLsNumber: true,
         showSubstText: true,
         showInfo: true,
-        showBooking: true,
         klasseFields: ['id', 'name', 'longname', 'externalkey'],
         roomFields: ['id', 'name', 'longname', 'externalkey'],
         subjectFields: ['id', 'name', 'longname', 'externalkey'],
@@ -811,11 +692,10 @@ async function fetchTimetableRange(userId, config, from, to, options) {
       to,
       fetchedAt: Date.now(),
       lessons,
-      days: buildDays(from, to, lessons),
     };
     timetableCache.set(key, { until: Date.now() + CACHE_MS, data: base });
     pruneMap(timetableCache, MAX_CACHE);
-    return Object.assign({}, presentTimetable(base, new Date()), { cached: false });
+    return presentTimetable(base, false);
   })();
 
   inflight.set(key, task);
@@ -835,7 +715,7 @@ async function getTimetable(userId, options) {
   if (!config) {
     throw httpError(409, 'WebUntis ist noch nicht eingerichtet. Bitte zuerst Server, Schule und Zugang hinterlegen.', 'not_configured');
   }
-  const today = todayInZone(TIME_ZONE);
+  const today = todayInZone();
   let from;
   let to;
   if (options && (options.from || options.to)) {
@@ -846,17 +726,11 @@ async function getTimetable(userId, options) {
     to = from;
   }
   if (from > to) throw badRequest('Startdatum darf nicht nach dem Enddatum liegen.');
-  if (eachDate(from, to).length > MAX_RANGE_DAYS) {
+  if ((Date.parse(to) - Date.parse(from)) / 86400000 >= MAX_RANGE_DAYS) {
     throw badRequest('Der Zeitraum darf höchstens ' + MAX_RANGE_DAYS + ' Tage umfassen.');
   }
   const data = await fetchTimetableRange(userId, config, from, to, { refresh: !!(options && options.refresh) });
   return Object.assign({ configured: true }, data);
-}
-
-function resetCaches() {
-  sessions.clear();
-  timetableCache.clear();
-  inflight.clear();
 }
 
 module.exports = {
@@ -866,17 +740,9 @@ module.exports = {
   testConfig,
   deleteConfig,
   getTimetable,
-  fetchTimetableRange,
   // Für Tests und Wiederverwendung exportiert:
   normalizeServer,
   normalizeSchool,
   normalizeConfigInput,
   normalizeLessons,
-  currentAndNext,
-  dateTimeInZone,
-  eachDate,
-  buildDays,
-  loadPrefs,
-  resetCaches,
-  GONG_DESIGNS,
 };

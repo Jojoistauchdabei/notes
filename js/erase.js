@@ -11,11 +11,6 @@
 (function () {
   'use strict';
 
-  // Marker-Konstanten (vgl. drawStroke in js/app.js): Alpha 0.35 + Multiply,
-  // damit Doppel-Übermalung nicht über 0.35 hinaus abdunkelt.
-  var MARKER_ALPHA = 0.35;
-  var MARKER_COMPOSITE = 'multiply';
-
   var ERASER_LS_KEY = 'grimoireEraserMode';
   var ERASER_RADII = { precision: 6, standard: 12, stroke: 14 };
 
@@ -154,36 +149,24 @@ if (mode === 'precision') {
    * Bounding-Box <= 2*RADIUS (kleiner Radius) und >=2 X-Richtungswechsel
    * (Jitter < MIN_DX ignoriert) mit ausreichender Gesamt-X-Bewegung.
    */
-  function isScribbleGesture(trail, opts) {
-    opts = opts || {};
-    var minChanges = opts.minChanges == null ? SCRIBBLE_MIN_CHANGES : opts.minChanges;
-    var windowMs = opts.windowMs == null ? SCRIBBLE_WINDOW_MS : opts.windowMs;
-    var radius = opts.radius == null ? SCRIBBLE_RADIUS : opts.radius;
-    var minDx = opts.minDx == null ? SCRIBBLE_MIN_DX : opts.minDx;
+  function isScribbleGesture(trail) {
     if (!Array.isArray(trail) || trail.length < 4) return false;
     var lastT = trail[trail.length - 1].t;
-    var win = trail.filter(function (p) { return (lastT - p.t) <= windowMs; });
+    var win = trail.filter(function (p) { return (lastT - p.t) <= SCRIBBLE_WINDOW_MS; });
     if (win.length < 4) return false;
-    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (var i = 0; i < win.length; i++) {
-      var p = win[i];
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
-    }
-    if ((maxX - minX) > radius * 2 || (maxY - minY) > radius * 2) return false;
+    var b = strokeBounds({ points: win });
+    if ((b.x1 - b.x0) > SCRIBBLE_RADIUS * 2 || (b.y1 - b.y0) > SCRIBBLE_RADIUS * 2) return false;
     var changes = 0, lastSign = 0, totalX = 0;
     for (var j = 1; j < win.length; j++) {
       var dx = win[j].x - win[j - 1].x;
-      if (Math.abs(dx) < minDx) continue;
+      if (Math.abs(dx) < SCRIBBLE_MIN_DX) continue;
       totalX += Math.abs(dx);
       var sign = dx > 0 ? 1 : -1;
       if (lastSign !== 0 && sign !== lastSign) changes++;
       lastSign = sign;
     }
-    if (totalX < minDx * 6) return false;
-    return changes >= minChanges;
+    if (totalX < SCRIBBLE_MIN_DX * 6) return false;
+    return changes >= SCRIBBLE_MIN_CHANGES;
   }
 
   /* Scribble-Opfer: alle Strokes, die der Trail berührt (Stroke-Delete, ganz),
@@ -193,22 +176,10 @@ if (mode === 'precision') {
     opts = opts || {};
     var effR = effectiveRadius(opts.mode || 'stroke', radius);
     var victims = [];
-    var seen = new Set();
     // Box des Trails einmal vorab. Ein Scribble-Trail ist winzig (hoechstens
     // 60 Punkte, Radius ~40px) – fast kein Stroke liegt darin. Ohne diese
     // Vorpruefung ist der Aufruf O(Trail x Strokes x Punkte).
-    var tb = null;
-    if (Array.isArray(trail) && trail.length) {
-      var tx0 = Infinity, ty0 = Infinity, tx1 = -Infinity, ty1 = -Infinity;
-      for (var ti = 0; ti < trail.length; ti++) {
-        var tp = trail[ti];
-        if (tp.x < tx0) tx0 = tp.x;
-        if (tp.x > tx1) tx1 = tp.x;
-        if (tp.y < ty0) ty0 = tp.y;
-        if (tp.y > ty1) ty1 = tp.y;
-      }
-      tb = { n: trail.length, x0: tx0, y0: ty0, x1: tx1, y1: ty1 };
-    }
+    var tb = strokeBounds({ points: trail });
     (strokes || []).forEach(function (s) {
       if (opts.highlighterOnly && !isMarkerStroke(s)) return;
       if (tb) {
@@ -216,7 +187,7 @@ if (mode === 'precision') {
         if (!sb || !boxesOverlap(tb, sb, effR + (s.size || 0) / 2)) return;
       }
       var touched = (trail || []).some(function (pt) { return distToStroke(pt, s, effR); });
-      if (touched && !seen.has(s)) { seen.add(s); victims.push(s); }
+      if (touched) victims.push(s);
     });
     return victims;
   }
@@ -236,46 +207,25 @@ if (mode === 'precision') {
     return { highlighterOnly: false, mode: 'standard' };
   }
 
+  function cleanEraserSettings(s) {
+    return {
+      highlighterOnly: !!(s && s.highlighterOnly),
+      mode: (s && (s.mode === 'precision' || s.mode === 'stroke')) ? s.mode : 'standard',
+    };
+  }
+
   function loadEraserSettings(storage) {
-    var def = defaultEraserSettings();
-    try {
-      var raw = storage && storage.getItem
-        ? storage.getItem(ERASER_LS_KEY)
-        : (typeof localStorage !== 'undefined' ? localStorage.getItem(ERASER_LS_KEY) : null);
-      if (!raw) return def;
-      var p = JSON.parse(raw);
-      return {
-        highlighterOnly: !!p.highlighterOnly,
-        mode: (p.mode === 'precision' || p.mode === 'stroke' || p.mode === 'standard') ? p.mode : 'standard',
-      };
-    } catch { return def; }
+    try { return cleanEraserSettings(JSON.parse(storage.getItem(ERASER_LS_KEY))); }
+    catch { return defaultEraserSettings(); }
   }
 
   function saveEraserSettings(settings, storage) {
-    var clean = {
-      highlighterOnly: !!(settings && settings.highlighterOnly),
-      mode: (settings && (settings.mode === 'precision' || settings.mode === 'stroke' || settings.mode === 'standard'))
-        ? settings.mode : 'standard',
-    };
-    try {
-      var json = JSON.stringify(clean);
-      if (storage && storage.setItem) storage.setItem(ERASER_LS_KEY, json);
-      else if (typeof localStorage !== 'undefined') localStorage.setItem(ERASER_LS_KEY, json);
-    } catch { /* ignore */ }
+    var clean = cleanEraserSettings(settings);
+    try { storage.setItem(ERASER_LS_KEY, JSON.stringify(clean)); } catch { /* ignore */ }
     return clean;
   }
 
   var api = {
-    MARKER_ALPHA: MARKER_ALPHA,
-    MARKER_COMPOSITE: MARKER_COMPOSITE,
-    ERASER_LS_KEY: ERASER_LS_KEY,
-    ERASER_RADII: ERASER_RADII,
-    SCRIBBLE_MIN_CHANGES: SCRIBBLE_MIN_CHANGES,
-    SCRIBBLE_WINDOW_MS: SCRIBBLE_WINDOW_MS,
-    SCRIBBLE_RADIUS: SCRIBBLE_RADIUS,
-    SCRIBBLE_MIN_DX: SCRIBBLE_MIN_DX,
-    GESTURE_MAX_DURATION_MS: GESTURE_MAX_DURATION_MS,
-    GESTURE_MAX_MOVE_PX: GESTURE_MAX_MOVE_PX,
     isMarkerStroke: isMarkerStroke,
     distToStroke: distToStroke,
     effectiveRadius: effectiveRadius,

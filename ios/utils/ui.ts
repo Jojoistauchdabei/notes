@@ -7,12 +7,8 @@ export function formatDateTime(iso?: string | null): string {
 }
 
 export function randomId(): string {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return crypto.randomUUID();
-    }
-  } catch {
-    // fall through
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
   }
   return `nb-${Math.random().toString(36).slice(2)}-${Date.now()}`;
 }

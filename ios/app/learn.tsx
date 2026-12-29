@@ -1,8 +1,7 @@
-import { ScrollView, Text, View, Button, ActivityIndicator, Alert, Linking, Pressable } from 'react-native';
+import { ScrollView, Text, View, Button, ActivityIndicator, Linking, Pressable } from 'react-native';
 import { useEffect, useState } from 'react';
 import {
   BONUS_ALL_STEPS,
-  XP_CORRECT,
   buildMission,
   completeMission,
   createStats,
@@ -14,7 +13,7 @@ import {
   type LearnStats,
   type LearnStep,
 } from '../services/learning';
-import { listLearningProgress, saveLearningProgress } from '../services/backend';
+import { loadLearningProgress, saveLearningProgress } from '../services/backend';
 
 type LearnPhase = 'subjects' | 'topics' | 'resources' | 'mission' | 'result';
 
@@ -38,11 +37,8 @@ export default function LearnScreen() {
   useEffect(() => {
     void (async () => {
       try {
-        const r = await listLearningProgress();
-        const items = (r as any)?.items as Array<Record<string, unknown>> | undefined;
-        if (Array.isArray(items) && items.length > 0) {
-          setStats({ ...createStats(), ...(items[0] as any) });
-        }
+        const progress = await loadLearningProgress();
+        if (progress) setStats({ ...createStats(), ...progress });
       } catch {
         // Offline / Backend nicht erreichbar -> lokale Defaults.
       } finally {
@@ -87,8 +83,6 @@ export default function LearnScreen() {
   };
 
   const answerStep = (correct: boolean, xp: number) => {
-    if (!mission) return;
-    const step: LearnStep = mission.steps[Math.min(missionStep, mission.steps.length - 1)];
     const gained = correct ? xp : 0;
     setStepResult({ correct, xp: gained });
     setMissionScore((prev) => ({
@@ -112,11 +106,6 @@ export default function LearnScreen() {
   const topics = topicsFor(subjectId);
   const topic = topics.find((t) => t.id === topicId) || topics[0];
   const step: LearnStep | null = mission && mission.steps.length > 0 ? mission.steps[Math.min(missionStep, mission.steps.length - 1)] : null;
-
-  const matchAllDone = (pairs: { left: string; right: string }[], matched: Record<string, boolean>) => {
-    const keys = pairs.map((p) => p.left);
-    return keys.length > 0 && keys.every((k) => Boolean(matched[k]));
-  };
 
   if (loading) {
     return (
@@ -184,33 +173,16 @@ export default function LearnScreen() {
           <Text style={{ fontSize: 18, fontWeight: '700' }}>{mission.title}</Text>
           <Text style={{ color: '#7A7A7A', marginTop: 4, marginBottom: 12 }}>Aufgabe {missionStep + 1} / {mission.steps.length}</Text>
 
-          {step.type === 'mc' && (
+          {(step.type === 'mc' || step.type === 'cloze') && (
             <View>
-              <Text style={{ fontSize: 16, fontWeight: '600', marginBottom: 12 }}>{step.q}</Text>
+              <Text style={{ fontSize: 16, fontWeight: '600', marginBottom: 12 }}>{step.type === 'mc' ? step.q : step.sentence}</Text>
               {step.options.map((o, i) => (
                 <View key={i} style={{ marginVertical: 4 }}>
                   <Button
                     title={o}
                     onPress={() => {
                       const correct = String(o) === String(step.answer);
-                      answerStep(correct, correct ? XP_CORRECT.mc : 0);
-                    }}
-                  />
-                </View>
-              ))}
-            </View>
-          )}
-
-          {step.type === 'cloze' && (
-            <View>
-              <Text style={{ fontSize: 16, fontWeight: '600', marginBottom: 12 }}>{step.sentence}</Text>
-              {step.options.map((o, i) => (
-                <View key={i} style={{ marginVertical: 4 }}>
-                  <Button
-                    title={o}
-                    onPress={() => {
-                      const correct = String(o) === String(step.answer);
-                      answerStep(correct, correct ? XP_CORRECT.cloze : 0);
+                      answerStep(correct, stepXp(step, correct));
                     }}
                   />
                 </View>
@@ -244,12 +216,11 @@ export default function LearnScreen() {
                     <Pressable
                       key={p.right}
                       onPress={() => {
-                        const pair = step.pairs.find((x) => x.right === p.right);
-                        if (matchSel === null || !pair || matchSel !== pair.left) return;
-                        const next = { ...matchMatched, [pair.left]: true };
+                        if (matchSel !== p.left) return;
+                        const next = { ...matchMatched, [p.left]: true };
                         setMatchMatched(next);
                         setMatchSel(null);
-                        if (matchAllDone(step.pairs, next)) {
+                        if (step.pairs.every((x) => next[x.left])) {
                           answerStep(true, stepXp(step, true));
                         }
                       }}

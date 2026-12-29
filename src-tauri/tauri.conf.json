@@ -5,8 +5,6 @@
   "identifier": "org.ponnet.federwerk",
   "build": {
     "frontendDist": "../dist",
-    "devUrl": "http://localhost:1420",
-    "beforeDevCommand": "",
     "beforeBuildCommand": "npm run release-web"
   },
   "app": {
@@ -37,17 +35,6 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "linux": {
-      "deb": {
-        "depends": []
-      },
-      "rpm": {
-        "depends": []
-      },
-      "appimage": {
-        "bundleMediaFramework": false
-      }
-    },
     "windows": {
       "nsis": {
         "compression": "zlib",
@@ -67,11 +54,9 @@
   },
   "plugins": {
     "updater": {
-      "active": true,
       "endpoints": [
         "https://github.com/Jojoistauchdabei/notes/releases/latest/download/latest.json"
       ],
-      "dialog": false,
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJCODRERDQ3Qzg2MjFCNTYKUldSV0cyTElSOTJFSzdLZmNBWklUMzFmMk1vNU1wVmxyT29Fbk9BL1ltZ3BnVTBXQjlXbEd2OFQK"
     }
   }

@@ -178,7 +178,7 @@
   }
   function setEnabled(value) { state.enabled=!!value;save();if(!state.enabled&&bar)bar.classList.remove('visible');if(state.enabled)loadDictionaries();syncSettings(); }
   function setLanguage(value) { state.language=['auto','de','en'].includes(value)?value:'auto';save();if(bar)bar.querySelector('select').value=state.language;if(active&&state.enabled)render(active.el,tokenAtCaret(active.el)||active.token);syncSettings(); }
-  window.FWAutoCorrect={setEnabled,setLanguage,syncSettings:()=>{loadDictionaries();syncSettings();},dictionary:lang=>spell[lang],whenReady};
+  window.FWAutoCorrect={setEnabled,setLanguage,syncSettings:()=>{loadDictionaries();syncSettings();},dictionary:lang=>spell[lang],knows:modelKnows,whenReady};
   function render(el, token) {
     active = { el, token };
     const b = ensureBar(), suggestions = b.querySelector('.fw-ac-suggestions'), history = b.querySelector('.fw-ac-history');
@@ -195,12 +195,9 @@
         candidates = dictionarySuggestions(token.word,activeSpell).filter(word=>fold(word)!==key);
       }
     }
-    const knownWords = state.words;
-    const dist = (a,c) => { let r=Array.from({length:c.length+1},(_,i)=>i); for(let i=1;i<=a.length;i++){const q=[i];for(let j=1;j<=c.length;j++)q[j]=Math.min(q[j-1]+1,r[j]+1,r[j-1]+(a[i-1]===c[j-1]?0:1));r=q;}return r[c.length]; };
     if (!wordIsKnown && candidates.length === 0 && key.length >= 4) {
-      candidates = Object.keys(knownWords).filter(w => Math.abs(w.length-key.length)<=1 && dist(key,w)<=1 && w!==key).sort((a,c)=>(knownWords[c]||0)-(knownWords[a]||0)).slice(0,3);
+      candidates = Object.keys(state.words).filter(w => Math.abs(w.length-key.length)<=1 && typoDistance(key,w)<=1 && w!==key).sort((a,c)=>(state.words[c]||0)-(state.words[a]||0)).slice(0,3);
     }
-    if (wordIsKnown) candidates = [];
     suggestions.innerHTML = '';
     const show = candidates.slice(0,3);
     if (show.length) show.forEach(word => { const btn=document.createElement('button');btn.type='button';btn.className='fw-ac-chip';btn.textContent=word;btn.title='Vorschlag übernehmen';btn.onmousedown=e=>e.preventDefault();btn.onclick=()=>apply(word);suggestions.appendChild(btn); });

@@ -3,23 +3,9 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const FL = require('../js/learn.js');
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'js', 'learn.js'), 'utf8');
-
-describe('lernen/datei', () => {
-  it('exportiert die vereinbarte API', () => {
-    for (const k of ['topicsFor', 'resourcesFor', 'buildMission', 'stepXp',
-      'levelFromXp', 'levelTitleFor', 'levelProgress', 'dayKey', 'createStats',
-      'completeMission', 'streakAfter', 'getStats', 'saveStats', 'resetStats']) {
-      assert.equal(typeof FL[k], 'function', k);
-    }
-    assert.equal(Array.isArray(FL.SUBJECTS), true);
-  });
-  it('exponiert ueber window.FederwerkLearn', () => {
-    assert.equal(typeof global.window, 'undefined');
-  });
-});
 
 describe('lernen/fach-und-topics', () => {
   it('hat vier Fächer', () => {
@@ -35,12 +21,11 @@ describe('lernen/fach-und-topics', () => {
       s.topics.forEach((t) => assert.ok(t.id && t.title && Array.isArray(t.resources) && t.questions, s.id + '/' + t.id));
     });
   });
-  it('themenFor und resourcesFor sind durchsuchbar', () => {
-    assert.equal(FL.topicsFor('mathe').length, 2);
-    assert.equal(FL.topicsFor('federfrei').length, 0);
+  it('resourcesFor ist durchsuchbar', () => {
     const res = FL.resourcesFor('newtonsches-gesetz');
     assert.ok(res.length >= 1);
     assert.ok(String(res[0].url).indexOf('http') === 0);
+    assert.ok(res.find((r) => r.type === 'website').thumb.includes('domain=wikipedia.org&'));
   });
 });
 
@@ -116,33 +101,78 @@ describe('lernen/gamification', () => {
   });
 });
 
-describe('lernen/quelltext', () => {
-  it('enthält die Lern-Phasen-Flaeche', () => {
-    assert.ok(SRC.indexOf('learnOverlay') >= 0);
-    assert.ok(SRC.indexOf('federwerkLearnPickSubject') >= 0);
+describe('lernen/mission', () => {
+  // Kleinstes DOM: Elemente per id, Buttons werden aus innerHTML gelesen.
+  function openApp() {
+    const els = {};
+    const el = (id) => (els[id] ||= { id, innerHTML: '', disabled: true, classList: { add() {}, remove() {} } });
+    const window = {};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'js', 'learn.js'), 'utf8'),
+      { window, document: { getElementById: el }, esc: String, URL });
+    const body = () => el('learnBody').innerHTML;
+    const buttons = (cls) => [...body().matchAll(/<button([^>]*)>([^<]*)<\/button>/g)]
+      .filter((m) => m[1].includes(cls))
+      .map((m) => {
+        const data = Object.fromEntries([...m[1].matchAll(/data-(\w+)="([^"]*)"/g)].map((d) => [d[1], d[2]]));
+        return { attrs: m[1], textContent: m[2], dataset: data, classList: { add() {} }, getAttribute: (n) => data[n.slice(5)] };
+      });
+    return { window, el, body, buttons };
+  }
+  const topic = FL.SUBJECTS[0].topics[0];
+  async function start() {
+    const app = openApp();
+    app.window.federwerkLearnOpen();
+    app.window.federwerkLearnPickSubject('physik');
+    app.window.federwerkLearnPickTopic(topic.id);
+    await app.window.federwerkLearnStartMission();
+    return app;
+  }
+  const answers = [...topic.questions.mc, ...topic.questions.cloze].map((q) => q.answer);
+  function solveChoice(app, right) {
+    const opts = app.buttons('learn-opt');
+    assert.ok(opts.every((b) => !b.attrs.includes('is-answer')), 'Lösung darf nicht vorab markiert sein');
+    const pick = (b) => (app.window.federwerkLearnPick || app.window.federwerkLearnPickMC)(b);
+    pick(opts.find((b) => answers.includes(b.textContent) === right));
+    pick(opts.find((b) => answers.includes(b.textContent))); // zweiter Klick zählt nicht mehr
+  }
+  function solveMatch(app) {
+    const { pairs } = topic.questions.match[0];
+    const tap = (text, side) => app.window.federwerkLearnMatchTap(app.buttons('learn-match-item').find((b) => b.textContent === text), side);
+    tap(pairs[0].left, 'left');
+    tap(pairs[1].right, 'right');
+    assert.match(app.body(), /Gematcht: 0/);
+    pairs.forEach((p, i) => {
+      const order = app.buttons('learn-match-item').map((b) => b.textContent);
+      tap(p.left, 'left');
+      assert.deepEqual(app.buttons('learn-match-item').map((b) => b.textContent), order, 'Antippen mischt nicht neu');
+      tap(p.right, 'right');
+      assert.ok(app.body().includes('Gematcht: ' + (i + 1) + ' / ' + pairs.length));
+    });
+  }
+  function play(app, right) {
+    const steps = Number(/Aufgabe 1 \/ (\d+)/.exec(app.body())[1]);
+    for (let i = 0; i < steps; i++) {
+      app.el('learnNextBtn').disabled = true;
+      if (app.body().includes('learn-match')) solveMatch(app);
+      else solveChoice(app, right);
+      assert.equal(app.el('learnNextBtn').disabled, false, 'Aufgabe ' + (i + 1) + ' lösbar');
+      app.window.federwerkLearnNext();
+    }
+    return steps;
+  }
+
+  it('lässt sich inklusive Zuordnung bis zum Ergebnis lösen und zählt alle Aufgaben', async () => {
+    const app = await start();
+    const steps = play(app, true);
+    assert.match(app.body(), /Mission abgeschlossen/);
+    assert.equal(app.el('learnFoot').innerHTML, '', 'kein zweites Weiter nach dem Ergebnis');
+    assert.ok(app.body().includes('<b>100 %</b> (' + steps + ' / ' + steps));
+    const xp = (steps - 1) * 10 + topic.questions.match[0].pairs.length * 5 + 20;
+    assert.ok(app.body().includes('XP <b>' + xp + '</b> verdient'), app.body());
   });
-});
-
-describe('lernen/remote-mission', () => {
-  it('mappt Backend-Missionen (quiz / zuordnung / lueckentext)', () => {
-    const quiz = FL.missionFromRemote({ type: 'quiz', question: 'Was ist die Masse?', options: ['5', '10', '15'], correctIndex: 1, correctAnswer: '10', explanation: 'F = m·a' });
-    assert.ok(quiz);
-    assert.equal(quiz.type, 'mc');
-    assert.equal(quiz.answer, '10');
-    assert.equal(quiz.options[1], '10');
-
-    const zuordnung = FL.missionFromRemote({ type: 'zuordnung', pairs: [{ left: 'Masse', right: 'Trägheit' }] });
-    assert.ok(zuordnung);
-    assert.equal(zuordnung.type, 'match');
-    assert.equal(zuordnung.pairs.length, 1);
-
-    const lueckentext = FL.missionFromRemote({ type: 'lueckentext', text: 'Die Masse ist [[1]].', blanks: [{ id: 'b1', answer: '5' }], answers: ['5', '10'] });
-    assert.ok(lueckentext);
-    assert.equal(lueckentext.type, 'cloze');
-    assert.equal(lueckentext.answer, '5');
-  });
-  it('liefert null für unbekannte Missionstypen', () => {
-    assert.equal(FL.missionFromRemote({ type: 'video-link', url: 'https://youtube.com/watch?v=x' }), null);
-    assert.equal(FL.missionFromRemote(null), null);
+  it('falsche Antworten geben keine Punkte, auch nicht nach erneutem Klick', async () => {
+    const app = await start();
+    const steps = play(app, false);
+    assert.ok(app.body().includes('(1 / ' + steps));
   });
 });

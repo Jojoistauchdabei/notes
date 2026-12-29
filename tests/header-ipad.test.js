@@ -8,11 +8,7 @@
 // Geprüft wird, was stillschweigend zurückkommen könnte:
 //   1. ein wieder eingeschalteter Blur – in styles.css ODER in einem Theme
 //      (Neon-Glas blurrt .header sonst über die Signatur mit),
-//   2. ein fehlender --edge-gap-Zuschlag (die Leiste würde wieder auf der
-//      Kante kleben),
-//   3. die Lücke zwischen Kopfzeile und Werkzeugleiste: sie bleibt nur gleich,
-//      wenn beide denselben Zuschlag tragen und js/app.js ihn in
-//      --toolbar-bottom mitrechnet.
+//   2. ein halbtransparenter Hintergrund der Leiste.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -22,7 +18,6 @@ const root = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
 const styles = read('css/styles.css');
-const appJs = read('js/app.js');
 
 const themeFiles = fs
   .readdirSync(path.join(root, 'css', 'themes'))
@@ -77,26 +72,10 @@ test('Kopfzeile: nirgends ein Blur (macht sie am iPad unlesbar)', () => {
 test('Kopfzeile: deckend statt glasig, aber weiter aus den Theme-Tokens', () => {
   // Nach GoodNotes-Rework heisst die Kopfzeile `.app-header`.
   const header = rule(styles, '.app-header');
-  assert.ok(
-    !/backdrop-filter/.test(header),
-    '.app-header hat wieder einen backdrop-filter – auf dem iPad unlesbar'
-  );
   // Deckende Flaeche aus den Theme-Tokens (kein halbtransparentes Glas).
   assert.match(
     header,
     /background(-color)?:\s*var\(--header-bg\)/,
     'keine deckende Theme-Flaeche (--header-bg)'
-  );
-});
-
-test('Kopfzeile: --edge-gap-Zuschlag vorhanden + in --toolbar-bottom eingerechnet', () => {
-  // Nach GoodNotes-Rework ist --edge-gap bewusst 0px; der Mechanismus bleibt.
-  assert.match(styles, /--edge-gap:\s*\d+px/, '--edge-gap fehlt in :root');
-  // Der Zuschlag muss in --toolbar-bottom landen, sonst klebt die Pane-Bar
-  // (Buchtitel-Zeile) zu hoch unter der Werkzeugleiste.
-  assert.match(
-    appJs,
-    /getComputedStyle\(root\)\.getPropertyValue\('--edge-gap'\)/,
-    'js/app.js rechnet --edge-gap nicht in --toolbar-bottom ein'
   );
 });

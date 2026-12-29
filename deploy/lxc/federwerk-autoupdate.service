@@ -5,8 +5,7 @@
 # Bewusst per Timer statt per GitHub-Actions-Runner: der Runner braucht ein
 # Registrierungs-Token und laeuft zusaetzlich mit einem Konto, das per sudo
 # deployen darf. Ein Pull braucht nichts davon - nur Lesezugriff auf ein
-# oeffentliches Repo. Der Runner-Weg lohnt sich erst, wenn zusaetzlich
-# Desktop- und Android-Artefakte gebaut werden sollen.
+# oeffentliches Repo.
 Description=Federwerk Auto-Update aus Git
 Documentation=https://github.com/Jojoistauchdabei/notes
 After=network-online.target
@@ -19,22 +18,14 @@ User=root
 # der Build (npx esbuild) und ein optionaler npm-Zugriff. Nicht noetig:
 # ausgehender HTTPS auf beliebige Dritte.
 Environment=NODE_ENV=production
-Environment=FW_REPO=/srv/federwerk/repo
-Environment=FW_APP_DIR=/srv/federwerk/app
-Environment=FW_PREV_DIR=/srv/federwerk/previous
-Environment=FW_STATE_FILE=/srv/federwerk/deployed.json
-Environment=FW_BRANCH=main
 Environment=HTTP_PROXY=
 Environment=HTTPS_PROXY=
 ExecStart=/srv/federwerk/bin/auto-update.sh
 
-# Ein Lauf darf bei 512 MB nicht unbegrenzt Ressourcen binden.
+# Ein Lauf darf dem Dienst im selben Container nicht den Speicher nehmen.
 MemoryMax=400M
 Nice=10
 
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=federwerk-autoupdate
-
-[Install]
-WantedBy=multi-user.target

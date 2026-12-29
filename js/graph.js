@@ -28,10 +28,7 @@ var GrimoireGraph = (function () {
    * (Deduplizierung passiert in buildGraph auf Kanten-Ebene). */
   function extractWikilinks(input) {
     var out = [];
-    if (input == null) return out;
-    var s = String(input);
-    if (!s) return out;
-    WIKILINK_RE.lastIndex = 0;
+    var s = String(input == null ? '' : input);
     var m;
     while ((m = WIKILINK_RE.exec(s)) !== null) {
       var inner = m[1];
@@ -138,7 +135,9 @@ var GrimoireGraph = (function () {
     }
     return {
       nodes: nodes.filter(function (n) { return n.id in visited; }),
-      edges: edges.filter(function (e) { return (e.from in visited) && (e.to in visited); })
+      edges: edges.filter(function (e) { return (e.from in visited) && (e.to in visited); }),
+      center: start.id,
+      depths: visited
     };
   }
 

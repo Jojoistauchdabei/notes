@@ -13,7 +13,6 @@ public class ExternalDisplayModule: Module {
   private var screenObservers: [NSObjectProtocol] = []
   private var presentationActive = false
   private var currentImage: UIImage?
-  private var backgroundColor: UIColor = .white
 
   // MARK: - Module definition
 
@@ -23,8 +22,7 @@ public class ExternalDisplayModule: Module {
     Events(
       "onConnected",
       "onDisconnected",
-      "onAvailabilityChange",
-      "onPresentationChange"
+      "onAvailabilityChange"
     )
 
     OnCreate {
@@ -42,36 +40,17 @@ public class ExternalDisplayModule: Module {
       promise.resolve(self.externalScreen() != nil)
     }.runOnQueue(.main)
 
-    AsyncFunction("isPresentationActive") { (promise: Promise) in
-      promise.resolve(self.presentationActive)
-    }.runOnQueue(.main)
-
-    AsyncFunction("getScreenInfo") { (promise: Promise) in
-      guard let screen = self.externalScreen() else {
-        promise.resolve(nil)
-        return
-      }
-      promise.resolve([
-        "width": Double(screen.bounds.width),
-        "height": Double(screen.bounds.height),
-        "scale": Double(screen.scale),
-        "maximumFramesPerSecond": screen.maximumFramesPerSecond
-      ])
-    }.runOnQueue(.main)
-
     // MARK: Presentation control
 
     AsyncFunction("startPresentation") { (promise: Promise) in
       self.presentationActive = true
       let attached = self.attachWindowIfNeeded()
-      self.emitPresentationChange(connected: attached)
       promise.resolve(attached)
     }.runOnQueue(.main)
 
     AsyncFunction("stopPresentation") { (promise: Promise) in
       self.presentationActive = false
       self.tearDownWindow()
-      self.emitPresentationChange(connected: false)
       promise.resolve(nil)
     }.runOnQueue(.main)
 
@@ -85,35 +64,6 @@ public class ExternalDisplayModule: Module {
         self.currentImage = image
         self.imageView?.image = image
       }
-      promise.resolve(nil)
-    }.runOnQueue(.main)
-
-    AsyncFunction("setImageUri") { (uri: String, promise: Promise) in
-      let path: String
-      if uri.hasPrefix("file://") {
-        path = String(uri.dropFirst("file://".count))
-      } else {
-        path = uri
-      }
-      if let image = UIImage(contentsOfFile: path) {
-        self.currentImage = image
-        self.imageView?.image = image
-      }
-      promise.resolve(nil)
-    }.runOnQueue(.main)
-
-    AsyncFunction("clearImage") { (promise: Promise) in
-      self.currentImage = nil
-      self.imageView?.image = nil
-      promise.resolve(nil)
-    }.runOnQueue(.main)
-
-    AsyncFunction("setBackgroundColor") { (hex: String, promise: Promise) in
-      let color = UIColor(hexString: hex) ?? .white
-      self.backgroundColor = color
-      self.externalWindow?.backgroundColor = color
-      self.externalWindow?.rootViewController?.view.backgroundColor = color
-      self.imageView?.backgroundColor = color
       promise.resolve(nil)
     }.runOnQueue(.main)
   }
@@ -153,9 +103,6 @@ public class ExternalDisplayModule: Module {
       }
       self.sendEvent("onDisconnected", self.screenPayload(screen))
       self.emitAvailabilityChange()
-      if self.presentationActive {
-        self.emitPresentationChange(connected: self.externalScreen() != nil)
-      }
     }
     screenObservers.append(disconnectObserver)
 
@@ -227,18 +174,18 @@ public class ExternalDisplayModule: Module {
     // dem externen Screen. Das Hauptfenster bleibt key → App normal bedienbar.
     window.screen = screen
     window.windowLevel = .normal
-    window.backgroundColor = backgroundColor
+    window.backgroundColor = .white
     window.isOpaque = true
     window.accessibilityElementsHidden = true
 
     let viewController = UIViewController()
-    viewController.view.backgroundColor = backgroundColor
+    viewController.view.backgroundColor = .white
     viewController.view.isUserInteractionEnabled = false
 
     let imageView = UIImageView(frame: window.bounds)
     imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     imageView.contentMode = .scaleAspectFit
-    imageView.backgroundColor = backgroundColor
+    imageView.backgroundColor = .white
     imageView.clipsToBounds = true
     imageView.image = currentImage
     imageView.isUserInteractionEnabled = false
@@ -271,29 +218,5 @@ public class ExternalDisplayModule: Module {
 
   private func emitAvailabilityChange() {
     sendEvent("onAvailabilityChange", ["available": self.externalScreen() != nil])
-  }
-
-  private func emitPresentationChange(connected: Bool) {
-    sendEvent("onPresentationChange", [
-      "active": self.presentationActive,
-      "connected": connected
-    ])
-  }
-}
-
-// MARK: - UIColor hex parsing
-
-private extension UIColor {
-  convenience init?(hexString: String) {
-    var hex = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
-    if hex.hasPrefix("#") { hex.removeFirst() }
-    if hex.count == 3 {
-      hex = hex.map { "\($0)\($0)" }.joined()
-    }
-    guard hex.count == 6, let value = UInt32(hex, radix: 16) else { return nil }
-    let red = CGFloat((value >> 16) & 0xFF) / 255.0
-    let green = CGFloat((value >> 8) & 0xFF) / 255.0
-    let blue = CGFloat(value & 0xFF) / 255.0
-    self.init(red: red, green: green, blue: blue, alpha: 1.0)
   }
 }

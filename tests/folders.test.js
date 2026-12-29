@@ -34,17 +34,6 @@ describe('folders/modell', () => {
     assert.equal(F.createFolder(folders, '   '), null);
   });
 
-  test('mirror roundtrip + merge', () => {
-    const folders = [];
-    const f = F.createFolder(folders, 'Uni');
-    const mirror = F.toMirror(folders);
-    assert.ok(mirror[f.id]);
-    const back = F.fromMirror(mirror);
-    assert.equal(back[0].name, 'Uni');
-    const merged = F.mergeFolders([], mirror);
-    assert.equal(merged[0].name, 'Uni');
-  });
-
   test('countByFolder zählt all/unsorted/byId', () => {
     const c = F.countByFolder([{ folderId: null }, { folderId: 'x' }, {}]);
     assert.equal(c.all, 3);

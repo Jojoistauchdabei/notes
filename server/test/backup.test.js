@@ -242,3 +242,119 @@ test('Restore: beschaedigte und fehlende Dateien lassen das Ziel unveraendert', 
   assert.equal(get(f.target), 'ziel');
   assert.equal(get(f.target, 'auth.db'), 'ziel-auth');
 });
+
+test('Eine *.db im Ordner eines Nutzers, die keine Datenbank ist, wird als Datei gesichert', (t) => {
+  const f = setup(t);
+  const rel = 'users/u1/IServ/Home/Thumbs.db';
+  const bytes = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 1, 2, 3]);
+  fs.mkdirSync(path.join(f.data, path.dirname(rel)), { recursive: true });
+  fs.writeFileSync(path.join(f.data, rel), bytes);
+  ok(backup(f, day(1)));
+  for (const root of [f.out, f.nas]) {
+    assert.deepEqual(sets(root), [name(1)]);
+    assert.deepEqual(fs.readFileSync(path.join(root, name(1), rel)), bytes);
+    assert.equal(get(path.join(root, name(1))), 'start');
+  }
+  assert.match(ok(restore(f)).text, /3 wiederhergestellt, 0 uebersprungen/);
+  assert.deepEqual(fs.readFileSync(path.join(f.target, rel)), bytes);
+});
+
+test('Ein kaputtes Konto haelt die anderen nicht auf, der Lauf scheitert und loescht nichts', (t) => {
+  const f = setup(t);
+  put(f.data, 'users/u2/docs.db', 'zwei');
+  ok(backup(f, day(1)));
+  ok(backup(f, day(2)));
+  const file = path.join(f.data, 'users/u1/docs.db');
+  const good = fs.readFileSync(file);
+  fs.writeFileSync(file, 'keine Datenbank, nur Text '.repeat(50));
+  put(f.data, 'users/u2/docs.db', 'zwei neu');
+  const r = backup(f, day(30));
+  assert.equal(r.code, 1);
+  assert.match(r.text, /1 Datei\(en\) nicht gesichert: users\/u1\/docs\.db/);
+  const incomplete = name(30).replace('snapshot', 'unvollstaendig');
+  for (const root of [f.out, f.nas]) {
+    assert.deepEqual(fs.readdirSync(root).sort(), [name(1), name(2), incomplete]);
+    assert.equal(get(path.join(root, incomplete), 'users/u2/docs.db'), 'zwei neu');
+    assert.equal(fs.existsSync(path.join(root, incomplete, 'users/u1/docs.db')), false);
+  }
+
+  // Ohne Datum zaehlt nur ein vollstaendiger Satz, mit Datum gibt es eine Warnung.
+  ok(restore(f));
+  assert.equal(get(f.target, 'users/u2/docs.db'), 'zwei');
+  assert.match(ok(restore(f, '--list')).text, new RegExp(incomplete + ' .*es fehlt: users/u1/docs\\.db'));
+  assert.match(ok(restore(f, '--date', '2026-03-30')).text, /WARNUNG: .*unvollstaendig/);
+  assert.equal(get(f.target, 'users/u2/docs.db'), 'zwei neu');
+  assert.equal(get(f.target), 'start');
+  assert.match(ok(restore(f, '--list')).text, /2 datierte Saetze, 0 undatierte/);
+
+  // Nach fehlerfreien Laeufen gilt die normale Aufbewahrung auch dafuer.
+  fs.writeFileSync(file, good);
+  ok(backup(f, day(31)));
+  for (const root of [f.out, f.nas]) assert.deepEqual(fs.readdirSync(root).sort(), [name(31), incomplete]);
+  ok(backup(f, day(44)));
+  for (const root of [f.out, f.nas]) assert.deepEqual(fs.readdirSync(root).sort(), [name(31), name(44)]);
+});
+
+/* Hauptdatei mit 'alt', die bestaetigte Zeile value steht nur im WAL. */
+function putWal(root, value, rel = 'users/u1/docs.db') {
+  put(root, rel, 'alt');
+  const file = path.join(root, rel);
+  const live = new DatabaseSync(file);
+  live.prepare('UPDATE t SET v = ?').run(value);
+  const copies = ['', '-wal'].map((ext) => [file + ext, fs.readFileSync(file + ext)]);
+  live.close();
+  for (const [name, data] of copies) fs.writeFileSync(name, data);
+  return file + '-wal';
+}
+const contents = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+  .filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).sort()
+  .map((file) => [file, fs.readFileSync(file, 'base64')]);
+
+test('Restore: Zeilen im WAL der Quelle kommen mit, die Quelle bleibt unveraendert', (t) => {
+  const f = setup(t);
+  putWal(f.out, 'nur im wal');
+  put(f.out, 'auth.db', 'alt-auth');
+  const before = contents(f.out);
+  ok(restore(f));
+  assert.equal(get(f.target), 'nur im wal');
+  assert.deepEqual(contents(f.out), before);
+
+  ok(backup(f, day(1)));
+  const dated = contents(path.join(f.out, name(1)));
+  ok(restore(f));
+  assert.equal(get(f.target), 'start');
+  assert.deepEqual(contents(path.join(f.out, name(1))), dated);
+});
+
+test('Restore: ein unlesbares WAL der Quelle wird gemeldet, nicht uebergangen', (t) => {
+  for (const at of [20, 32 + 24 + 100]) { // Kopf, Inhalt des ersten Eintrags
+    const f = setup(t);
+    const wal = putWal(f.out, 'nur im wal');
+    const data = fs.readFileSync(wal);
+    data[at] ^= 255;
+    fs.writeFileSync(wal, data);
+    put(f.target, 'users/u1/docs.db', 'ziel');
+    const before = contents(f.out);
+    const r = restore(f);
+    assert.equal(r.code, 1, r.text);
+    assert.match(r.text, /docs\.db-wal enthaelt Aenderungen/);
+    assert.equal(get(f.target), 'ziel');
+    assert.deepEqual(contents(f.out), before);
+  }
+});
+
+test('Restore: ein liegengebliebenes WAL am Ziel holt den alten Stand nicht zurueck', (t) => {
+  const f = setup(t);
+  // Selber Ausgangsstand wie im Satz, danach Aenderungen, die nur im WAL stehen.
+  const wal = putWal(f.data, 'schlecht');
+  const data = fs.readFileSync(wal);
+  fs.rmSync(wal);
+  ok(backup(f, day(1)));
+  for (const ext of ['', '-wal']) {
+    fs.mkdirSync(path.join(f.target, 'users/u1'), { recursive: true });
+    fs.writeFileSync(path.join(f.target, 'users/u1/docs.db' + ext), ext ? data : fs.readFileSync(path.join(f.data, 'users/u1/docs.db')));
+  }
+  ok(restore(f));
+  assert.equal(get(f.target), 'alt');
+  assert.deepEqual(fs.readFileSync(path.join(f.target, 'users/u1/docs.db-wal.vor-restore')), data);
+});

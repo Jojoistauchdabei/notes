@@ -40,7 +40,8 @@
    * Round-Trip laesst den Block wieder zu hr werden. */
   const HR_MARK = '---';
 
-  const BLOCK_TYPES = ['p', 'h1', 'h2', 'h3', 'ul', 'ol', 'quote', 'code', 'hr'];
+  const utf8 = new TextEncoder();
+  const utf8Text = new TextDecoder('utf-8', { ignoreBOM: true });
 
   let zaehler = 0;
   function uid(prefix) {
@@ -89,7 +90,8 @@
   }
 
   /* Vereinheitlicht die Auszeichnung direkt benachbarter Stuecke, damit die
-   * Runs nicht ueber jedes Wort zerreissen. */
+   * Runs nicht ueber jedes Wort zerreissen. WordCraft zaehlt Run-Laengen in
+   * UTF-8-Bytes und zeigt nur Text an, den ein Run abdeckt. */
   function runsFromTokens(tokens) {
     const runs = [];
     let sigs = [];
@@ -101,25 +103,26 @@
       // Signatur statt Objektvergleich: die Runs bleiben schlichte Daten.
       const sig = (props.bold ? 'b' : '') + (props.italic ? 'i' : '') + (props.strike ? 's' : '');
       const last = runs[runs.length - 1];
-      if (last && sigs[sigs.length - 1] === sig) last.len += t.text.length;
-      else { runs.push({ len: t.text.length, props }); sigs.push(sig); }
+      const len = utf8.encode(t.text).length;
+      if (last && sigs[sigs.length - 1] === sig) last.len += len;
+      else { runs.push({ len, props }); sigs.push(sig); }
     }
-    // Ohne jede Auszeichnung gibt es nichts zu formatieren: leere Runs.
-    return sigs.some((s) => s) ? runs : [];
+    return runs;
   }
 
   function runsToHtml(text, runs) {
     if (!Array.isArray(runs) || !runs.length) return escapeHtml(text);
+    const bytes = utf8.encode(text);
     let out = '';
     let pos = 0;
     for (const r of runs) {
       const len = Math.max(0, Number(r && r.len) || 0);
       if (!len) continue;
-      const stueck = String(text).slice(pos, pos + len);
+      const stueck = utf8Text.decode(bytes.subarray(pos, pos + len));
       pos += len;
       if (stueck) out += verpacken(stueck, r.props);
     }
-    if (pos < String(text).length) out += escapeHtml(String(text).slice(pos));
+    if (pos < bytes.length) out += escapeHtml(utf8Text.decode(bytes.subarray(pos)));
     return out;
   }
 
@@ -138,9 +141,8 @@
     if (Array.isArray(node)) { for (const n of node) textAusNode(n, acc); return acc; }
     if (typeof node !== 'object') return acc;
     if (typeof node.text === 'string') acc.push(node.text);
-    else if (typeof node.html === 'string') acc.push(node.html.replace(/<[^>]*>/g, ''));
     for (const k of Object.keys(node)) {
-      if (k === 'text' || k === 'html' || k === 'props') continue;
+      if (k === 'text' || k === 'props') continue;
       const v = node[k];
       if (v && typeof v === 'object') textAusNode(v, acc);
     }
@@ -151,9 +153,9 @@
   function toBody(blocks) {
     const body = [];
     for (const b of blocks || []) {
-      const type = BLOCK_TYPES.indexOf(b && b.type) >= 0 ? b.type : 'p';
+      const type = b && b.type;
       if (type === 'hr') {
-        body.push({ kind: 'para', text: HR_MARK, runs: [] });
+        body.push({ kind: 'para', text: HR_MARK, runs: [{ len: HR_MARK.length, props: {} }] });
         continue;
       }
       const tokens = tokensFromHtml(b.html);
@@ -335,10 +337,6 @@
     return { row, col };
   }
 
-  function cellRefA1(ref) {
-    return spalteZuBuchstaben(ref && ref.col) + ((ref && ref.row != null ? ref.row : 0) + 1);
-  }
-
   /* Ein Zelleneintrag aus Federwerk: Zahl, Text, Formel oder leer. */
   function zelleAusFederwerk(raw) {
     const zelle = (raw && typeof raw === 'object') ? raw : { v: raw };
@@ -350,17 +348,6 @@
     const n = typeof wert === 'number' ? wert : Number(wert);
     if (isFinite(n) && String(wert).trim() !== '') return { t: 'Number', v: n };
     return { t: 'Text', v: String(wert) };
-  }
-
-  function zelleNachFederwerk(cell) {
-    const out = {};
-    const wert = cell && cell.value ? cell.value : { t: 'Empty' };
-    if (wert.t === 'Number') out.v = wert.v;
-    else if (wert.t === 'Text') out.v = wert.v;
-    else if (wert.t === 'Bool') out.v = wert.v;
-    const f = cell && cell.formula && cell.formula.text ? String(cell.formula.text) : '';
-    if (f) out.f = f;
-    return out;
   }
 
   /* Federwerk-Blatt -> CellStore */
@@ -385,25 +372,6 @@
     return { bands, len };
   }
 
-  /* CellStore -> Federwerk-Zellen ("A1" -> { v, f }) */
-  function fromCellStore(store) {
-    const out = {};
-    const bands = (store && store.bands) || {};
-    for (const bk of Object.keys(bands)) {
-      const rows = bands[bk].rows || {};
-      for (const rk of Object.keys(rows)) {
-        const cols = rows[rk] || {};
-        for (const ck of Object.keys(cols)) {
-          const zelle = zelleNachFederwerk(cols[ck]);
-          const leer = (zelle.v === undefined || zelle.v === '') && !zelle.f;
-          if (leer) continue;
-          out[spalteZuBuchstaben(Number(ck)) + (Number(rk) + 1)] = zelle;
-        }
-      }
-    }
-    return out;
-  }
-
   /* Federwerk merkt sich rows/cols als Rastergroesse (40x12), GridCraft als
    * Zeilen- und Spalten-Groessen je Linie. Deshalb wird die Rastergroesse
    * nicht mitgeschickt: GridCraft legt die Flaeche aus den Zellen an, und
@@ -415,64 +383,18 @@
     });
   }
 
-  /* Zuordnung Federwerk-Blatt <-> GridCraft-Blatt richtet sich nach Position und
-   * dann nach Name: nach einem Export kommen die Blaetter in derselben
-   * Reihenfolge zurueck, ein einzelnes umbenanntes Blatt bleibt auffindbar. */
-  function fromSheets(sheets, quelle) {
-    const out = [];
-    for (let i = 0; i < (quelle || []).length; i++) {
-      const q = quelle[i];
-      const cellRef = q && q.cells && q.cells[0];
-      const ref = cellRef ? cellRefAus(cellRef) : null;
-      const keys = ref ? Object.keys(q.cells) : [];
-      let rows = 40;
-      let cols = 12;
-      if (keys.length) {
-        let maxR = 0;
-        let maxC = 0;
-        for (const k of keys) {
-          const r2 = cellRefAus(k);
-          if (!r2) continue;
-          maxR = Math.max(maxR, r2.row);
-          maxC = Math.max(maxC, r2.col);
-        }
-        rows = Math.max(20, Math.min(1000, maxR + 20));
-        cols = Math.max(8, Math.min(100, maxC + 4));
-      }
-      out.push({
-        id: (i + 1) + '_g' + i,
-        name: String(q && q.name ? q.name : 'Tabelle' + (i + 1)).slice(0, 31) || 'Tabelle' + (i + 1),
-        rows, cols,
-        cells: fromCellStore(q && q.cells),
-      });
-    }
-    return out;
-  }
-
   function toSheetJson(book) {
     const o = (book && book.office) || {};
     const wb = {
+      ...WORKBOOK_MIN,
       sheets: (o.sheets || []).map(toSheet),
       styles: { styles: [STYLE_MIN] },
-      theme: THEME_MIN,
       props: {
         title: String((book && book.title) || ''),
         subject: '', author: '', company: '', keywords: '', description: '',
       },
     };
-    Object.assign(wb, WORKBOOK_MIN, { sheets: wb.sheets });
     return JSON.stringify(wb);
-  }
-
-  function fromSheetJson(json) {
-    const roh = typeof json === 'string' ? JSON.parse(json) : json;
-    const wb = (roh && roh.workbook) ? roh.workbook : roh;
-    if (!wb || !Array.isArray(wb.sheets)) throw new Error('Keine GridCraft-Arbeitsmappe.');
-    const sheets = fromSheets(wb.sheets, wb.sheets);
-    if (!sheets.length) sheets.push({ id: '1_g0', name: 'Tabelle1', rows: 40, cols: 12, cells: {} });
-    const titel = wb.props && wb.props.title ? String(wb.props.title) : '';
-    const warnungen = Array.isArray(roh && roh.warnings) ? roh.warnings.map(String) : [];
-    return { title: titel, sheets, warnungen };
   }
 
   /* -- Präsentation: DeckCraft -------------------------------------------
@@ -495,15 +417,6 @@
     return { paragraphs: zeilen.map((z) => ({ level: 0, runs: z ? [{ text: z }] : [] })) };
   }
 
-  function textAusBody(body) {
-    if (!body || !Array.isArray(body.paragraphs)) return '';
-    return body.paragraphs
-      .map((p) => (p && Array.isArray(p.runs) ? p.runs.map((r) => (r && r.text != null ? String(r.text) : '')).join('') : ''))
-      .join('\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
-  }
-
   function toShapes(items) {
     const shapes = [];
     let id = 1;
@@ -524,24 +437,6 @@
       });
     }
     return shapes;
-  }
-
-  function fromShapes(shapes) {
-    const out = [];
-    for (const sh of shapes || []) {
-      if (!sh || typeof sh !== 'object') continue;
-      const x = sh.xfrm && typeof sh.xfrm.x === 'number' ? sh.xfrm : null;
-      const text = textAusBody(sh.text);
-      if (!text && !x) continue;
-      out.push({
-        text,
-        x: x ? Math.min(100, Math.max(0, x.x / DECK_W * 100)) : 8,
-        y: x ? Math.min(100, Math.max(0, x.y / DECK_H * 100)) : 12,
-        w: x ? Math.min(100, Math.max(4, x.w / DECK_W * 100)) : 84,
-        h: x ? Math.min(100, Math.max(3, x.h / DECK_H * 100)) : 16,
-      });
-    }
-    return out;
   }
 
   function toMaster() {
@@ -578,29 +473,9 @@
     return JSON.stringify(pres);
   }
 
-  function fromDeckJson(json) {
-    const p = typeof json === 'string' ? JSON.parse(json) : json;
-    if (!p || !Array.isArray(p.slides)) throw new Error('Keine DeckCraft-Präsentation.');
-    const slides = p.slides.map((sl, i) => ({
-      id: (i + 1) + '_d' + i,
-      name: String((sl && sl.name) || 'Folie ' + (i + 1)),
-      items: fromShapes(sl && sl.shapes),
-    }));
-    if (!slides.length) slides.push({ id: '1_d0', name: 'Folie 1', items: [] });
-    const titel = p.props && p.props.title ? String(p.props.title) : '';
-    // Nur Shapes mit Text uebernehmen: Bilder, Diagramme und Tabellen kann der
-    // Federwerk-Editor nicht anzeigen, sie verschwinden sonst lautlos.
-    const ohneText = slides.reduce((n, sl) => n + sl.items.filter((it) => !it.text.trim()).length, 0);
-    const warnungen = ohneText ? [ohneText + ' leere(r) Textfeld(er) importiert – Bilder und Diagramme werden nicht übernommen.'] : [];
-    return { title: titel, slides, warnungen };
-  }
-
   const Bridge = {
-    toDocJson, fromDocJson, toSheetJson, fromSheetJson, toDeckJson, fromDeckJson, fileName,
-    toBody, toBlocks, tokensFromHtml, runsFromTokens, runsToHtml, escapeHtml, decodeEntities,
-    spalteZuBuchstaben, spalteAusBuchstaben, cellRefAus, cellRefA1,
-    toCellStore, fromCellStore, toSheet, fromShapes, toShapes,
-    HEADING_STYLE, STYLE_TYPE, LIST_STYLE, HR_MARK, BLOCK_TYPES,
+    toDocJson, fromDocJson, toSheetJson, toDeckJson, fileName,
+    spalteZuBuchstaben, spalteAusBuchstaben, cellRefAus, toCellStore, HR_MARK,
   };
 
   if (typeof window !== 'undefined') window.FederwerkOfficeBridge = Bridge;

@@ -212,7 +212,7 @@ function createDemoHandler() {
     listCards: async (deckId, filter, limit) => {
       const d = getDoc(deckId);
       if (d.kind !== 'flashcards') throw new Error('Document is not a deck');
-      const t = C.nowMs();
+      const t = Date.now();
       const max = Math.min(Math.max(Number(limit) || 100, 1), 100);
       let list = d.cards;
       if (filter === 'due') list = list.filter((c) => C.isDue(c, t));
@@ -235,7 +235,7 @@ function createDemoHandler() {
       if (input.front !== undefined) card.front = String(input.front);
       if (input.back !== undefined) card.back = String(input.back);
       if (input.suspended !== undefined) card.suspended = !!input.suspended;
-      card.updatedAt = C.nowMs();
+      card.updatedAt = Date.now();
       C.normalizeCard(card);
       d.updatedAt = new Date().toISOString();
       return card;
@@ -256,7 +256,7 @@ function createDemoHandler() {
       if (!card) throw new Error('Card not found');
       if (!C.normalizeGrade(grade)) throw new Error('grade muss again|hard|good|easy sein');
       C.gradeCardInPlace(card, grade);
-      d.reviewLog = C.normalizeReviewLog([...d.reviewLog, { t: C.nowMs(), g: C.normalizeGrade(grade), id: cardId }]);
+      d.reviewLog = C.normalizeReviewLog([...d.reviewLog, { t: Date.now(), g: C.normalizeGrade(grade), id: cardId }]);
       d.updatedAt = new Date().toISOString();
       return { card, preview: C.previewIntervals(card) };
     },

@@ -29,9 +29,8 @@ const db = require('./db.js');
 const VERIFY_READ = process.env.FW_VERIFY_READ !== '0';
 const HEX64 = /^[0-9a-f]{64}$/;
 
-/* Spiegelt extForMime() aus js/appwrite-files.js:65. Beide Seiten MUESSEN
- * dieselbe Endung liefern - sonst findet der Server eine Datei nicht, die
- * der Client unter einem anderen Namen abgelegt hat. */
+// Muss dieselbe Endung liefern wie extFromMime() in gc.js, sonst findet der GC
+// die abgelegten Dateien nicht.
 function extForMime(mime) {
   switch (String(mime || '').toLowerCase().split(';')[0].trim()) {
     case 'image/jpeg': return 'jpg';
@@ -72,11 +71,6 @@ function findOnDisk(userId, sha256, mime) {
   return null;
 }
 
-function knownMime(userId, sha256) {
-  const row = db.docs(userId).prepare('SELECT mime FROM files WHERE sha256 = ?').get(sha256);
-  return row ? row.mime : '';
-}
-
 /* Datei ablegen. Existiert sie schon (Dedupe), wird der Inhalt verworfen und
  * nur der Lesezeitpunkt angefasst. */
 function put(userId, sha256, mime, buf) {
@@ -87,7 +81,7 @@ function put(userId, sha256, mime, buf) {
   if (actual !== sha256) {
     // Der Client behauptet einen anderen Inhalt als er schickt. Das ist
     // kein Rechenfehler, sondern ein Bug im Client - und genau die Sorte
-    // Datenverlust, die man stillschweigend durchwinken sollte.
+    // Datenverlust, die man nicht stillschweigend durchwinken sollte.
     const e = new Error(`Inhalt passt nicht zum Namen: ${actual} != ${sha256}`);
     e.status = 422;
     throw e;
@@ -97,34 +91,30 @@ function put(userId, sha256, mime, buf) {
   const existing = findOnDisk(userId, sha256, mime);
   const now = Date.now();
 
-  if (existing) {
-    // Gemeinsame Ablage, aber ein eigener Index pro Konto. Der Hash wurde oben geprüft.
-    d.prepare('INSERT INTO files (sha256, size, mime, tier, created_at, last_used_at) VALUES (?,?,?,?,?,?) ' +
-              'ON CONFLICT(sha256) DO UPDATE SET last_used_at = excluded.last_used_at')
-      .run(sha256, buf.length, mime || 'application/octet-stream', existing.tier, now, now);
-    return { sha256, deduplicated: true, tier: existing.tier, size: buf.length };
-  }
-
   const m = mime || 'application/octet-stream';
-  const tiers = db.tierPaths(userId);
-  const dest = locate(tiers.hot, sha256, m);
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  const tmp = dest + '.partial';
-  try {
-    fs.writeFileSync(tmp, buf);
-    // Erst vollstaendig schreiben, dann umbenennen. Auf SMB macht erst der
-    // rename die Datei fuer andere sichtbar - ein Leser sieht nie eine
-    // halbe Datei.
-    fs.renameSync(tmp, dest);
-  } catch (e) {
-    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
-    throw e;
+  const tier = existing ? existing.tier : 'hot';
+
+  if (!existing) {
+    const dest = locate(db.tierPaths(userId).hot, sha256, m);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const tmp = dest + '.partial';
+    try {
+      fs.writeFileSync(tmp, buf);
+      // Erst vollstaendig schreiben, dann umbenennen. Auf SMB macht erst der
+      // rename die Datei fuer andere sichtbar - ein Leser sieht nie eine
+      // halbe Datei.
+      fs.renameSync(tmp, dest);
+    } catch (e) {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      throw e;
+    }
   }
 
+  // Gemeinsame Ablage, aber ein eigener Index pro Konto. Der Hash wurde oben geprüft.
   d.prepare('INSERT INTO files (sha256, size, mime, tier, created_at, last_used_at) VALUES (?,?,?,?,?,?) ' +
             'ON CONFLICT(sha256) DO UPDATE SET last_used_at = excluded.last_used_at')
-    .run(sha256, buf.length, m, 'hot', now, now);
-  return { sha256, deduplicated: false, tier: 'hot', size: buf.length };
+    .run(sha256, buf.length, m, tier, now, now);
+  return { sha256, deduplicated: !!existing, tier, size: buf.length };
 }
 
 function get(userId, sha256) {

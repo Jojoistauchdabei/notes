@@ -12,7 +12,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 wasm-bindgen = "0.2"
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Nur fuer die ZIP-Strukturpruefung in sniff(); dieselbe Version, die die
 # Upstream-Crates benutzen, damit cargo nicht zwei Kopien baut.
@@ -30,7 +29,7 @@ deckcraft-model = { git = "https://github.com/storytold/deckcraft.git", rev = "2
 deckcraft-pptx = { git = "https://github.com/storytold/deckcraft.git", rev = "286ff74c8ba9be7e8ec110783b3d22beb8052341" }
 
 [profile.release]
-# small = wasm-opt -Oz: DAS ist der Hebel fuer die Groesse. Ohne das landet
+# opt-level z optimiert auf Groesse: DAS ist der Hebel. Ohne das landet
 # ein Release um ein Vielfaches groesser als der Upstream-Web-Build (29,75 MiB
 # bei wordcraft), und das Cloudflare-Limit je Datei liegt bei 25 MiB.
 opt-level = "z"

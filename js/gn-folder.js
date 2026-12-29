@@ -8,12 +8,8 @@
 (function (root) {
   'use strict';
 
-  var MAX_FILES = 120;
-
   function normalizePath(raw) {
     var p = String(raw == null ? '' : raw).replace(/\\/g, '/');
-    while (p.indexOf('./') === 0) p = p.slice(2);
-    p = p.replace(/^\/+/, '');
     var parts = [];
     var segs = p.split('/');
     for (var i = 0; i < segs.length; i++) {
@@ -45,54 +41,28 @@
     return null;
   }
 
-  function dirSegments(path) {
-    var p = normalizePath(path);
-    var ix = p.lastIndexOf('/');
-    if (ix < 0) return [];
-    return p.slice(0, ix).split('/').filter(Boolean);
-  }
-
-  function baseName(path) {
-    var p = normalizePath(path);
-    var ix = p.lastIndexOf('/');
-    return ix < 0 ? p : p.slice(ix + 1);
-  }
-
-  function stripExt(name) {
-    return String(name || '').replace(/\.[^.]+$/, '');
-  }
-
-  /* Liefert alle importierbaren Dateien + die Ordnerpfade des Archivs.
-   * Unsupportete Dateien werden ignoriert; Metadaten zaehlen nicht mit. */
-  function planArchive(members, options) {
-    options = options || {};
-    var maxFiles = Math.max(1, Number(options.maxFiles) || MAX_FILES);
+  /* Liefert alle importierbaren Dateien mit ihren Ordnerpfaden.
+   * Unsupportete Dateien werden nur gezählt, Metadaten ignoriert. */
+  function planArchive(members, { maxFiles = 500 } = {}) {
     var files = [];
-    var folderSet = Object.create(null);
-    var ignoredCount = 0;
     var unsupported = 0;
-    var keys = members ? Object.keys(members) : [];
+    var keys = Object.keys(members);
     for (var i = 0; i < keys.length; i++) {
       var key = keys[i];
-      if (ignored(key)) { ignoredCount++; continue; }
+      if (ignored(key)) continue;
       var kind = kindOf(key);
       if (!kind) { unsupported++; continue; }
       var path = normalizePath(key);
-      var folderPath = dirSegments(path);
-      var name = baseName(path);
-      if (!path || !name) { ignoredCount++; continue; }
-      var title = stripExt(name) || name;
+      var folderPath = path.split('/');
+      var name = folderPath.pop();
       files.push({
         path: path,
         name: name,
-        title: title,
+        title: name.replace(/\.[^.]+$/, ''),
         kind: kind,
         folderPath: folderPath,
         bytes: members[key],
       });
-      for (var d = 0; d < folderPath.length; d++) {
-        folderSet[folderPath.slice(0, d + 1).join('/')] = true;
-      }
     }
     files.sort(function (a, b) {
       return a.path.localeCompare(b.path, 'de', { numeric: true, sensitivity: 'base' });
@@ -100,40 +70,25 @@
     if (files.length > maxFiles) {
       throw new Error('Ordner enthält zu viele unterstützte Dateien (max. ' + maxFiles + ')');
     }
-    return {
-      files: files,
-      folders: Object.keys(folderSet).sort(function (a, b) {
-        return a.localeCompare(b, 'de', { numeric: true, sensitivity: 'base' });
-      }),
-      ignored: ignoredCount,
-      unsupported: unsupported,
-    };
+    return { files: files, unsupported: unsupported };
   }
 
   /* Legt einen Ordnerpfad im bestehenden Baum an (gleiche Namen werden
    * wiederverwendet) und liefert die ID des tiefsten Ordners (oder null). */
   function ensureFolderPath(foldersApi, folders, pathSegments) {
-    if (!foldersApi || typeof foldersApi.createFolder !== 'function') {
-      throw new Error('Ordnerverwaltung nicht verfügbar');
-    }
     var parentId = null;
-    var segs = Array.isArray(pathSegments) ? pathSegments : [];
-    for (var i = 0; i < segs.length; i++) {
-      var folder = foldersApi.createFolder(folders, segs[i], parentId);
-      if (!folder || !folder.id) throw new Error('Ordner konnte nicht angelegt werden: ' + segs[i]);
+    for (var i = 0; i < pathSegments.length; i++) {
+      var folder = foldersApi.createFolder(folders, pathSegments[i], parentId);
+      if (!folder || !folder.id) throw new Error('Ordner konnte nicht angelegt werden: ' + pathSegments[i]);
       parentId = folder.id;
     }
     return parentId;
   }
 
   var api = {
-    MAX_FILES,
     normalizePath,
     ignored,
     kindOf,
-    dirSegments,
-    baseName,
-    stripExt,
     planArchive,
     ensureFolderPath,
   };

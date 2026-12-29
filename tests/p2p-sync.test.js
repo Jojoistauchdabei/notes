@@ -50,9 +50,8 @@ test('p2p: Remote-Ordner werden als verschachtelte Pfade gemergt und IDs gemappt
     { id: 'r2', name: 'Mathe', parentId: 'r1' },
     { id: 'r5', name: 'Schule', parentId: null },
     { id: 'r3', name: 'Zyklus', parentId: 'r4' },
-    { id: 'r4', name: 'Kaputt', parentId: 'r4' },
+    { id: 'r4', name: 'Kaputt', parentId: 'r3' },
   ];
-  remote[3].parentId = 'r4'; // Zyklus r3 <-> r4 darf nicht hängen
   const res = P.ensureRemoteFolders(localFolders, remote, Folders);
   assert.ok(localFolders.some(f => f.name === 'Mathe' && f.parentId === res.map.r1));
   assert.equal(res.map.r1, res.map.r5, 'gleicher Pfadname wird wiederverwendet');
@@ -61,6 +60,8 @@ test('p2p: Remote-Ordner werden als verschachtelte Pfade gemergt und IDs gemappt
   const again = P.ensureRemoteFolders(localFolders, remote, Folders);
   assert.equal(again.created, 0, 'zweiter Lauf legt keine Duplikate an');
 });
+
+globalThis.FederwerkSync = require('../js/appwrite-sync.js');
 
 test('p2p: mergeRemoteBook fügt hinzu, aktualisiert nur Neueres und mappt Ordner', () => {
   const state = { folders: [{ id: 'local-mathe', name: 'Mathe', parentId: null }], books: [] };
@@ -98,17 +99,101 @@ test('p2p: UI und Skripte sind in index.html verdrahtet', () => {
   assert.match(html, /<script src="js\/rag\.js"><\/script>/);
   assert.match(html, /<script src="js\/handwriting-core\.js"><\/script>/);
   assert.match(html, /<script src="js\/handwriting\.js"><\/script>/);
-  assert.ok(!/dash-welcome/.test(html), 'Willkommensbereich ist entfernt');
 });
 
-test('p2p: Account-Identifikation und -Prüfung (nur gleicher Account)', () => {
-  assert.equal(P.accountIdOf({ id: 'u1', email: 'a@b.c' }), 'u1');
-  assert.equal(P.accountIdOf({}), null);
-  assert.equal(P.accountIdOf(null), null);
-  // Gleicher Account erlaubt, unterschiedliche oder gemischte Accounts verbieten.
-  assert.equal(P.sameAccount('u1', 'u1'), true);
-  assert.equal(P.sameAccount('u1', 'u2'), false);
-  assert.equal(P.sameAccount(null, null), true);
-  assert.equal(P.sameAccount(null, 'u1'), false);
-  assert.equal(P.sameAccount('u1', null), false);
+test('p2p: eine neuere Fassung verdrängt nur lokale Stände, die nicht verloren gehen', () => {
+  const book = extra => ({ id: 'b1', title: 'Heft', updatedAt: 150, pages: [{ id: 'lokal' }], ...extra });
+  const incoming = extra => ({ id: 'b1', title: 'Heft', updatedAt: 300, pages: [{ id: 'fern' }], ...extra });
+  const merge = (mine, theirs, meta) => {
+    const storage = { federwerkRowMapV1: JSON.stringify(meta ? { b1: meta } : {}) };
+    globalThis.FederwerkScope = { storage: { getItem: k => storage[k] ?? null, setItem: (k, v) => { storage[k] = v; } } };
+    const had = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { value: {}, configurable: true });
+    try {
+      const state = { folders: [], books: [mine] };
+      assert.equal(P.mergeRemoteBook(state, theirs, {}).action, 'updated');
+      assert.equal(state.books[0].pages[0].id, 'fern');
+      assert.equal(state.books[0].serverRev, undefined);
+      return state.books.slice(1);
+    } finally {
+      delete globalThis.FederwerkScope;
+      if (had) Object.defineProperty(globalThis, 'localStorage', had); else delete globalThis.localStorage;
+    }
+  };
+  const [copy] = merge(book(), incoming());
+  assert.equal(copy.pages[0].id, 'lokal');
+  assert.match(copy.title, /^Heft \(Konflikt /);
+  assert.notEqual(copy.id, 'b1');
+  // Beide kennen denselben Serverstand, lokal ist seither nichts geändert.
+  assert.equal(merge(book(), incoming({ serverRev: 200 }), { syncedLocalMs: 150, remoteUpdatedAtMs: 200 }).length, 0);
+  // Peer baut auf einem älteren Serverstand auf.
+  assert.equal(merge(book(), incoming({ serverRev: 199 }), { syncedLocalMs: 150, remoteUpdatedAtMs: 200 }).length, 1);
+  // Lokal nach dem letzten Sync geändert.
+  assert.equal(merge(book(), incoming({ serverRev: 200 }), { syncedLocalMs: 140, remoteUpdatedAtMs: 200 }).length, 1);
+  // Unverändert von einem Peer übernommen bzw. Grundlage der neuen Fassung.
+  assert.equal(merge(book({ p2pBase: 150 }), incoming()).length, 0);
+  assert.equal(merge(book(), incoming({ p2pBase: 150 })).length, 0);
+});
+
+// Zwei Browser-Kontexte über einen simulierten DataChannel.
+test('p2p: zwei gepaarte Geräte tauschen ihre Bücher in beide Richtungen aus', async () => {
+  const vm = require('node:vm'), fs = require('node:fs'), path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'p2p-sync.js'), 'utf8');
+  const print = byte => 'v=0\r\na=fingerprint:sha-256 ' + Array(32).fill(byte).join(':');
+  const peers = [];
+  let challenges = 0;
+  class Channel {
+    constructor() { this.label = 'federwerk'; this.ordered = true; this.readyState = 'open'; }
+    send(raw) { const other = this.other; setImmediate(() => other.onmessage({ data: raw })); }
+    close() { this.readyState = 'closed'; }
+  }
+  class Peer {
+    constructor() { this.iceGatheringState = 'complete'; peers.push(this); }
+    addEventListener() {}
+    createDataChannel() { return (this.channel = new Channel()); }
+    async createOffer() { return { type: 'offer', sdp: print('AA') }; }
+    async createAnswer() { return { type: 'answer', sdp: print('BB') }; }
+    async setLocalDescription(d) { this.localDescription = d; }
+    async setRemoteDescription(d) {
+      this.remoteDescription = d;
+      if (d.type !== 'answer') return;
+      const mine = this.channel, theirs = new Channel();
+      mine.other = theirs; theirs.other = mine;
+      peers.find(p => p !== this).ondatachannel({ channel: theirs });
+      setImmediate(() => { mine.onopen(); theirs.onopen(); });
+    }
+    close() {}
+  }
+  const device = id => {
+    const fields = {};
+    const ctx = vm.createContext({
+      console, TextEncoder, TextDecoder, btoa, atob, performance, setTimeout, clearTimeout, setInterval, clearInterval,
+      RTCPeerConnection: Peer, navigator: { onLine: true }, location: { origin: 'https://test.invalid' },
+      localStorage: { getItem: () => null },
+      document: { getElementById: name => (fields[name] ||= { value: '', textContent: '', classList: { remove() {} } }) },
+      GrimoireFolders: Folders,
+      FederwerkApi: { cfg: () => ({ base: '' }), session: async () => ({ id: 'u1' }) },
+      fetch: async (url, opts) => ({ ok: true, json: async () => JSON.parse(opts.body).action === 'issue'
+        ? { challenge: String(++challenges).padStart(43, '0') } : { ok: true, userId: 'u1' } }),
+      state: { folders: [], books: [{ id, title: 'Heft ' + id, updatedAt: 1, pages: [] }] },
+    });
+    ctx.window = ctx;
+    vm.runInContext(src, ctx);
+    return { ctx, fields, p2p: ctx.FederwerkP2P };
+  };
+  const a = device('A'), b = device('B');
+  await a.p2p.hostOffer();
+  b.fields.p2pOfferIn = { value: a.fields.p2pOfferOut.value };
+  await b.p2p.join();
+  a.fields.p2pAnswerIn = { value: b.fields.p2pAnswerOut.value };
+  await a.p2p.finishHost();
+  for (let i = 0; i < 200 && ![a, b].every(d => /abgeschlossen|beendet/.test(d.fields.p2pStatus.textContent)); i++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  try {
+    for (const d of [a, b]) {
+      assert.match(d.fields.p2pStatus.textContent, /^Abgleich abgeschlossen: 1 neu/);
+      assert.deepEqual([...d.ctx.state.books].map(x => x.id).sort(), ['A', 'B']);
+    }
+  } finally { a.p2p.close(); b.p2p.close(); }
 });

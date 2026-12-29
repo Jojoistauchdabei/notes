@@ -29,7 +29,7 @@ eingecheckt. Jedes GitHub Release enthält:
 - `Federwerk-vX.Y.Z-web.zip` – fertige Web-Dateien (entpacken und z. B. im
   LXC als `dist/` ablegen oder auf einem beliebigen statischen Host),
 - Linux: `.deb`, `.AppImage`, `.rpm` – Windows: `-setup.exe`, `.msi`,
-- Android: universelles `.apk` (GitHub-Verteilung, kein Play Store),
+- Android: `.apk` je Prozessor-Architektur (GitHub-Verteilung, kein Play Store),
 - `latest.json` + Signaturen fürs Desktop-Autoupdate.
 
 Autoupdate: Desktop prüft beim Start via `latest.json` und installiert still
@@ -57,6 +57,10 @@ und wird über den bestehenden Cloudflare-Tunnel veröffentlicht
 
 - App: `https://federwerk.ponnet.org/`
 - Deploy im LXC: `bash deploy/lxc/deploy-app.sh /pfad/zum/repo`
+- Beim ersten SSO-Login nach Einführung von `email_verified_at` wird jedes
+  bestehende Konto einmalig auf allen anderen Geräten abgemeldet; Passwort,
+  Freigabe-Links und Kopplungscodes werden ungültig, Notizen bleiben. Das
+  Gleiche gilt nach dem Einspielen einer älteren `auth.db`.
 - iPad in der Web-App unter Einstellungen → Konto → iPad koppeln verbinden.
   Den einmaligen Code innerhalb von fünf Minuten in den iPad-Einstellungen eingeben.
 - Unter `FW_DATA_DIR/users/<ID>/` liegen die persönliche SQLite-Datenbank
@@ -74,6 +78,11 @@ einem fehlerfreien Lauf. Händische Sicherungen und die früheren undatierten
 Dateien bleiben liegen. Der Platzbedarf je Ort ist etwa Satzgröße × 14, während
 des Laufs ein Satz mehr, dazu 256 MB Reserve.
 
+Lässt sich eine einzelne Datenbank nicht sichern, laufen die übrigen Konten
+weiter. Der Satz heißt dann `unvollstaendig-<Datum>T<Uhrzeit>Z/`, der Lauf endet
+mit einem Fehler und löscht nichts. Beim Wiederherstellen wird ein solcher Satz
+nur mit `--date` verwendet, wenn es zu diesem Datum keinen vollständigen gibt.
+
 `install-units.sh` kopiert `backup.js` nach `/srv/federwerk/bin`; Auto-Update und
 `deploy-app.sh` tun das nicht. Nach einer Änderung also von Hand:
 `install -m 755 deploy/lxc/backup.js /srv/federwerk/bin/backup.js`.
@@ -90,9 +99,10 @@ chown -R federwerk:federwerk /srv/federwerk/data
 systemctl start federwerk
 ```
 
-Der Dienst muss vorher sauber beendet sein: Liegt neben einer Zieldatenbank noch
-eine Datei `*.db-wal`, spielt SQLite deren Änderungen über den wiederhergestellten
-Stand. Solche Reste vor dem Restore beiseitelegen.
+Der Dienst muss vorher beendet sein. Liegt neben einer Zieldatenbank noch eine
+Datei `*.db-wal`, benennt das Skript sie in `*.db-wal.vor-restore` um; sonst würde
+SQLite deren Änderungen über den wiederhergestellten Stand spielen. Die Sicherung
+selbst wird nur gelesen.
 
 Das Web-ZIP am Release bleibt als portables Artefakt für andere Hosts erhalten.
 
@@ -103,18 +113,15 @@ Das Web-ZIP am Release bleibt als portables Artefakt für andere Hosts erhalten.
 - `altes_Papier.png` (2,5 MB) bleibt Quell-Asset, im Build kommt nur die
   Papier-Textur als WebP (95K) + JPEG-Fallback (176K) mit – `css/styles.css`
   wählt per `image-set` automatisch das Format des Browsers.
-- Die 26 Seiten-Skripte aus `index.html` werden zu **einem** gehashten Bundle
-  (`js/app.bundle.<hash>.js`, minifiziert), die 27 HTTP-Requests entfallen.
-  `js/gnpdf-worker.js` bleibt separat (wird per `new Worker(...)` geladen).
+- Die Seiten-Skripte aus `index.html` werden zu **einem** gehashten, minifizierten
+  Bundle (`js/app.bundle.<hash>.js`). `js/gnpdf-worker.js` bleibt separat
+  (wird per `new Worker(...)` geladen).
 - Gehashte Dateien (Bundle, CSS, Papierbilder) bekommen in `dist/_headers`
   `Cache-Control: public, max-age=31536000, immutable`; `index.html`, `sw.js`
   und das Manifest bleiben `must-revalidate`, damit Releases sofort ankommen.
-- `dist/sw.js` precacht nur noch die App-Shell (11 Dateien), nicht mehr
-  Screenshots/Doku.
+- `dist/sw.js` precacht nur die App-Shell, nicht Screenshots/Doku.
 
-Minifiziert wird mit esbuild über `npx` (wie `wrangler@4` im Release-Workflow);
-ohne Netz baut `npm run build` ohne Minifizierung weiter, Bundle/Hash/Caching
-greifen trotzdem.
+Minifiziert wird mit dem per `npm ci` installierten esbuild.
 
 ## Design-Themes
 
@@ -158,7 +165,7 @@ Geprueft von `tests/themes.test.js` (12 Tests).
 
 ## Speicher (IndexedDB + Bild-Blobs)
 
-Der State (klein) liegt in IndexedDB (`grimoire-db`) plus localStorage-Backup; Bild-Bytes und PDF-Hintergründe liegen als Blobs separat in IndexedDB, im State steht nur eine kurze `blob:<id>`-Referenz. Das 5MB-localStorage-Limit greift damit nicht mehr. Beim ersten Start migriert die App bestehende Daten automatisch (Zähler in der Statuszeile). JSON-Export enthält weiter portable dataURLs (`inlineBook`/`extractBook` in `js/store.js`). Cloud-Sync läuft über Appwrite (Tabellen `notes`/`folders`, Storage-Bucket `attachments` mit SHA-256-Dedupe, `js/appwrite-files.js`, `js/appwrite-sync.js`). **Liveshare** (Share-Link mit Lesen/Edit + Ablauf, Live-Cursor, LWW pro Stroke) läuft ebenfalls über Appwrite – Tabellen `shares`/`share_events`, `js/liveshare.js`, Setup in `specs/36-liveshare.md`.
+Der State (klein) liegt in IndexedDB (`grimoire-db`) plus localStorage-Backup; Bild-Bytes und PDF-Hintergründe liegen als Blobs separat in IndexedDB, im State steht nur eine kurze `blob:<id>`-Referenz. Das 5MB-localStorage-Limit greift damit nicht mehr. Beim ersten Start migriert die App bestehende Daten automatisch (Zähler in der Statuszeile). JSON-Export enthält weiter portable dataURLs (`inlineBook`/`extractBook` in `js/store.js`). Der Cloud-Sync läuft über den Federwerk-Server in `server/` (SHA-256-Dedupe für Anhänge; Client: `js/appwrite-files.js`, `js/appwrite-sync.js`). **Liveshare** (Share-Link mit Lesen/Edit + Ablauf, Live-Cursor, LWW pro Stroke) nutzt denselben Server (`server/shares.js`, `js/liveshare.js`, siehe `specs/36-liveshare.md`).
 
 ## Markdown-Editor (Live-Vorschau)
 
@@ -192,26 +199,25 @@ Spans versteckt und erscheinen nur im Block, in dem der Cursor steht.
 ## Tests
 
 ```bash
-npm test   # 716 Tests (23 davon für den Markdown-Editor), inkl. GoodNotes-Konformanz
+npm test   # inkl. GoodNotes-Konformanz
 ```
 
-Läuft automatisch bei jedem Push/PR auf `main` (`.github/workflows/ci.yml`, Node 20 + 22).
+Läuft automatisch bei jedem Push/PR auf `main` (`.github/workflows/ci.yml`, Node 22 + 24).
 Live: https://notes.ponnet.org
 
 ## MCP (KI-Zugang: lesen + schreiben)
 
-Federwerk hat einen echten MCP-Server (JSON-RPC 2.0, 24 Tools): Notizen
+Federwerk hat einen echten MCP-Server (JSON-RPC 2.0): Notizen
 anlegen/bearbeiten/löschen, Ordner verwalten, Karteikarten-Decks inkl.
 SM-2-Bewertung, Query-Suche und Wikilink-Graph – für Claude Desktop, Cursor,
-Opencode u. a. Lokal per `node mcpserver/cli.js` (stdio), in der Cloud als
-Appwrite Function (`mcp/`).
+Opencode u. a. Der Federwerk-Server bietet ihn unter `POST /api/mcp` (mit dem
+Session-Cookie einer angemeldeten Sitzung); für Appwrite-Installationen gibt es
+`node mcpserver/cli.js` (stdio) und die Function in `mcp/`.
 
-- `/agent` – Anleitungsseite für Nutzer (auch aus der App verlinkt)
-- `/mcp` – Markdown-Anleitung für KI-Modelle (Installation + Nutzung)
+- [`agent.html`](agent.html) – Anleitungsseite für Nutzer (auch aus der App verlinkt)
 
 Vollständige Doku: [`docs/mcp.md`](docs/mcp.md), KI-Version:
 [`MCP_AI.md`](MCP_AI.md).
-Dekodierlogik portiert aus [parser-for-goodnotes](https://github.com/Kaih1825/parser-for-goodnotes) von Kaih1825 (MIT License, © 2025 Document Parser for GoodNotes contributors).
 
 Dekodierlogik portiert aus [parser-for-goodnotes](https://github.com/Kaih1825/parser-for-goodnotes) von Kaih1825 (MIT License, © 2025 Document Parser for GoodNotes contributors).
 

@@ -26,10 +26,60 @@ function roundtrip(src) {
   return { first, second, stable: first === second };
 }
 
-// Was der Editor zurueckschreibt, darf von der Vorlage abweichen (z. B.
-// "1. a / 1. b" -> "1. a / 2. b"), aber nur einmal und nie im Kreis.
-function canonical(src) {
-  return roundtrip(src).second.replace(/\s+$/, '');
+// Wie im Browser: innerHTML schreibt Anfuehrungszeichen im Text unmaskiert.
+const domHtml = (html) => html.replace(/>[^<]+/g, (text) => text.replace(/&quot;/g, '"'));
+
+// localStorage-Ersatz; mit full schlaegt jedes Schreiben fehl.
+function useStorage() {
+  const map = new Map();
+  const storage = {
+    full: false,
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem(key, value) {
+      if (this.full) throw new Error('QuotaExceededError');
+      map.set(key, value);
+    },
+    removeItem: (key) => { map.delete(key); },
+  };
+  globalThis.FederwerkScope = { prefix: '', storage };
+  Store._internals._reset();
+  return storage;
+}
+
+// Gerade so viel IndexedDB, wie der Store braucht. Mit full bricht jede
+// Schreib-Transaktion erst nach dem Erfolg der Anfrage ab.
+function useIndexedDb(t) {
+  const docs = new Map();
+  const db = { docs, full: false };
+  const request = (result) => {
+    const req = { result };
+    queueMicrotask(() => req.onsuccess && req.onsuccess());
+    return req;
+  };
+  globalThis.indexedDB = {
+    open: () => request({
+      transaction(_name, mode) {
+        const tx = {};
+        const undo = new Map(docs);
+        if (mode === 'readwrite') setImmediate(() => {
+          if (!db.full) return tx.oncomplete && tx.oncomplete();
+          docs.clear();
+          undo.forEach((doc, id) => docs.set(id, doc));
+          tx.error = new Error('QuotaExceededError');
+          if (tx.onabort) tx.onabort();
+        });
+        tx.objectStore = () => ({
+          getAll: () => request([...docs.values()]),
+          get: (id) => request(docs.get(id)),
+          put: (doc) => { docs.set(doc.id, { ...doc }); return request(doc.id); },
+          delete: (id) => { docs.delete(id); return request(); },
+        });
+        return tx;
+      },
+    }),
+  };
+  t.after(() => { delete globalThis.indexedDB; Store._internals._reset(); });
+  return db;
 }
 
 test('render/parser: vendorter WASM-Parser laedt und parst', async () => {
@@ -168,9 +218,87 @@ test('Roundtrip: typische Notizen bleiben byte-identisch', () => {
 test('Roundtrip: kaputte Syntax crasht nicht und bleibt stabil', () => {
   for (const bad of ['[[offen', '==offen', '%%offen', '```js\nohne zu', '> [!', '| a |\n|---|', '![](', '****']) {
     const { first, second, stable } = roundtrip(bad);
-    assert.ok(typeof first === 'string', `kein Absturz bei ${JSON.stringify(bad)}`);
     assert.ok(stable, `instabil bei ${JSON.stringify(bad)}: ${JSON.stringify(first)} -> ${JSON.stringify(second)}`);
   }
+});
+
+test('Roundtrip: Listenpunkte behalten alles hinter der Unterliste', () => {
+  const sources = [
+    '- a\n  - b\n\n  nach',
+    '- a\n  - b\n\n  nach\n  1. x\n  2. y\n\n  ende\n- c',
+    '- a\n\n  zwei\n\n  drei\n- b',
+    '- a\n\n  ```js\n  x = 1;\n\n\n    y();  \n  ```\n\n  nach\n- c',
+    '- a\n  ```\n  x\n  ```\n  b',
+    '1. a\n   - b\n\n     tief\n\n     ```\n     x\n     ```\n\n   nach\n2. c',
+    '- [ ] a\n\n  zwei\n- [/] b\n  - [x] c',
+    '- a\n\n  > Zitat\n\n  | x | y |\n  | --- | --- |\n  | 1 | 2 |',
+    '- a\n\n  3. c\n  4. d',
+    '> - a\n>   - b\n>\n>   nach\n>\n>   ```\n>   ==x== [[y]]\n>   ```',
+    '> [!note] Titel\n> - a\n>   - b\n>\n>   nach',
+  ];
+  for (const src of sources) {
+    const first = MD.serialize(domHtml(MD.render(src, { sanitize })));
+    assert.equal(first, src);
+    assert.equal(MD.serialize(domHtml(MD.render(first, { sanitize }))), src);
+  }
+  assert.equal(MD.serialize('<ul><li>a</li><ul><li>b</li></ul></ul>'), '- a\n  - b', 'vom Browser eingerueckt');
+});
+
+test('Roundtrip: Attribute im Text und im Code bleiben stehen', () => {
+  for (const src of [
+    '```html\n<div style="color:red" title="x" lang="de" dir="ltr">\n```',
+    '- a\n\n  ```html\n  <p title="x">\n  ```',
+    'Text style="color:red" title="a" und `<b lang="de">`',
+    '`<b title="nur Code">`',
+  ]) {
+    const first = MD.serialize(domHtml(MD.render(src, { sanitize })));
+    assert.equal(first, src);
+    assert.equal(MD.serialize(domHtml(MD.render(first, { sanitize }))), src);
+  }
+  assert.equal(MD.serialize('<p style="font-weight:normal" title="t">x</p>'), 'x', 'echte Attribute zaehlen nicht');
+});
+
+test('Roundtrip: Adressen wachsen nicht', () => {
+  for (const [src, want] of [
+    ['Mail a@b.de', 'Mail <a@b.de>'],
+    ['Mail <a@b.de>', 'Mail <a@b.de>'],
+    ['vor_nach@b.de', '<vor_nach@b.de>'],
+    ['https://x.de/a_b_c', '<https://x.de/a_b_c>'],
+    ['[a@b.de](mailto:x@y.de)', '[a@b.de](mailto:x@y.de)'],
+    ['[https://x.de](https://y.de)', '[https://x.de](https://y.de)'],
+    ['[[a@b.de]]', '[[a@b.de]]'],
+    ['[seite.md](seite.md)', '[seite.md](seite.md)'],
+    ['[x](https://y.de/(1))', '[x](<https://y.de/(1)>)'],
+  ]) {
+    const { first, second } = roundtrip(src);
+    assert.equal(first, want);
+    assert.equal(second, want);
+  }
+});
+
+test('Roundtrip: Backticks, Tabellen-Striche und Zeilenanfaenge', () => {
+  for (const src of [
+    '``a`b`` und `` `x` ``',
+    '````\n```js\nx\n```\n````',
+    'Literal \\`kein Code\\`',
+    '| [[a\\|b]] | `x\\|y` |\n| --- | --- |\n| 1 | 2 |',
+    '1\\. kein Punkt',
+    '\\#kein-titel',
+    'a\n\\- b',
+    'a\n\\---',
+    '%%intern%%\nweiter',
+    '## ![b](a.png) Bild',
+  ]) {
+    const { first, second } = roundtrip(src);
+    assert.equal(first, src);
+    assert.equal(second, src);
+  }
+  assert.equal(roundtrip('&amp;lt;').second, '\\&lt;');
+  assert.equal(MD.serialize('<p><b>fett </b>x</p>'), '**fett** x');
+});
+
+test('render: ohne Sanitizer kommt kein rohes HTML heraus', () => {
+  assert.doesNotMatch(MD.render('<img src=x onerror=alert(1)>'), /<img/);
 });
 
 test('Sicherheit: rohes HTML und gefaehrliche Links werden entschaerft', () => {
@@ -188,7 +316,7 @@ test('Sicherheit: rohes HTML und gefaehrliche Links werden entschaerft', () => {
 test('render: nackte Autolinks werden beim Roundtrip zu <…> kanonisiert', () => {
   // GFM rendert eine nackte URL als <a>; zurueck schreiben wir die eindeutige
   // spitze Klammer-Form. Beide sind fuer sich gueltig, danach bleibt es stabil.
-  assert.equal(canonical('siehe https://autolink.de\n'), 'siehe <https://autolink.de>');
+  assert.equal(roundtrip('siehe https://autolink.de\n').second, 'siehe <https://autolink.de>');
 });
 
 test('render: ohne WASM gibt es Text statt Absturz', async () => {
@@ -213,9 +341,8 @@ test('outline/stats: Gliederung und Kennzahlen aus der Quelle', () => {
   assert.equal(MD.titleFromSource('nur text'), 'nur text');
 });
 
-test('store: anlegen, lesen, sortieren, umbenennen, loeschen (ohne IndexedDB)', async () => {
-  Store._internals._setForceMemory(true);
-  Store._internals._reset();
+test('store: anlegen, lesen, sortieren, duplizieren, loeschen (ohne IndexedDB)', async () => {
+  useStorage();
   const a = await Store.create('Alpha', '# A\n');
   const b = await Store.create('Beta', '# B\n');
   assert.ok(a.id && a.id !== b.id);
@@ -223,9 +350,6 @@ test('store: anlegen, lesen, sortieren, umbenennen, loeschen (ohne IndexedDB)', 
   assert.deepEqual(list.map((d) => d.title).sort(), ['Alpha', 'Beta']);
   const got = await Store.get(a.id);
   assert.equal(got.source, '# A\n');
-  const renamed = await Store.rename(a.id, 'Alpha 2');
-  assert.equal(renamed.title, 'Alpha 2');
-  assert.equal((await Store.get(a.id)).title, 'Alpha 2');
   const copy = await Store.duplicate(a.id);
   assert.equal(copy.source, got.source);
   assert.match(copy.title, /Kopie/);
@@ -235,12 +359,33 @@ test('store: anlegen, lesen, sortieren, umbenennen, loeschen (ohne IndexedDB)', 
 });
 
 test('store: init legt ein Startdokument mit Beispiel an', async () => {
-  Store._internals._setForceMemory(true);
-  Store._internals._reset();
+  useStorage();
   const first = await Store.init();
   assert.ok(first && first.source.indexOf('## Was geht') > 0, 'Beispieltext vorhanden');
   const second = await Store.init();
   assert.equal(second.id, first.id, 'kein zweites Dokument beim zweiten Start');
+});
+
+test('store: put meldet, wenn nichts gespeichert wurde', async (t) => {
+  const db = useIndexedDb(t);
+  const storage = useStorage();
+  const doc = { id: 'd', title: 'T', source: 'alt', createdAt: 1, updatedAt: 1 };
+  await Store.put(doc);
+
+  db.full = true;
+  await Store.put({ ...doc, source: 'nur im Spiegel', updatedAt: 2 });
+  assert.equal(db.docs.get('d').source, 'alt');
+  assert.equal((await Store.get('d')).source, 'nur im Spiegel', 'die neuere Kopie gilt');
+  assert.deepEqual((await Store.list()).map((d) => d.source), ['nur im Spiegel']);
+
+  storage.full = true;
+  await assert.rejects(Store.put({ ...doc, source: 'verloren', updatedAt: 3 }), /Speicher/);
+  assert.equal((await Store.get('d')).source, 'nur im Spiegel');
+
+  db.full = false;
+  await Store.put({ ...doc, source: 'nur in der Datenbank', updatedAt: 4 });
+  assert.equal((await Store.get('d')).source, 'nur in der Datenbank');
+  assert.deepEqual((await Store.list()).map((d) => d.source), ['nur in der Datenbank']);
 });
 
 test('store: put normalisiert Felder (Title-Laenge, Zeitstempel)', () => {
@@ -278,4 +423,10 @@ test('Seite: md.html laedt die erwarteten Dateien und verlinkt sie aus index.htm
   assert.match(html, /id="mdLive"[^>]*contenteditable="true"/);
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   assert.match(index, /md\.html/, 'index.html verlinkt den Markdown-Editor');
+});
+
+test('Seite: hidden schlaegt das display des Quelltextfelds', () => {
+  const css = require('node:fs').readFileSync(path.join(__dirname, '..', 'css', 'md-editor.css'), 'utf8');
+  assert.match(css, /#mdSource\s*\{[^}]*display:\s*block/);
+  assert.match(css, /#mdSource\[hidden\]\s*\{\s*display:\s*none;?\s*\}/);
 });

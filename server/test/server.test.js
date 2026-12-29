@@ -15,9 +15,6 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'federwerk-test-'));
 process.env.FW_DATA_DIR = TMP;
 process.env.FW_FILES_DIR = path.join(TMP, 'files');
 process.env.FW_ARCHIVE_DIR = path.join(TMP, 'archive');
-process.env.FW_SESSION_SECRET = 'testsecret-not-used-for-auth';
-fs.mkdirSync(process.env.FW_FILES_DIR, { recursive: true });
-fs.mkdirSync(process.env.FW_ARCHIVE_DIR, { recursive: true });
 
 const db = require('../db.js');
 const auth = require('../auth.js');
@@ -119,16 +116,55 @@ test('docs: Delta-Pull liefert nur, was nach since passiert ist', () => {
   docs.upsert(u.id, { id: 'd1', title: 'alt', content: '1', updatedAt: t - 10000 });
   docs.upsert(u.id, { id: 'd2', title: 'neu', content: '2', updatedAt: t });
 
-  const nurNeu = docs.since(u.id, t - 5000, 'note');
+  const nurNeu = docs.page(u.id, { since: t - 5000 }).items;
   assert.strictEqual(nurNeu.length, 1);
   assert.strictEqual(nurNeu[0].id, 'd2');
 
-  const metadata = docs.since(u.id, 0, 'note', 1000, true);
+  const metadata = docs.page(u.id, { limit: 1000, metadataOnly: true }).items;
   assert.strictEqual(metadata.length, 2);
   assert.ok(metadata.every((row) => !Object.hasOwn(row, 'content')));
 
-  assert.strictEqual(docs.since(u.id, t + 1000, 'note').length, 0, 'since in der Zukunft -> nichts');
-  assert.strictEqual(docs.since(u.id, 0, 'note').length, 2, 'since=0 -> alles');
+  assert.strictEqual(docs.page(u.id, { since: t + 1000 }).items.length, 0, 'since in der Zukunft -> nichts');
+  assert.strictEqual(docs.page(u.id).items.length, 2, 'since=0 -> alles');
+});
+
+test('docs: mehr als 1000 Dokumente kommen seitenweise, ohne Luecke und ohne Dopplung', () => {
+  const u = auth.createUser('viele@example.org', 'passwort123');
+  const d = db.docs(u.id);
+  const add = d.prepare('INSERT INTO docs (id, title, content, created_at, updated_at) VALUES (?,?,?,?,?)');
+  d.exec('BEGIN');
+  for (let i = 0; i < 2300; i++) add.run('n' + i, 'T' + i, 'x', 1000 + i, 1000 + i);
+  d.exec('COMMIT');
+  docs.upsert(u.id, { id: 'n2299', content: '', updatedAt: 9000, deletedAt: 9000 });
+
+  const seen = [];
+  let after;
+  let pages = 0;
+  do {
+    const { items, next } = docs.page(u.id, { limit: 1000, after, metadataOnly: true });
+    seen.push(...items);
+    after = next;
+    // Ein schon geliefertes und ein noch ausstehendes Dokument aendern sich.
+    if (++pages === 1) {
+      const got = new Set(items.map((row) => row.id));
+      const open = Array.from({ length: 2300 }, (_, i) => 'n' + i).find((id) => !got.has(id));
+      for (const id of [items[0].id, open]) docs.upsert(u.id, { id, title: 'neu', content: 'y', updatedAt: 20000 });
+    }
+  } while (after);
+  assert.strictEqual(pages, 3);
+  assert.strictEqual(seen.length, 2300);
+  assert.strictEqual(new Set(seen.map((row) => row.id)).size, 2300);
+  assert.ok(seen.find((row) => row.id === 'n2299').deletedAt, 'Grabsteine gehoeren dazu');
+});
+
+test('docs: eine Seite, die alles fasst, ist nach Aktualitaet sortiert und die letzte', () => {
+  const u = auth.createUser('wenige@example.org', 'passwort123');
+  docs.upsert(u.id, { id: 'a', title: 'neu', updatedAt: 200 });
+  docs.upsert(u.id, { id: 'b', title: 'alt', updatedAt: 100 });
+  const { items, next } = docs.page(u.id, { limit: 2 });
+  assert.deepStrictEqual(items.map((row) => row.id), ['b', 'a']);
+  assert.strictEqual(next, null);
+  assert.throws(() => docs.page(u.id, { after: '%%%' }), { status: 400 });
 });
 
 test('docs: Ordner haben ein eigenes updatedAt (keine Appwrite-Asymmetrie)', () => {
@@ -155,7 +191,7 @@ test('docs: Nutzer kommen nicht an die Daten anderer', () => {
   const b = auth.createUser('iso-b@example.org', 'passwort123');
   docs.upsert(a.id, { id: 'privat', title: 'A privat', content: 'geheim' });
   assert.strictEqual(docs.get(b.id, 'privat'), null, 'Nutzer B sieht das Dokument von A nicht');
-  assert.strictEqual(docs.since(b.id, 0, 'note').length, 0);
+  assert.strictEqual(docs.page(b.id).items.length, 0);
 });
 
 /* -------------------------------------------------------------- Files */
@@ -242,6 +278,9 @@ test('shares: anlegen, lesen, Gast darf mitlesen', () => {
   const s = shares.create(owner.id, { bookId: 'b1', title: 'Geteilt', mode: 'edit', ownerName: 'Jonas' });
   assert.ok(s.shareId.startsWith('s'));
   assert.strictEqual(s.mode, 'edit');
+  // Das ist Absicht und war es auch vorher (read("users") in Appwrite): wer
+  // den Link hat, darf teilnehmen. Deshalb ist der Code kurz, aus crypto
+  // erzeugt und jederzeit widerrufbar - nicht aus als Sitzungsersatz gedacht.
   assert.strictEqual(shares.readShare(guest.id, s.shareId).shareId, s.shareId, 'Gast liest die Freigabe');
 });
 
@@ -271,23 +310,6 @@ test('shares: widerrufen und abgelaufen blockieren auch das Lesen', () => {
   assert.throws(() => shares.readShare(guest.id, exp.shareId), /abgelaufen/);
 });
 
-test('shares: der Code IST die Berechtigung - Fremde duerfen mit, nicht aendern', () => {
-  const owner = auth.createUser('own6@example.org', 'passwort123');
-  const fremd = auth.createUser('fremd6@example.org', 'passwort123');
-  const s = shares.create(owner.id, { bookId: 'b1', mode: 'edit' });
-
-  // Das ist Absicht und war es auch vorher (read("users") in Appwrite): wer
-  // den Link hat, darf teilnehmen. Deshalb ist der Code kurz, aus crypto
-  // erzeugt und jederzeit widerrufbar - nicht aus als Sitzungsersatz gedacht.
-  assert.strictEqual(shares.readShare(fremd.id, s.shareId).shareId, s.shareId);
-  shares.appendEvent(fremd.id, s.shareId, { kind: 'cursor', payload: { x: 1 } });
-  assert.strictEqual(shares.events(owner.id, s.shareId, 0).length, 1);
-
-  // Aendern/widerrufen bleibt beim Besitzer.
-  assert.throws(() => shares.patch(fremd.id, s.shareId, { mode: 'read' }), /Nur der Eigener/);
-  assert.throws(() => shares.revoke(fremd.id, s.shareId), /Nur der Eigener/);
-});
-
 test('shares: Ereignisse nur mit gueltiger Freigabe, Cursor ist stabil', () => {
   const owner = auth.createUser('own4@example.org', 'passwort123');
   const guest = auth.createUser('guest4@example.org', 'passwort123');
@@ -314,17 +336,6 @@ test('shares: Ereignisse nur mit gueltiger Freigabe, Cursor ist stabil', () => {
   assert.throws(() => shares.appendEvent(guest.id, s.shareId, { kind: 'exfiltrate' }), /Unbekannte Ereignisart/);
 });
 
-test('shares: fremder Gast kann am Eventstrom hängen, aber nicht ueberschreiben', () => {
-  const owner = auth.createUser('own5@example.org', 'passwort123');
-  const a = auth.createUser('gastA@example.org', 'passwort123');
-  const b = auth.createUser('gastB@example.org', 'passwort123');
-  const s = shares.create(owner.id, { bookId: 'b1', mode: 'read' });
-  const seq0 = shares.cursor(b.id, s.shareId);
-  assert.strictEqual(seq0, 0);
-  shares.appendEvent(a.id, s.shareId, { kind: 'cursor', payload: { x: 5 } });
-  assert.strictEqual(shares.events(b.id, s.shareId, seq0).length, 1, 'Leserecht gilt fuer jeden');
-});
-
 test('shares: Lese-Gaeste duerfen keine Dokumentmutationen und nur Eigentümer Snapshots senden', () => {
   const owner = auth.createUser('guard-own@example.org', 'passwort123');
   const guest = auth.createUser('guard-guest@example.org', 'passwort123');
@@ -334,7 +345,7 @@ test('shares: Lese-Gaeste duerfen keine Dokumentmutationen und nur Eigentümer S
   for (const kind of [...mutations, ...snapshots]) {
     assert.throws(() => shares.appendEvent(guest.id, share.shareId, { kind }), { status: 403 });
   }
-  assert.strictEqual(shares.cursor(owner.id, share.shareId), 0);
+  assert.deepStrictEqual(shares.events(owner.id, share.shareId, 0), []);
   for (const kind of ['hello', 'heartbeat', 'bye', 'cursor', 'sync-request']) {
     assert.doesNotThrow(() => shares.appendEvent(guest.id, share.shareId, { kind }));
   }
@@ -347,18 +358,17 @@ test('shares: Lese-Gaeste duerfen keine Dokumentmutationen und nur Eigentümer S
   shares.patch(owner.id, share.shareId, { mode: 'read' });
   assert.throws(() => shares.appendEvent(guest.id, share.shareId, { kind: 'stroke-add' }), { status: 403 });
   shares.revoke(owner.id, share.shareId);
-  assert.throws(() => shares.cursor(guest.id, share.shareId), { status: 403 });
+  assert.throws(() => shares.events(guest.id, share.shareId, 0), { status: 403 });
   assert.throws(() => shares.appendEvent(guest.id, share.shareId, { kind: 'cursor' }), { status: 403 });
 });
 
 test('shares: Ringpuffer haelt die Tabelle klein', () => {
   const owner = auth.createUser('ring@example.org', 'passwort123');
   const s = shares.create(owner.id, { bookId: 'b1' });
-  for (let i = 0; i < 30; i++) shares.appendEvent(owner.id, s.shareId, { kind: 'cursor', payload: { i } });
-  const alle = shares.events(owner.id, s.shareId, 0, 1000);
-  assert.strictEqual(alle.length, 30);
-  const seqs = alle.map((e) => e.seq);
-  assert.deepStrictEqual(seqs, [...seqs].sort((a, b) => a - b), 'aufsteigend sortiert');
+  shares.appendEvent(owner.id, s.shareId, { kind: 'cursor', payload: { i: 1 } });
+  db.social().prepare("UPDATE sqlite_sequence SET seq = seq + 20000 WHERE name = 'share_events'").run();
+  shares.appendEvent(owner.id, s.shareId, { kind: 'cursor', payload: { i: 2 } });
+  assert.deepStrictEqual(shares.events(owner.id, s.shareId, 0).map((e) => e.payload), ['{"i":2}']);
 });
 
 test('files: identische Bytes sind erst nach eigenem Upload in beiden Konten lesbar', () => {

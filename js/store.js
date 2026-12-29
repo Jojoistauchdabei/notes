@@ -12,7 +12,7 @@
  *   inlineBook() löst Refs zu dataURLs auf, extractBook() lagert ein.
  * - Ohne IndexedDB (sehr alt/privat): Fallback = altes Inline-Verhalten.
  * - Kein GC in v1: geteilte Blobs (Duplizieren) + Multi-Tab machen Löschen
- *   unsicher; Blobs sind klein (max 800-1000px JPEG), verwaiste Reste ok.
+ *   unsicher; Blobs sind klein (max 1600px), verwaiste Reste ok.
  */
 (function () {
   'use strict';
@@ -28,20 +28,25 @@
   const urlCache = new Map(); // ref -> objectURL/dataURL (sync Lese-Cache)
   const inflight = new Map(); // ref -> Promise
   const subs = [];
-  let saveTimer = null;
+  let lastSavedAt = 0;
+  // Gesetzt, solange IndexedDB existiert, beim Start aber nicht lesbar war:
+  // {base: savedAt der Kopie, mit der die Sitzung begann, books: IDs der seither
+  // geänderten Bücher}. Steht mit im localStorage, bis init() beide Stände kennt.
+  let missed = null;
+  let startVersions = new Map(); // Buch-ID -> updatedAt beim Start dieser Sitzung
 
   const Store = {
-    init, saveSoon, saveNow, saveVerified, importCopies,
+    init, saveNow, saveVerified, importCopies,
+    // IndexedDB war beim Start nicht lesbar: gezeigt und gespeichert wird nur die Zweitkopie.
+    backupOnly: () => !!missed,
     putBlob, putDataUrl,
     url, dataUrl,
     inlineBook, extractBook,
     subscribe,
-    get available() { return hasIdb(); },
-    _internals: {},
   };
   Store._internals = {
     isBlobRef, isDataUrl, dataUrlToBytes, bytesToDataUrl,
-    collectRefs, stripRuntime, persistJson, parseLegacy, memBlobs,
+    collectRefs, stripRuntime, parseLegacy,
     _setForceMemBlobs(v) { forceMemBlobs = !!v; },
     _reset() { memBlobs.clear(); urlCache.clear(); inflight.clear(); dbPromise = null; },
   };
@@ -57,19 +62,13 @@
   // Zentrale Optimierung (js/optimize.js, Aufgabe 4): vor dem Einlagern auf
   // Seiten-Kontext (1600px) downscalen, wenn Canvas verfügbar. Fallback:
   // Original (DOM-frei/Tests, kein Canvas -> kein Recompress).
-  function optimizer() {
-    try {
-      if (typeof window !== 'undefined' && window.FederwerkOptimize) return window.FederwerkOptimize;
-      if (typeof globalThis !== 'undefined' && globalThis.FederwerkOptimize) return globalThis.FederwerkOptimize;
-    } catch { /* ignore */ }
-    return null;
-  }
+  const optimizer = () => globalThis.FederwerkOptimize || null;
   async function maybeDownscale(bytes, mime) {
     try {
       const O = optimizer();
-      if (!O || !O.downscaleBytes || !O.hasCanvas || !O.hasCanvas()) return { bytes, mime };
+      if (!O || !O.hasCanvas()) return { bytes, mime };
       if (!/^image\/(jpeg|png|webp)$/i.test(String(mime || ''))) return { bytes, mime };
-      const out = await O.downscaleBytes(bytes, mime, 'page');
+      const out = await O.optimizeImageAdaptive(bytes, mime);
       if (out && out.bytes && out.bytes.length && out.bytes.length < bytes.length) {
         return { bytes: out.bytes, mime: out.mime || mime };
       }
@@ -110,23 +109,22 @@
     }
     return 'data:' + mime + ';base64,' + btoa(bin);
   }
-  // Alle Bild-Referenzen eines Buchs einsammeln (src + bg + Karteikarten-Bilder)
-  function collectRefs(book) {
-    const refs = [];
-    if (!book) return refs;
+  // Alle Stellen eines Buchs, die ein Bild tragen, als [Objekt, Schlüssel].
+  function* imageSlots(book) {
     if (Array.isArray(book.pages)) {
       for (const p of book.pages) {
-        if (Array.isArray(p.images)) for (const im of p.images) if (im && im.src) refs.push(im.src);
-        if (p.bg) refs.push(p.bg);
+        if (Array.isArray(p.images)) for (const im of p.images) if (im) yield [im, 'src'];
+        yield [p, 'bg'];
       }
     }
-    // Karteikarten (js/flashcards.js): frontImg/backImg nutzen denselben Blob-Store
+    // Karteikarten (js/flashcards.js) nutzen denselben Blob-Store
     if (Array.isArray(book.cards)) {
-      for (const c of book.cards) {
-        if (c && c.frontImg) refs.push(c.frontImg);
-        if (c && c.backImg) refs.push(c.backImg);
-      }
+      for (const c of book.cards) if (c) { yield [c, 'frontImg']; yield [c, 'backImg']; }
     }
+  }
+  function collectRefs(book) {
+    const refs = [];
+    if (book) for (const [obj, key] of imageSlots(book)) if (obj[key]) refs.push(obj[key]);
     return refs;
   }
   // Laufzeit-Keys (beginnend mit _) aus Persistenz-JSON entfernen.
@@ -134,11 +132,7 @@
     if (k === 'books' && Array.isArray(v)) return v.filter(b => !b?._guestSession);
     return (k && k[0] === '_') ? undefined : v;
   }
-  /* Das Persistenz-JSON in EINEM Durchlauf erzeugen. Vorher lief der Zustand
-   * dreimal durch die Serialisierung: stringify(mit Replacer) -> parse ->
-   * stringify. Das bedeutet zwei komplette Serialisierungen plus einen frischen
-   * Objektgraphen aus dem Parser, und zwar bei jedem Autosave – der Radierer
-   * stoesst den Debouncer im Sekundentakt an. */
+  // Läuft bei jedem Autosave, daher nur eine Serialisierung.
   function persistJson(state) { return JSON.stringify(state, runtimeReplacer); }
   // Objektform fuer Aufrufer, die eine bereinigte Kopie brauchen (Tests, Export).
   function stripRuntime(state) { return JSON.parse(persistJson(state)); }
@@ -173,116 +167,68 @@
   function idbReq(r) {
     return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   }
+  // Wirft, wenn IndexedDB vorhanden, aber nicht lesbar ist – null heißt sicher „leer“.
   async function kvGet(key) {
     const db = await openDb();
-    if (!db) return null;
-    try {
-      return await idbReq(db.transaction(KV, 'readonly').objectStore(KV).get(key)) ?? null;
-    } catch { return null; }
+    if (!db) {
+      if (hasIdb()) throw new Error('IndexedDB lässt sich nicht öffnen.');
+      return null;
+    }
+    return await idbReq(db.transaction(KV, 'readonly').objectStore(KV).get(key)) ?? null;
   }
-  async function kvSet(key, val) {
+  // Geschrieben ist erst mit oncomplete: Ein volles Kontingent bricht oft erst beim Commit ab.
+  async function idbPut(store, key, val) {
     const db = await openDb();
     if (!db) return false;
     try {
-      await idbReq(db.transaction(KV, 'readwrite').objectStore(KV).put(val, key));
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(store, 'readwrite');
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+        tx.objectStore(store).put(val, key);
+      });
       return true;
     } catch { return false; }
   }
   async function blobGet(id) {
     if (forceMemBlobs || !hasIdb()) return memBlobs.get(id) || null;
     const db = await openDb();
-    if (!db) return memBlobs.get(id) || null;
+    if (!db) return null;
     try {
       return await idbReq(db.transaction(BLOBS, 'readonly').objectStore(BLOBS).get(id)) || null;
-    } catch { return memBlobs.get(id) || null; }
+    } catch { return null; }
   }
   async function blobPut(id, rec) {
-    if (forceMemBlobs || !hasIdb()) { memBlobs.set(id, rec); return; }
-    const db = await openDb();
-    if (!db) { memBlobs.set(id, rec); return; }
-    try {
-      await idbReq(db.transaction(BLOBS, 'readwrite').objectStore(BLOBS).put(rec, id));
-    } catch { memBlobs.set(id, rec); }
-  }
-  // Anzahl + Bytes aller Bild-Blobs (für Speicherverbrauchstracker).
-  async function blobStats() {
-    if (forceMemBlobs || !hasIdb()) {
-      let bytes = 0;
-      try {
-        for (const rec of memBlobs.values()) bytes += (rec && rec.bytes && rec.bytes.length) || 0;
-      } catch { /* ignore */ }
-      return { count: memBlobs.size, bytes };
-    }
-    const db = await openDb();
-    if (!db) {
-      let bytes = 0;
-      try {
-        for (const rec of memBlobs.values()) bytes += (rec && rec.bytes && rec.bytes.length) || 0;
-      } catch { /* ignore */ }
-      return { count: memBlobs.size, bytes };
-    }
-    try {
-      const os = db.transaction(BLOBS, 'readonly').objectStore(BLOBS);
-      if (typeof os.getAll === 'function') {
-        const recs = await idbReq(os.getAll());
-        let bytes = 0;
-        for (const rec of recs || []) bytes += (rec && rec.bytes && rec.bytes.length) || 0;
-        return { count: (recs || []).length, bytes };
-      }
-      return await new Promise((resolve) => {
-        let count = 0, bytes = 0;
-        try {
-          const req = os.openCursor();
-          req.onsuccess = () => {
-            const cur = req.result;
-            if (!cur) { resolve({ count, bytes }); return; }
-            count++;
-            try { bytes += (cur.value && cur.value.bytes && cur.value.bytes.length) || 0; } catch { /* ignore */ }
-            cur.continue();
-          };
-          req.onerror = () => resolve({ count, bytes });
-        } catch { resolve({ count, bytes }); }
-      });
-    } catch {
-      let bytes = 0;
-      try {
-        for (const rec of memBlobs.values()) bytes += (rec && rec.bytes && rec.bytes.length) || 0;
-      } catch { /* ignore */ }
-      return { count: memBlobs.size, bytes };
-    }
+    if (forceMemBlobs) { memBlobs.set(id, rec); return true; }
+    return idbPut(BLOBS, id, rec);
   }
 
   /* ---------- Blob-API ---------- */
-  // Blob (File/Canvas) einlagern -> 'blob:<id>' (oder dataURL-Fallback ohne IDB).
-  // Bilder werden vorab per FederwerkOptimize auf Seiten-Maß gebracht.
-  async function putBlob(blob) {
-    try {
-      const buf = await blob.arrayBuffer();
-      let bytes = new Uint8Array(buf);
-      let mime = blob.type || 'image/jpeg';
-      if (/^image\//i.test(mime)) {
-        const opt = await maybeDownscale(bytes, mime);
-        bytes = opt.bytes; mime = opt.mime;
-      }
-      if (!useBlobs()) return bytesToDataUrl(bytes, mime); // Legacy-Inline
+  // Bilder werden vorab per FederwerkOptimize auf Seiten-Maß gebracht. Lässt sich
+  // der Blob nicht speichern, bleibt das Bild inline, statt verloren zu gehen.
+  async function storeBytes(bytes, mime, exact) {
+    const rec = exact ? { bytes, mime } : await maybeDownscale(bytes, mime);
+    if (useBlobs()) {
       const id = bid();
-      await blobPut(id, { mime, bytes });
-      return 'blob:' + id;
+      if (await blobPut(id, { mime: rec.mime, bytes: rec.bytes })) return 'blob:' + id;
+    }
+    return bytesToDataUrl(rec.bytes, rec.mime);
+  }
+  // Blob (File/Canvas) einlagern -> 'blob:<id>' (oder dataURL, wenn das nicht geht).
+  // exact: Bytes unverändert lassen, weil ihr Hash der Name auf dem Server ist.
+  async function putBlob(blob, exact) {
+    try {
+      return await storeBytes(new Uint8Array(await blob.arrayBuffer()), blob.type || 'image/jpeg', exact);
     } catch {
       return null;
     }
   }
-  // dataURL einlagern -> 'blob:<id>' (oder Original ohne IDB / bei Nicht-Bild)
+  // dataURL einlagern -> 'blob:<id>' (oder dataURL, wenn das nicht geht; Nicht-Bild unverändert)
   async function putDataUrl(du) {
     if (!isDataUrl(du)) return du;
     try {
-      let { mime, bytes } = dataUrlToBytes(du);
-      const opt = await maybeDownscale(bytes, mime);
-      bytes = opt.bytes; mime = opt.mime;
-      if (!useBlobs()) return bytesToDataUrl(bytes, mime); // komprimiert inline
-      const id = bid();
-      await blobPut(id, { mime, bytes });
-      return 'blob:' + id;
+      const { mime, bytes } = dataUrlToBytes(du);
+      return await storeBytes(bytes, mime);
     } catch { return du; }
   }
 
@@ -301,16 +247,7 @@
       try {
         const rec = await blobGet(blobId(ref));
         if (!rec) return '';
-        let u = '';
-        if (typeof URL !== 'undefined' && URL.createObjectURL && rec.bytes) {
-          try {
-            const blob = (typeof Blob !== 'undefined')
-              ? new Blob([rec.bytes], { type: rec.mime })
-              : null;
-            if (blob) u = URL.createObjectURL(blob);
-          } catch { /* ignore */ }
-        }
-        if (!u && rec.bytes) u = bytesToDataUrl(rec.bytes, rec.mime);
+        const u = rec.bytes ? URL.createObjectURL(new Blob([rec.bytes], { type: rec.mime })) : '';
         if (u) { urlCache.set(ref, u); notify(); }
         return u;
       } finally { inflight.delete(ref); }
@@ -341,56 +278,31 @@
   function notify() {
     if (notifyQueued) return;
     notifyQueued = true;
-    if (typeof queueMicrotask === 'function') { queueMicrotask(flushNotify); return; }
-    if (typeof Promise !== 'undefined') { Promise.resolve().then(flushNotify); return; }
-    flushNotify();
+    queueMicrotask(flushNotify);
   }
 
   /* ---------- Buch-Transformation ---------- */
   // Export-Format: alle blob:-Refs -> dataURL (portabel für JSON/Cloud)
   async function inlineBook(book) {
     const copy = JSON.parse(JSON.stringify(book));
-    if (Array.isArray(copy.pages)) {
-      for (const p of copy.pages) {
-        if (Array.isArray(p.images)) {
-          for (const im of p.images) {
-            if (im && isBlobRef(im.src)) im.src = await dataUrl(im.src);
-          }
-        }
-        if (isBlobRef(p.bg)) p.bg = await dataUrl(p.bg);
-      }
-    }
-    if (Array.isArray(copy.cards)) {
-      for (const c of copy.cards) {
-        if (c && isBlobRef(c.frontImg)) c.frontImg = await dataUrl(c.frontImg);
-        if (c && isBlobRef(c.backImg)) c.backImg = await dataUrl(c.backImg);
-      }
-    }
+    if (copy) for (const [obj, key] of imageSlots(copy)) if (isBlobRef(obj[key])) obj[key] = await dataUrl(obj[key]);
     return copy;
   }
   // Import-Format: alle dataURLs -> blob:-Refs (in place, gibt book zurück)
   async function extractBook(book) {
-    if (!book) return book;
-    if (Array.isArray(book.pages)) {
-      for (const p of book.pages) {
-        if (Array.isArray(p.images)) {
-          for (const im of p.images) {
-            if (im && isDataUrl(im.src)) im.src = await putDataUrl(im.src);
-          }
-        }
-        if (isDataUrl(p.bg)) p.bg = await putDataUrl(p.bg);
-      }
-    }
-    if (Array.isArray(book.cards)) {
-      for (const c of book.cards) {
-        if (c && isDataUrl(c.frontImg)) c.frontImg = await putDataUrl(c.frontImg);
-        if (c && isDataUrl(c.backImg)) c.backImg = await putDataUrl(c.backImg);
-      }
-    }
+    if (book) for (const [obj, key] of imageSlots(book)) if (isDataUrl(obj[key])) obj[key] = await putDataUrl(obj[key]);
     return book;
   }
 
   /* ---------- State-Persistenz ---------- */
+  // IndexedDB und localStorage können verschieden alt sein, wenn ein Schreibvorgang
+  // scheitert. Der Zeitstempel zeigt init(), welche Kopie neuer ist.
+  function stampedJson(state) {
+    lastSavedAt = Math.max(Date.now(), lastSavedAt + 1);
+    return persistJson({ ...state, savedAt: lastSavedAt });
+  }
+  const savedAt = (state) => Number(state && state.savedAt) || 0;
+
   // The new books, their images and the retry markers commit together.
   async function importCopies(state, {copies, blobs}, check, signal) {
     const db = await openDb();
@@ -429,7 +341,7 @@
             throw new Error('Die Bibliothek hat sich geändert. Bitte neu laden und erneut prüfen.');
           }
           for (const id of used) tx.objectStore(BLOBS).add(blobs.get(id), id);
-          kv.put(persistJson({...state, books:[...added,...state.books]}), STATE_KEY);
+          kv.put(stampedJson({...state, books:[...added,...state.books]}), STATE_KEY);
           kv.put([...seen], 'legacyImports');
         } catch (e) { failure = e; abort(); }
       };
@@ -437,32 +349,54 @@
   }
 
   async function saveNow(state) {
-    const json = persistJson(state); // ein Durchlauf statt drei
-    await kvSet(STATE_KEY, json); // IDB (falls verfügbar)
-    try { (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, json); } catch { /* Quota: IDB trägt */ }
+    if (missed) {
+      // Der ungelesene Stand in IndexedDB kann neuer sein und bleibt unberührt.
+      const changed = state.books.filter(b => b && (!startVersions.has(b.id) || startVersions.get(b.id) !== b.updatedAt));
+      missed.books = [...new Set([...missed.books, ...changed.map(b => b.id)])];
+      const backup = stampedJson({ ...state, idbMissed: missed });
+      (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, backup);
+      return backup;
+    }
+    const json = stampedJson(state);
+    const inIdb = await idbPut(KV, STATE_KEY, json);
+    try { (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, json); }
+    catch (e) { if (!inIdb) throw e; } // Quota: IDB trägt
+    return json;
   }
-  // Vor einem Neustart: saveNow meldet Fehler nicht. Hier zaehlt nur, was sich
-  // danach wieder lesen laesst (die Lesetransaktion wartet auf den Commit).
+  // Vor einem Neustart zählt nur, was sich danach wieder lesen lässt (die
+  // Lesetransaktion wartet auf den Commit). init() nimmt die neuere Kopie,
+  // deshalb genügt eine von beiden.
   async function saveVerified(state) {
-    const json = persistJson(state);
-    await saveNow(state);
     try {
-      return json === (hasIdb() ? await kvGet(STATE_KEY)
-        : (globalThis.FederwerkScope?.storage || localStorage).getItem(LS_KEY));
+      const json = await saveNow(state);
+      return json === await kvGet(STATE_KEY).catch(() => null)
+        || json === (globalThis.FederwerkScope?.storage || localStorage).getItem(LS_KEY);
     } catch { return false; }
   }
-  function saveSoon(state) {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => { saveNow(state).catch(() => {}); }, 400);
-  }
 
-  // Boot: IDB -> Legacy-LS (+Migration) -> frisch. Migriert dataURLs zu Blobs.
+  // Boot: neuere Kopie aus IDB und LS (+Migration) -> frisch. Migriert dataURLs zu Blobs.
   async function init() {
-    await openDb();
-    const fromIdb = parseLegacy(await kvGet(STATE_KEY));
-    if (fromIdb) return withDefaults(fromIdb);
-    let legacy = null;
+    missed = null;
+    let fromIdb = null, unreadable = false, legacy = null;
+    try { fromIdb = parseLegacy(await kvGet(STATE_KEY)); } catch { unreadable = true; }
     try { legacy = parseLegacy((globalThis.FederwerkScope?.storage || localStorage).getItem(LS_KEY)); } catch { legacy = null; }
+    lastSavedAt = Math.max(savedAt(fromIdb), savedAt(legacy));
+    const backup = legacy && legacy.idbMissed;
+    if (legacy) delete legacy.idbMissed;
+    if (unreadable) {
+      missed = backup || { base: savedAt(legacy), books: [] };
+      startVersions = new Map((legacy ? legacy.books : []).map(b => [b?.id, b?.updatedAt]));
+      return legacy && withDefaults(legacy);
+    }
+    // War IndexedDB neuer als die Zweitkopie, mit der die Sitzung begann, gilt
+    // IndexedDB; die in der Sitzung geänderten Bücher kommen dazu.
+    if (fromIdb && backup && !(backup.base && backup.base >= savedAt(fromIdb))) {
+      const state = withDefaults(fromIdb);
+      await keepBackupBooks(state, legacy.books.filter(b => b && backup.books.includes(b.id)));
+      await saveNow(state).catch(() => {}); // die Zweitkopie bleibt für den nächsten Start
+      return state;
+    }
+    if (fromIdb && savedAt(legacy) <= savedAt(fromIdb)) return withDefaults(fromIdb);
     if (legacy) {
       const state = withDefaults(legacy);
       let migrated = 0;
@@ -471,24 +405,30 @@
         await extractBook(b);
         migrated += before;
       }
-      await saveNow(state);
+      await saveNow(state).catch(() => {}); // der Stand steht noch in localStorage
       state._migratedImages = migrated;
       return state;
     }
     return null; // Aufrufer legt Starter-Buch an
   }
+  async function keepBackupBooks(state, books) {
+    const now = Date.now();
+    for (const book of books) {
+      const own = state.books.find(b => b.id === book.id);
+      if (own && own.updatedAt === book.updatedAt) continue;
+      if (own) {
+        book.id = bid();
+        // Titelform wie makeConflictTitle() in js/appwrite-sync.js; daran erkennt die Bibliothek Konfliktkopien.
+        book.title = `${book.title || 'Notizen'} (Konflikt ${new Date(now).toLocaleString('de-DE')})`;
+        book.updatedAt = now;
+        delete book.cloudRowId;
+      }
+      state.books.unshift(await extractBook(book));
+    }
+  }
   function withDefaults(s) {
     s.openBookId = s.openBookId || null;
     s.openPageId = s.openPageId || null;
-    if (!Array.isArray(s.books)) s.books = [];
-    if (!Array.isArray(s.folders)) s.folders = [];
-    // Altbestand: folderId heilen
-    try {
-      const valid = new Set(s.folders.map(f => f && f.id));
-      for (const b of s.books) {
-        if (b && b.folderId != null && !valid.has(b.folderId)) b.folderId = null;
-      }
-    } catch { /* ignore */ }
     return s;
   }
 

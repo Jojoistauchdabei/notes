@@ -25,12 +25,6 @@
     throw new Error('FederwerkDialog: kein DOM verfügbar');
   }
 
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
-
   function mk(doc, tag, cls, text) {
     var el = doc.createElement(tag);
     if (cls) el.className = cls;
@@ -105,6 +99,15 @@
   function showCurrent(doc) {
     var refs = ensureOverlay(doc);
     current.refs = refs;
+    // Ein modales <dialog> liegt im Top-Layer über jedem z-index und macht den
+    // Rest der Seite inert: Das Overlay muss dann im Dialog selbst liegen.
+    var open = doc.querySelectorAll('dialog[open]');
+    var host = open[open.length - 1] || doc.body;
+    if (refs.ov.parentNode !== host) host.appendChild(refs.ov);
+    if (host !== doc.body) {
+      current.host = host;
+      host.addEventListener('close', cancelTop);
+    }
     refs.title.textContent = current.title;
     refs.msg.textContent = current.message;
     refs.cancel.textContent = current.cancelLabel;
@@ -127,14 +130,10 @@
   function closeCurrent(doc, result) {
     var job = current;
     current = null;
-    try {
-      var refs = job && job.refs;
-      if (refs && refs.ov && refs.ov.classList) refs.ov.classList.remove('active');
-    } catch (err) { /* ignore */ }
-    try { doc.removeEventListener('keydown', onKey); } catch (err) { /* ignore */ }
-    if (job) {
-      try { job.resolve(result); } catch (err) { /* ignore */ }
-    }
+    if (job.host) job.host.removeEventListener('close', cancelTop);
+    job.refs.ov.classList.remove('active');
+    doc.removeEventListener('keydown', onKey);
+    job.resolve(result);
     var next = queue.shift();
     if (next) {
       current = next;
@@ -150,35 +149,11 @@
   }
 
   function cancelTop() {
-    if (!current) return;
-    var doc = null;
-    try { doc = getDoc(); } catch (err) { /* trotzdem auflösen */ }
-    var fallback = current.mode === 'prompt' ? null : false;
-    if (doc) closeCurrent(doc, fallback);
-    else {
-      var job = current;
-      current = null;
-      try { job.resolve(fallback); } catch (err) { /* ignore */ }
-    }
+    if (current) closeCurrent(document, current.mode === 'prompt' ? null : false);
   }
 
   function okTop() {
-    if (!current) return;
-    var doc = null;
-    try { doc = getDoc(); } catch (err) { /* ignore */ }
-    var result;
-    if (current.mode === 'prompt') {
-      try { result = String(current.refs.input.value); }
-      catch (err) { result = String(current.def || ''); }
-    } else {
-      result = true;
-    }
-    if (doc) closeCurrent(doc, result);
-    else {
-      var job = current;
-      current = null;
-      try { job.resolve(result); } catch (err) { /* ignore */ }
-    }
+    if (current) closeCurrent(document, current.mode === 'prompt' ? current.refs.input.value : true);
   }
 
   function enqueue(mode, message, a, b) {
@@ -195,17 +170,13 @@
         : (opts.danger ? 'Löschen' : 'OK'))),
       cancelLabel: String(opts.cancelLabel || 'Abbrechen'),
       danger: !!opts.danger,
-      def: mode === 'prompt' ? String((typeof a === 'string' ? a : (a == null ? '' : a))) : '',
+      def: mode === 'prompt' ? String(a == null ? '' : a) : '',
       placeholder: String(opts.placeholder || ''),
       maxLength: Math.max(0, Math.floor(Number(opts.maxLength) || 0)),
       refs: null,
       resolve: null,
       reject: null,
     };
-    // prompt(message, defaultWert, opts) vs. prompt(message, opts)
-    if (mode === 'prompt' && a && typeof a === 'object' && !b) {
-      job.def = '';
-    }
     var p = new Promise(function (res, rej) { job.resolve = res; job.reject = rej; });
     // Synchronen Throw-Schutz: resolve nie werfen lassen (Promise fängt).
     if (current) {
@@ -226,26 +197,12 @@
   }
 
   function promptDlg(message, def, opts) {
-    if (def && typeof def === 'object' && !opts) return enqueue('prompt', message, def);
     return enqueue('prompt', message, def, opts);
-  }
-
-  function _reset() {
-    queue = [];
-    current = null;
-    try {
-      var doc = getDoc();
-      var ov = doc.getElementById('fwDlgOverlay');
-      if (ov && ov.classList) ov.classList.remove('active');
-      try { doc.removeEventListener('keydown', onKey); } catch (err) { /* ignore */ }
-    } catch (err) { /* kein DOM: nur State zurücksetzen */ }
   }
 
   var api = {
     confirm: confirmDlg,
     prompt: promptDlg,
-    _reset: _reset,
-    _internals: { esc: esc, enqueue: enqueue },
   };
 
   if (typeof window !== 'undefined') window.FederwerkDialog = api;

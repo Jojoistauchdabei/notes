@@ -37,12 +37,6 @@ describe('search/datei', () => {
     assert.ok(!/\b(document|window|navigator|localStorage|alert)\b/.test(SRC),
       'js/search.js muss ohne DOM auskommen');
   });
-  it('exportiert parseQuery/matchBook/rankBooks (+ Helfer)', () => {
-    for (const k of ['parseQuery', 'matchBook', 'rankBooks', 'scoreBook', 'stripHtml', 'extractTags', 'extractTasks']) {
-      assert.equal(typeof S[k], 'function', k);
-    }
-    assert.equal(S.QUERY_MAX_RESULTS, 5);
-  });
 });
 
 describe('search/parse', () => {
@@ -237,8 +231,6 @@ describe('search/fehlertoleranz', () => {
     assert.doesNotThrow(() => S.matchBook({}, 'foo'));
     assert.doesNotThrow(() => S.matchBook(null, 'foo'));
     assert.doesNotThrow(() => S.matchBook({ title: 42, pages: 'kaputt' }, 'tag:x task-todo:y'));
-    assert.doesNotThrow(() => S.rankBooks(null, 'x'));
-    assert.doesNotThrow(() => S.rankBooks(ALL, null));
     assert.deepEqual(S.rankBooks(null, 'x'), []);
     assert.equal(S.rankBooks(ALL, null).length, ALL.length);
   });

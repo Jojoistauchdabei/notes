@@ -40,7 +40,7 @@
   function terms(query) {
     const seen = new Set(), out = [];
     for (const w of words(query)) {
-      if (w.length < 2 || STOP.has(w) || seen.has(w)) continue;
+      if (STOP.has(w) || seen.has(w)) continue;
       seen.add(w);
       out.push(w);
     }
@@ -73,7 +73,6 @@
           bookTitle: title || 'Ohne Titel',
           pageId: page.id || null,
           pageNumber: index + 1,
-          title,
           text,
         });
       });
@@ -144,7 +143,6 @@
         ' | Seite ' + row.chunk.pageNumber + ']\n' + ex;
       if (parts.length && used + block.length + 2 > maxChars) break;
       const finalBlock = used + block.length > maxChars ? block.slice(0, Math.max(0, maxChars - used)) : block;
-      if (!finalBlock.trim()) break;
       parts.push(finalBlock);
       used += finalBlock.length + 2;
       sources.push({

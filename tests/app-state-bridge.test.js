@@ -22,11 +22,6 @@ function extractBridge(src) {
 }
 
 describe('app-state-bridge/statisch', () => {
-  it('app.js spiegelt state auf window (Getter/Setter)', () => {
-    assert.match(APP_SRC, /Object\.defineProperty\(window,\s*'state'/);
-    assert.match(APP_SRC, /get\(\)\s*\{\s*return state;\s*\}/);
-    assert.match(APP_SRC, /set\(v\)\s*\{\s*state\s*=\s*v;\s*\}/);
-  });
   it('Sync-Module lesen window.state (Vertrag)', () => {
     for (const f of ['appwrite-files.js', 'appwrite-sync.js']) {
       const src = fs.readFileSync(path.join(__dirname, '..', 'js', f), 'utf8');
@@ -44,19 +39,17 @@ describe('app-state-bridge/verhalten', () => {
     vm.runInContext(bridge, sandbox);
     // Leser wie in js/appwrite-files.js (syncNow/cleanupOrphans)
     const filesReader = '(typeof window !== "undefined" && window.state && Array.isArray(window.state.books)) ? window.state.books : []';
-    // Leser wie in js/appwrite-sync.js (getBooks)
-    const syncReader = '(typeof window !== "undefined" && window.state && Array.isArray(window.state.books)) ? window.state.books : []';
     assert.deepEqual(vm.runInContext(`(${filesReader}).length`, sandbox), 0);
     // Buch anlegen (Mutation wie in app.js)
     vm.runInContext('state.books.push({ id: "b1" });', sandbox);
     assert.equal(vm.runInContext(`(${filesReader}).length`, sandbox), 1);
-    assert.equal(vm.runInContext(`(${syncReader}).length`, sandbox), 1);
     // Reassignment wie beim Laden (app.js: `state = p`)
     vm.runInContext('state = { books: [{ id: "b2" }, { id: "b3" }], folders: [] };', sandbox);
     assert.equal(vm.runInContext(`(${filesReader}).length`, sandbox), 2);
-    assert.equal(vm.runInContext(`(${syncReader}).length`, sandbox), 2);
     // Schreiben über window (Sync legt z.B. Download-Bücher an)
     vm.runInContext('window.state.books.push({ id: "b4" });', sandbox);
     assert.equal(vm.runInContext('state.books.length', sandbox), 3);
+    vm.runInContext('window.state = { books: [{ id: "b5" }], folders: [] };', sandbox);
+    assert.equal(vm.runInContext('state.books[0].id', sandbox), 'b5');
   });
 });

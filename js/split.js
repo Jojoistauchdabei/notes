@@ -36,23 +36,20 @@
     };
   }
 
-  function isEnabled(s) { return !!(s && s.enabled && s.panes && s.panes.length === 2); }
+  function isEnabled(s) { return s.enabled; }
 
-  function activeIndex(s) { return s && s.active === 1 ? 1 : 0; }
+  function activeIndex(s) { return s.active; }
 
   function getPane(s, idx) {
-    if (!s || !Array.isArray(s.panes)) return blankPane();
-    return s.panes[normIdx(idx)] || blankPane();
+    return s.panes[normIdx(idx)];
   }
 
   function setActive(s, idx) {
-    if (!s) return null;
     s.active = normIdx(idx);
     return s.active;
   }
 
   function setPaneDoc(s, idx, bookId, pageId) {
-    if (!s || !Array.isArray(s.panes)) return false;
     const i = normIdx(idx);
     s.panes[i] = { bookId: bookId || null, pageId: pageId || null };
     return true;
@@ -60,27 +57,18 @@
 
   /* Split einschalten: Pane 1 bekommt (bookId/pageId) oder kopiert Pane 0. */
   function enableSplit(s, bookId, pageId) {
-    if (!s) return false;
     s.enabled = true;
-    if (!Array.isArray(s.panes) || s.panes.length !== 2) {
-      s.panes = [blankPane(), blankPane()];
-    }
     if (bookId) {
-      s.panes[1] = { bookId: bookId || null, pageId: pageId || null };
-    } else if (!s.panes[1] || !s.panes[1].bookId) {
-      s.panes[1] = { bookId: s.panes[0] ? s.panes[0].bookId : null, pageId: s.panes[0] ? s.panes[0].pageId : null };
+      s.panes[1] = { bookId, pageId: pageId || null };
+    } else if (!s.panes[1].bookId) {
+      s.panes[1] = { bookId: s.panes[0].bookId, pageId: s.panes[0].pageId };
     }
-    if (typeof s.ratio !== 'number') s.ratio = 0.5;
-    s.ratio = clampRatio(s.ratio);
     return true;
   }
 
   function disableSplit(s, keepIdx) {
-    if (!s) return false;
     const keep = normIdx(keepIdx == null ? s.active : keepIdx);
-    if (Array.isArray(s.panes) && s.panes[keep]) {
-      s.panes[0] = { bookId: s.panes[keep].bookId || null, pageId: s.panes[keep].pageId || null };
-    }
+    s.panes[0] = { bookId: s.panes[keep].bookId, pageId: s.panes[keep].pageId };
     s.panes[1] = blankPane();
     s.enabled = false;
     s.active = 0;
@@ -88,7 +76,6 @@
   }
 
   function swapPanes(s) {
-    if (!s || !Array.isArray(s.panes) || s.panes.length !== 2) return false;
     const t = s.panes[0];
     s.panes[0] = s.panes[1];
     s.panes[1] = t;
@@ -97,17 +84,15 @@
   }
 
   function setRatio(s, r) {
-    if (!s) return 0.5;
     s.ratio = clampRatio(r);
     return s.ratio;
   }
 
   /* Nach Buch-Löschung: betroffene Panes auf null/anderes Buch zurücksetzen. */
   function handleBookDeleted(s, deletedBookId, fallback) {
-    if (!s || !Array.isArray(s.panes)) return false;
     let changed = false;
     s.panes.forEach((p) => {
-      if (p && p.bookId === deletedBookId) {
+      if (p.bookId === deletedBookId) {
         p.bookId = (fallback && fallback.bookId) || null;
         p.pageId = (fallback && fallback.pageId) || null;
         changed = true;
@@ -118,7 +103,6 @@
 
   /* Serialisierung für persistNow/state (nur IDs + Ratio, kein Ink). */
   function serialize(s) {
-    if (!s) return null;
     return {
       enabled: !!s.enabled,
       active: activeIndex(s),
@@ -149,8 +133,6 @@
   }
 
   const api = {
-    MIN_RATIO,
-    MAX_RATIO,
     createSplitState,
     isEnabled,
     activeIndex,
@@ -161,7 +143,6 @@
     disableSplit,
     swapPanes,
     setRatio,
-    clampRatio,
     handleBookDeleted,
     serialize,
     restore,

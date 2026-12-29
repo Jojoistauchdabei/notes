@@ -46,15 +46,16 @@ describe('office-bridge: Federwerk -> WordCraft', () => {
 
   it('schreibt hr als Absatz mit der Trennmarke', () => {
     const body = JSON.parse(Bridge.toDocJson(buch([{ type: 'hr', html: '' }]))).body;
-    assert.deepEqual(body, [{ kind: 'para', text: Bridge.HR_MARK, runs: [] }]);
+    assert.deepEqual(body, [{ kind: 'para', text: Bridge.HR_MARK, runs: [{ len: 3, props: {} }] }]);
   });
 
-  it('gibt Runs nur bei Auszeichnung aus', () => {
+  it('deckt jeden Text vollständig mit Runs ab', () => {
     const body = JSON.parse(Bridge.toDocJson(buch([
       { type: 'p', html: 'nur Text' },
       { type: 'p', html: 'a<strong>fett</strong>b<em>kursiv</em>' },
     ]))).body;
-    assert.deepEqual(body[0].runs, [], 'ohne Auszeichnung keine Runs');
+    // WordCraft zeigt Text ohne Run nicht an.
+    assert.deepEqual(body[0].runs, [{ len: 8, props: {} }]);
     assert.equal(body[1].text, 'afettbkursiv');
     assert.deepEqual(body[1].runs, [
       { len: 1, props: {} },
@@ -62,6 +63,15 @@ describe('office-bridge: Federwerk -> WordCraft', () => {
       { len: 1, props: {} },
       { len: 6, props: { italic: true } },
     ]);
+  });
+
+  it('misst Runs in UTF-8-Bytes, damit Umlaute und Emojis ganz bleiben', () => {
+    const bloecke = [{ type: 'p', html: '<strong>Übergröße</strong> x <em>😀</em> ende' }];
+    const json = Bridge.toDocJson(buch(bloecke));
+    const [absatz] = JSON.parse(json).body;
+    assert.deepEqual(absatz.runs.map((run) => run.len), [12, 3, 4, 5]);
+    assert.equal(absatz.runs.reduce((n, run) => n + run.len, 0), Buffer.byteLength(absatz.text));
+    assert.equal(Bridge.fromDocJson(json).blocks[0].html, bloecke[0].html);
   });
 
   it('verschmilzt benachbarte Runs mit gleicher Auszeichnung', () => {
@@ -211,12 +221,9 @@ describe('office-bridge: Verdrahtung', () => {
     assert.match(html, /id="officeImport"/);
     assert.match(html, /id="officeExport"/);
     assert.match(html, /id="officeFile"[^>]*accept="[^"]*\.docx/);
-    assert.match(html, /id="officeImport"[\s\S]*?hidden>/);
   });
 
-  it('laedt die Bridge nach dem Engine-Adapter', () => {
-    const engine = html.indexOf('js/office-engine.js');
-    const bridge = html.indexOf('js/office-bridge.js');
-    assert.ok(engine >= 0 && bridge > engine, 'office-bridge.js kommt nach office-engine.js');
+  it('laedt die Bridge', () => {
+    assert.match(html, /<script src="js\/office-bridge\.js"><\/script>/);
   });
 });

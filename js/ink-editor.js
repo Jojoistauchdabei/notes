@@ -38,7 +38,6 @@ function bindInkDrag(panel, grip, rotate = false) {
   function place(x,y) {
     const side = Math.min(x,innerWidth-x);
     const end = Math.min(y,innerHeight-y);
-    const horizontal = panel.classList.contains('horizontal');
     if (rotate && Math.abs(side-end) > 18) panel.classList.toggle('horizontal', end < side);
     if (!rotate && !panel.style.position) {
       // Keep the palette in place when the timer leaves the flex layout.
@@ -285,8 +284,8 @@ function bindInkDrag(panel, grip, rotate = false) {
   preciseLabel.append(precise);
   penOptions.append(preciseLabel);
   options.append(get('eraserMode').closest('.tool-group'));
-  options.append(tools.querySelector('[onclick="openCanvasFlow()"]'),actions);
-  dock.querySelectorAll('.sep,.tool-group--nav,.tool-group:empty').forEach(el => el.remove());
+  options.append(actions);
+  dock.querySelectorAll('.sep,.tool-group--nav').forEach(el => el.remove());
   dock.querySelectorAll('.tool-group').forEach(el => { if (!el.children.length) el.remove(); });
   const docOptions = make('ink-doc-options no-print',view);
   docOptions.id = 'inkDocumentOptions';

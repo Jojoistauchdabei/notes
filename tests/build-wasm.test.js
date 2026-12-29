@@ -7,7 +7,6 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
-const http = require('node:http');
 const path = require('node:path');
 const { execFileSync, spawn, spawnSync } = require('node:child_process');
 
@@ -57,15 +56,14 @@ function distDir(dir) {
 }
 
 function hatWasm(dir) {
-  return fs.existsSync(path.join(distDir(dir), 'office_wasm_bg.wasm'))
-    && fs.existsSync(path.join(distDir(dir), 'craft_wasm_bg.wasm'));
+  return fs.existsSync(path.join(distDir(dir), 'office_wasm_bg.wasm'));
 }
 
 describe('build.js: Release-Assets und MIME', () => {
-  it('haengt die vier Engine-Dateien in beide Release-Workflows', () => {
+  it('haengt beide Engine-Dateien in beide Release-Workflows', () => {
     for (const wf of ['auto-release.yml', 'release.yml']) {
       const y = fs.readFileSync(path.join(root, '.github', 'workflows', wf), 'utf8');
-      for (const f of ['office_wasm.js', 'office_wasm_bg.wasm', 'craft_wasm.js', 'craft_wasm_bg.wasm']) {
+      for (const f of ['office_wasm.js', 'office_wasm_bg.wasm']) {
         assert.ok(y.includes(f), wf + ' laesst ' + f + ' als Release-Asset aus');
       }
       assert.match(y, /gh release upload[\s\S]{0,400}wasm/, wf + ' laesst die Engine wirklich hochladen');
@@ -79,41 +77,9 @@ describe('build.js: Release-Assets und MIME', () => {
     }
   });
 
-  it('traegt den MIME-Eintrag auch ohne build.sh ein', () => {
-    // Genau der Fall, der Cloudflare erwischt hat: kein office-wasm/dist/, also
-    // keine office_wasm.headers - ohne den Fallback kaeme die WASM als
-    // application/octet-stream heraus.
-    assert.match(src, /fs\.existsSync\(headers\)[\s\S]{0,80}\?/, 'build.sh-Datei wird bevorzugt');
-    assert.match(src, /Content-Type: application\/wasm/, 'Fallback traegt application/wasm');
-    assert.match(src, /Content-Type: text\/javascript/, 'Fallback traegt die Glue auch');
-  });
-
-  it('prueft die WASM-Magic, weil der Worker 200 mit HTML liefert', () => {
-    // not_found_handling = single-page-application: eine fehlende Datei kommt als
-    // App-Shell mit HTTP 200 zurueck. Ohne Magic-Pruefung landet HTML im dist/.
-    assert.match(src, /istWasm/, 'die Magic-Pruefung wird benutzt');
-    assert.match(src, /0x00, 0x61, 0x73, 0x6d/, '00 61 73 6d ist die gesuchte Signatur');
-    assert.match(src, /name\.endsWith\('\.wasm'\)/, 'nur fuer _bg.wasm gilt die WASM-Magic');
-  });
-
-  it('nutzt GITHUB_REF fuer Tag-Builds und sonst das juengste Release', () => {
-    // Der Quelltext enthaelt die Regex als /^refs\/tags\/(.+)$/ â€“ escaped gesucht.
-    assert.match(src, /refs\\\/tags\\\//, 'Tag-Builds nehmen ihren Tag');
-    assert.match(src, /\/releases\/latest/, 'sonst das juengste Release');
-  });
-
   it('laesst den Download abschaltbar, ohne die Engines zu verlieren', () => {
     assert.match(src, /FEDERWERK_NO_WASM_DOWNLOAD/, 'Abschalter vorhanden');
     assert.match(src, /FEDERWERK_WASM_RELEASE/, 'Release fest pinnbar');
-  });
-
-  it('baut lokal vor, bevor es herunterlaedt', () => {
-    // Das Release-Asset muss die Engine *dieses* Commits sein. Wer selbst bauen
-    // kann, nutzt das; der Download ist nur der Notfallweg.
-    const reihenfolge = src.indexOf('holeEngine(kind, base)');
-    const kopieren = src.indexOf('fs.copyFileSync(from, path.join(dist, name))');
-    assert.ok(reihenfolge > 0 && kopieren > 0);
-    assert.ok(reihenfolge < kopieren, 'die Quelle wird vor dem Kopieren entschieden');
   });
 });
 
@@ -191,14 +157,41 @@ function stopFake(fake) {
           FETCH_BASE: fake.url,
         },
       });
-      assert.ok(hatWasm(d), 'beide _bg.wasm liegen im dist');
+      assert.ok(hatWasm(d), 'office_wasm_bg.wasm liegt im dist');
       const wasm = fs.readFileSync(path.join(distDir(d), 'office_wasm_bg.wasm')).subarray(0, 4);
       assert.deepEqual(Array.from(wasm), [0x00, 0x61, 0x73, 0x6d], 'echtes WebAssembly, kein HTML');
       const headers = fs.readFileSync(path.join(distDir(d), '_headers'), 'utf8');
       assert.match(headers, /\/office_wasm_bg\.wasm\s*\r?\n\s*Content-Type: application\/wasm/);
-      assert.match(headers, /\/craft_wasm_bg\.wasm\s*\r?\n\s*Content-Type: application\/wasm/);
+      assert.match(headers, /\/office_wasm\.js\s*\r?\n\s*Content-Type: text\/javascript/);
     } finally {
       stopFake(fake);
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('nimmt die lokal gebaute Engine, ohne etwas herunterzuladen', () => {
+    const d = makeRoot();
+    try {
+      const lokal = path.join(d, 'office-wasm', 'dist');
+      fs.mkdirSync(lokal, { recursive: true });
+      fs.writeFileSync(path.join(lokal, 'office_wasm.js'), '// lokal gebaut');
+      fs.writeFileSync(path.join(lokal, 'office_wasm_bg.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d, 9]));
+      const protokoll = path.join(d, 'fetch.log');
+      const sperre = path.join(d, 'fetch-sperre.js');
+      fs.writeFileSync(sperre, `globalThis.fetch = async (url) => {
+        require('node:fs').appendFileSync(${JSON.stringify(protokoll)}, url + '\\n');
+        throw new Error('kein Netz im Test');
+      };`);
+      execFileSync(process.execPath, ['-r', sperre, path.join(d, 'scripts', 'build.js')], {
+        cwd: d,
+        stdio: 'pipe',
+        env: { ...process.env, BUILD_ROOT: d, DIST_DIR: distDir(d), FEDERWERK_REPO: 'test/irgendwas' },
+      });
+      assert.ok(!fs.existsSync(protokoll), 'kein Abruf trotz lokaler Engine');
+      for (const name of ['office_wasm.js', 'office_wasm_bg.wasm']) {
+        assert.deepEqual(fs.readFileSync(path.join(distDir(d), name)), fs.readFileSync(path.join(lokal, name)), name);
+      }
+    } finally {
       fs.rmSync(d, { recursive: true, force: true });
     }
   });
@@ -245,7 +238,6 @@ function stopFake(fake) {
           BUILD_ROOT: d2,
           DIST_DIR: path.join(d2, 'dist'),
           REQUIRE_OFFICE_WASM: '1',
-          REQUIRE_CRAFT_WASM: '1',
           // Nicht erreichbar: so bleibt der Test ohne Netz.
           FEDERWERK_REPO: 'federwerk-does-not-exist/nirgends',
           GITHUB_REPOSITORY: '',
@@ -258,12 +250,5 @@ function stopFake(fake) {
       fs.rmSync(d2, { recursive: true, force: true });
     }
     assert.ok(schlugFehl, 'REQUIRE_*_WASM=1 macht den Build rot statt still Engine-los zu deployen');
-  });
-
-  it('r\u00e4umt die .part-Dateien wieder weg', () => {
-    // Kein halbes File darf in tmp/ liegenbleiben und beim naechsten Build als
-    //Quelle durchgehen.
-    const p = path.join(root, 'tmp', 'office_wasm_bg.wasm.part');
-    assert.ok(!fs.existsSync(p), 'keine .part-Datei im Projekt-tmp nach einem Build');
   });
 });

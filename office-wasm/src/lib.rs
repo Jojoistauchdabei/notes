@@ -16,23 +16,7 @@
 //! Beruehrt wird kein Dateisystem, kein Netz und kein Fenster - die
 //! Upstream-Entrypoints arbeiten alle auf Byte-Slices.
 
-use serde::Serialize;
 use wasm_bindgen::prelude::*;
-
-/// Welche Dateiart erkannt wurde. Fuer den Import, damit Federwerk nicht
-/// selbst an der Endung raten muss.
-///
-/// Bewusst als JSON-String und nicht als `#[wasm_bindgen]`-Struct: wasm-bindgen
-/// verlangt fuer die Felder einer exportierten Struct `Copy`, `String` ist es
-/// nicht (E0277). Der JSON-Vertrag ist hier ohnehin der passende Weg.
-#[derive(Serialize)]
-struct Sniffed {
-    /// "docx", "xlsx", "pptx" oder "" wenn nichts passt.
-    kind: String,
-    docx: bool,
-    xlsx: bool,
-    pptx: bool,
-}
 
 /// Fehler werden als `String` gefuehrt, nicht als `JsValue`.
 ///
@@ -64,13 +48,7 @@ pub fn sniff(bytes: &[u8]) -> Result<String, String> {
     } else {
         ""
     };
-    serde_json::to_string(&Sniffed {
-        kind: kind.to_string(),
-        docx: is_docx,
-        xlsx: is_xlsx,
-        pptx: is_pptx,
-    })
-    .map_err(err)
+    Ok(serde_json::json!({ "kind": kind }).to_string())
 }
 
 /// Prueft, ob ein ZIP-Teileintrag existiert. Dafuer wird der zentrale
@@ -91,8 +69,7 @@ pub fn docx_to_json(bytes: &[u8]) -> Result<String, String> {
     serde_json::to_string(&doc).map_err(err)
 }
 
-/// JSON -> DOCX. Der Weg laeuft ueber `serde_json::Value`, damit ein von
-/// Federwerk geliefertes JSON direkt in das Dokumentmodell gespiegelt wird.
+/// JSON -> DOCX.
 #[wasm_bindgen(js_name = jsonToDocx)]
 pub fn json_to_docx(json: &str) -> Result<Vec<u8>, String> {
     let doc: wordcraft_doc::Document = serde_json::from_str(json).map_err(err)?;
@@ -170,12 +147,7 @@ mod tests {
     #[test]
     fn sniff_findet_eigenes_docx() {
         let s = sniffed(&sniff(&demo_docx()).expect("sniff"));
-        assert_eq!(s["docx"], serde_json::json!(true));
         assert_eq!(s["kind"], "docx");
-        // Regression: gridcraft_xlsx::sniff erkennt jeden ZIP als XLSX, ein
-        // DOCX kam darum als docx *und* xlsx zurueck.
-        assert_eq!(s["xlsx"], serde_json::json!(false), "DOCX darf nicht als XLSX gelten");
-        assert_eq!(s["pptx"], serde_json::json!(false), "DOCX darf nicht als PPTX gelten");
     }
 
     #[test]
@@ -186,16 +158,12 @@ mod tests {
         zip.extend_from_slice(&[0u8; 64]);
         let s = sniffed(&sniff(&zip).expect("sniff"));
         assert_eq!(s["kind"], "");
-        assert_eq!(s["xlsx"], serde_json::json!(false));
     }
 
     #[test]
     fn sniff_schweigt_bei_muell() {
         let s = sniffed(&sniff(b"kein zip, nur text").expect("sniff darf nicht paniken"));
         assert_eq!(s["kind"], "");
-        assert_eq!(s["docx"], serde_json::json!(false));
-        assert_eq!(s["xlsx"], serde_json::json!(false));
-        assert_eq!(s["pptx"], serde_json::json!(false));
     }
 
     #[test]

@@ -11,7 +11,7 @@ window.openArtCraft = async function (book) {
   const frame = host.querySelector('iframe');
   frame.title = {wordcraft:'WordCraft',gridcraft:'GridCraft',deckcraft:'DeckCraft'}[app];
   const status = host.querySelector('span');
-  let dirty = false, saving = 0, ready = false;
+  let dirty = false, saving = 0, ready = false, asking = false;
   const prefix = app + ':';
   function startupFailure(message) {
     clearTimeout(timeout);
@@ -23,8 +23,8 @@ window.openArtCraft = async function (book) {
     detail.textContent = message + ' Dein Dokument bleibt erhalten.';
     const retry = document.createElement('button');
     retry.textContent = 'Erneut versuchen';
-    retry.onclick = () => {
-      close(new Event('close'));
+    retry.onclick = async () => {
+      await close(new Event('close'));
       if (!host.isConnected) window.openArtCraft(book);
     };
     panel.append(detail, retry);
@@ -48,9 +48,15 @@ window.openArtCraft = async function (book) {
   function guard(e) {
     if (dirty || saving) { e.preventDefault(); e.returnValue = ''; }
   }
-  function close(e) {
+  async function close(e) {
     e.preventDefault();
-    if (saving || (dirty && !confirm('Ungespeicherte Änderungen verwerfen?'))) return;
+    if (saving || asking) return;
+    if (dirty) {
+      asking = true;
+      const discard = await FederwerkDialog.confirm('Ungespeicherte Änderungen verwerfen?', { okLabel: 'Verwerfen', danger: true }).catch(() => false);
+      asking = false;
+      if (!discard || saving) return;
+    }
     window.removeEventListener('message', receive);
     window.removeEventListener('beforeunload', guard);
     clearTimeout(timeout);
@@ -90,23 +96,29 @@ window.openArtCraft = async function (book) {
         download(data.name || name, data.bytes);
         return;
       }
-      const current = state.books.find(b => b.id === book.id);
+      let current = state.books.find(b => b.id === book.id);
       if (!current) return download(data.name, data.bytes);
       const raw = new Uint8Array(data.bytes);
       const parts = [];
       for (let i=0; i<raw.length; i+=32768) parts.push(String.fromCharCode(...raw.subarray(i,i+32768)));
-      current.office.artcraftBytes = btoa(parts.join(''));
-      if (data.saveAs) {
-        current.title = data.name.replace(/[\\/]/g, '-').replace(new RegExp('\\.'+ext+'$','i'), '');
-        status.textContent = current.title;
+      const artcraftBytes = btoa(parts.join(''));
+      const title = data.saveAs ? data.name.replace(/[\\/]/g, '-').replace(new RegExp('\\.'+ext+'$','i'), '') : current.title;
+      const conflict = JSON.stringify(current.office) !== loadedOffice;
+      if (conflict) {
+        // Weitere Speicherungen dieses Editors gehen in die Kopie.
+        current = book = FederwerkOfficeDoc.keepConflictCopy(current, {title, office: {...JSON.parse(loadedOffice), artcraftBytes}});
+      } else {
+        current.office.artcraftBytes = artcraftBytes;
+        current.title = title;
+        current.updatedAt = Date.now();
       }
-      current.updatedAt = Date.now();
+      loadedOffice = JSON.stringify(current.office);
       saving++;
       status.textContent = 'Speichert …';
       try {
         await GrimoireStore.saveNow(state);
         persistNow();
-        status.textContent = 'Lokal gespeichert';
+        status.textContent = conflict ? 'Neuere Fassung von einem anderen Gerät vorhanden · als Konflikt-Kopie gespeichert' : 'Lokal gespeichert';
       } catch {
         dirty = true;
         status.textContent = 'Speichern fehlgeschlagen · Kopie heruntergeladen';
@@ -115,7 +127,7 @@ window.openArtCraft = async function (book) {
     }
   }
   const name = book.title.replace(/[\\/]/g,'-') + '.' + ext;
-  let bytes;
+  let bytes, loadedOffice;
   document.body.append(host);
   host.showModal();
   host.oncancel = host.querySelector('button').onclick = close;
@@ -127,6 +139,7 @@ window.openArtCraft = async function (book) {
       return;
     }
     if (!host.isConnected) return;
+    loadedOffice = JSON.stringify(book.office);
     if (book.office.artcraftBytes) {
       bytes = Uint8Array.from(atob(book.office.artcraftBytes), c => c.charCodeAt(0));
     } else {

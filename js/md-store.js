@@ -5,10 +5,9 @@
  * ein eigener Typ (nur Quelle + Titel, keine Strokes, keine Seitenbilder) und
  * sollen nicht im Buch-Export auftauchen.
  *
- * - IndexedDB `fw-md`, Store `docs` (keyPath id, Index updatedAt).
+ * - IndexedDB `fw-md`, Store `docs` (keyPath id).
  * - localStorage als Rueckfall (privater Modus / sehr alter Browser): das
  *   5-MB-Limit gilt hier kaum, Markdown ist klein.
- * - Im Speicher (`_setForceMemory`) fuer Tests ohne Browser-DB.
  */
 var FederwerkMarkdownStore = (function () {
   'use strict';
@@ -18,28 +17,23 @@ var FederwerkMarkdownStore = (function () {
   var DOCS = 'docs';
   var LS_KEY = 'fw-md-docs-v1';
   var LS_CURRENT = 'fw-md-current';
-  var mem = new Map();
-  var forceMemory = false;
   var dbPromise = null;
-  var listeners = [];
 
   function hasIdb() {
     try { return typeof indexedDB !== 'undefined' && !!indexedDB; }
     catch (e) { return false; }
   }
-  function useDb() { return hasIdb() && !forceMemory; }
 
   function openDb() {
     if (dbPromise) return dbPromise;
-    if (!useDb()) return (dbPromise = Promise.resolve(null));
+    if (!hasIdb()) return (dbPromise = Promise.resolve(null));
     dbPromise = new Promise(function (resolve) {
       try {
         var req = indexedDB.open((globalThis.FederwerkScope?.prefix || "") + DB_NAME, DB_VER);
         req.onupgradeneeded = function () {
           var db = req.result;
           if (!db.objectStoreNames.contains(DOCS)) {
-            var os = db.createObjectStore(DOCS, { keyPath: 'id' });
-            if (os.createIndex) os.createIndex('updatedAt', 'updatedAt');
+            db.createObjectStore(DOCS, { keyPath: 'id' });
           }
         };
         req.onsuccess = function () { resolve(req.result); };
@@ -57,6 +51,17 @@ var FederwerkMarkdownStore = (function () {
     });
   }
 
+  /* Erst mit oncomplete liegt der Schreibvorgang fest: bei vollem Speicher kann
+   * die Transaktion noch nach dem Erfolg der Anfrage abbrechen. */
+  function putDb(db, doc) {
+    return new Promise(function (res, rej) {
+      var tx = db.transaction(DOCS, 'readwrite');
+      tx.oncomplete = function () { res(); };
+      tx.onabort = tx.onerror = function () { rej(tx.error); };
+      tx.objectStore(DOCS).put(doc);
+    });
+  }
+
   /* ---------- localStorage-Spiegel ---------- */
   function readLs() {
     try {
@@ -65,8 +70,12 @@ var FederwerkMarkdownStore = (function () {
       return Array.isArray(list) ? list : [];
     } catch (e) { return []; }
   }
+  /* true, wenn die Liste wirklich gespeichert ist. */
   function writeLs(list) {
-    try { (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, JSON.stringify(list)); } catch (e) { /* voll: DB traegt */ }
+    try {
+      (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, JSON.stringify(list));
+      return true;
+    } catch (e) { return false; }
   }
 
   /* ---------- reine Helfer ---------- */
@@ -102,39 +111,33 @@ var FederwerkMarkdownStore = (function () {
   }
 
   /* ---------- Lesen/Schreiben ---------- */
+  /* Datenbank und localStorage zusammenfuehren: scheitert ein Schreibvorgang in
+   * einem der beiden, liegt dort noch die alte Fassung - die neuere gilt. */
   async function list() {
-    var docs;
-    if (useDb()) {
-      var db = await openDb();
-      if (db) {
-        try { docs = await idbReq(db.transaction(DOCS, 'readonly').objectStore(DOCS).getAll()); }
-        catch (e) { docs = null; }
-      }
-      if (!docs) docs = readLs();
-    } else if (forceMemory) {
-      docs = Array.from(mem.values());
-    } else {
-      docs = readLs();
+    var docs = [];
+    var db = await openDb();
+    if (db) {
+      try { docs = await idbReq(db.transaction(DOCS, 'readonly').objectStore(DOCS).getAll()); }
+      catch (e) { /* dann localStorage */ }
     }
-    return sortDocs((docs || []).map(normalize).filter(Boolean));
+    var byId = new Map();
+    docs.concat(readLs()).map(normalize).filter(Boolean).forEach(function (doc) {
+      var known = byId.get(doc.id);
+      if (!known || doc.updatedAt > known.updatedAt) byId.set(doc.id, doc);
+    });
+    return sortDocs(Array.from(byId.values()));
   }
 
   async function get(id) {
     if (!id) return null;
-    if (useDb()) {
-      var db = await openDb();
-      if (db) {
-        try { return normalize(await idbReq(db.transaction(DOCS, 'readonly').objectStore(DOCS).get(id))); }
-        catch (e) { /* dann localStorage */ }
-      }
-      var all = readLs();
-      for (var i = 0; i < all.length; i++) if (all[i] && all[i].id === id) return normalize(all[i]);
-      return null;
+    var doc = null;
+    var db = await openDb();
+    if (db) {
+      try { doc = normalize(await idbReq(db.transaction(DOCS, 'readonly').objectStore(DOCS).get(id))); }
+      catch (e) { /* dann localStorage */ }
     }
-    if (forceMemory) return normalize(mem.get(id)) || null;
-    var ls = readLs();
-    for (var k = 0; k < ls.length; k++) if (ls[k] && ls[k].id === id) return normalize(ls[k]);
-    return null;
+    var copy = normalize(readLs().find(function (d) { return d && d.id === id; }));
+    return copy && (!doc || copy.updatedAt > doc.updatedAt) ? copy : doc;
   }
 
   async function importCopies(docs, check, signal) {
@@ -152,7 +155,7 @@ var FederwerkMarkdownStore = (function () {
       };
       tx.oncomplete = () => {
         signal.removeEventListener('abort', abort);
-        if (added.length) { writeLs(readLs().concat(added)); notify(); }
+        if (added.length) writeLs(readLs().concat(added));
         resolve(added.length);
       };
       const keys = store.getAllKeys();
@@ -169,48 +172,33 @@ var FederwerkMarkdownStore = (function () {
     });
   }
 
+  /* Wirft, wenn das Dokument nirgends gespeichert werden konnte. */
   async function put(doc) {
     var clean = normalize(doc);
     if (!clean) return null;
-    if (useDb()) {
-      var db = await openDb();
-      if (db) {
-        try {
-          await idbReq(db.transaction(DOCS, 'readwrite').objectStore(DOCS).put(clean));
-          /* Spiegel pflegen: ohne IndexedDB (oder nach einem Datenbank-Reset)
-           * waeren die Dokumente sonst weg. Fehlschlaege sind erlaubt. */
-          var all = readLs().filter(function (d) { return d && d.id !== clean.id; });
-          all.push(clean);
-          writeLs(all);
-          notify();
-          return clean;
-        } catch (e) { /* auf localStorage zurueckfallen */ }
-      }
-    } else if (forceMemory) {
-      mem.set(clean.id, clean);
-      notify();
-      return clean;
+    var saved = false;
+    var db = await openDb();
+    if (db) {
+      try { await putDb(db, clean); saved = true; }
+      catch (e) { /* auf localStorage zurueckfallen */ }
     }
-    var list2 = readLs().filter(function (d) { return d && d.id !== clean.id; });
-    list2.push(clean);
-    writeLs(list2);
-    notify();
+    /* Spiegel pflegen: ohne IndexedDB (oder nach einem Datenbank-Reset)
+     * waeren die Dokumente sonst weg. Steht das Dokument schon in der
+     * Datenbank, darf der Spiegel fehlschlagen. */
+    var all = readLs().filter(function (d) { return d && d.id !== clean.id; });
+    all.push(clean);
+    if (!writeLs(all) && !saved) throw new Error('Der Browser-Speicher ist voll oder gesperrt.');
     return clean;
   }
 
   async function remove(id) {
     if (!id) return false;
-    if (useDb()) {
-      var db = await openDb();
-      if (db) {
-        try { await idbReq(db.transaction(DOCS, 'readwrite').objectStore(DOCS).delete(id)); } catch (e) { /* ignore */ }
-      }
-    } else if (forceMemory) {
-      mem.delete(id);
+    var db = await openDb();
+    if (db) {
+      try { await idbReq(db.transaction(DOCS, 'readwrite').objectStore(DOCS).delete(id)); } catch (e) { /* ignore */ }
     }
     writeLs(readLs().filter(function (d) { return d && d.id !== id; }));
     if (currentId() === id) setCurrentId(null);
-    notify();
     return true;
   }
 
@@ -220,14 +208,6 @@ var FederwerkMarkdownStore = (function () {
     await put(doc);
     setCurrentId(doc.id);
     return doc;
-  }
-
-  async function rename(id, title) {
-    var doc = await get(id);
-    if (!doc) return null;
-    doc.title = String(title == null ? '' : title).slice(0, 200);
-    doc.updatedAt = Date.now();
-    return put(doc);
   }
 
   async function duplicate(id) {
@@ -246,12 +226,6 @@ var FederwerkMarkdownStore = (function () {
       if (id) (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_CURRENT, String(id));
       else (globalThis.FederwerkScope?.storage || localStorage).removeItem(LS_CURRENT);
     } catch (e) { /* ignore */ }
-    notify();
-  }
-
-  function subscribe(fn) { if (typeof fn === 'function') listeners.push(fn); }
-  function notify() {
-    listeners.slice().forEach(function (fn) { try { fn(); } catch (e) { /* ein Abonnent darf die anderen nicht blockieren */ } });
   }
 
   /* Beim Start: ein Dokument anlegen, wenn noch keins existiert (leeres
@@ -304,20 +278,14 @@ var FederwerkMarkdownStore = (function () {
     get: get,
     put: put,
     create: create,
-    rename: rename,
     duplicate: duplicate,
     remove: remove,
     currentId: currentId,
     setCurrentId: setCurrentId,
-    subscribe: subscribe,
-    welcome: WELCOME,
     _internals: {
       normalize: normalize,
       sortDocs: sortDocs,
-      makeDoc: makeDoc,
-      newId: newId,
-      _setForceMemory: function (v) { forceMemory = !!v; },
-      _reset: function () { mem.clear(); dbPromise = null; listeners.length = 0; }
+      _reset: function () { dbPromise = null; }
     }
   };
 })();

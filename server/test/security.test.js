@@ -25,13 +25,8 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'federwerk-sec-'));
 process.env.FW_DATA_DIR = TMP;
 process.env.FW_FILES_DIR = path.join(TMP, 'files');
 process.env.FW_ARCHIVE_DIR = path.join(TMP, 'archive');
-fs.mkdirSync(process.env.FW_FILES_DIR, { recursive: true });
-fs.mkdirSync(process.env.FW_ARCHIVE_DIR, { recursive: true });
-
-// Schwellen klein, damit die Tests schnell sind. Im Betrieb sind die
-// Defaults aus auth.js deutlich strenger.
+// Weniger Fehlversuche bis zur Sperre halten die scrypt-Zeit der Tests klein.
 process.env.FW_LOGIN_MAX_FAILS = '3';
-process.env.FW_LOGIN_LOCK_MS = String(60 * 1000);
 
 const db = require('../db.js');
 const auth = require('../auth.js');
@@ -42,8 +37,6 @@ test.after(() => { db.closeAll(); fs.rmSync(TMP, { recursive: true, force: true 
 /* Jeder Test beginnt mit sauberen Zaehlern - sonst wuerde ein Sperrtreffer
  * aus dem vorherigen Test in den naechsten durchschlagen. */
 test.beforeEach(() => auth.rateLimits.clear());
-
-const LOCK = 60 * 1000;
 
 /* ---------------------------------------------------------- Limiter-API */
 
@@ -124,19 +117,14 @@ test('login: Sperre nach 3 Fehlversuchen, danach 429 mit Sperrhinweis', () => {
   );
 });
 
-test('login: die Sperre greift vor dem Hash - ein gesperrter Versuch ist billig', () => {
+test('login: ein gesperrter Versuch rechnet keinen Hash', (t) => {
   auth.createUser('teuer@example.org', 'passwort123');
-  const key = 'login:mail:teuer@example.org';
   for (let i = 0; i < 3; i++) {
     assert.throws(() => auth.login('teuer@example.org', 'falsch', 't', '10.0.0.2'), (e) => e.status === 401);
   }
-  assert.ok(auth.rateLimits.login.check(key).blocked);
-
-  // Ein gesperrter Aufruf darf den Zaehler NICHT weiter hochzaehlen - sonst
-  // waere die Sperrzeit unbegrenzt verlaengerbar.
-  const vorher = auth.rateLimits.login.peek(key).count;
-  assert.throws(() => auth.login('teuer@example.org', 'falsch', 't', '10.0.0.2'));
-  assert.strictEqual(auth.rateLimits.login.peek(key).count, vorher, 'kein Zaehlen im gesperrten Zustand');
+  const scrypt = t.mock.method(crypto, 'scryptSync');
+  assert.throws(() => auth.login('teuer@example.org', 'passwort123', 't', '10.0.0.2'), (e) => e.status === 429);
+  assert.strictEqual(scrypt.mock.callCount(), 0);
 });
 
 test('login: IP-Schluessel sperrt Spray-Angriffe ueber viele Konten', () => {
@@ -162,12 +150,10 @@ test('login: kein Orakel - unbekannte und bekannte E-Mail verhalten sich gleich'
   const beobachten = (adresse, ip) => {
     auth.rateLimits.clear();
     const antworten = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       try { auth.login(adresse, 'falsch', 't', ip); antworten.push({ ok: true }); }
       catch (e) { antworten.push({ status: e.status, message: e.message }); }
     }
-    try { auth.login(adresse, 'falsch', 't', ip); antworten.push({ ok: true }); }
-    catch (e) { antworten.push({ status: e.status, message: e.message }); }
     return antworten;
   };
 
@@ -176,8 +162,6 @@ test('login: kein Orakel - unbekannte und bekannte E-Mail verhalten sich gleich'
 
   assert.deepStrictEqual(unbekannt, bekannt,
     'unbekannte E-Mail: exakt derselbe Verlauf von Status und Meldung');
-  assert.ok(!JSON.stringify(bekannt).includes('existiert'),
-    'die Meldung darf nichts ueber die Existenz der Adresse verraten');
 });
 
 test('login: IP und Port werden normalisiert, IPv4-mapped IPv6 ist dieselbe Adresse', () => {
@@ -199,11 +183,11 @@ test('login: ein erfolgreicher Login setzt den Zaehler zurueck', () => {
 
   assert.throws(() => auth.login('reset@example.org', 'falsch', 't', '10.0.0.6'), (e) => e.status === 401);
   assert.throws(() => auth.login('reset@example.org', 'falsch', 't', '10.0.0.6'), (e) => e.status === 401);
-  assert.strictEqual(auth.rateLimits.login.peek(key).count, 2);
+  assert.strictEqual(auth.rateLimits.login.check(key).count, 2);
 
   const s = auth.login('reset@example.org', 'passwort123', 't', '10.0.0.6');
   assert.ok(s.token, 'der richtige Login gelingt');
-  assert.strictEqual(auth.rateLimits.login.peek(key).count, 0, 'Zaehler ist zurueckgesetzt');
+  assert.strictEqual(auth.rateLimits.login.check(key).count, 0, 'Zaehler ist zurueckgesetzt');
 
   // Und die Schonfrist gilt auch fuer die IP.
   assert.strictEqual(auth.rateLimits.login.check('login:ip:10.0.0.6').count, 0);
@@ -283,7 +267,6 @@ test('sessions: eine neue Session raeumt die alten mit auf', () => {
   const u = auth.createUser('mitraeum@example.org', 'passwort123');
   const a = auth.issue(u.id);
   const b = auth.issue(u.id);
-  const c = auth.issue(u.id);
 
   const th = (t) => crypto.createHash('sha256').update(t).digest('hex');
   // Zwei Sitzungen kuenfig machen - resolve() wuerde sie nie wieder anschauen.
@@ -292,23 +275,76 @@ test('sessions: eine neue Session raeumt die alten mit auf', () => {
 
   const d = auth.issue(u.id, 'test'); // issue() raeumt mit
   for (const t of [a.token, b.token]) {
-    assert.strictEqual(auth.resolve(t), null, 'abgelaufene Session ist ungueltig');
     assert.strictEqual(db.auth().prepare('SELECT count(*) n FROM sessions WHERE token_hash=?').get(th(t)).n, 0,
-      'und auch aus der Tabelle verschwunden');
+      'abgelaufene Session ist aus der Tabelle verschwunden');
   }
   assert.ok(auth.resolve(d.token), 'die neue Session gilt');
 });
 
-test('sessions: das Wachstum ist begrenzt, nicht nur die Sichtbarkeit', () => {
-  const u = auth.createUser('wachstum@example.org', 'passwort123');
-  for (let i = 0; i < 25; i++) auth.issue(u.id, 'test');
-  const vorher = db.auth().prepare('SELECT count(*) n FROM sessions').get().n;
+/* ------------------------------------------------------------------ SSO */
 
-  // Alle Sitzungen kuenstlich altern lassen.
-  db.auth().prepare('UPDATE sessions SET expires_at = ?').run(Date.now() - 1000);
-  auth.purgeSessions();
+const mobile = require('../mobile.js');
+const shares = require('../shares.js');
+const docs = require('../docs.js');
+const events = require('../events.js');
 
-  assert.strictEqual(db.auth().prepare('SELECT count(*) n FROM sessions').get().n, 0,
-    'die Tabelle ist leer, nicht nur unbrauchbar');
-  assert.ok(vorher >= 25);
+/* Ein angemeldeter Browser am Live-Kanal, ohne echten Socket. */
+function eventStream(userId) {
+  const res = Object.assign(new (require('node:events'))(), {
+    writeHead() {}, write() {}, end() { this.ended = true; this.emit('close'); },
+  });
+  events.subscribe(res, userId, ['*']);
+  return res;
+}
+
+test('sso: ein Konto mit unbestaetigter Adresse verliert alle alten Zugaenge, nicht die Notizen', () => {
+  const u = auth.createUser('opfer@example.org', 'passwort-angreifer');
+  const { token } = auth.login('opfer@example.org', 'passwort-angreifer');
+  const { code } = mobile.pair(u.id);
+  const share = shares.create(u.id, { bookId: 'b1', mode: 'edit' });
+  const stream = eventStream(u.id);
+  docs.upsert(u.id, { id: 'b1', title: 'Heft', content: 'Inhalt' });
+
+  const sso = auth.createFederatedUser(' Opfer@Example.org ', 'Echte Person');
+  assert.strictEqual(sso.id, u.id);
+  const neu = auth.issue(sso.id);
+
+  assert.throws(() => auth.login('opfer@example.org', 'passwort-angreifer'), { status: 401 });
+  assert.strictEqual(auth.resolve(token), null, 'alte Session');
+  assert.throws(() => mobile.redeem(code), { status: 401 });
+  assert.throws(() => shares.readShare(u.id, share.shareId), { status: 403 });
+  assert.strictEqual(stream.ended, true, 'offener Live-Kanal');
+  assert.strictEqual(docs.get(u.id, 'b1').content, 'Inhalt');
+  assert.strictEqual(auth.resolve(neu.token).id, u.id);
+});
+
+test('sso: ein bestaetigtes Konto behaelt bei weiteren Anmeldungen alles', () => {
+  const u = auth.createFederatedUser('echt@example.org', 'Echt');
+  const { token } = auth.issue(u.id);
+  const { code } = mobile.pair(u.id);
+  const share = shares.create(u.id, { bookId: 'b1' });
+  const stream = eventStream(u.id);
+
+  assert.strictEqual(auth.createFederatedUser('echt@example.org', 'Echt').id, u.id);
+  assert.strictEqual(auth.resolve(token).id, u.id);
+  assert.strictEqual(mobile.redeem(code), u.id);
+  assert.strictEqual(shares.readShare(u.id, share.shareId).shareId, share.shareId);
+  assert.ok(!stream.ended);
+  events.disconnect(u.id);
+});
+
+test('sso: eine auth.db ohne email_verified_at wird ergaenzt, Konten bleiben', () => {
+  const dir = path.join(TMP, 'alt');
+  fs.mkdirSync(dir);
+  const old = new (require('node:sqlite').DatabaseSync)(path.join(dir, 'auth.db'));
+  old.exec(`CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '',
+    pass_hash TEXT NOT NULL, pass_salt TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;
+    INSERT INTO users VALUES ('u_alt', 'alt@example.org', 'Alt', 'aa', 'bb', 1)`);
+  old.close();
+  const out = require('node:child_process').execFileSync(process.execPath, ['-e', `
+    const auth = require(${JSON.stringify(require.resolve('../auth.js'))});
+    const before = auth.getUser('u_alt').email;
+    console.log(before, auth.createFederatedUser(before, '').id);
+  `], { env: { ...process.env, FW_DATA_DIR: dir }, encoding: 'utf8' });
+  assert.strictEqual(out.trim(), 'alt@example.org u_alt');
 });

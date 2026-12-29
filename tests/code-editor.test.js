@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../code/editor.js'), 'utf8');
 
-function editorFixture(handoff = null, prefix = 'guest:', store = new Map(), showDirectoryPicker) {
+function editorFixture(handoff = null, prefix = 'guest:', store = new Map(), showDirectoryPicker, confirm) {
   const elements = new Map(), workers = [];
   function element() {
     const e = { textContent: '', disabled: false, childNodes: [], style: {},
@@ -18,7 +18,7 @@ function editorFixture(handoff = null, prefix = 'guest:', store = new Map(), sho
   const editor = { setModel(m) { modelSelections++; model = m; }, getModel() { return model; }, getValue() { return model.source; }, focus() {}, addCommand() {} };
   const amdRequire = (_, ready) => ready(); amdRequire.config = () => {};
   const location = new URL('http://127.0.0.1/code/index.html' + (handoff ? '?handoff=sample' : ''));
-  vm.runInNewContext(source, { URL, URLSearchParams, location, showDirectoryPicker, window: { ...(showDirectoryPicker ? { showDirectoryPicker } : {}), FederwerkScope: {prefix, active: () => true}, addEventListener(type, fn) { if (type === 'beforeunload') editor.leave = fn; } }, require: amdRequire,
+  vm.runInNewContext(source, { URL, URLSearchParams, location, showDirectoryPicker, FederwerkDialog: { confirm }, window: { ...(showDirectoryPicker ? { showDirectoryPicker } : {}), FederwerkScope: {prefix, active: () => true}, addEventListener(type, fn) { if (type === 'beforeunload') editor.leave = fn; } }, require: amdRequire,
     document: { getElementById: get, createElement: element }, localStorage: { getItem() { return null; } },
     sessionStorage: { getItem(key) { return key.startsWith('federwerk-code-open-') ? JSON.stringify(handoff) : store.get(key); },
       setItem(key, value) { store.set(key, value); }, removeItem(key) { store.delete(key); } },
@@ -170,4 +170,38 @@ test('fallback folder picker shows unsupported files even when none can open', a
   ]}});
   const entry = page.get('tree').childNodes.find(item => item.title === 'demo/data.xyz');
   assert.equal(entry?.disabled, true);
+});
+
+test('discard and opening another folder wait for the answer and keep the draft on cancel', async () => {
+  const answers = [];
+  const folder = { name: 'Demo', async *entries() {} };
+  const page = editorFixture(null, 'guest:', new Map(), async () => folder,
+    () => new Promise(resolve => answers.push(resolve)));
+  const model = page.editor.getModel(), original = model.getValue();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  model.setValue('draft');
+
+  let action = page.get('discard').click();
+  assert.equal(model.getValue(), 'draft');
+  answers.shift()(false);
+  await action;
+  assert.equal(model.getValue(), 'draft');
+
+  action = page.get('openFolder').click();
+  await settle();
+  answers.shift()(false);
+  await action;
+  assert.equal(page.editor.getModel(), model);
+
+  action = page.get('discard').click();
+  answers.shift()(true);
+  await action;
+  assert.equal(model.getValue(), original);
+
+  model.setValue('draft');
+  action = page.get('openFolder').click();
+  await settle();
+  answers.shift()(true);
+  await action;
+  assert.equal(page.editor.getModel(), null);
 });

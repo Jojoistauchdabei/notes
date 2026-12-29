@@ -72,6 +72,15 @@ describe('folders/os-baum', () => {
     assert.ok(names.indexOf('b-kind') > names.indexOf('Z'));
   });
 
+  test('sortTree hält Kinder direkt unter ihrem Parent', () => {
+    const folders = [];
+    const a = F.createFolder(folders, 'a');
+    F.createFolder(folders, 'ab');
+    F.createFolder(folders, 'z', a.id);
+    F.sortTree(folders);
+    assert.deepEqual(folders.map(f => f.name), ['a', 'z', 'ab']);
+  });
+
   test('deleteFolder löscht Teilbaum, Bücher -> Unsortiert', () => {
     const { folders, a, b, c } = mk();
     const state = {
@@ -87,7 +96,7 @@ describe('folders/os-baum', () => {
     assert.deepEqual(state.books.map(x => x.folderId), [null, null, null]);
   });
 
-  test('filterBooksTree + countSubtree + folderPathName', () => {
+  test('filterBooksTree + countSubtree', () => {
     const { folders, a, b } = mk();
     const books = [
       { id: '1', folderId: a.id },
@@ -106,8 +115,6 @@ describe('folders/os-baum', () => {
     assert.equal(cnt.byId[b.id], 1);
     assert.equal(cnt.unsorted, 1);
     assert.equal(cnt.all, 3);
-    // Pfad-Label
-    assert.equal(F.folderPathName(folders, b.id), 'Arbeit / Uni');
   });
 
   test('ensureFolders heilt Zyklen + Geister-Eltern', () => {
@@ -124,11 +131,9 @@ describe('folders/os-baum', () => {
     const byId = Object.fromEntries(s.folders.map(f => [f.id, f]));
     assert.equal(byId.z.parentId, null);
     assert.equal(byId.s.parentId, null);
-    // Zyklus x<->y aufgebrochen: mindestens einer ist Wurzel, Kette terminiert
-    const chain = F.getPath(s.folders, 'x');
-    assert.ok(chain.length >= 1 && chain.length <= 2);
-    // isDescendant darf bei Zyklen nicht hängen
-    assert.equal(typeof F.isDescendant(s.folders, 'x', 'y'), 'boolean');
+    // Der Zyklus x<->y wird an genau einer Stelle getrennt.
+    assert.equal(byId.x.parentId, null);
+    assert.equal(byId.y.parentId, 'x');
   });
 
   test('toMirror/fromMirror/mergeFolders syncen parentId', () => {
@@ -139,5 +144,6 @@ describe('folders/os-baum', () => {
     assert.equal(back.find(f => f.id === b.id).parentId, b.parentId);
     const merged = F.mergeFolders([], mirror);
     assert.equal(merged.find(f => f.id === b.id).parentId, b.parentId);
+    assert.equal(merged.find(f => f.id === b.id).name, b.name);
   });
 });

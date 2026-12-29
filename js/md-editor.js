@@ -48,15 +48,14 @@
   function renderLive() {
     var box = editable();
     if (!box || !state.doc) return;
-    box.innerHTML = md() ? md().render(state.doc.source, { editable: true })
-      : '<p class="md-plain">' + escapeHtml(state.doc.source) + '</p>';
+    box.innerHTML = md().render(state.doc.source, { editable: true });
     box.classList.toggle('md-empty', !state.doc.source.trim());
     updateActiveBlock();
   }
 
   function renderPreview() {
     var box = previewBox();
-    if (!box || !state.doc || !md()) return;
+    if (!box || !state.doc) return;
     box.innerHTML = md().render(state.doc.source, { editable: false });
     /* Anker nur im Editier-Modus vergibt - hier nachziehen, damit die
      * Gliederung in der Leseansicht ebenfalls springen kann. */
@@ -88,7 +87,7 @@
 
   /* ---------- Quelle aus der Live-DOM lesen ---------- */
   function capture() {
-    if (state.mode !== 'live' || !state.doc || !md()) return;
+    if (state.mode !== 'live' || !state.doc) return;
     var box = editable();
     if (!box) return;
     var next;
@@ -97,7 +96,6 @@
     if (next === state.doc.source) return;
     state.doc.source = next;
     markDirty();
-    renderStats();
     renderOutline();
     scheduleSave();
   }
@@ -117,19 +115,29 @@
     state.saveTimer = setTimeout(function () { save(); }, 700);
   }
 
+  /* false: das Dokument ist nicht gespeichert und bleibt als geaendert markiert. */
   async function save() {
-    if (!state.doc || !store()) return;
+    if (!state.doc) return true;
     clearTimeout(state.saveTimer);
-    state.doc.updatedAt = Date.now();
+    var doc = state.doc, source = doc.source, title = doc.title;
+    doc.updatedAt = Date.now();
     try {
-      await store().put(state.doc);
-      state.dirty = false;
-      state.lastSavedAt = state.doc.updatedAt;
-      renderStats();
-      renderDocList();
+      await store().put(doc);
     } catch (e) {
       setStatus('Speichern fehlgeschlagen: ' + (e && e.message ? e.message : e));
+      return false;
     }
+    // Die Liste stammt evtl. aus dem Speicher: ihre alte Kopie ersetzen, sonst
+    // oeffnet ein spaeterer Klick den Stand vor dem Speichern.
+    state.docs = state.docs.map(function (d) { return d.id === doc.id ? doc : d; });
+    // Waehrend des Speicherns kann weitergetippt worden sein.
+    if (state.doc === doc && doc.source === source && doc.title === title) {
+      state.dirty = false;
+      state.lastSavedAt = doc.updatedAt;
+    }
+    renderStats();
+    renderDocList();
+    return true;
   }
 
   /* ---------- Cursor: Blockindex + Textoffset ---------- */
@@ -202,12 +210,11 @@
   }
 
   /* Neu rendern, ohne den Cursor zu verlieren. */
-  function rerender(keepCaret) {
+  function rerender() {
     if (state.mode !== 'live') return;
-    var mark = keepCaret === false ? null : caretMark();
+    var mark = caretMark();
     renderLive();
     if (mark) restoreCaret(mark);
-    else if (keepCaret === false) { /* Position egal */ }
   }
 
   /* ---------- Marker nur im aktiven Block zeigen ---------- */
@@ -228,11 +235,11 @@
   /* ---------- Dokumente ---------- */
   async function openDoc(doc) {
     if (!doc) return;
-    if (state.dirty) await save();
-    if (state.doc) capture();
-    state.doc = doc;
+    capture();
+    if (state.dirty && !(await save())) return;
+    state.doc = docById(doc.id) || doc;
     state.dirty = false;
-    if (store()) store().setCurrentId(doc.id);
+    store().setCurrentId(doc.id);
     try { if (location.hash.slice(1) !== doc.id) history.replaceState(null, '', '#' + doc.id); } catch (e) { /* ignore */ }
     paintAll();
     updateModeButtons();
@@ -240,16 +247,17 @@
   }
 
   async function newDoc(title, source) {
-    if (!store()) return null;
-    if (state.dirty) await save();
-    var doc = await store().create(title || 'Ohne Titel', source || '');
+    capture();
+    if (state.dirty && !(await save())) return null;
+    var doc;
+    try { doc = await store().create(title || 'Ohne Titel', source || ''); }
+    catch (e) { setStatus('Anlegen fehlgeschlagen: ' + (e && e.message ? e.message : e)); return null; }
     await refreshDocs();
     await openDoc(doc);
     return doc;
   }
 
   async function refreshDocs() {
-    if (!store()) return;
     state.docs = await store().list();
   }
 
@@ -268,8 +276,7 @@
     if (!name) return;
     var hit = docByTitle(name);
     if (hit) { await openDoc(hit); return; }
-    await newDoc(name, '# ' + name + '\n\n');
-    setStatus('Neues Dokument "' + name + '" angelegt.');
+    if (await newDoc(name, '# ' + name + '\n\n')) setStatus('Neues Dokument "' + name + '" angelegt.');
   }
 
   /* ---------- Seitenleiste ---------- */
@@ -313,7 +320,7 @@
 
   function renderOutline() {
     var box = el('mdOutline');
-    if (!box || !state.doc || !md()) return;
+    if (!box || !state.doc) return;
     var heads = md().outline(state.doc.source);
     if (!heads.length) {
       box.innerHTML = '<div class="md-outline-empty">Keine Überschriften.</div>';
@@ -327,7 +334,7 @@
 
   function renderStats() {
     var box = el('mdStats');
-    if (!box || !state.doc || !md()) return;
+    if (!box || !state.doc) return;
     var s = md().stats(state.doc.source);
     var when = state.dirty ? 'ungesichert…' : (state.lastSavedAt ? 'gesichert ' + timeAgo(state.lastSavedAt) : 'gesichert');
     box.innerHTML = '<span>' + s.words + ' Wörter</span>'
@@ -456,17 +463,11 @@
   async function askLink(kind) {
     var r = selectionRange();
     var text = r ? r.toString() : '';
-    var d = dlg();
-    var target = '';
-    if (d && d.prompt) {
-      target = await d.prompt(
-        kind === 'wiki' ? 'Wikilink-Ziel (Notizname)' : 'Link-Adresse (https://…)',
-        kind === 'wiki' ? text : 'https://',
-        { title: kind === 'wiki' ? 'Wikilink' : 'Link', placeholder: kind === 'wiki' ? 'Notizname' : 'https://beispiel.de' }
-      ).catch(function () { return null; });
-    } else {
-      target = window.prompt(kind === 'wiki' ? 'Wikilink-Ziel:' : 'Link-Adresse:', kind === 'wiki' ? text : 'https://');
-    }
+    var target = await dlg().prompt(
+      kind === 'wiki' ? 'Wikilink-Ziel (Notizname)' : 'Link-Adresse (https://…)',
+      kind === 'wiki' ? text : 'https://',
+      { title: kind === 'wiki' ? 'Wikilink' : 'Link', placeholder: kind === 'wiki' ? 'Notizname' : 'https://beispiel.de' }
+    ).catch(function () { return null; });
     if (target == null) return;
     target = String(target).trim();
     if (!target) return;
@@ -541,29 +542,18 @@
 
   async function importFiles(files) {
     var list = Array.prototype.slice.call(files || []);
-    if (!list.length || !store()) return;
-    var made = [];
+    if (!list.length) return;
+    var made = [], failed = [];
     for (var i = 0; i < list.length; i++) {
       var file = list[i];
-      var text = '';
-      try { text = await file.text(); }
-      catch (e) {
-        try {
-          text = await new Promise(function (res, rej) {
-            var fr = new FileReader();
-            fr.onload = function () { res(String(fr.result || '')); };
-            fr.onerror = function () { rej(fr.error); };
-            fr.readAsText(file);
-          });
-        } catch (e2) { text = ''; }
-      }
-      var title = md() ? md().titleFromSource(text) : safeName(file.name);
-      if (!title) title = safeName(file.name);
-      made.push(await store().create(title, text));
+      try {
+        var text = await file.text();
+        made.push(await store().create(md().titleFromSource(text) || safeName(file.name), text));
+      } catch (e) { failed.push(file.name); }
     }
     await refreshDocs();
     if (made.length) await openDoc(made[made.length - 1]);
-    setStatus(made.length + ' Datei(en) importiert.');
+    setStatus(made.length + ' Datei(en) importiert.' + (failed.length ? ' Nicht importiert: ' + failed.join(', ') : ''));
   }
 
   /* ---------- Tastatur ---------- */
@@ -603,15 +593,7 @@
   }
 
   /* ---------- Ereignisse ---------- */
-  var wired = false;
-
   function wire() {
-    /* Idempotent: boot() darf mehrfach laufen (DOMContentLoaded + manueller
-     * Aufruf im Test), sonst waere jeder Listener doppelt registriert und
-     * z. B. ein Klick auf ein Aufgaben-Kaestchen wuerde den Zustand zweimal
-     * weiterschalten. */
-    if (wired) return;
-    wired = true;
     var box = editable();
     if (box) {
       box.addEventListener('input', function () { captureSoon(); });
@@ -626,7 +608,7 @@
         /* Markdown-Paste soll Markdown bleiben (und damit live werden),
          * Fliesstext soll Fliesstext bleiben. */
         if (/(\n\s*\n)|(^#{1,6}\s)|(\*\*)|(\[\[)|(^\s*[-*+]\s)/m.test(text)) {
-          insertHtml(md() ? md().render(text, { editable: true }) : escapeHtml(text).replace(/\n/g, '<br>'));
+          insertHtml(md().render(text, { editable: true }));
         } else {
           insertHtml(escapeHtml(text).replace(/\n/g, '<br>'));
         }
@@ -649,10 +631,9 @@
     var src = sourceBox();
     if (src) {
       src.addEventListener('input', function () {
-        if (!state.doc) return;
+        if (!state.doc || state.mode !== 'source') return;
         state.doc.source = src.value;
         markDirty();
-        renderStats();
         renderOutline();
         scheduleSave();
       });
@@ -809,7 +790,6 @@
     var box = editable();
     if (!box) return;
     var target = id ? box.querySelector('[id="' + String(id).replace(/"/g, '') + '"]') : null;
-    if (!target && state.mode === 'source') target = null;
     if (target) {
       target.scrollIntoView({ block: 'start', behavior: 'smooth' });
       try {
@@ -826,7 +806,7 @@
   }
 
   async function renameDoc() {
-    if (!state.doc || !dlg()) return;
+    if (!state.doc) return;
     var name = await dlg().prompt('Neuer Titel', state.doc.title, { title: 'Umbenennen' }).catch(function () { return null; });
     if (name == null) return;
     name = String(name).trim();
@@ -839,24 +819,30 @@
   }
 
   async function duplicateDoc() {
-    if (!state.doc || !store()) return;
-    if (state.dirty) await save();
-    var copy = await store().duplicate(state.doc.id);
+    if (!state.doc) return;
+    capture();
+    if (state.dirty && !(await save())) return;
+    var copy;
+    try { copy = await store().duplicate(state.doc.id); }
+    catch (e) { setStatus('Duplizieren fehlgeschlagen: ' + (e && e.message ? e.message : e)); return; }
     await refreshDocs();
     if (copy) await openDoc(copy);
   }
 
   async function deleteDoc() {
-    if (!state.doc || !store()) return;
-    var ok = dlg()
-      ? await dlg().confirm('"' + state.doc.title + '" endgültig löschen?', { title: 'Löschen', danger: true }).catch(function () { return false; })
-      : window.confirm('Wirklich löschen?');
+    if (!state.doc) return;
+    var ok = await dlg().confirm('"' + state.doc.title + '" endgültig löschen?', { title: 'Löschen', danger: true }).catch(function () { return false; });
     if (!ok) return;
-    var rest = state.docs.filter(function (d) { return d.id !== state.doc.id; });
-    await store().remove(state.doc.id);
-    await refreshDocs();
+    // Loslassen, sonst legt ein noch ausstehendes Speichern das Dokument neu an.
+    var id = state.doc.id;
+    clearTimeout(state.captureTimer);
+    clearTimeout(state.saveTimer);
+    state.doc = null;
     state.dirty = false;
-    await openDoc(state.docs[0] || await newDoc());
+    await store().remove(id);
+    await refreshDocs();
+    if (state.docs[0]) await openDoc(state.docs[0]);
+    else await newDoc();
   }
 
   /* ---------- Start ---------- */
@@ -879,17 +865,18 @@
     var doc = (hashId && docById(hashId)) || (store().currentId() && docById(store().currentId())) || null;
     if (!doc) {
       try { doc = await store().init(); }
-      catch (e) { doc = await newDoc('Ohne Titel', '# Neues Dokument\n\n'); }
+      catch (e) {
+        // Ohne Speicher trotzdem schreiben lassen; save() meldet jeden Fehlschlag.
+        var now = Date.now();
+        doc = { id: 'm' + now.toString(36), title: 'Ohne Titel', source: '# Neues Dokument\n\n', createdAt: now, updatedAt: now };
+      }
     }
     await refreshDocs();
-    await openDoc(doc || state.docs[0]);
+    await openDoc(doc);
     setMode('live');
     setStatus('Bereit.');
   }
 
-  if (typeof window !== 'undefined') {
-    window.FederwerkMdEditor = { boot: boot, state: state, save: save, setMode: setMode, renderAll: paintAll };
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-    else boot();
-  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
 })();

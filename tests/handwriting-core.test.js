@@ -8,7 +8,6 @@ function page(strokes) { return { id: 'p1', strokes }; }
 test('handwriting-core: Signatur ist stabil und reagiert auf Strichänderungen', () => {
   const p1 = page([{ points: [{ x: 1.2, y: 3.4 }, { x: 5.6, y: 7.8 }] }]);
   const p2 = JSON.parse(JSON.stringify(p1));
-  assert.equal(H.signature(p1), H.signature(p1));
   assert.equal(H.signature(p1), H.signature(p2));
   p2.strokes[0].points[1].x = 5.9;
   assert.notEqual(H.signature(p1), H.signature(p2));

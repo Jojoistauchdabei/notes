@@ -1,15 +1,10 @@
 /* Federwerk: Client-Transport fuer den eigenen Server (server/).
  *
- * Ersetzt die bisherige Appwrite-Schicht. Zwei Dinge fallen weg:
+ * Die Session steckt in einem HttpOnly-Cookie, das der Browser von selbst
+ * anhaengt - deshalb gibt es hier nichts an Auth-Headern zu setzen.
  *
- * - das Session-Secret im localStorage samt X-Appwrite-Session-Header. Jetzt
- *   ein HttpOnly-Cookie; der Browser haengt es von selbst an. Genau deshalb
- *   gibt es hier keine authHeaders()-Funktion mehr - es gibt nichts zu setzen.
- * - der Cookie-Fallback (X-Fallback-Cookies) fuer den Tauri-WebView, der
- *   Third-Party-Cookies verliert. Auf eigenem Origin faellt das weg.
- *
- * Und eines kommt dazu: der Pfad ist meistens leer, also Same-Origin. Das
- * ist Absicht - dadurch greifen die Service-Worker-Regeln aus sw.js auch fuer
+ * Der Pfad ist meistens leer, also Same-Origin. Das ist Absicht - dadurch
+ * greifen die Service-Worker-Regeln aus sw.js auch fuer
  * die API, und der Browser schickt das Cookie ohne Sonderbehandlung mit.
  *
  * Konfiguration: leer = gleicher Origin. Ueberschreiben mit
@@ -26,32 +21,13 @@
     let base = '';
     try {
       const q = new URLSearchParams(location.search).get('api');
-      if (q) { base = q; try { lsSet({ base: q }); } catch { /* ignore */ } }
+      if (q) { base = q; try { localStorage.setItem(CFG_KEY, JSON.stringify({ base: q })); } catch { /* ignore */ } }
       else {
-        const raw = lsGet(null);
+        const raw = JSON.parse(localStorage.getItem(CFG_KEY));
         if (raw && raw.base) base = String(raw.base);
       }
-    } catch { /* location nicht verfuegbar (Node-Tests) */ }
+    } catch { /* Speicher gesperrt oder defekt, location fehlt (Node-Tests) */ }
     return { base: String(base || '').replace(/\/+$/, '') };
-  }
-
-  // Injizierbarer Speicher fuer Tests - wie im Rest des Repos.
-  let lsBackend = null;
-  function ls() {
-    if (lsBackend) return lsBackend;
-    try { if (typeof localStorage !== 'undefined') return localStorage; } catch { /* ignore */ }
-    return null;
-  }
-  function lsGet(fallback) {
-    const s = ls();
-    if (!s) return fallback;
-    try { const v = s.getItem(CFG_KEY); return v == null ? fallback : JSON.parse(v); }
-    catch { return fallback; }
-  }
-  function lsSet(val) {
-    const s = ls();
-    if (!s) return;
-    try { s.setItem(CFG_KEY, JSON.stringify(val)); } catch { /* ignore */ }
   }
 
   /* Ein Aufruf. Wirft bei Fehlern ein Error mit .status, damit die Aufrufer
@@ -74,9 +50,9 @@
     return r;
   }
 
-  async function call(method, path, body, opts = {}) {
+  async function call(method, path, body, { strictJson = false, headers: extra } = {}) {
     const { base } = cfg();
-    const headers = {};
+    const headers = { ...extra };
     let payload;
     if (body instanceof FormData) {
       payload = body; // Browser setzen den Multipart-Boundary selbst
@@ -84,13 +60,14 @@
       payload = JSON.stringify(body);
       headers['Content-Type'] = 'application/json';
     }
-    for (const [k, v] of Object.entries(opts.headers || {})) headers[k] = v;
 
     const r = await accountFetch(base + path, { method, headers, body: payload, credentials: 'same-origin' });
     if (r.status === 204 || r.status === 205) return null;
 
     const ct = r.headers.get('content-type') || '';
-    const data = ct.includes('json') ? await r.json().catch(() => ({})) : await r.arrayBuffer();
+    const data = ct.includes('json')
+      ? await (strictJson ? r.json() : r.json().catch(() => ({})))
+      : await r.arrayBuffer();
     checkScope();
     if (!r.ok) {
       const e = new Error((data && data.error) || ('HTTP ' + r.status));
@@ -117,23 +94,8 @@
       }
     }
   }
-  async function syncCall(method, path, body, opts = {}) {
-    return retrySync(async () => {
-      const { base } = cfg();
-      const headers = {};
-      let payload;
-      if (body instanceof FormData) payload = body;
-      else if (body !== undefined) { payload = JSON.stringify(body); headers['Content-Type'] = 'application/json'; }
-      for (const [k, v] of Object.entries(opts.headers || {})) headers[k] = v;
-      const r = await accountFetch(base + path, { method, headers, body: payload, credentials: 'same-origin' });
-      if (r.status === 204 || r.status === 205) return null;
-      const ct = r.headers.get('content-type') || '';
-      const data = ct.includes('json') ? await r.json() : await r.arrayBuffer();
-      checkScope();
-      if (!r.ok) throw Object.assign(new Error((data && data.error) || ('HTTP ' + r.status)), { status: r.status, body: data });
-      return data;
-    });
-  }
+  // Strenges JSON: eine abgeschnittene Antwort muss den Retry ausloesen.
+  const syncCall = (method, path, body, opts) => retrySync(() => call(method, path, body, { ...opts, strictJson: true }));
 
   /* ---- Auth ---- */
 
@@ -170,11 +132,23 @@
   // nicht zurueck. Nur im Speicher, ein duplizierter Tab braucht eine eigene.
   const clientId = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
   const own = { headers: { 'X-Federwerk-Client': clientId } };
+  // Folgt dem Cursor `next` bis null. Ein Server ohne `next` kann nicht blaettern:
+  // eine volle Seite waere dort womoeglich abgeschnitten.
   const listDocs = async (since, limit, metadata = false) => {
-    const j = await syncCall('GET', '/api/docs?since=' + encodeURIComponent(Number(since) || 0) +
-      (limit ? '&limit=' + limit : '') + (metadata ? '&metadata=1' : ''));
-    if (!Array.isArray(j && j.items)) throw new Error('Unvollständige Dokumentliste vom Server.');
-    return j.items;
+    const items = [];
+    let after = '';
+    for (;;) {
+      const j = await syncCall('GET', '/api/docs?since=' + encodeURIComponent(Number(since) || 0) +
+        (limit ? '&limit=' + limit : '') + (metadata ? '&metadata=1' : '') +
+        (after ? '&after=' + encodeURIComponent(after) : ''));
+      if (!Array.isArray(j && j.items) || (j.next && j.next === after) ||
+          (j.next === undefined && limit && j.items.length >= limit)) {
+        throw new Error('Unvollständige Dokumentliste vom Server.');
+      }
+      items.push(...j.items);
+      if (!j.next) return items;
+      after = j.next;
+    }
   };
   const getDoc = (id) => syncCall('GET', '/api/docs/' + encodeURIComponent(id)).then((j) => j.doc);
   const putDoc = (doc) => syncCall('PUT', '/api/docs', doc, own).then((j) => j.doc);
@@ -253,7 +227,6 @@
   const shareGet = (code) => call('GET', '/api/shares/' + encodeURIComponent(code)).then((j) => j.share);
   const sharePatch = (code, input) => call('PATCH', '/api/shares/' + encodeURIComponent(code), input).then((j) => j.share);
   const shareRevoke = (code) => call('DELETE', '/api/shares/' + encodeURIComponent(code));
-  const shareList = () => call('GET', '/api/shares').then((j) => j.items);
   const shareEvents = (code, after, limit) =>
     call('GET', '/api/shares/' + encodeURIComponent(code) + '/events?after=' + (Number(after) || 0) +
                 (limit ? '&limit=' + limit : ''));
@@ -262,7 +235,6 @@
 
   /* ---- Lernen: Mission-Fortschritt (XP / Level / Streak) -> Federwerk ---- */
   const saveLearnProgress = (p) => call('PUT', '/api/learn/progress', p).then((j) => j.progress);
-  const listLearnProgress = () => call('GET', '/api/learn/progress').then((j) => j.progress);
 
   /* ---- Stundenplan (WebUntis, serverseitiger Proxy) ---- */
   const timetableConfig = () => call('GET', '/api/timetable/config').then((j) => j.config);
@@ -320,7 +292,6 @@
     });
     return {
       es,
-      status: () => (es.readyState === 1 ? ' verbunden' : es.readyState === 2 ? ' geschlossen' : ' verbindet'),
       close: () => { try { es.close(); } catch { /* ignore */ } },
     };
   }
@@ -342,11 +313,11 @@
     listDocs, getDoc, putDoc, deleteDoc,
     listFolders, putFolder, deleteFolder,
     putFile, getFile, listFiles,
-    shareCreate, shareGet, sharePatch, shareRevoke, shareList, shareEvents, shareAppend,
+    shareCreate, shareGet, sharePatch, shareRevoke, shareEvents, shareAppend,
     sharedOfficeList, sharedOfficeCreate, sharedOfficeGet, sharedOfficeSave, sharedOfficeInvite, sharedOfficeLinks, guestOfficeGet, guestOfficeSave,
     guestShareCreate, guestShareList, guestWebCreate, guestWebContent, guestWebStatus, guestJoin, guestEvents, guestAppend,
     subscribe, health,
-    saveLearnProgress, listLearnProgress,
+    saveLearnProgress,
     timetableConfig, saveTimetableConfig, testTimetableConfig,
     deleteTimetableConfig, saveTimetablePreferences, timetableCurrent,
     iservConfig, iservConnect, iservDisconnect, iservList, iservPreview, iservSendMessage, iservMatrixSession, iservSendEmail, iservSubmitTask,

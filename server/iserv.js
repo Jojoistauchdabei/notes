@@ -7,7 +7,6 @@ const dns = require('node:dns').promises;
 const STORE = path.join(process.env.FW_DATA_DIR || '/srv/federwerk/data', 'iserv');
 const TTL = Number(process.env.FW_ISERV_CACHE_MS || 60_000);
 const cache = new Map();
-const sessions = new Map();
 const cacheEpochs = new Map();
 const CACHE_BUDGET = 64 * 1024 * 1024;
 function cacheSize(value, seen=new Set()) { if(Buffer.isBuffer(value))return value.length; if(typeof value==='string')return Buffer.byteLength(value); if(!value||typeof value!=='object'||seen.has(value))return 16; seen.add(value); let size=Array.isArray(value)?0:32; for(const [k,v] of Object.entries(value))size+=Buffer.byteLength(k)+cacheSize(v,seen); return size; }
@@ -118,14 +117,14 @@ async function connect(user,input) {
  const listing=await sessionProbe.json().catch(()=>null);
  if(!Array.isArray(listing?.data))throw error(502,'IServ hat nach der Anmeldung keine gültige Dateiliste geliefert.');
  let matrix={};try{const modulePage=await get(server+'/iserv/messenger/');if(modulePage.ok){const mr=await get(server+'/iserv/messenger/authenticate',{method:'POST',headers:{accept:'application/json',origin:server}});if(mr.ok)matrix=await mr.json().catch(()=>({}));}}catch{}
- documents.clear(user);write(user,{server,username,password,mailAccount:emailAddress,smtpHost,smtpPort,cookie:cookieHeader(jar),matrixToken:matrix.access_token,matrixUserId:matrix.user_id,updated:Date.now()});sessions.delete(user);invalidateCache(user);return config(user);
+ documents.clear(user);write(user,{server,username,password,mailAccount:emailAddress,smtpHost,smtpPort,cookie:cookieHeader(jar),matrixToken:matrix.access_token,matrixUserId:matrix.user_id,updated:Date.now()});invalidateCache(user);return config(user);
 }
 const documents=require('./iserv-cache')({
  file,home:require('./user-store').home,download:fileContent,
  list:(user,c,folder)=>requestFiles(user,c,{folder:Buffer.from(folder).toString('base64')},folder.split('/')[0]==='Wolke'?'wolke':'folders')
 });
 function warmDocuments(user){const c=read(user);if(c)documents.schedule(user,c)}
-function disconnect(user) { documents.clear(user); try{fs.unlinkSync(file(user));}catch{} sessions.delete(user);invalidateCache(user);return {connected:false}; }
+function disconnect(user) { documents.clear(user); try{fs.unlinkSync(file(user));}catch{} invalidateCache(user);return {connected:false}; }
 
 function decodeFolderPath(value){const raw=String(value||'');if(!raw)return 'Files';let decoded='';try{decoded=Buffer.from(raw,'base64').toString('utf8')}catch{};const candidate=/^(?:Files|Groups|Wolke)(?:\/.*)?$/.test(decoded)?decoded:raw;if(candidate.includes('\0')||candidate.split('/').some(s=>s==='..')||candidate.startsWith('/'))throw error(400,'Ungültiger IServ-Ordnerpfad.');return candidate}
 function cloudOrigin(c){const u=new URL(c.server);if(process.env.FW_ISERV_ALLOW_LOCAL==='1'&&['127.0.0.1','localhost','[::1]'].includes(u.hostname))return c.server;let host=u.hostname.replace(/^(?:www|iserv)\./i,'');if(!host.startsWith('cloudfiles.'))host='cloudfiles.'+host;return 'https://'+host}
@@ -179,12 +178,9 @@ async function request(user, area, query={}) {
   const mailboxId=Buffer.from(mailbox).toString('base64url');
   const account=encodeURIComponent(mailAccount(c));
   const defs={
-    folders:{path:'/iserv/file/api/list',params:{id:query.folder||Buffer.from('Files').toString('base64')}},
-    files:{path:'/iserv/file/api/list',params:{id:query.folder||Buffer.from('Files').toString('base64')}},
     messages:query.room?{path:'/_matrix/client/v3/rooms/'+encodeURIComponent(String(query.room).slice(0,200))+'/messages',params:{dir:'b',limit:safeInt(query.limit,40,1,100),filter:JSON.stringify({lazy_load_members:true})}}:{path:'/_matrix/client/v3/sync',params:{timeout:'0',filter:JSON.stringify({room:{timeline:{limit:1}}})}},
     email:query.uid?{path:`/iserv/mail/api/v2/account/${account}/mailbox/${mailboxId}/message/${encodeURIComponent(String(query.uid))}`,headers:{'X-ISERV-CSRF-PROTECTION':'yes pls'}}:{path:`/iserv/mail/api/v2/account/${account}/message`,params:{'mailbox[]':mailboxId,limit:safeInt(query.limit,30,1,100),offset:safeInt(query.offset,0,0,100000),sort:'date',order:'desc'},headers:{'X-ISERV-CSRF-PROTECTION':'yes pls'}},
     tasks:{path:(()=>{const p=String(query.path||'/iserv/exercise');if(!/^\/iserv\/exercise(?:\/|$)/.test(p)||p.includes('..')||p.includes('\\')||p.startsWith('//'))throw error(400,'Ungültiger Aufgabenpfad.');return p})()},
-    calendar:{path:'/iserv/calendar/feed/calendar-multi',params:{start,end}},
   };
   if(area==='calendar')return requestCalendar(user,c,start,end);
   const def=defs[area];if(!def)throw error(400,'Unbekannter IServ-Bereich.');

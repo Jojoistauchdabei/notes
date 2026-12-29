@@ -155,7 +155,6 @@ function eventsWithTitle(title) {
 function png1x1() {
   const ihdr = Buffer.concat([u32(13), Buffer.from('IHDR'), Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0])]);
   const raw = Buffer.concat([Buffer.from([0]), Buffer.from([255, 0, 0, 255])]);
-  const idat = Buffer.concat([u32(raw.length + 2), Buffer.from('IDAT')]);
   const comp = zlib.deflateSync(raw);
   const table = [];
   for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; table[n] = c >>> 0; }
@@ -220,9 +219,7 @@ function zipStore(files) {
 }
 
 module.exports = {
-  varint, fixed32, f64, u32, u16, field, str, msg, delimited,
-  tplEncode, f32bits, lz4Literals, bv41,
-  strokeField7, metaFrame, pointMsg, imageRecord, textItemPayload, textRecord,
+  f32bits, str, msg, delimited, tplEncode, bv41,
+  strokeField7, metaFrame, imageRecord, textItemPayload, textRecord,
   stickyRecord, shapeRecordF9, eventsWithTitle, png1x1, minimalPdf, zipStore,
-  UUID_A, UUID_B,
 };

@@ -8,6 +8,9 @@ function pair(user) {
   codes.set(code,{user,until:Date.now()+300000});
   return {code};
 }
+function dropCodes(user) {
+  for (const [k,v] of codes) if (v.user===user) codes.delete(k);
+}
 function redeem(input) {
   const code=String(input||'').trim().toLowerCase();
   const entry=codes.get(code);
@@ -39,4 +42,4 @@ function records(user,kind,id,method,query,body) {
   sql.prepare('INSERT INTO mobile_records VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body').run(kind,id,JSON.stringify(item));
   return item;
 }
-module.exports={pair,redeem,records};
+module.exports={pair,redeem,dropCodes,records};

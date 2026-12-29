@@ -36,7 +36,7 @@
     color: var(--ink);
   }
 
-  :root[data-scheme="dark"] :is(.library-home, #viewOffice.active, .dash-logo, .dash-search input, .dash-welcome h1, .dash-section-head h2, .dash-activity h2, .dash-recent-card b, .notebook-title) {
+  :root[data-scheme="dark"] :is(.library-home, #viewOffice.active, .dash-logo, .dash-search input, .dash-section-head h2, .dash-activity h2, .dash-recent-card b, .notebook-title) {
     color: var(--ink);
   }
   :root[data-scheme="dark"] :is(.dash-sidebar, .office-sidebar) {
@@ -48,7 +48,7 @@
   :root[data-scheme="dark"] :is(.dash-sidebar, .office-sidebar) nav button:hover,
   :root[data-scheme="dark"] #viewOffice .office-sidebar nav button:hover { background:var(--lift) }
   :root[data-scheme="dark"] .dash-sidebar nav button.active { background:var(--selected); color:var(--accent) }
-  :root[data-scheme="dark"] :is(.dash-sync, .dash-search, .dashboard-tools, .dash-activity, #createMenu div, .notebook-menu),
+  :root[data-scheme="dark"] :is(.dash-sync, .dash-search, .dash-activity, .notebook-menu),
   :root[data-scheme="dark"] #viewLibrary.active :is(.dash-recent-card, .notebook-cover) {
     background:var(--toolbar-bg);
     border-color:var(--border);
@@ -57,7 +57,7 @@
   }
   :root[data-scheme="dark"] .dash-search:focus-within { border-color:var(--accent) }
   :root[data-scheme="dark"] .dash-search input::placeholder { color:var(--muted); opacity:1 }
-  :root[data-scheme="dark"] :is(.dash-search .ico, .dash-sync small, .dash-top-status, .dash-welcome p, .activity-row small, .dash-recent-card small, .notebook-meta, .notebook-preview, .library-empty, .explorer-empty),
+  :root[data-scheme="dark"] :is(.dash-search .ico, .dash-sync small, .dash-top-status, .activity-row small, .dash-recent-card small, .notebook-meta, .notebook-preview, .library-empty, .explorer-empty),
   :root[data-scheme="dark"] #viewLibrary.active .dash-recent:not(:has(button)) { color:var(--muted); opacity:1 }
   :root[data-scheme="dark"] [data-sync-state] span { color:var(--muted) }
   :root[data-scheme="dark"] :is([data-sync-state="live"],[data-sync-state="success"]) span { color:#8dd49c }
@@ -65,15 +65,12 @@
   :root[data-scheme="dark"] :is(.dash-user,.dash-section-head button,.dash-activity>button,.dash-plus,#folderTrail button) {
     color:var(--accent); border-color:var(--border);
   }
-  :root[data-scheme="dark"] :is(#createMenu summary,#showTools,#focusToggle,.ink-clock button:first-of-type) {
+  :root[data-scheme="dark"] :is(#focusToggle,.ink-clock button:nth-of-type(2)) {
     background:var(--accent); color:var(--on-accent); border-color:transparent;
   }
-  :root[data-scheme="dark"] .dashboard-tools :is(header b, header button, h3, strong, button, button .ico, h3 .ico) { color:var(--ink) }
-  :root[data-scheme="dark"] .dashboard-tools header .ico { color:var(--muted) }
-  :root[data-scheme="dark"] .dashboard-tools hr { background:var(--border);border-color:var(--border) }
   :root[data-scheme="dark"] :is(#focusReset,.notebook-menu-btn) { background:var(--lift);border-color:var(--border);color:var(--ink) }
   :root[data-scheme="dark"] #viewLibrary.active .activity-row { color:var(--ink);border-color:var(--border) }
-  :root[data-scheme="dark"] #viewLibrary.active :is(.activity-row,.dash-recent-card,.dashboard-tools>button,.library-actions button,.dash-activity>button,#folderTrail button):hover {
+  :root[data-scheme="dark"] #viewLibrary.active :is(.activity-row,.dash-recent-card,.library-actions button,.dash-activity>button,#folderTrail button):hover {
     background:var(--lift);color:var(--accent-hover);
   }
   :root[data-scheme="dark"] #viewLibrary .dash-document-preview { background:var(--lift);color:var(--accent) }
@@ -105,8 +102,8 @@
   :root[data-scheme="dark"] :is(.ink-rail,.ink-tab,.ink-pill,.ink-clock,.ink-options,.ink-doc-options,.app-header>button,.ink-nav button.ink-pill,#toolbar:not(.is-hidden)) {
     background:var(--toolbar-bg);color:var(--ink);border-color:var(--border);
   }
-  :root[data-scheme="dark"] :is(.ink-rail-heading button,.ink-nav button,.ink-side button,.ink-tab button,.app-header .app-bar-actions .app-icon-btn,.app-header .app-menu-btn,.ink-editor .page-thumb .thumb-label,#toolbar #toolButtons button:last-child,#toolbar .mini-button) { color:var(--ink) }
-  :root[data-scheme="dark"] :is(.ink-tab,.ink-palette button:first-child,.ink-editor .ink-rail .page-thumb.selected,#toolbar .mini-button.picked,#toolbar .mini-button:hover,.ink-nav button:hover,.ink-side button:hover,.ink-rail-heading button:hover) { background:var(--selected); color:var(--accent) }
+  :root[data-scheme="dark"] :is(.ink-nav button,.ink-side button,.ink-tab button,.app-header .app-bar-actions .app-icon-btn,.app-header .app-menu-btn,.ink-editor .page-thumb .thumb-label,#toolbar #toolButtons button:last-child,#toolbar .mini-button) { color:var(--ink) }
+  :root[data-scheme="dark"] :is(.ink-tab,.ink-palette button:first-child,.ink-editor .ink-rail .page-thumb.selected,#toolbar .mini-button.picked,#toolbar .mini-button:hover,.ink-nav button:hover,.ink-side button:hover) { background:var(--selected); color:var(--accent) }
   :root[data-scheme="dark"] .ink-palette button[data-color]:before { border:1px solid #fff5 }
   :root[data-scheme="dark"] .ink-palette button[aria-pressed=true]:before { outline-color:var(--ink) }
   :root[data-scheme="dark"] #toolbar [data-tool=pen] .ico { color:var(--ink) }
@@ -126,12 +123,12 @@
     --chat-accent-dark:var(--accent-hover);
   }
   :root[data-scheme="dark"] .fw-home-chat__main { background:var(--app-bg) }
-  :root[data-scheme="dark"] :is(.fw-home-chat__panel,.fw-home-chat__rail,.fw-home-chat__suggestions button,.fw-home-chat__input-wrap,.fw-home-chat__availability) {
+  :root[data-scheme="dark"] :is(.fw-home-chat__panel,.fw-home-chat__rail,.fw-home-chat__suggestions button,.fw-home-chat__input-wrap) {
     background:var(--toolbar-bg);border-color:var(--border);color:var(--ink);
   }
   :root[data-scheme="dark"] .fw-home-chat__composer { background:var(--app-bg) }
   :root[data-scheme="dark"] .fw-home-chat__input-wrap:focus-within { border-color:var(--accent);box-shadow:0 0 0 3px var(--selected) }
-  :root[data-scheme="dark"] :is(.fw-home-chat__welcome h2,.fw-home-chat__message-body p,.fw-home-chat__input-wrap textarea,.fw-home-chat__availability strong) { color:var(--ink) }
+  :root[data-scheme="dark"] :is(.fw-home-chat__welcome h2,.fw-home-chat__message-body p,.fw-home-chat__input-wrap textarea) { color:var(--ink) }
   :root[data-scheme="dark"] :is(.fw-home-chat__icon-btn,.fw-home-chat__rail-label,.fw-home-chat__history-item,.fw-home-chat__empty-history,.fw-home-chat__local-note,.fw-home-chat__welcome-copy,.fw-home-chat__message-author,.fw-home-chat__composer-foot,.fw-home-chat__draft-state) { color:var(--muted) }
   :root[data-scheme="dark"] :is(.fw-home-chat__history-item:is(.is-active,:hover),.fw-home-chat__brand>svg,.fw-home-chat__suggestions button:hover,.fw-home-chat__message-avatar,.fw-home-chat__orb) {
     background:var(--selected);color:var(--accent);

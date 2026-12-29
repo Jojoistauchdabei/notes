@@ -1,9 +1,5 @@
 // scripts/build.js - Wrapper um scripts/build-dist.js.
 //
-// Warum ein Wrapper statt eines Eingriffs in build-dist.js: der Markdown-Editor
-// (SPEC-39) ist gerade in Arbeit und aendert build-dist.js. Diese Datei bleibt
-// davon unberuehrt, sodass beide Baustellen sich nicht in die Quere kommen.
-//
 // Aufgabe hier: office-wasm/dist/ nach dist/ kopieren, wenn es vorhanden ist.
 // Das WASM enthaelt die DOCX/XLSX/PPTX-Bridge (WordCraft/GridCraft/DeckCraft).
 //
@@ -37,8 +33,7 @@ const required = process.env.REQUIRE_OFFICE_WASM === '1';
 
 /* -- Engine aus dem GitHub-Release -------------------------------------- */
 
-/* Das Repo kommt aus dem Remote, nicht aus einer Umgebungsvariable: so stimmt
- * der Pfad auch bei einem Tag-Build, wo GITHUB_REPOSITORY nicht gesetzt ist. */
+/* Ohne Umgebungsvariable (lokal, fremde CI) kommt das Repo aus dem Remote. */
 function repoSlug() {
   if (process.env.FEDERWERK_REPO) return process.env.FEDERWERK_REPO;
   if (process.env.GITHUB_REPOSITORY) return process.env.GITHUB_REPOSITORY;
@@ -76,134 +71,98 @@ async function releaseTag(slug) {
   return body && body.tag_name ? body.tag_name : null;
 }
 
-/* Download nach tmpName; .part daneben, damit ein abgebrochener Lauf kein
- * halbes File in tmp/ hinterlaesst. */
-async function lade(url, tmpName) {
-  const p = path.join(root, 'tmp', tmpName);
+async function lade(url) {
   const res = await fetch(url, {
     headers: { 'user-agent': 'federwerk-build' },
     redirect: 'follow',
   });
   if (!res.ok) throw new Error('HTTP ' + res.status);
-  const buf = Buffer.from(await res.arrayBuffer());
-  fs.writeFileSync(p, buf);
-  return p;
+  return Buffer.from(await res.arrayBuffer());
 }
 
 /* Eine WebAssembly-Datei beginnt mit 00 61 73 6D. Das wird geprueft, weil der
  * Worker bei fehlender Datei mit not_found_handling die App-Shell liefert: die
  * ist HTML, 200, und damit kein Fehler - nur kaputtes WASM im Download. */
-function istWasm(datei) {
-  try {
-    const fd = fs.openSync(datei, 'r');
-    const buf = Buffer.alloc(4);
-    const n = fs.readSync(fd, buf, 0, 4, 0);
-    fs.closeSync(fd);
-    return n === 4 && buf.equals(Buffer.from([0x00, 0x61, 0x73, 0x6d]));
-  } catch (e) { return false; }
+function istWasm(bytes) {
+  return bytes.subarray(0, 4).equals(Buffer.from([0x00, 0x61, 0x73, 0x6d]));
 }
 
-async function holeEngine(kind, base) {
+async function holeEngine(base) {
   const slug = repoSlug();
   if (!slug) return null;
   let tag = null;
   try { tag = await releaseTag(slug); } catch (e) { tag = null; }
   if (!tag) return null;
 
-  fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
-  const geholt = [];
-  for (const name of [base + '.js', base + '_bg.wasm']) {
-    // FETCH_BASE ist nur fuer die Tests gedacht und zeigt im Normalfall auf
+  // FETCH_BASE ist nur fuer die Tests gedacht und zeigt im Normalfall auf
   // objects.githubusercontent.com, wo die Weiterleitung des Browsers landet.
   const downloadBasis = process.env.FETCH_BASE
     ? process.env.FETCH_BASE
     : 'https://github.com/' + slug + '/releases/download';
-  const url = downloadBasis + '/' + tag + '/' + name;
-    let datei;
+  const dateien = {};
+  for (const name of [base + '.js', base + '_bg.wasm']) {
+    const url = downloadBasis + '/' + tag + '/' + name;
     try {
-      datei = await lade(url, name + '.part');
+      dateien[name] = await lade(url);
     } catch (e) {
       console.warn('build: Download fehlgeschlagen (' + name + ' aus ' + tag + '): ' + e.message);
-      for (const f of geholt) fs.rmSync(f, { force: true });
       return null;
     }
-    if (name.endsWith('.wasm') && !istWasm(datei)) {
-      fs.rmSync(datei, { force: true });
+    if (name.endsWith('.wasm') && !istWasm(dateien[name])) {
       console.warn('build: ' + url + ' lieferte kein WebAssembly (Magic falsch) - vermutlich die App-Shell.');
-      for (const f of geholt) fs.rmSync(f, { force: true });
       return null;
     }
-    geholt.push(datei);
   }
-  return { tag, dateien: geholt };
+  return { tag, dateien };
 }
 
-/* Eine WASM-Engine nach dist/ kopieren. office -> office_wasm (DOCX/XLSX/PPTX),
- * craft -> craft_wasm (PSD/SVG/IDML). Getrennt, weil die Engines selten
- * gleichzeitig gebraucht werden: so bleibt jede Datei klein und wird nur
- * geladen, wenn sie gebraucht wird.
- *
- * `requiredOnly` erlaubt einen Modifier wie REQUIRE_CRAFT_WASM=1, damit ein
- * Release auch gezielt auf das Fehlen einer bestimmten Engine reagieren kann.
+/* Die Office-Engine (DOCX/XLSX/PPTX) nach dist/ kopieren.
  *
  * Reihenfolge: lokal gebaute Engine schlaegt Download. Ein Release baut immer
  * selbst, damit das Release-Asset exakt die Engine dieses Commits traegt. */
-async function copyWasm(kind, requiredOnly) {
-  const base = kind === 'craft' ? 'craft_wasm' : 'office_wasm';
-  const srcDir = (kind === 'craft' ? process.env.CRAFT_WASM_DIR : process.env.OFFICE_WASM_DIR)
-    || path.join(root, kind + '-wasm', 'dist');
+async function copyOfficeWasm() {
+  const base = 'office_wasm';
+  const srcDir = process.env.OFFICE_WASM_DIR
+    || path.join(root, 'office-wasm', 'dist');
   const files = [base + '.js', base + '_bg.wasm'];
-  const streng = requiredOnly || required;
 
   let heruntergeladen = null;
 
   if (!fs.existsSync(srcDir) || files.some((name) => !fs.existsSync(path.join(srcDir, name)))) {
     if (fs.existsSync(srcDir)) {
-      if (streng) {
+      if (required) {
         console.error('build: ' + srcDir + ' ist unvollstaendig.');
         process.exit(1);
       }
       console.warn('build: ' + srcDir + ' ist unvollstaendig.');
     }
     if (process.env.FEDERWERK_NO_WASM_DOWNLOAD !== '1') {
-      heruntergeladen = await holeEngine(kind, base);
+      heruntergeladen = await holeEngine(base);
     }
     if (!heruntergeladen) {
-      if (streng) {
-        console.error('build: ' + kind + '-Engine fehlt und liess sich nicht aus dem Release holen.');
-        console.error('build: erwartet Build-Schritt: ' + kind + '-wasm/build.sh');
+      if (required) {
+        console.error('build: Office-Engine fehlt und liess sich nicht aus dem Release holen.');
+        console.error('build: erwartet Build-Schritt: office-wasm/build.sh');
         process.exit(1);
       }
-      console.warn('build: ' + kind + '-Engine fehlt (' + srcDir + '), wird nicht ausgeliefert.');
+      console.warn('build: Office-Engine fehlt (' + srcDir + '), wird nicht ausgeliefert.');
       return;
     }
   }
 
   for (const name of files) {
-    const from = heruntergeladen
-      ? path.join(root, 'tmp', name + '.part')
-      : path.join(srcDir, name);
-    fs.copyFileSync(from, path.join(dist, name));
-    const kb = Math.round(fs.statSync(from).size / 1024);
-    console.log('dist/' + name + ' (' + kb + 'K)' + (heruntergeladen ? ' aus Release ' + heruntergeladen.tag : ''));
-  }
-  for (const name of files) {
-    fs.rmSync(path.join(root, 'tmp', name + '.part'), { force: true });
+    const bytes = heruntergeladen ? heruntergeladen.dateien[name] : fs.readFileSync(path.join(srcDir, name));
+    fs.writeFileSync(path.join(dist, name), bytes);
+    console.log('dist/' + name + ' (' + Math.round(bytes.length / 1024) + 'K)' + (heruntergeladen ? ' aus Release ' + heruntergeladen.tag : ''));
   }
   // Der MIME-Typ fuer .wasm ist Pflicht: sonst faellt der Browser auf
   // instantiate() mit ArrayBuffer zurueck (deutlich langsameres Starten).
-  // build.sh legt dafuer <base>.headers neben die Engine. Beim Download gibt es
-  // kein build.sh, deshalb steht derselbe Inhalt hier - sonst deployte ein
-  // Build ohne Rust die WASM mit application/octet-stream.
-  const headers = path.join(srcDir, base + '.headers');
-  const add = fs.existsSync(headers)
-    ? fs.readFileSync(headers, 'utf8').trim()
-    : [
-      '/' + base + '_bg.wasm',
-      '  Content-Type: application/wasm',
-      '/' + base + '.js',
-      '  Content-Type: text/javascript',
-    ].join('\n');
+  const add = [
+    '/' + base + '_bg.wasm',
+    '  Content-Type: application/wasm',
+    '/' + base + '.js',
+    '  Content-Type: text/javascript',
+  ].join('\n');
   const target = path.join(dist, '_headers');
   const existing = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
   if (!existing.includes('/' + base + '_bg.wasm')) {
@@ -233,8 +192,7 @@ async function copyWasm(kind, requiredOnly) {
   const matrixRule = '/js/vendor/iserv-matrix/pkg/matrix_sdk_crypto_wasm_bg.wasm\n  Content-Type: application/wasm';
   const currentHeaders = fs.existsSync(matrixHeaders) ? fs.readFileSync(matrixHeaders, 'utf8') : '';
   if (!currentHeaders.includes(matrixRule.split('\n')[0])) fs.writeFileSync(matrixHeaders, currentHeaders.replace(/\s*$/, '\n\n') + matrixRule + '\n', 'utf8');
-  await copyWasm('office', false);
-  await copyWasm('craft', process.env.REQUIRE_CRAFT_WASM === '1');
+  await copyOfficeWasm();
   require('./artcraft-web')(dist);
   console.log('build: fertig.');
 })().catch((e) => {

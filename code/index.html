@@ -17,6 +17,12 @@ button:disabled{opacity:.55;cursor:default}
 section{border-top:1px solid #444;padding:12px 18px;display:flex;flex-direction:column;min-height:0}
 strong{font-size:11px;letter-spacing:1.5px}
 pre{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;margin-bottom:0}
+.fw-dlg-overlay{position:fixed;inset:0;z-index:10;display:none;align-items:center;justify-content:center;padding:16px;background:#0009}
+.fw-dlg-overlay.active{display:flex}
+.fw-dlg-modal{width:100%;max-width:460px;padding:16px;border:1px solid #444;border-radius:6px;background:#202020}
+.fw-dlg-msg{line-height:1.5}
+.fw-dlg-foot{display:flex;justify-content:flex-end;gap:8px}
+.fw-dlg-danger{background:#a33}
 footer{padding:5px 14px;background:#174665;font-size:12px;justify-content:space-between}
 @media(max-width:640px){.work{grid-template-columns:minmax(0,1fr)}#project{display:none}header,footer{padding:5px;gap:4px}button{padding:6px;font-size:12px}#storage{overflow-wrap:anywhere}}
 </style>
@@ -31,6 +37,7 @@ footer{padding:5px 14px;background:#174665;font-size:12px;justify-content:space-
 <section><strong>AUSGABE</strong><pre id="output">Nur vertrauten Code ausführen. Python kann auf Browserdaten und Netzwerk zugreifen.</pre></section>
 <footer><span id="status" role="status">Editor lädt …</span><span id="storage"></span><a href="java/legal/CORRESPONDING_SOURCE.md">TraceJVM · AGPLv3</a></footer>
 <script src="../js/account-scope.js"></script>
+<script src="../js/dialog.js"></script>
 <script src="vs/loader.js"></script>
 <script src="editor.js"></script>
 </html>

@@ -50,7 +50,7 @@ auch am Anfang/Ende geschluckt) und brachte auf Touch-Geräten zusätzlich
 - `pageFromScroll(...)` → gelesene Seite an der Fokuslinie (`lead` = 12px);
   am unteren Anschlag gewinnt die letzte Seite, sonst meldete die Fokuslinie
   eine kaum sichtbare Seite ("Seite 9/12" am Ende eines 12-Seiten-Dokuments)
-- `offsetForPage(...)`, `dominantPageIndex(...)`, `neighborIndex(...)`
+- `offsetForPage(...)`, `neighborIndex(...)`
 
 `js/app.js` macht nur das DOM-Glue: `ensureStackFor`, `measureFlow`,
 `syncMountFor`, `mountSlotFor`/`unmountPageId`, `promoteStageEl`,
@@ -117,15 +117,3 @@ wie ein kaputter Scroll.
 - [x] Druck gibt alle Seiten aus, nicht nur das Mount-Fenster.
 - [x] `npm test` grün; Geometrie in `tests/pageflow.test.js`, Architektur-Wächter
       gegen die Rückkehr des Wheel-Hijacks.
-
-## 6. Dateien
-
-| Datei | Rolle |
-| --- | --- |
-| `js/pageflow.js` | DOM-freie Layout-/Navigations-Logik (neu) |
-| `js/app.js` | DOM-Glue: Slots, Mounting, ID-Wanderung, Scroll-Sync |
-| `js/liveshare.js` | Cursor-Versand an `.stage-scroll` + Slot-Auflösung |
-| `css/styles.css` | `.stage-scroll` / `.stage-stack` / `.page-slot`, Druck |
-| `index.html` | Scroller-/Stack-Struktur, `js/pageflow.js` |
-| `sw.js` | `js/pageflow.js` in die Offline-Precache-Liste |
-| entfernt | `js/scrollnav.js`, `tests/scrollnav.test.js` |

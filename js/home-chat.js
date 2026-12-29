@@ -95,7 +95,6 @@
         return;
       }
       if (action === 'finish') {
-        if (!callback) throw new Error('Anmeldelink fehlt. Bitte Anmeldung am PC neu starten.');
         const fields = Object.fromEntries(callback);
         callback = null; // OAuth authorization codes must never be reused.
         await api('finish', fields);
@@ -124,11 +123,10 @@
       close: '<path d="m18 6-12 12M6 6l12 12"/>',
       chat: '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z"/>',
       send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
-      more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
       spark: '<path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-2-5.8L4 11l6-2.2L12 3Z"/><path d="m19 14 1 2.5 2.5 1-2.5 1L19 21l-1-2.5-2.5-1 2.5-1L19 14Z"/>',
       alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4m0 4h.01"/>'
     };
-    return '<svg viewBox="0 0 24 24" aria-hidden="true">' + (paths[name] || '') + '</svg>';
+    return '<svg viewBox="0 0 24 24" aria-hidden="true">' + paths[name] + '</svg>';
   };
 
   function load() {
@@ -216,7 +214,6 @@
   }
 
   function onKeydown(event) {
-    if (event.key === 'Escape') close();
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault(); root.querySelector('[data-chat-form]').requestSubmit();
     }

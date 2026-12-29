@@ -11,8 +11,7 @@
  * gespeichert wird, wird sanitiziert – execCommand erzeugt keine Tags, die das
  * sanitizeHtml nicht kennt.
  *
- * Autosave: zeitversetzt (600 ms) in den Federwerk-Speicher über den von
- * app.js gesetzten Hook OfficeDoc = { save(book) }.
+ * Autosave: zeitversetzt (600 ms) in den Federwerk-Speicher.
  */
 (function () {
   'use strict';
@@ -52,14 +51,8 @@
     return (state.books || []).find((b) => b && b.id === id) || null;
   }
 
-  function officeContext() {
-    return (typeof state !== 'undefined' && state.office) ? state.office : null;
-  }
-
   function requestSave(book) {
     book.updatedAt = Date.now();
-    const ctx = officeContext();
-    if (ctx && typeof ctx.save === 'function') { ctx.save(book); return; }
     if (typeof persistNow === 'function') persistNow();
   }
 
@@ -252,10 +245,7 @@ function rememberSelection() {
     } catch { /* execCommand ist nicht ueberall erlaubt */ }
     const idx = book.office.blocks.findIndex((b) => b.id === block.dataset.blockId);
     if (idx >= 0) {
-      const s = S();
-      book.office.blocks[idx].html = s && s.sanitizeHtml
-        ? s.sanitizeHtml(block.innerHTML)
-        : sanitize(block.innerHTML);
+      book.office.blocks[idx].html = sanitize(block.innerHTML);
       requestSave(book);
     }
     updateToolbar();
@@ -268,13 +258,6 @@ function rememberSelection() {
       let active = false;
       try { active = !!document.queryCommandState(cmd); } catch { active = false; }
       btn.classList.toggle('is-active', active);
-    }
-    const host = el('officeBlocks');
-    const sel = window.getSelection();
-    const block = host && sel && sel.anchorNode ? blockOf(sel.anchorNode, host) : null;
-    const type = block ? block.dataset.blockType : '';
-    for (const sel2 of document.querySelectorAll('[data-fw-office-type]')) {
-      sel2.classList.toggle('is-active', sel2.dataset.fwOfficeType === type);
     }
     updateStatusBar();
   }
@@ -292,8 +275,6 @@ function rememberSelection() {
   /* -- Autosave ---------------------------------------------------------- */
 
   function scheduleSave() {
-    const ctx = officeContext();
-    if (ctx && typeof ctx.dirty === 'function') ctx.dirty();
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => { saveTimer = null; flushSave(); }, SAVE_DEBOUNCE);
   }
@@ -342,13 +323,8 @@ function rememberSelection() {
     if (vp) vp.classList.remove('active');
     const vo = el('viewOffice');
     vo.querySelector('.office-actions').open = false;
-    vo.classList.remove('reference-preview');
     vo.dataset.kind = book.office.kind;
     vo.classList.add('active');
-    const referenceSubtitle = el('referenceOfficeSubtitle');
-    if (referenceSubtitle) referenceSubtitle.remove();
-    const officeHost = el('officeBlocks');
-    if (officeHost) officeHost.removeAttribute('contenteditable');
 
     el('officeTitle').textContent = book.title;
     el('officeKind').textContent = doc.kindLabel(book.office.kind);
@@ -372,22 +348,15 @@ function rememberSelection() {
     }
 
     if (book.office.kind !== 'doc') {
-      // Tabelle und Präsentation haben eigene Editoren. Der Writer-Block ist
-      // nur der Container; Toolbar und Import/Export belong dem jeweiligen
-      // Editor (siehe js/office-sheet.js und js/office-slides.js).
+      // Der Writer-Block ist hier nur der Container für den HTML-Editor.
+      // Tabellen und Präsentationen öffnet js/artcraft-host.js.
       el('officeToolbar').hidden = true;
       // Ohne die Papier-Flaeche: Raster und Buehne brauchen den ganzen Raum,
       // ein Blatt mit 78 Zeichen Breite wuerde sie auf eine Spalte
       // zusammenquetschen.
       const view = el('viewOffice');
       if (view) view.classList.add('fw-office-canvas');
-      if (typeof localStorage !== 'undefined' && book.office.kind === 'sheet') {
-        // Das zuletzt benutzte Blatt gilt fuer alle Tabellen.
-        state.officeBlatt = Number(localStorage.getItem('fw-sheet-active') || 0);
-      }
-      const editor = book.office.kind === 'sheet'
-        ? window.FederwerkOfficeSheet
-        : book.office.kind === 'web' ? window.FederwerkWebEditor : window.FederwerkOfficeSlides;
+      const editor = book.office.kind === 'web' ? window.FederwerkWebEditor : null;
       if (!editor || !editor.open(book)) {
         el('officeBlocks').innerHTML = '';
         const hint = document.createElement('p');
@@ -399,8 +368,6 @@ function rememberSelection() {
       if (typeof renderLibrary === 'function') renderLibrary();
       return;
     }
-    if (window.FederwerkOfficeSheet) window.FederwerkOfficeSheet.close();
-    if (window.FederwerkOfficeSlides) window.FederwerkOfficeSlides.close();
     // Wieder zum Blatt: sonst bleibt die Tabelle nach einem Blick auf ein
     // Dokument ohne Papier und der Writer passt nicht mehr hinein.
     const view0 = el('viewOffice');
@@ -419,9 +386,7 @@ function rememberSelection() {
   function closeOffice() {
     const book = currentView();
     if (book) {
-      if (book.office.kind === 'sheet') window.FederwerkOfficeSheet?.close();
-      else if (book.office.kind === 'slides') window.FederwerkOfficeSlides?.close();
-      else if (book.office.kind === 'web') window.FederwerkWebEditor?.close();
+      if (book.office.kind === 'web') window.FederwerkWebEditor?.close();
       else if (saveTimer) flushSave();
       if (typeof state !== 'undefined') state.openOfficeId = null;
       if (typeof renderLibrary === 'function') renderLibrary();
@@ -484,22 +449,14 @@ function rememberSelection() {
     updateStatusBar();
   }
 
-  function stripTags(html) {
-    return String(html == null ? '' : html).replace(/<[^>]*>/g, '');
-  }
-
   /* -- DOCX rein und raus (office-bridge.js + office-engine.js) ----------- */
 
   const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-  const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-  const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 
   /* Welche Dateiart zu welcher Art gehoert. Der Import laeuft ueber sniff(),
    * damit eine falsch benannte Datei nicht am Namen scheitert. */
   const ARTEN = {
     doc: { endung: '.docx', mime: DOCX_MIME, editor: null },
-    sheet: { endung: '.xlsx', mime: XLSX_MIME, editor: 'FederwerkOfficeSheet' },
-    slides: { endung: '.pptx', mime: PPTX_MIME, editor: 'FederwerkOfficeSlides' },
     web: { endung: '.html', mime: 'text/html', editor: 'FederwerkWebEditor' },
   };
 
@@ -540,13 +497,6 @@ function rememberSelection() {
       sag('Diese Datei ist ' + (erkannt.value.kind || 'kein unterstütztes Office-Format') + '. Geöffnet ist ein ' + art.endung.slice(1).toUpperCase() + '-Dokument.');
       return;
     }
-    if (art.editor) {
-      const e = window[art.editor];
-      const method = book.office.kind === 'sheet' ? 'importXlsx' : 'importPptx';
-      if (!e || typeof e[method] !== 'function') { sag(art.endung.slice(1).toUpperCase() + '-Editor fehlt – bitte Seite neu laden.'); return; }
-      try { return await e[method](datei); }
-      catch (err) { sag('Import fehlgeschlagen: ' + (err && err.message ? err.message : String(err))); return; }
-    }
     return importDocx(datei);
   }
 
@@ -556,13 +506,6 @@ function rememberSelection() {
     const art = ARTEN[book.office.kind];
     if (!art) return;
     if (book.office.kind === 'web') return window.FederwerkWebEditor?.exportHtml();
-    if (art.editor) {
-      const e = window[art.editor];
-      const method = book.office.kind === 'sheet' ? 'exportXlsx' : 'exportPptx';
-      if (!e || typeof e[method] !== 'function') { sag(art.endung.slice(1).toUpperCase() + '-Editor fehlt – bitte Seite neu laden.'); return; }
-      try { return await e[method](); }
-      catch (err) { sag('Export fehlgeschlagen: ' + (err && err.message ? err.message : String(err))); return; }
-    }
     return exportDocx();
   }
   /* Nur der Writer hat eine Flaeche fuer Bloecke. Tabelle und Praesentation
@@ -613,7 +556,6 @@ function rememberSelection() {
 
   async function exportDocx() {
     const book = currentView();
-    if (!pruefeDokument(book)) return;
     const teile = engineUndBridge();
     if (!teile) return;
 
@@ -658,15 +600,6 @@ function rememberSelection() {
       return b.type === 'hr' ? '────────' : (box.textContent || '').trim();
     }).filter(Boolean).join('\n\n');
     mailto(book.title || 'Federwerk-Dokument', text || '(Leeres Dokument)');
-  }
-
-  function emailShareCanvas(pane) {
-    const i = pane === 1 ? 1 : 0;
-    const id = typeof paneBookId === 'function' ? window.paneBookId(i) : (typeof state !== 'undefined' ? state.openBookId : null);
-    const book = typeof state !== 'undefined' && (state.books || []).find((b) => b && b.id === id);
-    if (!book) return;
-    if (typeof exportPagePNGInPane === 'function') window.exportPagePNGInPane(i);
-    mailto((book.title || 'Federwerk-Notiz') + ' – Seite', 'Ich teile eine Seite aus „' + (book.title || 'Federwerk-Notiz') + '“.\n\nBitte hänge die soeben heruntergeladene PNG-Datei an diese E-Mail an.');
   }
 
   /* -- Start ------------------------------------------------------------- */
@@ -802,11 +735,11 @@ function rememberSelection() {
   }
 
 if (typeof window !== 'undefined') window.FederwerkOfficeWriter = {
-      openBook, closeOffice, flushSave, readBack, sanitize, stripTags, updateToolbar,
-      importDocx, exportDocx, emailShareCanvas, insertIservLink, insertIservHtml, previewDocxBytes, DOCX_MIME,
-      BLOCK_TYPES, INLINE, SAVE_DEBOUNCE,
+      openBook, closeOffice, flushSave, readBack, sanitize, updateToolbar,
+      importDocx, exportDocx, insertIservLink, insertIservHtml, previewDocxBytes, DOCX_MIME,
+      BLOCK_TYPES, INLINE,
     };
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { readBack, sanitize, stripTags, BLOCK_TYPES, INLINE, SAVE_DEBOUNCE };
+    module.exports = { readBack, sanitize, BLOCK_TYPES, INLINE };
   }
 })();

@@ -26,14 +26,12 @@ export async function connectDevice(code:string) {
 }
 export const createNote=(note:PbNote)=>request<PbNote>('POST','mobile/notes',note);
 export const createCraftImport=(entry:Record<string,unknown>)=>request('POST','mobile/craft_imports',entry);
-export const updateNote=(id:string,patch:Partial<PbNote>)=>request<PbNote>('PATCH','mobile/notes/'+encodeURIComponent(id),patch);
-export const deleteNote=(id:string)=>request('DELETE','mobile/notes/'+encodeURIComponent(id));
 export const listNotes=(perPage=50,page=1)=>request<{items:PbNote[]}>('GET','mobile/notes?per_page='+perPage+'&page='+page);
 export async function savePushToken(token:string,deviceName:string) {
   await request('POST','mobile/ios_devices',{id:token,device_name:deviceName,device_token:token});
 }
 export const saveLearningProgress=(body:Record<string,unknown>)=>request('PUT','learn/progress',body);
-export async function listLearningProgress(){
+export async function loadLearningProgress(){
   const {progress}=await request<{progress:Record<string,unknown>|null}>('GET','learn/progress');
-  return {items:progress?[progress]:[]};
+  return progress;
 }

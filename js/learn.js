@@ -1,6 +1,6 @@
 /* Federwerk – Lernen-Missionsmodul (Web-Frontend).
  *
- * "Lernen"-Tab: Fach-Auswahl → Thema eingeben (vorschlagsbasierte Ressourcen) →
+ * "Lernen"-Tab: Fach-Auswahl → Thema auswählen (mit vorgeschlagenen Ressourcen) →
  * Mission starten (Duolingo-Style-Quiz) → Fortschritt speichern (Federwerk).
  *
  * - Fach: Physik, Mathe, Chemie, Informatik.
@@ -8,7 +8,7 @@
  * - Quiz: Multiple Choice, Zuordnung (Paare matchen), Lückentext.
  * - Gamification: XP, Level, Streak.
  * - Fortschritt: localStorage (Fallback) + window.FederwerkApi (Federwerk-Backend
- *   ueber /api/learn/progress, siehe api/index.js Worker).
+ *   ueber /api/learn/progress, siehe server/index.js).
  *
  * Das Datenmodell (Subjects/Themen/Fragen/XP/Level/Streak) ist rein und fuer
  * Unit-Tests ohne DOM nutzbar; die Phasen-Rendering-Funktionen halten sich an
@@ -23,14 +23,8 @@
   /* ==================== Gamification: XP / Level / Streak ==================== */
 
   function levelFromXp(xp) {
-    var p = Number(xp) || 0;
-    var level = 1;
-    var l = 2;
-    while (l <= 60) {
-      var entry = 100 * (l - 1) * (l - 1); // XP-Einstiegshoehe fuer Stufe l
-      if (p >= entry) { level = l; l = l + 1; } else { break; }
-    }
-    return level;
+    // Stufe l beginnt bei 100 · (l - 1)² XP.
+    return Math.min(60, 1 + Math.floor(Math.sqrt(Math.max(0, Number(xp) || 0) / 100)));
   }
   function levelTitleFor(level) {
     var t = ['Starter', 'Anfaenger', 'Sicher', 'Fortgeschritten', 'Experte', 'Meister', 'Legende'];
@@ -47,11 +41,8 @@
   }
   function dayKey(d) {
     var dt = d instanceof Date ? d : new Date(d);
-    var m = String(dt.getMonth() + 1);
-    if (m.length < 2) m = '0' + m;
-    var day = String(dt.getDate());
-    if (day.length < 2) day = '0' + day;
-    return dt.getFullYear() + '-' + m + '-' + day;
+    var pad = function (n) { return String(n).padStart(2, '0'); };
+    return dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate());
   }
   function yesterdayKey() { return dayKey(new Date(Date.now() - 24 * 60 * 60 * 1000)); }
 
@@ -275,10 +266,6 @@
     SUBJECTS.forEach(function (s) { (s.topics || []).forEach(function (t) { out.push(t); }); });
     return out;
   }
-  function topicsFor(subjectId) {
-    var s = SUBJECTS.filter(function (x) { return x.id === subjectId; })[0];
-    return s ? (s.topics || []) : [];
-  }
   function subjectFor(subjectId) {
     return SUBJECTS.filter(function (x) { return x.id === subjectId; })[0] || null;
   }
@@ -291,15 +278,8 @@
     var out = (t.resources || []).slice();
     out.forEach(function (r) {
       if (r.type === 'website' && !r.thumb) {
-        try {
-          var u = String(r.url || '');
-          var host = '';
-          var m2 = /https?:\/\/([^\/]+)/.exec(u);
-          host = m2 ? m2[1] : '';
-          var dot = host.indexOf('.');
-          host = dot > 0 ? host.slice(dot + 1) : host;
-          r.thumb = 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(host) + '&sz=128';
-        } catch (e) { /* ignore */ }
+        var domain = new URL(r.url).hostname.split('.').slice(1).join('.');
+        r.thumb = 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(domain) + '&sz=128';
       }
     });
     return out;
@@ -317,17 +297,12 @@
     return a;
   }
   function buildMission(topic, rnd) {
-    var r = (typeof rnd === 'function') ? rnd : Math.random;
-    var pick = function (list, n) { return shuffleArr(list || [], r).slice(0, Math.max(0, Math.min(n, (list || []).length))); };
+    var pick = function (list, n) { return shuffleArr(list || [], rnd).slice(0, Math.max(0, Math.min(n, (list || []).length))); };
     var steps = [];
     pick(topic.questions && topic.questions.mc, 2).forEach(function (q) { steps.push({ type: 'mc', question: q }); });
     pick(topic.questions && topic.questions.cloze, 2).forEach(function (q) { steps.push({ type: 'cloze', question: q }); });
     pick(topic.questions && topic.questions.match, 1).forEach(function (q) { steps.push({ type: 'match', question: q }); });
-    shuffleArr(steps, r);
     return {
-      id: 'mission-' + Date.now(),
-      subjectId: topic.subjectId || 'physik',
-      topicId: topic.id,
       title: (topic.subjectLabel || '') + ' · ' + topic.title,
       steps: steps,
       score: { xp: 0, correctCount: 0, answered: 0 },
@@ -342,68 +317,6 @@
       return 0;
     }
     return correct ? (XP_CORRECT[step.type] || 10) : 0;
-  }
-
-  /* ---------- Backend: Missionen aus der RAG-Pipeline (Fallback: lokaler Katalog) ---------- */
-
-  async function callApi(path, body) {
-    try {
-      var w = (typeof window !== 'undefined') ? window : {};
-      var api = w.FederwerkApi;
-      if (api && typeof api.call === 'function') { return await api.call('POST', path, body || {}); }
-    } catch (e) { /* Backend nicht erreichbar -> Fallback unten */ }
-    return null;
-  }
-  function missionFromRemote(m) {
-    if (!m) return null;
-    var t = String(m.type || '');
-    if (t === 'quiz') {
-      var options = (Array.isArray(m.options) ? m.options : []).map(function (o) { return String(o); }).filter(function (o) { return o; });
-      var answer = String(m.correctAnswer || '');
-      if (!answer && Array.isArray(m.options)) { var ci = Number(m.correctIndex); if (Number.isInteger(ci) && m.options[ci] != null) answer = String(m.options[ci]); }
-      if (!answer) return null;
-      var opts = options.length ? options : [answer];
-      return { type: 'mc', question: String(m.question || ''), options: opts, answer: answer, explain: String(m.explanation || m.instruction || '') };
-    }
-    if (t === 'zuordnung') {
-      var pairs = [];
-      (Array.isArray(m.pairs) ? m.pairs : []).forEach(function (p) { var l = String((p && p.left) || ''); var r = String((p && p.right) || ''); if (l && r) pairs.push({ left: l, right: r }); });
-      if (!pairs.length) return null;
-      return { type: 'match', pairs: pairs };
-    }
-    if (t === 'lueckentext') {
-      var text = String(m.text || m.instruction || '');
-      var cleaned = text.replace(/\[\[\d+\]\]/g, '___');
-      var blanks = Array.isArray(m.blanks) ? m.blanks : [];
-      var answers = Array.isArray(m.answers) ? m.answers.map(function (a) { return String(a); }).filter(function (a) { return a; }) : (blanks.length ? blanks.map(function (b) { return String((b && b.answer) || ''); }) : []);
-      if (!cleaned && !answers.length) return null;
-      var uniq = answers.filter(function (a, i) { return answers.indexOf(a) === i; });
-      if (!uniq.length) return null;
-      return { type: 'cloze', sentence: cleaned, options: uniq, answer: uniq[0], explain: String(m.explanation || m.instruction || '') };
-    }
-    return null;
-  }
-  async function fetchRemoteSteps(subjectLabel, topicText, count) {
-    var list = await callApi('/api/content/missions', { subject: subjectLabel, topic: topicText, difficulty: 'easy', count: Math.max(1, Math.min(6, count || 3)) });
-    var arr = Array.isArray(list) ? list : ((list && (list.missions || list.missionen || list.items)) || []);
-    var steps = [];
-    (arr || []).forEach(function (m) { var s = missionFromRemote(m); if (s) steps.push(s); });
-    return steps;
-  }
-  function topicForText(topicText) {
-    var t = String(topicText || '').toLowerCase().trim();
-    var all = allTopics();
-    for (var i = 0; i < all.length; i++) { var x = all[i]; if (x.title.toLowerCase().indexOf(t) >= 0 || (x.subtitle || '').toLowerCase().indexOf(t) >= 0) return x; }
-    return null;
-  }
-  async function startMissionFromSubjectTopic(subjectLabel, topicText) {
-    var steps = await fetchRemoteSteps(subjectLabel, topicText, 3);
-    if (steps.length) {
-      return { id: 'remote-' + Date.now(), subjectId: subjectLabel, topicId: topicText, title: subjectLabel + ' · ' + topicText, steps: steps, score: { xp: 0, correctCount: 0, answered: 0 } };
-    }
-    var localTopic = topicForText(topicText) || topicFor(learnTopicId);
-    var localMission = localTopic ? buildMission(localTopic, Math.random) : null;
-    return localMission;
   }
 
   /* ==================== Fortschritt (Speichern/Laden) ==================== */
@@ -444,23 +357,21 @@
   var learnTopicId = null;
   var mission = null;
   var missionStep = 0;
-  var stepResult = null;
   var matchDeck = null;
-  var matchSel = null;
   var stats = loadStats();
 
   function openLearn() {
     var o = $('learnOverlay');
     if (o) { o.classList.add('active'); }
     learnPhase = 'subjects';
-    mission = null; missionStep = 0; stepResult = null; matchDeck = null; matchSel = null;
+    mission = null; missionStep = 0; matchDeck = null;
     renderLearn();
   }
   function closeLearn() {
     var o = $('learnOverlay');
     if (o) { o.classList.remove('active'); }
     learnPhase = 'subjects';
-    mission = null; missionStep = 0; stepResult = null; matchDeck = null; matchSel = null;
+    mission = null; missionStep = 0; matchDeck = null;
   }
   function setPhase(p) { learnPhase = p; renderLearn(); }
 
@@ -469,6 +380,7 @@
   function renderLearn() {
     var body = $('learnBody');
     if (!body) return;
+    $('learnFoot').innerHTML = ''; // nur die Mission füllt die Fußzeile
     if (learnPhase === 'subjects') renderSubjects(body);
     else if (learnPhase === 'topics') renderTopics(body);
     else if (learnPhase === 'resources') renderResources(body);
@@ -559,51 +471,37 @@
   /* ---------- Rendern: Mission (Quiz) ---------- */
 
   function renderMission(body) {
-    if (!body) return;
     var st = currentStep();
-    if (!st) { setPhase('subjects'); return; }
     var qHtml = '';
-    if (st.type === 'mc') {
-      qHtml += '<div class="learn-q">' + esc(st.question.q) + '</div>'
+    if (st.type === 'mc' || st.type === 'cloze') {
+      qHtml += '<div class="learn-q">' + esc(st.question.q || st.question.sentence) + '</div>'
         + '<div class="learn-opts">';
       st.question.options.forEach(function (o, i) {
-        var cls = 'learn-opt';
-        if (String(o) === String(st.question.answer)) cls += ' is-answer';
-        qHtml += '<button type="button" class="' + cls + '" data-mi="' + i + '" onclick="federwerkLearnPickMC(this)">' + esc(o) + '</button>';
-      });
-      qHtml += '</div>';
-      qHtml += '<div class="learn-explain" hidden></div>';
-    } else if (st.type === 'cloze') {
-      qHtml += '<div class="learn-q">' + esc(st.question.sentence) + '</div>'
-        + '<div class="learn-opts">';
-      st.question.options.forEach(function (o, i) {
-        var cls = 'learn-opt';
-        if (String(o) === String(st.question.answer)) cls += ' is-answer';
-        qHtml += '<button type="button" class="' + cls + '" data-ci="' + i + '" onclick="federwerkLearnPickCloze(this)">' + esc(o) + '</button>';
+        qHtml += '<button type="button" class="learn-opt" data-oi="' + i + '" onclick="federwerkLearnPick(this)">' + esc(o) + '</button>';
       });
       qHtml += '</div>';
       qHtml += '<div class="learn-explain" hidden></div>';
     } else if (st.type === 'match') {
-      var pairs = (st.question && st.question.pairs) || [];
-      var lefts = shuffleArr(pairs, Math.random).map(function (p) { return { p: p, side: 'left' }; });
-      var rights = shuffleArr(pairs, Math.random).map(function (p) { return { p: p, side: 'right' }; });
-      matchDeck = { pairs: pairs, lefts: lefts, rights: rights, matched: {}, sel: null };
-      var matchedCount = function () {
-        var n = 0;
-        (pairs || []).forEach(function (p) { if (matchDeck && matchDeck.matched[p.left]) n++; });
-        return n;
+      // Reihenfolge und Fortschritt gehören zur Aufgabe und überleben Re-Renders.
+      if (!matchDeck) {
+        var order = st.question.pairs.map(function (_, i) { return i; });
+        matchDeck = { pairs: st.question.pairs, lefts: shuffleArr(order), rights: shuffleArr(order), matched: {}, sel: null };
+      }
+      var column = function (indexes, side) {
+        return indexes.map(function (i) {
+          var state = matchDeck.matched[i] ? ' matched' : (side === 'left' && matchDeck.sel === i ? ' selected' : '');
+          return '<button type="button" class="learn-match-item' + state + '" data-pair="' + i + '"'
+            + (matchDeck.matched[i] ? ' disabled' : '') + ' onclick="federwerkLearnMatchTap(this, \'' + side + '\')">'
+            + esc(matchDeck.pairs[i][side]) + '</button>';
+        }).join('');
       };
-      var allMatched = function () { return matchedCount() >= (pairs || []).length; };
       qHtml += '<div class="learn-match">'
         + '<div class="learn-match-cols">'
-        + '<div class="learn-match-col"><div class="learn-match-head">Begriffe</div>'
-          + lefts.map(function (l) { return '<button type="button" class="learn-match-item' + (matchDeck.matched[l.p.left] ? ' matched' : '') + '" data-pair="' + esc(l.p.left) + '" onclick="federwerkLearnMatchTap(this, \'left\')">' + esc(l.p.left) + '</button>'; }).join('')
-          + '</div>'
-          + '<div class="learn-match-col"><div class="learn-match-head">Antworten / Formeln</div>'
-            + rights.map(function (r) { return '<button type="button" class="learn-match-item" data-pair="' + esc(r.p.right) + '" onclick="federwerkLearnMatchTap(this, \'right\')">' + esc(r.p.right) + '</button>'; }).join('')
-          + '</div>'
-          + '</div>'
-          + '<div class="flash-progress" id="learnMatchCount">Gematcht: ' + matchedCount() + ' / ' + (pairs || []).length + '</div>';
+        + '<div class="learn-match-col"><div class="learn-match-head">Begriffe</div>' + column(matchDeck.lefts, 'left') + '</div>'
+        + '<div class="learn-match-col"><div class="learn-match-head">Antworten / Formeln</div>' + column(matchDeck.rights, 'right') + '</div>'
+        + '</div>'
+        + '<div class="flash-progress" id="learnMatchCount">Gematcht: ' + Object.keys(matchDeck.matched).length + ' / ' + matchDeck.pairs.length + '</div>'
+        + '</div>';
     }
     var h = '<div class="learn-hero box">'
       + '<div class="learn-hero-title">🎯 Mission</div>'
@@ -617,7 +515,7 @@
     if (foot) {
       foot.innerHTML = '<span style="font-size:12px;align-self:center;opacity:.75">Quiz läuft …</span>'
         + '<span style="display:flex;gap:8px;align-items:center">'
-        + '<button type="button" class="inactive" onclick="federwerkLearnAbort()">Abbrechen</button>'
+        + '<button type="button" class="inactive" onclick="federwerkLearnClose()">Abbrechen</button>'
         + '<button type="button" id="learnNextBtn" class="mini-button" onclick="federwerkLearnNext()" disabled>Weiter →</button>'
         + '</span>';
     }
@@ -645,14 +543,11 @@
   /* ---------- Quiz-Aktionen ---------- */
 
   function markAnswer(el, correct) {
-    if (!el) return;
-    var btn = el;
+    el.disabled = true;
     if (correct) {
-      btn.classList.add('is-answer', 'is-correct');
-      btn.disabled = true;
+      el.classList.add('is-answer', 'is-correct');
     } else {
-      btn.classList.add('is-wrong');
-      btn.disabled = true;
+      el.classList.add('is-wrong');
       // Richtigste Antwort markieren
       var parent = el.closest ? el.closest('.learn-opts') : null;
       if (parent) {
@@ -667,40 +562,33 @@
     if (ex) { ex.hidden = false; ex.innerHTML = html; }
   }
 
-  function federfunkPick(stepType, el) {
+  function scoreStep(st, correct) {
+    mission.score.xp += stepXp(st, correct);
+    if (correct) mission.score.correctCount++;
+    mission.score.answered++;
+  }
+
+  function federwerkLearnPick(el) {
     var st = currentStep();
-    if (!st) return;
+    // Nur die erste Antwort je Aufgabe zählt.
+    if (!st || mission.score.answered > missionStep) return;
     var q = st.question;
-    var idx = -1;
-    if (stepType === 'mc') idx = Number((el && el.dataset && el.dataset.mi) || -1);
-    else idx = Number((el && el.dataset && el.dataset.ci) || -1);
-    if (idx < 0 || idx >= (stepType === 'mc' ? (q.options || []).length : (q.options || []).length)) return;
+    var idx = Number(el.dataset.oi);
     var opt = q.options[idx];
     var correct = String(opt) === String(q.answer);
-    stepResult = { correct: correct, xp: stepXp(st, correct) };
-    mission.score.xp = (mission.score.xp || 0) + stepResult.xp;
-    if (correct) mission.score.correctCount = (mission.score.correctCount || 0) + 1;
-    mission.score.answered = (mission.score.answered || 0) + 1;
-    if (stepType === 'mc') markAnswer(el, correct);
-    else markAnswer(el, correct);
+    scoreStep(st, correct);
+    markAnswer(el, correct);
     if (correct) setExplain('<div class="learn-explain-ok">✅ Richtig! ' + esc(q.explain || '') + '</div>');
     else setExplain('<div class="learn-explain-wrong">❌ Leider falsch. ' + esc(q.explain || '') + '</div>');
     var nextBtn = $('learnNextBtn');
     if (nextBtn) nextBtn.disabled = false;
   }
 
-  function federfunkLearnPickMC(el) { federfunkPick('mc', el); }
-  function federfunkLearnPickCloze(el) { federfunkPick('cloze', el); }
-
-  function federfunkLearnNext() {
+  function federwerkLearnNext() {
     if (!mission) return;
-    if (missionStep >= mission.steps.length) { return; }
     if (missionStep < mission.steps.length - 1) {
       missionStep = missionStep + 1;
-      stepResult = null;
-      mission.score.xp = 0;
-      mission.score.correctCount = 0;
-      mission.score.answered = 0;
+      matchDeck = null;
       renderMission($('learnBody'));
       return;
     }
@@ -719,123 +607,62 @@
     setPhase('result');
   }
 
-  function federfunkLearnMatchTap(el, side) {
-    if (!mission) return;
-    var st = mission.steps[missionStep];
+  function federwerkLearnMatchTap(el, side) {
+    var st = currentStep();
     if (!st || st.type !== 'match' || !matchDeck) return;
+    var pair = Number(el.getAttribute('data-pair'));
     if (side === 'left') {
-      var pairId = el.getAttribute ? el.getAttribute('data-pair') : null;
-      var same = matchDeck.sel && matchDeck.sel.pairId === pairId;
-      matchDeck.sel = same ? null : { pairId: pairId };
-      renderMission($('learnBody'));
-      return;
-    }
-    var pairIdR = el.getAttribute ? el.getAttribute('data-pair') : null;
-    if (matchDeck.sel && matchDeck.sel.pairId === pairIdR) {
-      var p = (matchDeck.pairs || []).filter(function (x) { return String(x.left) === String(pairIdR) || String(x.right) === String(pairIdR); })[0];
-      if (!p) { matchDeck.sel = null; renderMission($('learnBody')); return; }
-      matchDeck.matched[p.left] = true;
+      matchDeck.sel = matchDeck.sel === pair ? null : pair;
+    } else {
+      if (matchDeck.sel === pair) matchDeck.matched[pair] = true;
       matchDeck.sel = null;
-      var all = (matchDeck.pairs || []).every(function (x) { return !!matchDeck.matched[x.left]; });
-      if (all) {
-        stepResult = { correct: true, xp: stepXp(st, true) };
-        mission.score.xp = (mission.score.xp || 0) + stepResult.xp;
-        mission.score.correctCount = (mission.score.correctCount || 0) + 1;
-        mission.score.answered = (mission.score.answered || 0) + 1;
-        var nextBtn = $('learnNextBtn');
-        if (nextBtn) nextBtn.disabled = false;
-      } else {
-        var nextBtn2 = $('learnNextBtn');
-        if (nextBtn2) nextBtn2.disabled = true;
-      }
-      var cntEl = document.querySelector ? document.querySelector('#learnMatchCount') : null;
-      if (cntEl) cntEl.innerHTML = 'Gematcht: ' + Object.keys(matchDeck.matched).length + ' / ' + (matchDeck.pairs || []).length;
-      return;
     }
-    matchDeck.sel = null;
+    var done = Object.keys(matchDeck.matched).length === matchDeck.pairs.length;
+    if (done) scoreStep(st, true);
     renderMission($('learnBody'));
+    if (done) $('learnNextBtn').disabled = false;
   }
 
   /* ---------- Phasen-Uebernahme: Buttons (HTML-Einbindung) ---------- */
 
-  function federfunkLearnPickSubject(id) { learnSubjectId = id; learnPhase = 'topics'; renderLearn(); }
-  function federfunkLearnPickTopic(id) { learnTopicId = id; learnPhase = 'resources'; renderLearn(); }
-  function federfunkLearnBack() {
+  function federwerkLearnPickSubject(id) { learnSubjectId = id; learnPhase = 'topics'; renderLearn(); }
+  function federwerkLearnPickTopic(id) { learnTopicId = id; learnPhase = 'resources'; renderLearn(); }
+  function federwerkLearnBack() {
     if (learnPhase === 'topics') setPhase('subjects');
     else if (learnPhase === 'resources') setPhase('topics');
-    else if (learnPhase === 'mission') closeLearn();
   }
-  function federfunkLearnStartMission() {
-    return startMissionFromSubjectTopic(
-      (subjectFor(learnSubjectId) || { label: '' }).label || '',
-      (topicFor(learnTopicId) || { title: '' }).title || '',
-    ).then(function (m) {
-      if (!m) return false;
-      mission = m;
-      missionStep = 0;
-      stepResult = null;
-      mission.score = { xp: 0, correctCount: 0, answered: 0 };
-      matchDeck = null;
-      matchSel = null;
-      learnPhase = 'mission';
-      renderMission($('learnBody'));
-      return true;
-    });
+  function federwerkLearnStartMission() {
+    var topic = topicFor(learnTopicId);
+    if (!topic) return;
+    mission = buildMission(topic);
+    missionStep = 0;
+    matchDeck = null;
+    setPhase('mission');
   }
-  function federfunkLearnReset() {
-    var t = topicFor(learnTopicId);
-    if (!t) return;
-    federfunkLearnStartMission();
-  }
-  function federfunkLearnAbort() { closeLearn(); }
 
   /* ---------- API ---------- */
 
   var api = {
     SUBJECTS: SUBJECTS,
-    topicsFor: topicsFor,
     resourcesFor: resourcesFor,
     buildMission: buildMission,
     stepXp: stepXp,
-    missionFromRemote: missionFromRemote,
-    fetchRemoteSteps: fetchRemoteSteps,
     levelFromXp: levelFromXp,
-    levelTitleFor: levelTitleFor,
     levelProgress: levelProgress,
     dayKey: dayKey,
     createStats: createStats,
     completeMission: completeMission,
     streakAfter: streakAfter,
-    getStats: function () { return stats; },
-    saveStats: saveStats,
-    resetStats: function () { stats = saveStats(createStats()); return stats; },
-    open: openLearn,
-    close: closeLearn,
-    pickSubject: federfunkLearnPickSubject,
-    pickTopic: federfunkLearnPickTopic,
-    startMission: federfunkLearnStartMission,
-    resetMission: federfunkLearnReset,
-    back: federfunkLearnBack,
-    abort: federfunkLearnAbort,
-    next: federfunkLearnNext,
-    pickMC: federfunkLearnPickMC,
-    pickCloze: federfunkLearnPickCloze,
-    matchTap: federfunkLearnMatchTap,
-    render: renderLearn,
   };
 
   if (typeof window !== 'undefined') {
-    window.FederwerkLearn = api;
-    window.federwerkLearnPickSubject = federfunkLearnPickSubject;
-    window.federwerkLearnPickTopic = federfunkLearnPickTopic;
-    window.federwerkLearnStartMission = federfunkLearnStartMission;
-    window.federwerkLearnBack = federfunkLearnBack;
-    window.federwerkLearnAbort = federfunkLearnAbort;
-    window.federwerkLearnReset = federfunkLearnReset;
-    window.federwerkLearnNext = federfunkLearnNext;
-    window.federwerkLearnPickMC = federfunkLearnPickMC;
-    window.federwerkLearnPickCloze = federfunkLearnPickCloze;
-    window.federwerkLearnMatchTap = federfunkLearnMatchTap;
+    window.federwerkLearnPickSubject = federwerkLearnPickSubject;
+    window.federwerkLearnPickTopic = federwerkLearnPickTopic;
+    window.federwerkLearnStartMission = federwerkLearnStartMission;
+    window.federwerkLearnBack = federwerkLearnBack;
+    window.federwerkLearnNext = federwerkLearnNext;
+    window.federwerkLearnPick = federwerkLearnPick;
+    window.federwerkLearnMatchTap = federwerkLearnMatchTap;
     window.federwerkLearnOpen = openLearn;
     window.federwerkLearnClose = closeLearn;
   }

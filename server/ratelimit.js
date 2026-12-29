@@ -50,37 +50,30 @@ function createLimiter(opts) {
     return Math.min(o.maxMs, Math.round(raw));
   }
 
-  /* Raeumt tote Eintraege und erzwingt danach die Obergrenze.
-   *
-   * Die Obergrenze ist der wichtige Teil: `idleMs` allein haelt die Map nur
-   * bei geringer Last klein. Wer 10.000 verschiedene Schluessel in einer
-   * Minute schickt, hat zwischen zwei Sweeps alle belegt - deshalb wird
-   * notfalls hart nach aelterem lastSeen verdraengt. Verliert ein
-   * Angreifer damit eine Sperre, ist das akzeptabel; den Prozess mit
-   * Millionen Eintraegen zu killen nicht.
-   */
+  /* Raeumt Eintraege weg, die lange unberuehrt und nicht mehr gesperrt sind. */
   function sweep() {
     const t = now();
     for (const [key, e] of entries) {
       const abgelaufen = !e.blockedUntil || e.blockedUntil <= t;
       if (abgelaufen && t - e.lastSeen > o.idleMs) entries.delete(key);
     }
-    trim(t);
   }
 
-  /* Harte Obergrenze: nach dem Sweep koennen es noch mehr geworden sein,
-   * gerade weil der aufrufende Eintrag erst danach angelegt wurde. Deshalb
-   * wird hier am Schluss noch einmal gekuerzt, damit size() die Zusage
-   * wirklich haelt.
+  /* Harte Obergrenze: `idleMs` allein haelt die Map nur bei geringer Last
+   * klein. Wer 10.000 verschiedene Schluessel in einer Minute schickt, hat
+   * zwischen zwei Sweeps alle belegt - deshalb verdraengt jeder neue Eintrag
+   * notfalls den mit dem aeltesten lastSeen. Verliert ein Angreifer damit
+   * eine Sperre, ist das akzeptabel; den Prozess mit Millionen Eintraegen
+   * zu killen nicht.
    */
-  function trim() {
-    if (entries.size <= o.maxEntries) return;
-    const alt = [...entries.entries()].sort((a, b) => a[1].lastSeen - b[1].lastSeen);
-    for (let i = 0; i < entries.size - o.maxEntries; i++) entries.delete(alt[i][0]);
+  function evictOldest() {
+    let oldest;
+    for (const entry of entries) if (!oldest || entry[1].lastSeen < oldest[1].lastSeen) oldest = entry;
+    if (oldest) entries.delete(oldest[0]);
   }
 
   function gc() {
-    if (++ops % o.sweepEvery === 0 || entries.size > o.maxEntries) sweep();
+    if (++ops % o.sweepEvery === 0) sweep();
   }
 
   function entryFor(key, create) {
@@ -88,11 +81,9 @@ function createLimiter(opts) {
     const k = String(key);
     let e = entries.get(k);
     if (!e && create) {
+      if (entries.size >= o.maxEntries) evictOldest();
       e = { count: 0, blockedUntil: 0, penalties: 0, lastSeen: now() };
       entries.set(k, e);
-      // Der neue Eintrag zaehlt mit - nach dem Einfuegen kuerzen, sonst
-      // haelt die Map die Zusage um genau einen Eintrag nicht ein.
-      if (entries.size > o.maxEntries) trim();
     }
     if (e) e.lastSeen = now();
     return e;
@@ -104,15 +95,7 @@ function createLimiter(opts) {
    * pollt, sich selbst aussperren.
    */
   function check(key) {
-    const e = entryFor(key, false);
-    if (!e) return { blocked: false, retryAfterMs: 0, count: 0 };
-    const t = now();
-    const blocked = e.blockedUntil > t;
-    return {
-      blocked,
-      retryAfterMs: blocked ? e.blockedUntil - t : 0,
-      count: e.count,
-    };
+    return state(entryFor(key, false) || { count: 0, blockedUntil: 0 }, now());
   }
 
   /* Zaehlt einen Fehlschlag und sperrt bei Bedarf.
@@ -134,10 +117,9 @@ function createLimiter(opts) {
   }
 
   function state(e, t) {
-    const zeit = t === undefined ? now() : t;
     return {
-      blocked: e.blockedUntil > zeit,
-      retryAfterMs: e.blockedUntil > zeit ? e.blockedUntil - zeit : 0,
+      blocked: e.blockedUntil > t,
+      retryAfterMs: Math.max(0, e.blockedUntil - t),
       count: e.count,
       blockedUntil: e.blockedUntil,
     };
@@ -155,9 +137,6 @@ function createLimiter(opts) {
     check, fail, ok, sweep,
     clear: () => entries.clear(),
     size: () => entries.size,
-    peek: (key) => state(entryFor(key, false) || { count: 0, blockedUntil: 0, penalties: 0 }),
-    /* Nur fuer Tests/Diagnose: Konfiguration sichtbar machen. */
-    options: Object.assign({}, o, { now }),
   };
 }
 

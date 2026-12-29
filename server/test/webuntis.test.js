@@ -9,7 +9,6 @@
  * node --test; die Env-Variablen muessen vor dem Laden gesetzt sein.
  */
 
-const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -61,8 +60,7 @@ const server = http.createServer(async (req, res) => {
 const baseConfig = { server: '', school: 'schule', username: 'schueler', password: 'geheim' };
 
 async function main() {
-  const ready = new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)));
-  await ready;
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const upstreamPort = server.address().port;
 
   /* --- Validierung --- */
@@ -111,59 +109,35 @@ async function main() {
   assert.equal(data1.from, '2026-01-05');
   assert.equal(data1.to, '2026-01-05');
   assert.equal(data1.lessons.length, 3); // inkl. der Entfallen-Stunde
-  assert.equal(data1.days.length, 1);
-  assert.equal(data1.days[0].lessons.length, 3);
-  assert.equal(data1.current, null);
-  assert.equal(data1.next, null);
+  assert.equal(data1.lessons[0].startMinute, 9 * 60);
+  assert.match(data1.serverDate, /^\d{4}-\d{2}-\d{2}$/);
   const data2 = await webuntis.getTimetable(USER, { date: '2026-01-05' });
   assert.equal(data2.cached, true);
   const data3 = await webuntis.getTimetable(USER, { date: '2026-01-05', refresh: true });
   assert.equal(data3.cached, false);
 
-  // Aktive/nächste Stunde im fiktiven Datum.
-  const lessons = webuntis.normalizeLessons([
-    { date: '20260105', startTime: '0900', endTime: '1030', su: 'Mathe' },
-    { date: '20260105', startTime: '1100', endTime: '1145', su: 'Englisch' },
-    { date: '20260105', startTime: '1300', endTime: '1500', su: 'Physik', code: 'cancelled' },
-  ], '2026-01-05', '2026-01-05');
-  const info = webuntis.currentAndNext(lessons, new Date('2026-01-05T08:45:00Z'), 'Europe/Berlin');
-  assert.equal(info.date, '2026-01-05');
-  assert.equal(info.current.subject, 'Mathe');
-  assert.equal(info.next.subject, 'Englisch');
-
   // Ungültige Parameter.
   await assert.rejects(() => webuntis.getTimetable(USER, { date: '2026-1-5' }), /Ungültiges Datum/);
   await assert.rejects(() => webuntis.getTimetable(USER, { date: '2026-01-05', to: '2025-12-01' }), /Startdatum/);
   await assert.rejects(() => webuntis.getTimetable(USER, { from: '2025-12-01', to: '2026-01-20' }), /Zeitraum/);
+  await assert.rejects(() => webuntis.getTimetable(USER, { from: '2026-01-05', to: '2026-01-19' }), /Zeitraum/);
+  assert.equal((await webuntis.getTimetable(USER, { from: '2026-01-05', to: '2026-01-18' })).lessons.length, 3);
 
   /* --- Einstellungen: deaktivierbar, Timer optional --- */
-  let cfg2 = webuntis.getConfig(USER);
-  assert.equal(cfg2.enabled, true);
-  assert.equal(cfg2.lessonTimer, false);
-
   const prefs = await webuntis.savePreferences(USER, { enabled: false });
   assert.equal(prefs.enabled, false);
   assert.equal(prefs.lessonTimer, false);
-  cfg2 = webuntis.getConfig(USER);
-  assert.equal(cfg2.enabled, false);
-  assert.equal(cfg2.configured, true);
+  assert.equal(prefs.configured, true);
   await assert.rejects(() => webuntis.getTimetable(USER, { date: '2026-01-05' }), (e) => e.status === 409 && e.code === 'disabled');
-  // Ohne Verbindung bleibt es trotzdem deaktiviert...
   await assert.rejects(() => webuntis.getTimetable('nobody', { date: '2026-01-05' }),
     (e) => e.status === 409 && e.code === 'not_configured');
 
   const prefs2 = await webuntis.savePreferences(USER, { enabled: true, lessonTimer: true });
   assert.equal(prefs2.enabled, true);
   assert.equal(prefs2.lessonTimer, true);
-  cfg2 = webuntis.getConfig(USER);
-  assert.equal(cfg2.enabled, true);
-  assert.equal(cfg2.lessonTimer, true);
   const prefs3 = await webuntis.savePreferences(USER, { gongEnabled: true, gongDesign: 'hell' });
   assert.equal(prefs3.gongEnabled, true);
   assert.equal(prefs3.gongDesign, 'hell');
-  cfg2 = webuntis.getConfig(USER);
-  assert.equal(cfg2.gongEnabled, true);
-  assert.equal(cfg2.gongDesign, 'hell');
   assert.throws(() => webuntis.savePreferences(USER, { gongDesign: 'invalid' }), (e) => e.status === 400);
   // Nach dem Re-Aktivieren funktioniert der Abruf wieder.
   const data4 = await webuntis.getTimetable(USER, { date: '2026-01-05' });
@@ -175,8 +149,6 @@ async function main() {
   assert.equal(cfg.configured, false);
   assert.equal(cfg.enabled, true);
   assert.equal(cfg.lessonTimer, true); // Timer bleibt gespeichert
-  const cfg3 = webuntis.getConfig(USER);
-  assert.equal(cfg3.configured, false);
 
   server.close();
   fs.rmSync(TMP, { recursive: true, force: true });

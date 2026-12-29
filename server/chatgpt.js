@@ -14,9 +14,9 @@ const issuedClient = value => typeof value === 'string' && /^oaiapp_[A-Za-z0-9_-
 function modeFor(id, origin) {
   let configured = process.env.FW_CHATGPT_ORIGIN || '';
   let mode = process.env.FW_CHATGPT_MODE;
-  // A loopback-only server can safely default to local authorization. The
-  // origin still has to be explicitly configured and match the browser, so
-  // this never enables plan usage on a public installation.
+  // A loopback-only server can safely default to local authorization and
+  // adopts a loopback request origin. A configured origin must match the
+  // browser. This never enables plan usage on a public installation.
   if (!mode && process.env.FW_HOST === '127.0.0.1') {
     try {
       const requestOrigin = new URL(origin);

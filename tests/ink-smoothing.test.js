@@ -22,34 +22,19 @@ describe('Cleaner-Stroke: Stabilizer', () => {
     const r = s.push({ x: 50, y: 0, p: 0.7 }, 16);
     assert.ok(r && r.x > 1);
   });
-  it('reset startet neu', () => {
-    const s = P.createStabilizer({ minDistance: 50 });
-    s.push({ x: 0, y: 0 }, 0);
-    s.reset();
-    const r = s.push({ x: 0.1, y: 0.1 }, 100);
-    assert.ok(r);
-  });
 });
 
-describe('Cleaner-Stroke: Chaikin + Midpoint', () => {
+describe('Cleaner-Stroke: Chaikin', () => {
   it('chaikin erhält Endpunkte, vermehrt Punkte', () => {
     const pts = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }];
-    const out = P.chaikinSmooth(pts, 1);
+    const out = P.chaikinSmooth(pts);
     assert.equal(out.length, 6);
     assert.deepEqual({ x: out[0].x, y: out[0].y }, { x: 0, y: 0 });
     const last = out[out.length - 1];
     assert.deepEqual({ x: last.x, y: last.y }, { x: 10, y: 10 });
   });
   it('chaikin mit <3 Punkten ist Identität', () => {
-    assert.equal(P.chaikinSmooth([{ x: 1, y: 1 }], 1).length, 1);
-  });
-  it('midpointSegments liefert Kurven', () => {
-    const seg = P.midpointSegments([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }]);
-    assert.ok(seg.move && seg.curves.length === 2);
-  });
-  it('midpointSegments leer/einzeln', () => {
-    assert.deepEqual(P.midpointSegments([]).curves, []);
-    assert.equal(P.midpointSegments([{ x: 1, y: 2 }]).curves.length, 0);
+    assert.equal(P.chaikinSmooth([{ x: 1, y: 1 }]).length, 1);
   });
 });
 
@@ -76,9 +61,9 @@ describe('Pencil-vs-Finger', () => {
   it('Input-Prefs Roundtrip + Sanitize', () => {
     const mem = (() => { const d = {}; return { getItem: k => (k in d ? d[k] : null), setItem: (k, v) => { d[k] = String(v); } }; })();
     const back = P.setInputPrefs({ fingerDraw: true }, mem);
-    assert.deepEqual(back, { fingerDraw: true, penOnly: true });
-    assert.deepEqual(P.getInputPrefs(mem), { fingerDraw: true, penOnly: true });
-    assert.deepEqual(P.sanitizeInputPrefs(null), { fingerDraw: false, penOnly: true });
+    assert.deepEqual(back, { fingerDraw: true });
+    assert.deepEqual(P.getInputPrefs(mem), { fingerDraw: true });
+    assert.deepEqual(P.sanitizeInputPrefs(null), { fingerDraw: false });
   });
   it('collectCoalesced fallback ohne OS-API', () => {
     const ev = { clientX: 1 };

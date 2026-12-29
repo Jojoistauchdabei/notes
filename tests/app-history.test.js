@@ -54,24 +54,18 @@ function loadApp() {
   const cut = src.indexOf("window.addEventListener('resize'");
   const code = cut === -1 ? src : src.slice(0, cut);
   const listeners = {};
-  const added = [];
-  const removed = [];
   const els = {};
   const windowStub = {
     devicePixelRatio: 1,
     innerWidth: 1200,
     addEventListener: (t, fn) => {
       (listeners[t] = listeners[t] || []).push(fn);
-      added.push(t);
     },
     removeEventListener: (t, fn) => {
-      removed.push(t);
       if (!listeners[t]) return;
       listeners[t] = listeners[t].filter((f) => f !== fn);
     },
     _listeners: listeners,
-    _added: added,
-    _removed: removed,
   };
   const documentStub = {
     getElementById: (id) => (els[id] = els[id] || makeEl()),
@@ -79,7 +73,6 @@ function loadApp() {
     createElement: () => makeEl(),
     addEventListener: () => {},
     activeElement: null,
-    _els: els,
   };
   const store = {};
   const sandbox = {
@@ -91,10 +84,19 @@ function loadApp() {
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
     navigator: {},
     alert: () => {},
-    confirm: () => true,
+    FederwerkDialog: { confirm: async () => true },
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     _windowStub: windowStub,
-    _documentStub: documentStub,
+    FederwerkInk: require('../js/inkdraw.js'),
+    FederwerkPaper: require('../js/paper-templates.js'),
+    FederwerkFlashcards: require('../js/flashcards.js'),
+    PagesImport: require('../js/pages-import.js'),
+    GrimoireErase: require('../js/erase.js'),
+    GrimoirePencil: require('../js/pencil.js'),
+    GrimoireLaser: require('../js/laser.js'),
+    GrimoireSplit: require('../js/split.js'),
+    GrimoireFolders: require('../js/folders.js'),
+    GrimoireInkIndex: require('../js/ink-index.js'),
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
@@ -106,9 +108,6 @@ function loadApp() {
     get tool() { return tool; }, set tool(v) { tool = v; },
     get selectedBox() { return selectedBox; }, set selectedBox(v) { selectedBox = v; },
     get selectedImg() { return selectedImg; }, set selectedImg(v) { selectedImg = v; },
-    newBook, openBook, currentPage, historyState, snapshot, restore, moveHistory,
-    undo, redo, addPage, duplicatePage, deletePage, makeDraggable, dragText,
-    startResize, snapshotOnceDrag, setActivePageId, activePageId, activePaneIdx,
   };`;
   vm.runInContext(code + api, sandbox, { filename: 'app.js' });
   for (const k of ['state', 'split', 'undoStack', 'redoStack', 'tool', 'selectedBox', 'selectedImg']) {
@@ -117,11 +116,6 @@ function loadApp() {
       get: () => sandbox.__T[k],
       set: (v) => { sandbox.__T[k] = v; },
     });
-  }
-  for (const k of ['newBook', 'openBook', 'currentPage', 'snapshot', 'restore', 'undo', 'redo',
-    'addPage', 'duplicatePage', 'deletePage', 'makeDraggable', 'dragText', 'startResize',
-    'setActivePageId', 'activePageId']) {
-    sandbox[k] = (...a) => sandbox.__T[k](...a);
   }
   sandbox.renderAll = () => {};
   sandbox.persistSoon = () => {};
@@ -137,7 +131,7 @@ function T(ctx) { return ctx.__T; }
 
 function freshBook(ctx, pages) {
   const t = T(ctx);
-  const b = t.newBook('T');
+  const b = ctx.newBook('T');
   b.pages = pages.map((p, i) => ({
     id: 'p' + (i + 1),
     strokes: p.strokes || [],
@@ -167,7 +161,7 @@ function openPage(ctx, pid) {
 }
 
 function pageIds(ctx) {
-  const b = T(ctx).openBook();
+  const b = ctx.openBook();
   return b.pages.map((p) => p.id);
 }
 
@@ -193,7 +187,7 @@ describe('app/history seitenoperationen', () => {
     assert.equal(ctx.split.panes[0].pageId, newId);
   });
 
-  it('deletePage: undo stellt Inhalt und Auswahl wieder her, redo löscht erneut', () => {
+  it('deletePage: undo stellt Inhalt und Auswahl wieder her, redo löscht erneut', async () => {
     const b = freshBook(ctx, [
       { strokes: [{ id: 'a' }] },
       { texts: [{ id: 't', html: 'B' }], bg: 'blob:x' },
@@ -201,7 +195,7 @@ describe('app/history seitenoperationen', () => {
     ]);
     const victim = JSON.parse(JSON.stringify(b.pages[1]));
     openPage(ctx, 'p2');
-    ctx.deletePage();
+    await ctx.deletePage();
     assert.deepEqual(pageIds(ctx), ['p1', 'p3']);
     assert.equal(ctx.split.panes[0].pageId, 'p1');
     ctx.undo();

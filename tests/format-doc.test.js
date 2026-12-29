@@ -29,9 +29,6 @@ describe('format-doc (federwerk-1)', () => {
     assert.equal(SCHEMA.$defs.formatMeta.properties.formatVersion.const, 'federwerk-1');
     assert.equal(SCHEMA.$defs._ai, undefined); // _ai steckt in formatMeta, nicht als eigenes $def
     assert.equal(SCHEMA.$defs.formatMeta.properties._ai.properties.version.const, 'federwerk-1');
-    for (const f of ['FEDERWERK_FORMAT.md', 'federwerk.schema.json', 'llms.txt']) {
-      assert.ok(fs.existsSync(path.join(ROOT, f)), f + ' fehlt im Repo-Root');
-    }
     const llms = fs.readFileSync(path.join(ROOT, 'llms.txt'), 'utf8');
     assert.match(llms, /FEDERWERK_FORMAT\.md/);
     assert.match(llms, /federwerk\.schema\.json/);
@@ -64,17 +61,6 @@ describe('format-doc (federwerk-1)', () => {
     assert.equal(all.formatVersion, 'federwerk-1');
     assert.equal(all._ai.version, 'federwerk-1');
     assert.equal(all.books.length, 1);
-  });
-
-  it('validateExport: gültig vs. kaputt (ohne ajv, per Hand)', () => {
-    assert.deepEqual(Format.validateExport(Format.attachFormatMeta({ books: [sampleBook()], folders: [] })), []);
-    assert.deepEqual(Format.validateExport(sampleBook()), []);
-    const bad = Format.validateExport({ books: [{ title: 'ohne pages' }] });
-    assert.ok(bad.length > 0, 'fehlende pages müssen auffallen');
-    const badStroke = sampleBook();
-    badStroke.pages[0].strokes = [{ points: [{ x: 'a', y: 1 }] }];
-    assert.ok(Format.validateExport(badStroke).length > 0, 'kaputter Stroke muss auffallen');
-    assert.ok(Format.validateExport({}).length > 0, 'leeres Objekt muss auffallen');
   });
 
   it('Schema deckt Book/Page/Stroke/Text/Image/Folder ab', () => {

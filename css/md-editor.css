@@ -7,8 +7,7 @@
  * Kern der Live-Ansicht: .md-marker traegt die Markdown-Zeichen ("**", "## ",
  * "[[", ...). Sie sind unsichtbar, solange der Cursor woanders ist, und
  * sichtbar, sobald der Block .md-active traegt (das setzt js/md-editor.js bei
- * jedem selectionchange). Ueber .md-active auch die Bullet-Zeichen der Liste,
- * damit beim Tippen klar ist, was zum Text gehoert.
+ * jedem selectionchange).
  *
  * Reihenfolge im Dokument:
  *   css/styles.css -> css/md-editor.css -> css/themes/<design>.css
@@ -20,7 +19,6 @@
   --md-bar-h: 52px;
 }
 
-* { box-sizing: border-box; }
 
 html, body {
   height: 100%;
@@ -61,11 +59,6 @@ body.md-body {
 
 .md-doc-title {
   font-family: var(--font-display, 'Cinzel', Georgia, serif);
-  color: var(--text-dim, #8b5a2b);
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   max-width: 26ch;
 }
 
@@ -339,6 +332,7 @@ body.md-body {
   background: var(--bg, #faf6ee);
   tab-size: 2;
 }
+#mdSource[hidden] { display: none; }
 
 .md-empty::before {
   content: attr(data-placeholder);
@@ -505,34 +499,9 @@ body.md-body {
   -webkit-user-select: none;
   white-space: pre;
 }
-.md-active .md-marker,
-.md-preview .md-marker { display: inline; }
+.md-active .md-marker { display: inline; }
 .md-active { caret-color: var(--accent, #8b5a2b); }
 .md-live-surface:focus { outline: none; }
-/* Im aktiven Block verraten die Marker, was Text und was Struktur ist. */
-.md-active ul { list-style: none; padding-left: 1.1em; }
-.md-active ul > li { position: relative; }
-.md-active ul > li::before {
-  content: '';
-  position: absolute;
-  left: -1em;
-  top: .72em;
-  width: .32em;
-  height: .32em;
-  border-radius: 50%;
-  background: var(--accent-muted, #b99368);
-}
-.md-active ol { list-style: none; padding-left: 1.6em; }
-.md-active ol > li { position: relative; }
-.md-active ol > li::before {
-  content: '';
-  position: absolute;
-  left: -1.4em;
-  top: .05em;
-  font-family: var(--font-mono, monospace);
-  font-size: .85em;
-  color: var(--accent-muted, #b99368);
-}
 .md-error {
   padding: 20px;
   font-size: 15px;
@@ -549,7 +518,6 @@ body.md-body {
   overflow-y: auto;
   font-size: 13.5px;
 }
-.md-help[hidden] { display: none; }
 .md-help h2 {
   font-family: var(--font-display, 'Cinzel', Georgia, serif);
   font-size: 14px;

@@ -88,17 +88,9 @@ describe('sanitize/sanitizeHtml (Fallback ohne DOM)', () => {
   });
 });
 
-describe('sanitize/sanitizeText', () => {
-  it('entfernt Steuerzeichen und kappt Laenge', () => {
-    assert.equal(S.sanitizeText('a\u0000b\u001fc'), 'abc');
-    assert.equal(S.sanitizeText('x'.repeat(30000)).length, 20000);
-  });
-});
-
 describe('sanitize/Verdrahtung', () => {
-  it('sanitize.js ist in index.html und sw.js eingebunden', () => {
+  it('sanitize.js ist in index.html eingebunden', () => {
     assert.ok(read('index.html').includes('js/sanitize.js'), 'index.html lädt sanitize.js');
-    assert.ok(read('sw.js').includes('js/sanitize.js'), 'sw.js cacht sanitize.js');
   });
 
   it('Textbox-HTML wird beim Rendern und Editieren sanitisiert', () => {
@@ -130,14 +122,8 @@ describe('sanitize/Verdrahtung', () => {
     assert.ok(/githubusercontent\.com/.test(up), 'nur GitHub-Hosts erlaubt');
   });
 
-  it('MCP-Server/Worker: timing-sicherer Vergleich, CORS aus, Rate-Limit', () => {
-    const w = read('worker.js');
+  it('MCP-Server: timing-sicherer Vergleich, CORS aus, Rate-Limit', () => {
     const s = read('mcp-server.js');
-    assert.ok(w.includes('timingSafeEqual(bearerOf(request)'), 'Worker: timingSafeEqual');
-    assert.ok(!/bearerOf\(request\) !== String\(env\.MCP_TOKEN\)/.test(w), 'kein direkter !==-Vergleich');
-    assert.ok(w.includes('MCP_ALLOW_ORIGIN'), 'Worker: CORS nur opt-in');
-    assert.ok(!w.includes("'Access-Control-Allow-Origin': '*'"), 'kein Wildcard-CORS im Worker');
-    assert.ok(w.includes('tooManyLogins'), 'Worker: Login-Rate-Limit');
     assert.ok(s.includes('timingSafeEqual(bearerOf(req), TOKEN)'), 'MCP-Server: timingSafeEqual');
     assert.ok(!s.includes("'Access-Control-Allow-Origin': '*'"), 'kein Wildcard-CORS im MCP-Server');
     assert.ok(s.includes("arg('host'"), 'MCP-Server: Host konfigurierbar (Default 127.0.0.1)');

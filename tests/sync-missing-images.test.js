@@ -101,3 +101,25 @@ test('a changed local image that is present still replaces the uploaded one', as
   assert.deepEqual((await Sync.syncNow()).errors, []);
   assert.equal(cloudPage().bg, 'awfile:' + sha(bytes('other')));
 });
+
+test('an edited deck without its local card images keeps the uploaded ones', async () => {
+  for (const t of ['front', 'back']) files.set(sha(bytes(t)), bytes(t));
+  const front = 'awfile:' + sha(bytes('front')), back = 'awfile:' + sha(bytes('back'));
+  rows.set('deck', { id: 'deck', title: 'Deck', createdAt: 1, updatedAt: ++clock, content: JSON.stringify(
+    { v: 2, pages: [], kind: 'flashcards', cards: [{ id: 'c1', front: 'a', back: 'b', frontImg: front, backImg: back }] }) });
+  assert.deepEqual((await Sync.syncNow()).errors, []);
+  const card = state.books[0].cards[0];
+  blobs.clear();
+  card.front = 'neu';
+  const result = await Sync.syncNow();
+  assert.deepEqual([result.errors, result.missingImages, result.pushed], [[], [], 1]);
+  const cloud = JSON.parse(rows.get('deck').content).cards[0];
+  assert.deepEqual([cloud.front, cloud.frontImg, cloud.backImg], ['neu', front, back]);
+  assert.ok(blobs.has(card.frontImg) && blobs.has(card.backImg));
+  // Dasselbe ohne Bearbeitung: nur fehlende Bilder sind kein Konflikt.
+  blobs.clear();
+  rows.get('deck').updatedAt = ++clock;
+  const again = await Sync.syncNow();
+  assert.deepEqual([again.errors, again.conflictCopies], [[], []]);
+  assert.ok(blobs.has(state.books[0].cards[0].frontImg));
+});

@@ -4,20 +4,12 @@
  * - Minimal-API statt vollem MCP-SDK: POST /mcp/login {user, pass} -> {token},
  *   danach Authorization: Bearer <token> für POST /mcp/prompt {prompt},
  *   POST /mcp/search {query}, POST /mcp/read {bookId}, GET /mcp/tools.
- * - Dieselbe Logik läuft an drei Stellen (eine Quelle):
- *   1) Browser (dieses Modul, window.FederwerkMCP) – sucht im lokalen State,
- *   2) Cloudflare Worker (worker.js) – prüft Bearer gegen env MCP_TOKEN,
- *   3) lokaler Node-Server (mcp-server.js) – gleiche Endpunkte via curl.
- * - Reine Helfer (verifyLogin, verifyToken, searchBooks, answerPrompt) sind
- *   DOM-frei und in Node testbar. Browser-Glue speichert die lokale
- *   MCP-Konfiguration ({user, pass, token}) in localStorage – das ist
- *   Komfortschutz für ein Single-User-Gerät, kein Ersatz für Server-Secrets
- *   (Worker: MCP_TOKEN als Secret, siehe docs/mcp.md).
+ * - Die Endpunkte liefert der lokale Node-Server (mcp-server.js); dieses Modul
+ *   enthält nur die reinen, in Node testbaren Helfer.
  */
 (function () {
   'use strict';
 
-  const LS_KEY = 'federwerkMcpV1';
   const DEFAULT_LIMIT = 3;
 
   const TOOLS = [
@@ -118,30 +110,6 @@
       hits,
     };
   }
-  // Server-/Test-Login: exakter Vergleich gegen Konfiguration (Worker: Secrets).
-  function verifyLogin(user, pass, cfg) {
-    try {
-      const c = cfg || {};
-      if (!c.user || !c.pass) return false;
-      return String(user || '') === String(c.user) && String(pass || '') === String(c.pass);
-    } catch { return false; }
-  }
-  function verifyToken(token, cfg) {
-    try {
-      const c = cfg || {};
-      const t = String(token || '').trim();
-      if (!t || !c.token) return false;
-      return t === String(c.token);
-    } catch { return false; }
-  }
-  function bearerOf(headers) {
-    try {
-      const h = headers || {};
-      const raw = h.authorization || h.Authorization || '';
-      const m = /^Bearer\s+(.+)$/i.exec(String(raw).trim());
-      return m ? m[1].trim() : '';
-    } catch { return ''; }
-  }
   function randomToken(bytes) {
     const n = Math.max(16, Math.min(64, Number(bytes) || 32));
     try {
@@ -158,157 +126,11 @@
   }
 
   const Mcp = {
-    TOOLS, LS_KEY,
+    TOOLS,
     norm, stripTags, tokensOf, bookText, snippetFor,
     searchBooks, answerPrompt,
-    verifyLogin, verifyToken, bearerOf, randomToken,
+    randomToken,
   };
 
-  /* ---------- Browser-Glue (lokale Config + Dialog) ---------- */
-
-  function ls() {
-    try {
-      if (typeof localStorage !== 'undefined') return localStorage;
-    } catch { /* ignore */ }
-    return null;
-  }
-  function loadCfg() {
-    try {
-      const s = ls();
-      if (!s) return { user: '', pass: '', token: '' };
-      const raw = s.getItem(LS_KEY);
-      if (!raw) return { user: '', pass: '', token: '' };
-      const p = JSON.parse(raw);
-      // Passwort wird bewusst nicht persistiert (nur User + Token).
-      return { user: String(p.user || ''), pass: '', token: String(p.token || '') };
-    } catch { return { user: '', pass: '', token: '' }; }
-  }
-  function saveCfg(cfg) {
-    try {
-      const s = ls();
-      if (s) s.setItem(LS_KEY, JSON.stringify({ user: cfg.user || '', token: cfg.token || '' }));
-    } catch { /* ignore */ }
-  }
-  function getBooks() {
-    try {
-      if (typeof window !== 'undefined' && window.state && Array.isArray(window.state.books)) return window.state.books;
-    } catch { /* ignore */ }
-    return [];
-  }
-  function el(id) {
-    try { return (typeof document !== 'undefined') ? document.getElementById(id) : null; }
-    catch { return null; }
-  }
-  function esc(s) {
-    return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-
-  function ensureSetup() {
-    const cfg = loadCfg();
-    if (!cfg.token) {
-      cfg.token = randomToken(32);
-      saveCfg(cfg);
-    }
-    return cfg;
-  }
-  // Lokaler Login (Appwrite-Session gilt alternativ als eingeloggt).
-  function localLogin(user, pass) {
-    try {
-      const F = (typeof window !== 'undefined' && window.FederwerkFiles) ? window.FederwerkFiles : null;
-      if (F && typeof F.loadSession === 'function') {
-        const sess = F.loadSession();
-        if (sess && (sess.secret || sess.userId)) return { ok: true, via: 'appwrite', token: ensureSetup().token };
-      }
-    } catch { /* weiter mit lokal */ }
-    const cfg = ensureSetup();
-    if (!cfg.user || !cfg.pass) {
-      return { ok: false, error: 'Kein lokaler MCP-Zugang eingerichtet – unten User/Passwort setzen.' };
-    }
-    if (verifyLogin(user, pass, cfg)) return { ok: true, via: 'local', token: cfg.token };
-    return { ok: false, error: 'Login falsch.' };
-  }
-  function localPrompt(prompt, token, limit) {
-    const cfg = loadCfg();
-    if (!verifyToken(token || (cfg && cfg.token), cfg)) {
-      // Bequemlichkeit: ohne gesetzten Zugang antwortet die lokale Suche direkt.
-      if (!cfg.user && !cfg.pass) return { answer: answerPrompt(getBooks(), prompt, limit).answer, hits: answerPrompt(getBooks(), prompt, limit).hits, auth: false };
-      return { error: 'Ungültiger Token – bitte einloggen.', auth: false };
-    }
-    const r = answerPrompt(getBooks(), prompt, limit);
-    return { answer: r.answer, hits: r.hits, auth: true };
-  }
-
-  function openDialog() {
-    const ov = el('mcpOverlay');
-    if (!ov) return;
-    ov.style.display = 'flex';
-    const cfg = loadCfg();
-    const u = el('mcpUser'), p = el('mcpPass'), t = el('mcpToken');
-    if (u && !u.value) u.value = cfg.user || '';
-    if (p && !p.value) p.value = cfg.pass || '';
-    if (t) t.textContent = cfg.token ? ('Token: ' + cfg.token.slice(0, 12) + '… (' + cfg.token.length + ' Zeichen)') : 'Noch kein Token – Einrichten klicken.';
-  }
-  function closeDialog() {
-    const ov = el('mcpOverlay');
-    if (ov) ov.style.display = 'none';
-  }
-  function setupAccess() {
-    const u = el('mcpUser'), p = el('mcpPass');
-    const msg = el('mcpMsg');
-    const cfg = loadCfg();
-    cfg.user = u ? String(u.value || '').trim() : cfg.user;
-    cfg.pass = p ? String(p.value || '') : cfg.pass;
-    if (!cfg.user || !cfg.pass) {
-      if (msg) msg.textContent = 'Bitte User + Passwort setzen.';
-      return null;
-    }
-    cfg.token = randomToken(32);
-    saveCfg(cfg);
-    if (msg) msg.textContent = 'Zugang eingerichtet – Token neu vergeben.';
-    const t = el('mcpToken');
-    if (t) t.textContent = 'Token: ' + cfg.token.slice(0, 12) + '… (' + cfg.token.length + ' Zeichen)';
-    return cfg;
-  }
-  function doLogin() {
-    const u = el('mcpUser'), p = el('mcpPass');
-    const msg = el('mcpMsg');
-    const r = localLogin(u ? u.value : '', p ? p.value : '');
-    if (msg) msg.textContent = r.ok ? ('Login ok (' + r.via + '). Token freigeschaltet.') : ('Login fehlgeschlagen: ' + (r.error || ''));
-    const out = el('mcpOut');
-    if (out && r.ok) out.textContent = 'Bearer-Token (für curl):\n' + r.token;
-    return r;
-  }
-  function doPrompt() {
-    const q = el('mcpPrompt');
-    const out = el('mcpOut');
-    const msg = el('mcpMsg');
-    const prompt = q ? String(q.value || '') : '';
-    if (!prompt.trim()) {
-      if (msg) msg.textContent = 'Bitte einen Prompt eingeben.';
-      return null;
-    }
-    const cfg = loadCfg();
-    const r = localPrompt(prompt, cfg.token, 5);
-    if (r.error) {
-      if (msg) msg.textContent = r.error;
-      if (out) out.textContent = '';
-      return r;
-    }
-    if (msg) msg.textContent = r.auth ? 'Prompt beantwortet (lokale Treffer, eingeloggt).' : 'Prompt beantwortet (ohne Zugang, lokal).';
-    if (out) {
-      out.textContent = r.answer + '\n\n--- curl ---\n' +
-        'curl -s -X POST http://localhost:8787/mcp/prompt \\\n' +
-        '  -H "Authorization: Bearer <TOKEN>" -H "Content-Type: application/json" \\\n' +
-        '  -d \'{"prompt":' + JSON.stringify(prompt.slice(0, 120)) + '}\'';
-    }
-    return r;
-  }
-
-  if (typeof window !== 'undefined') {
-    window.FederwerkMCP = Object.assign({}, Mcp, {
-      loadCfg, saveCfg, localLogin, localPrompt,
-      openDialog, closeDialog, setupAccess, doLogin, doPrompt,
-    });
-  }
   if (typeof module !== 'undefined' && module.exports) module.exports = Mcp;
 })();

@@ -177,22 +177,12 @@ describe('IServ-Dokumentaktionen',()=>{
     assert.match(source,/decryptAttachment\(await response\.arrayBuffer\(\),file\)/);
     assert.match(source,/iservSubmitTask\(taskPath,attachment,comment\)/);
     assert.match(source,/encryptedRoom=raw\.roomEncryption==='encrypted',canSend=encryptedRoom\|\|raw\.roomEncryption==='unencrypted'/);
-    assert.match(source,/Ende-zu-Ende-verschlüsselt · Nachrichten werden auf diesem Gerät verschlüsselt/);
-    assert.match(source,/Im IServ-Messenger öffnen/);
+    assert.match(source,/canSend\?'<form id="iservMessageForm" class="iserv-compose"><button type="button" class="mini-button" data-attach-page data-document-action/);
   });
 
   it('fällt bei Matrix-Initialisierungsfehlern vor dem Versand sicher auf den Server zurück',()=>{
     assert.match(source,/async function sendMatrixMessage\(room,text,attachment\)\{let client,scope,encrypted;try\{client=await matrixClient\(\);scope=matrixClientScope;const cryptoApi=client\.getCrypto\(\);if\(!cryptoApi\)return false;encrypted=await cryptoApi\.isEncryptionEnabledInRoom\(room\)\}catch\{return false\}/);
     assert.match(source,/if\(scope!==matrixClientScope\)throw new Error\('IServ-Konto wurde während des Sendens getrennt\.'\);await client\.sendEvent/);
-    const server=fs.readFileSync(path.join(root,'server/iserv.js'),'utf8');
-    assert.match(server,/const encryption=await roomEncryptionState\(c,room\);if\(encryption!=='unencrypted'\)throw error\(409/);
-  });
-
-  it('erlaubt Dokumentseiten auch als verschlüsselte Matrix-Nachricht',()=>{
-    assert.match(source,/canSend\?'<form id="iservMessageForm" class="iserv-compose"><button type="button" class="mini-button" data-attach-page data-document-action/);
-    assert.doesNotMatch(source,/encryptedRoom\?'':'<button type="button" class="mini-button" data-attach-page/);
-    assert.match(source,/crypto\.encryptAttachment\(plain\.buffer\)/);
-    assert.match(source,/includeFilename:false/);
   });
 });
 

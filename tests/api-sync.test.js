@@ -68,3 +68,43 @@ test('Schreibzugriffe und Live-Kanal tragen dieselbe Seitenkennung', async () =>
     Object.assign(global, original);
   }
 });
+
+function pagedServer(pages) {
+  const urls = [];
+  global.fetch = async (url) => {
+    urls.push(String(url));
+    const after = new URL(url, 'https://test.invalid').searchParams.get('after') || '';
+    return new Response(JSON.stringify(pages[after]), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  return urls;
+}
+const page = (from, n) => Array.from({ length: n }, (_, i) => ({ id: 'n' + (from + i) }));
+
+test('Dokumentliste folgt dem Cursor bis zum Ende', async t => {
+  const originalFetch = global.fetch;
+  t.after(() => { global.fetch = originalFetch; });
+  const urls = pagedServer({
+    '': { items: page(0, 1000), next: 'a+b' },
+    'a+b': { items: page(1000, 1000), next: 'c' },
+    c: { items: page(2000, 3), next: null },
+  });
+  const docs = await Api.listDocs(0, 1000, true);
+  assert.equal(new Set(docs.map(d => d.id)).size, 2003);
+  assert.equal(urls.length, 3);
+  assert.ok(urls.every(u => /limit=1000&metadata=1/.test(u)));
+  pagedServer({ '': { items: page(0, 1000), next: null } });
+  assert.equal((await Api.listDocs(0, 1000, true)).length, 1000);
+});
+
+test('eine womöglich abgeschnittene Dokumentliste wird nie als vollständig behandelt', async t => {
+  const originalFetch = global.fetch;
+  t.after(() => { global.fetch = originalFetch; });
+  // Alter Server ohne `next`.
+  pagedServer({ '': { items: page(0, 999) } });
+  assert.equal((await Api.listDocs(0, 1000, true)).length, 999);
+  pagedServer({ '': { items: page(0, 1000) } });
+  await assert.rejects(Api.listDocs(0, 1000, true), /Unvollständige/);
+  // Cursor, der nicht vorrückt.
+  pagedServer({ '': { items: page(0, 1), next: 'x' }, x: { items: page(1, 1), next: 'x' } });
+  await assert.rejects(Api.listDocs(0, 1000, true), /Unvollständige/);
+});

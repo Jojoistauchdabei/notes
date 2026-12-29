@@ -1,9 +1,6 @@
 /** Import von Craft-Dateien (PSD/SVG/IDML) aus dem Datei-Auswahl-Sheet.
  *
- * Art-Erkennung ist ein Port von craft-wasm/src/lib.rs (`sniff` +
- * `looks_like_svg` + `designcraft_idml::is_idml`), weil das WASM-Modul im
- * React Native Runtime nicht laeuft – die Checks sind aber trivial
- * (Signatur / XML-Start / ZIP-mimetype). */
+ * Die Art wird an Signatur, XML-Start oder ZIP-mimetype erkannt. */
 
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system';
@@ -12,10 +9,6 @@ import { run } from './sqlite';
 import { enqueueCraftImport } from './sync';
 import type { CraftImport } from './types';
 
-/** Art der Datei nach Sniff (1:1 aus craft-wasm sniff()). */
-export type SniffedKind = { kind: string; psd: boolean; svg: boolean; idml: boolean };
-
-/** Labels fuer die UI. */
 export function craftKindLabel(kind: string): string {
   switch (kind) {
     case 'psd': return 'PSD (Foto)';
@@ -29,7 +22,6 @@ function ascii(s: string): number[] {
   return [...s].map((c) => c.charCodeAt(0));
 }
 
-/** Bytes von einem String an einem Index. */
 function prefixMatch(bytes: Uint8Array, prefix: number[]): boolean {
   if (bytes.length < prefix.length) return false;
   return prefix.every((v, i) => bytes[i] === v);
@@ -44,10 +36,9 @@ function isPsdFile(bytes: Uint8Array): boolean {
  * "mimetype" bei 30..38, dahinter das IDML-Mimetype-Tag. */
 function isIdml(bytes: Uint8Array): boolean {
   if (!prefixMatch(bytes, ascii('PK\x03\x04'))) return false;
-  if (bytes.length < 38 || !prefixMatch(bytes.slice(30, 38), ascii('mimetype'))) return false;
-  const extra = bytes.length >= 30 ? bytes[28] + (bytes[29] << 8) : 0;
-  const rest = bytes.slice(38 + extra);
-  return rest.length > 0 && prefixMatch(rest, ascii('application/vnd.adobe.indesign-idml-package'));
+  if (!prefixMatch(bytes.slice(30, 38), ascii('mimetype'))) return false;
+  const extra = bytes[28] + (bytes[29] << 8);
+  return prefixMatch(bytes.slice(38 + extra), ascii('application/vnd.adobe.indesign-idml-package'));
 }
 /** SVG: fuehrendes BOM/XML ueberspringen, dann auf <svg pruefen
  * (Port von looks_like_svg). */
@@ -57,35 +48,12 @@ function looksLikeSvg(bytes: Uint8Array): boolean {
   return text.startsWith('<?xml') || text.startsWith('<svg') || (text.startsWith('<') && text.includes('<svg'));
 }
 
-/** Sniff-Port von craft-wasm sniff(): Art erkennen (psd/svg/idml oder ""). */
-export function sniffBytes(bytes: Uint8Array): SniffedKind {
-  const psd = isPsdFile(bytes);
-  const idml = isIdml(bytes);
-  const svg = looksLikeSvg(bytes);
-  const kind = psd ? 'psd' : idml ? 'idml' : svg ? 'svg' : '';
-  return { kind, psd, svg, idml };
+/** Art erkennen (psd/svg/idml oder ""). */
+export function sniffBytes(bytes: Uint8Array): string {
+  return isPsdFile(bytes) ? 'psd' : isIdml(bytes) ? 'idml' : looksLikeSvg(bytes) ? 'svg' : '';
 }
 
-const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-/** Base64-Bytes decodieren (Hermes hat kein Buffer/atob zuverlaessig). */
-function base64ToBytes(b64: string): Uint8Array {
-  const cleaned = b64.replace(/\s+/g, '').replace(/=+$/, '');
-  const out: number[] = [];
-  let acc = 0;
-  let bits = 0;
-  for (const ch of cleaned) {
-    const v = B64_CHARS.indexOf(ch);
-    if (v < 0) continue;
-    acc = (acc << 6) | v;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      out.push((acc >> bits) & 0xff);
-    }
-  }
-  return new Uint8Array(out);
-}
+const base64ToBytes = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
 export function formatSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -103,8 +71,8 @@ export async function importCraftFile(): Promise<{ ok: boolean; kind?: string; t
 
     const fileName = asset.name;
     const bytes = base64ToBytes(await FileSystem.readAsStringAsync(asset.uri, { encoding: 'base64' }));
-    const sniffed = sniffBytes(bytes);
-    if (!sniffed.kind) {
+    const kind = sniffBytes(bytes);
+    if (!kind) {
       return { ok: false, error: `Keine Craft-Datei erkannt (${fileName}). PSD, SVG und IDML werden unterstützt.` };
     }
 
@@ -115,7 +83,7 @@ export async function importCraftFile(): Promise<{ ok: boolean; kind?: string; t
 
     const entry: CraftImport = {
       id,
-      kind: sniffed.kind,
+      kind,
       title: fileName,
       file_uri: dest,
       size: bytes.length,

@@ -1,6 +1,6 @@
 /** Offline-Sync: SQLite <-> shared Backend (Federwerk), op-basierte Sync-Queue. */
 
-import { createCraftImport, createNote, deleteNote, listNotes, updateNote } from './backend';
+import { createCraftImport, createNote, listNotes } from './backend';
 import { query, run } from './sqlite';
 import type { CraftImport, PkNoteDraft, SyncResult } from './types';
 
@@ -24,18 +24,6 @@ export async function enqueueNote(note: PkNoteDraft): Promise<void> {
   );
 }
 
-export async function enqueueNoteUpdate(id: string, note: Partial<Pick<PkNoteDraft, 'title' | 'starred'>>): Promise<void> {
-  const payload = JSON.stringify(note);
-  await run(
-    `INSERT INTO sync_queue (op, note_id, payload) VALUES (?, ?, ?)`,
-    ['update', id, payload],
-  );
-}
-
-export async function enqueueNoteDelete(id: string): Promise<void> {
-  await run(`INSERT INTO sync_queue (op, note_id) VALUES (?, ?)`, ['delete', id]);
-}
-
 /** Craft-Import zum Sync-Queue dazu: note_id = CraftImport-ID, Payload = Datei-Info. */
 export async function enqueueCraftImport(entry: CraftImport): Promise<void> {
   await run(
@@ -44,9 +32,8 @@ export async function enqueueCraftImport(entry: CraftImport): Promise<void> {
   );
 }
 
-/** Bestehende lokale Notizen alle einmal auf das Backend hochladen. */
 export async function syncNow(): Promise<SyncResult> {
-  const result: SyncResult = { ok: true, uploaded: 0, deleted: 0 };
+  const result: SyncResult = { ok: true, uploaded: 0 };
 
   const ops = await query<{ id: number; op: string; note_id: string; payload: string | null }>(
     'SELECT id, op, note_id, payload FROM sync_queue ORDER BY id',
@@ -59,19 +46,11 @@ export async function syncNow(): Promise<SyncResult> {
         await createNote({...payload,id:op.note_id});
         await run("UPDATE notes SET synced=1 WHERE id=?", [op.note_id]);
         result.uploaded++;
-      } else if (op.op === 'update') {
-        const payload = op.payload ? JSON.parse(op.payload) : {};
-        await updateNote(op.note_id, payload);
-        result.uploaded++;
       } else if (op.op === 'craft_import') {
         const payload = op.payload ? JSON.parse(op.payload) : {};
         await createCraftImport({...payload,id:op.note_id});
         await run('UPDATE craft_imports SET synced = 1 WHERE id = ?', [op.note_id ?? '']);
         result.uploaded++;
-      } else if (op.op === 'delete') {
-        await deleteNote(op.note_id);
-        await run('DELETE FROM notes WHERE id = ?', [op.note_id]);
-        result.deleted++;
       }
       await run('DELETE FROM sync_queue WHERE id = ?', [op.id]);
     } catch (error) {
@@ -88,9 +67,7 @@ export async function syncNow(): Promise<SyncResult> {
   return result;
 }
 
-/** Optional: Notizen vom Backend in SQLite holen (unterstützt, falls gewünscht). */
-export async function pullNotes(): Promise<number> {
-  let n = 0;
+export async function pullNotes(): Promise<void> {
   for(let page=1;;page++){
   const { items } = await listNotes(20,page);
   for (const item of items) {
@@ -101,9 +78,7 @@ export async function pullNotes(): Promise<number> {
        ON CONFLICT(id) DO UPDATE SET title=excluded.title, updated=excluded.updated, starred=excluded.starred, image_data=excluded.image_data, synced=1 WHERE NOT EXISTS (SELECT 1 FROM sync_queue WHERE note_id=excluded.id)`,
       [item.id, item.title ?? '', item.created ?? '', item.updated ?? '', item.starred ? 1 : 0, item.image_data ?? null],
     );
-    n++;
   }
   if(items.length<20) break;
   }
-  return n;
 }

@@ -1,7 +1,7 @@
 # SPEC-40: Office in der Bibliothek
 
 - Kategorie: UI / Dokumente
-- Status: In Arbeit (Stufe 1 umgesetzt: Dokument + Writer)
+- Status: umgesetzt (Dokument, Tabelle, Präsentation, Web)
 - Ersetzt: nichts (ergänzt die Bibliothek um Office-Dokumente)
 
 ## 1. Warum ein eigenes Office statt ONLYOFFICE
@@ -36,7 +36,7 @@ Ein Office-Dokument ist **kein eigener Datenbestand**, sondern ein Buch mit
 
 ```
 { id, title, updatedAt, folderId, pages: [],
-  office: { kind: 'doc' | 'sheet' | 'slides', ... } }
+  office: { kind: 'doc' | 'sheet' | 'slides' | 'web', ... } }
 ```
 
 Damit funktionieren Ordner, Ordnerfilter, `moveBook`, Suche, Duplizieren,
@@ -50,6 +50,9 @@ im selben Raster bekommen. Kein zweiter Container, keine zweite Ablage.
 | --- | --- |
 | `js/office-doc.js` | Modell, Normalisierung, Klartext, Statistik. Rein, DOM-frei, in Node testbar. |
 | `js/office-writer.js` | Writer: Blöcke, Inline-Formatierung, Toolbar, Tastatur. |
+| `js/artcraft-host.js` | Öffnet Dokument, Tabelle und Präsentation im eingebetteten WordCraft, GridCraft bzw. DeckCraft und übernimmt gespeicherte Dateien. |
+| `js/office-engine.js` | Lädt das WASM aus `office-wasm/` bei Bedarf und wandelt DOCX/XLSX/PPTX in JSON und zurück. |
+| `js/office-bridge.js` | Übersetzt zwischen diesem JSON und dem `office`-Feld. |
 | `css/styles.css` (Abschnitt `/* Office */`) | Styles des Office-Bereichs. Bewusst in der App-Datei, nicht als eigenes Stylesheet — sonst müsste `scripts/build-dist.js` erweitert werden. |
 
 `js/office-doc.js` ist bewusst DOM-frei: die reine Logik ist damit in Node
@@ -72,24 +75,12 @@ Office-Buchs wechselt die Karten-`onclick` je nach `kind` in die Office-Ansicht;
 „Zurück" führt in die Bibliothek. Der Eintrag in der Bibliothek bekommt ein
 eigenes Badge ( wie bei Decks) und eine Vorschau aus dem Klartext.
 
-## 3. Stufen
+## 3. Stand
 
-| Stufe | Inhalt | Stand |
-| --- | --- | --- |
-| 1 | Modell, Bibliotheks-Integration, Writer | umgesetzt |
-| 2 | Tabelle: Raster, Zellreferenzen, Formeln, Berechnungsreihenfolge | offen |
-| 3 | Präsentation: Folien, Textfelder, Präsentationsmodus | offen |
-| 4 | Austausch: CSV/HTML/Markdown rein und raus | offen |
+Alle vier Arten (Dokument, Tabelle, Präsentation, Web) lassen sich in der
+Bibliothek anlegen. `.docx`, `.xlsx` und `.pptx` laufen beim Import und Export
+über `office-wasm/`.
 
-**Echte `.docx`/`.xlsx`/`.pptx` sind nicht enthalten.** OOXML schreiben und lesen
-ist möglich (`js/gnzip.js` kann ZIP, OOXML ist ZIP+XML), aber es ist ein eigenes
-Projekt und wird nicht behauptet, bevor es läuft. Was jetzt existiert, ist
-Federwerks eigenes Format plus die Textformate.
-
-## 4. Bewusst nicht gemacht
-
-- **Kein Co-Editing.** Zwei Personen in einem Dokument bleiben serialisiert.
-- **Keine echten Office-Dateiformate.** Siehe Stufe 4.
-- **Kein Server.** Ablage bleibt lokal (IndexedDB) plus der bestehende
-  Appwrite-Sync. Ein Backend für das spätere Selbsthosting ist nicht Teil
-  dieser Stufe.
+**Kein Co-Editing.** Zwei Personen in einem Dokument bleiben serialisiert.
+Freigeben lässt sich nur eine Textkopie, siehe
+`docs/guest-artcraft-collaboration.md`.

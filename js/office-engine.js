@@ -6,9 +6,8 @@
  * Bedarf wird office_wasm.js als Modul nachgeladen und die Datei im Browser
  * gecacht (Cache-Control immutable aus _headers).
  *
- * Vertrag des WASM (alle Fn arbeiten auf Uint8Array/ArrayBuffer und JSON):
- *   await Engine.ready()                       -> bool (true = geladen)
- *   await Engine.sniff(bytes)                  -> { kind, docx, xlsx, pptx }
+ * Vertrag des WASM (alle Fn arbeiten auf Uint8Array und JSON):
+ *   await Engine.sniff(bytes)                  -> { kind }
  *   await Engine.docxToJson(bytes)             -> JSON-String
  *   await Engine.jsonToDocx(json)              -> Uint8Array
  *   await Engine.xlsxToJson(bytes)             -> JSON-String
@@ -23,10 +22,8 @@
   'use strict';
 
   const WASM_JS = 'office_wasm.js';
-  const WASM_BIN = 'office_wasm_bg.wasm';
 
   let ladePromise = null;
-  let geladen = false;
   let fehlerText = '';
 
   /* Das WASM liegt neben der Seite, nicht neben office-wasm/ -- scripts/build.js
@@ -40,9 +37,7 @@
     const source = scripts.find(item => /\/js\/office-engine\.js(?:[?#].*)?$/.test(item.src));
     if (source) return new URL('../office-wasm/dist/', source.src).href;
     const s = scripts.find((item) => item.src && /\/js\/[^/]+\.js(?:[?#].*)?$/.test(item.src));
-    if (s && s.src) {
-      try { return new URL('../', new URL(s.src, document.baseURI)).href; } catch (e) { /* fallback below */ }
-    }
+    if (s) return new URL('../', s.src).href;
     return new URL('.', document.baseURI).href;
   }
 
@@ -57,7 +52,6 @@
       // ist genau das gewuenschte Verhalten, darum hier bewusst nichts
       // weiterreichen.
       await mod.default({});
-      geladen = true;
       return mod;
     })().catch((e) => {
       // Promise zuruecksetzen, damit ein spaeterer Versuch es erneut versucht.
@@ -68,28 +62,7 @@
     return ladePromise;
   }
 
-  function bytesOf(blobOderArray) {
-    if (blobOderArray instanceof Uint8Array) return blobOderArray;
-    if (blobOderArray instanceof ArrayBuffer) return new Uint8Array(blobOderArray);
-    if (ArrayBuffer.isView(blobOderArray)) {
-      return new Uint8Array(blobOderArray.buffer, blobOderArray.byteOffset, blobOderArray.byteLength);
-    }
-    throw new TypeError('bytesOf: erwartet Uint8Array oder ArrayBuffer.');
-  }
-
-  async function asArrayBuffer(blobOderArray) {
-    if (blobOderArray instanceof Blob) return blobOderArray.arrayBuffer();
-    const u8 = bytesOf(blobOderArray);
-    return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
-  }
-
   const Engine = {
-    geladen: () => geladen,
-    fehler: () => fehlerText,
-    pfad: () => basisAusDocument() + WASM_BIN,
-
-    ready() { return lade(); },
-
     /* Alle Aufrufe laufen ueber hier: einmal laden, dann ausfuehren. Fehler
      * werden zu { ok: false } -- die Aufrufer im Office-View zeigen das an,
      * statt eine Exception in die Oberflaeche zu schieben. */
@@ -106,7 +79,7 @@
     },
 
     async sniff(bytes) {
-      const r = await Engine.call('sniff', bytesOf(bytes));
+      const r = await Engine.call('sniff', bytes);
       if (!r.ok) return r;
       try {
         return { ok: true, value: JSON.parse(r.value) };
@@ -115,41 +88,13 @@
       }
     },
 
-    docxToJson(bytes) { return Engine.call('docxToJson', bytesOf(bytes)); },
+    docxToJson(bytes) { return Engine.call('docxToJson', bytes); },
     jsonToDocx(json) { return Engine.call('jsonToDocx', String(json)); },
-    xlsxToJson(bytes) { return Engine.call('xlsxToJson', bytesOf(bytes)); },
+    xlsxToJson(bytes) { return Engine.call('xlsxToJson', bytes); },
     jsonToXlsx(json) { return Engine.call('jsonToXlsx', String(json)); },
-    pptxToJson(bytes) { return Engine.call('pptxToJson', bytesOf(bytes)); },
+    pptxToJson(bytes) { return Engine.call('pptxToJson', bytes); },
     jsonToPptx(json) { return Engine.call('jsonToPptx', String(json)); },
-
-    /* Import-Hilfe: erkennt die Art und liefert { kind, json }. Federwerk
-     * braucht das fuer Datei-Import; eine .docx darf nicht als Notizbuch
-     * landen und umgekehrt. */
-    async import(bytes) {
-      const s = await Engine.sniff(bytes);
-      if (!s.ok) return s;
-      const kind = s.value.kind;
-      if (!kind) return { ok: false, error: 'Keine Office-Datei erkannt.' };
-      const r = kind === 'docx' ? await Engine.docxToJson(bytes)
-        : kind === 'xlsx' ? await Engine.xlsxToJson(bytes)
-        : await Engine.pptxToJson(bytes);
-      if (!r.ok) return r;
-      return { ok: true, kind, json: r.value };
-    },
-
-    /* Aus einem Blob eine Datei machen – fuer den Export-Download. */
-    async dateiAusBytes(bytes, mime, name) {
-      const buf = await asArrayBuffer(bytes);
-      return new File([buf], name, { type: mime || 'application/octet-stream' });
-    },
-
-    async internals() {
-      return { geladen, fehlerText, pfad: Engine.pfad() };
-    },
   };
 
-  if (typeof window !== 'undefined') window.FederwerkOfficeEngine = Engine;
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { bytesOf, asArrayBuffer, WASM_JS, WASM_BIN };
-  }
+  window.FederwerkOfficeEngine = Engine;
 })();

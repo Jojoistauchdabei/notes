@@ -28,11 +28,11 @@
     }
     pending.clear();
   }
-  function cancelWorker() {
+  function cancelWorker(message = 'Erkennung abgebrochen.') {
     const dead = worker;
     worker = null;
     modelLoaded = false;
-    failPending(new Error('Erkennung abgebrochen.'));
+    failPending(new Error(message));
     try { dead?.terminate(); } catch { /* ignore */ }
   }
   function stop() {
@@ -60,7 +60,6 @@
   // Keep the search record small and invalidate it when the ink changes.
   const H = window.FederwerkHandwritingCore;
   const signature = H.signature;
-  window.inkTranscript = H.transcript;
   function save(p,key,text) {
     if (!p || !state.books.includes(book) || !book.pages.includes(p) || signature(p)!==key || liveReadonly())
       throw new Error('Das Dokument wurde geändert. Bitte erneut öffnen.');
@@ -121,11 +120,7 @@
       else job.resolve(typeof data.text === 'string' ? data.text : '');
     };
     const failed = () => {
-      if (worker !== next) return;
-      worker = null;
-      modelLoaded = false;
-      failPending(new Error('Erkennungsmodell nicht verfügbar. Verbindung prüfen.'));
-      try { next.terminate(); } catch { /* ignore */ }
+      if (worker === next) cancelWorker('Erkennungsmodell nicht verfügbar. Verbindung prüfen.');
     };
     next.onerror = failed;
     next.onmessageerror = failed;
@@ -157,12 +152,7 @@
         if (!pending.has(id)) return;
         pending.delete(id);
         reject(new Error('Zeitüberschreitung beim Laden oder Erkennen. Bitte erneut versuchen.'));
-        if (!pending.size) {
-          const dead = worker;
-          worker = null;
-          modelLoaded = false;
-          try { dead?.terminate(); } catch { /* ignore */ }
-        }
+        if (!pending.size) cancelWorker();
       }, 120000);
       pending.set(id,{resolve,reject,onProgress,timer});
       try { target.postMessage({id,pixels,width:canvas.width,height:canvas.height},[pixels.buffer]); }
@@ -175,11 +165,15 @@
       status.textContent='Bitte zuerst deine Änderungen speichern.';
       return;
     }
-    if (!all && input.value && !confirm('Gespeicherten Suchtext durch neue Erkennung ersetzen?')) return;
+    if (!all && input.value) {
+      const before = run;
+      const ok = await FederwerkDialog.confirm('Gespeicherten Suchtext durch neue Erkennung ersetzen?', { okLabel: 'Ersetzen' }).catch(() => false);
+      if (!ok || before !== run) return;
+    }
     const token = ++run;
     busy(true);
     findings.replaceChildren();
-    let done = 0, checkAfter = false;
+    let done = 0;
     try {
       for (const p of (all ? book.pages : [page])) {
         if (token !== run) return;
@@ -211,7 +205,7 @@
       }
       if (token !== run) return;
       status.textContent = done ? done + (done === 1 ? ' Seite' : ' Seiten') + ' für die Suche gespeichert.' : 'Keine neue Handschrift erkannt.';
-      if (input.value.trim()) checkAfter = true;
+      if (input.value.trim()) check();
     } catch (e) {
       if (token === run) {
         modelLoaded = false;
@@ -220,22 +214,8 @@
     } finally {
       if (token === run) busy(false);
     }
-    if (checkAfter && token === run) check();
   }
 
-  function validWord(dict, word) {
-    return dict.correct(word) || dict.correct(word[0]?.toLocaleUpperCase()+word.slice(1));
-  }
-  function compoundWord(dict, word) {
-    if (word.length<8) return false;
-    const possible = Array(word.length+1).fill(0);
-    possible[0] = 1;
-    for (let end=4; end<=word.length; end++) for (let start=0; start<=end-4; start++) {
-      if (possible[start] && validWord(dict,word.slice(start,end)))
-        possible[end] = Math.max(possible[end],possible[start]+1);
-    }
-    return possible[word.length]>=2;
-  }
   function check() {
     findings.replaceChildren();
     if (!panel.open) return;
@@ -251,7 +231,7 @@
       });
       return;
     }
-    const known = word => validWord(dict,word) || compoundWord(dict,word);
+    const known = word => window.FWAutoCorrect.knows(dict,word);
     const seen = new Set();
     for (const hit of words) {
       const word = hit[0], key = word.toLocaleLowerCase();

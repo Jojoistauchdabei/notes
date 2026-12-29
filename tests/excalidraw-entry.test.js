@@ -25,3 +25,32 @@ test('Excalidraw retries a script that loaded without registering an editor and 
   assert.equal(state.books[0],book);
   assert.equal(recent[0],book);
 });
+
+test('a drawing synced in while the editor is open is kept and the editor continues in a conflict copy', async t => {
+  const source = app.slice(app.indexOf('let drawingLoader;'), app.indexOf('\nfunction createDrawing('));
+  const recorded = [], original = {id:'d1',title:'Skizze',cloudRowId:'row1',drawing:'alt',pages:[]};
+  const state = {books:[original]};
+  let save;
+  const window = {
+    FederwerkOfficeDoc: require('../js/office-doc.js'),
+    FederwerkSync: {makeConflictTitle:title=>title+' (Konflikt x)',recordConflictCopies:list=>recorded.push(...list)},
+    openDrawingEditor: async (_book,_file,callback) => { save = callback; }
+  };
+  const before = ['window','state'].map(key => [key,Object.getOwnPropertyDescriptor(globalThis,key)]);
+  Object.assign(globalThis,{window,state});
+  t.after(() => { for (const [key,old] of before) { if (old) Object.defineProperty(globalThis,key,old); else delete globalThis[key]; } });
+  const document = {baseURI:'https://example.test/',createElement:()=>({}),head:{append(script){script.onload();}}};
+  const showDrawing = new Function('document','window','state','alert','rememberOpen','persistNow','renderLibrary',source+'\nreturn showDrawing;')(document,window,state,assert.fail,()=>{},()=>{},()=>{});
+  await showDrawing(original);
+  save('A1',false);
+  assert.equal(original.drawing,'A1');
+  original.drawing = 'anderes Gerät';
+  save('A2',false);
+  save('A3',false);
+  assert.equal(original.drawing,'anderes Gerät');
+  assert.equal(state.books.length,2);
+  const copy = state.books.find(book => book !== original);
+  assert.equal(copy.drawing,'A3');
+  assert.equal(copy.cloudRowId,undefined);
+  assert.equal(recorded[0].id,copy.id);
+});

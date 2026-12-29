@@ -10,38 +10,21 @@ if (!/^\d+\.\d+\.\d+$/.test(version)) {
   process.exit(1);
 }
 
-function writeJSON(path, mutate) {
-  // Formatierung erhalten: nur die version-Zeile ersetzen statt neu zu serialisieren.
-  const raw = fs.readFileSync(path, 'utf8');
-  const j = JSON.parse(raw);
-  mutate(j);
-  if (!/"version"\s*:\s*"[^"]*"/.test(raw)) {
-    console.error(`${path}: keine version-Zeile gefunden.`);
-    process.exit(1);
-  }
-  fs.writeFileSync(path, raw.replace(/("version"\s*:\s*")[^"]*(")/, `$1${j.version}$2`));
-}
-
-writeJSON('package.json', (j) => { j.version = version; });
-writeJSON('manifest.webmanifest', (j) => { j.version = version; });
-writeJSON('src-tauri/tauri.conf.json', (j) => { j.version = version; });
-
-// Sichtbarer Versions-Tag in index.html (nur Versionsnummer, BUILD-Datum bleibt)
-{
-  const raw = fs.readFileSync('index.html', 'utf8');
-  const re = /(<span class="version-tag"[^>]*>v)\d+\.\d+\.\d+/;
+// Formatierung erhalten: nur die Versionsstelle ersetzen statt neu zu serialisieren.
+function patch(file, re) {
+  const raw = fs.readFileSync(file, 'utf8');
+  if (file.endsWith('.json') || file.endsWith('.webmanifest')) JSON.parse(raw);
   if (!re.test(raw)) {
-    console.error('index.html: kein version-tag gefunden.');
+    console.error(`${file}: keine Versionsangabe gefunden.`);
     process.exit(1);
   }
-  fs.writeFileSync('index.html', raw.replace(re, `$1${version}`));
+  fs.writeFileSync(file, raw.replace(re, `$1${version}$2`));
 }
 
-let cargo = fs.readFileSync('src-tauri/Cargo.toml', 'utf8');
-if (!/^version = ".*"$/m.test(cargo)) {
-  console.error('src-tauri/Cargo.toml: keine version-Zeile gefunden.');
-  process.exit(1);
+for (const file of ['package.json', 'manifest.webmanifest', 'src-tauri/tauri.conf.json']) {
+  patch(file, /("version"\s*:\s*")[^"]*(")/);
 }
-const next = cargo.replace(/^version = ".*"$/m, `version = "${version}"`);
-fs.writeFileSync('src-tauri/Cargo.toml', next);
+// Sichtbarer Versions-Tag in index.html (nur Versionsnummer, BUILD-Datum bleibt)
+patch('index.html', /(<span class="version-tag"[^>]*>v)\d+\.\d+\.\d+()/);
+patch('src-tauri/Cargo.toml', /^(version = ").*(")$/m);
 console.log(`Version auf ${version} synchronisiert.`);

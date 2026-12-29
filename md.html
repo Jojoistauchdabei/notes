@@ -41,7 +41,6 @@
   </header>
 
   <div class="md-shell">
-    <!-- DOKUMENTE -->
     <aside class="md-side" aria-label="Dokumente">
       <div class="md-side-head">
         <span>Dokumente</span>
@@ -61,7 +60,6 @@
       </div>
     </aside>
 
-    <!-- BUHNE -->
     <div class="md-stage-wrap" id="mdStageWrap" data-mode="live">
       <div class="md-toolbar" id="mdToolbar" role="toolbar" aria-label="Formatierung">
         <button type="button" data-tool="bold" title="Fett (Strg+B)" aria-label="Fett"><b>B</b></button>
@@ -92,10 +90,8 @@
         <div class="md-editor-surface md-live-surface" id="mdLive" contenteditable="true"
              spellcheck="true" data-placeholder="Tippe Markdown …"
              role="textbox" aria-multiline="true" aria-label="Markdown-Editor"></div>
-        <!-- Quelltext -->
         <textarea id="mdSource" class="md-editor-surface" spellcheck="false"
                   aria-label="Markdown-Quelltext" hidden></textarea>
-        <!-- Lesen -->
         <div class="md-editor-surface md-preview" id="mdPreview" hidden></div>
       </div>
 
@@ -125,8 +121,8 @@
         </table>
         <h2>Technik</h2>
         <p class="md-note">Parser ist <code>markdown-wasm</code> (WebAssembly, CommonMark + GFM: Tabellen, Strikethrough, Aufgabenlisten, Autolinks) – lokal in <code>js/vendor/</code> abgelegt, kein CDN, offline fähig. Darüber liegt die Federwerk-Erweiterung aus <code>specs/13-obsidian-markdown-ofm.md</code>. Rohes HTML wird nicht erhalten (wird bereinigt), der Quelltext ist die Wahrheit: jeder Render-Vorgang schreibt nur die Zeichen zurück, die auch wirklich im Dokument stehen.</p>
-</div>
-    </aside>
+      </div>
+    </div>
   </div>
 
   <footer class="md-statusbar">

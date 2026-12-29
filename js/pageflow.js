@@ -119,25 +119,8 @@
     return { start: start, end: end };
   }
 
-  /* Index der Seite, die den Sichtbereich "am staerksten" fuellt – Basis fuer
-   * Tastatur-Navigation (Bild auf/ab) und Sprungziele. Bei Gleichstand gewinnt
-   * die oberste sichtbare Seite. */
-  function dominantPageIndex(layout, scrollTop, viewH) {
-    var l = layout || buildLayout([]);
-    if (!l.count) return -1;
-    var top = clampScroll(scrollTop, l, viewH);
-    var h = Math.max(0, num(viewH, 0));
-    var best = -1, bestOv = 0;
-    for (var i = 0; i < l.count; i++) {
-      var s = l.tops[i], e = l.tops[i] + l.heights[i];
-      var ov = Math.min(e, top + h) - Math.max(s, top);
-      if (ov > bestOv) { bestOv = ov; best = i; }
-    }
-    return best < 0 ? 0 : best;
-  }
-
   /* Scroll-Offset, damit Seite `index` an der Fokuslinie landet, geklemmt auf
-   * den zulaessigen Bereich. Unveraendert, wenn index ausserhalb liegt. */
+   * den zulaessigen Bereich. 0, wenn index ausserhalb liegt. */
   function offsetForPage(layout, index, viewH, lead) {
     var l = layout || buildLayout([]);
     if (!l.count) return 0;
@@ -171,7 +154,6 @@
     clampScroll: clampScroll,
     pageFromScroll: pageFromScroll,
     windowRange: windowRange,
-    dominantPageIndex: dominantPageIndex,
     offsetForPage: offsetForPage,
     neighborIndex: neighborIndex,
   };

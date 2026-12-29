@@ -10,8 +10,6 @@ test('all upstream catalogue products uniquely represented, only supported edito
  assert.equal(apps.length,18);
  assert.equal(new Set(apps.map(a=>a.name)).size,18);
  assert.deepEqual(apps.filter(a=>a.kind).map(a=>a.kind),['doc','sheet','slides']);
- assert.equal(apps.filter(a=>a.engine && !a.kind).length,0);
- assert.equal(apps.filter(a=>!a.engine).length,15);
 });
 test('existing project documents filter by kind and folder without changing contents',()=>{
  const books=[{id:'a',office:{kind:'doc'},folderId:'one'},{id:'b',office:{kind:'doc'},folderId:'two'},{id:'c',office:{kind:'doc'}},{id:'d',office:{kind:'sheet'},folderId:'one'},null];

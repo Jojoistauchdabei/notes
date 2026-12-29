@@ -22,10 +22,10 @@ with tempfile.TemporaryDirectory() as d:
   page.route('**/*',lambda route:route.continue_() if route.request.url.startswith('http://127.0.0.1:') else route.abort())
   errs=[];msgs=[];page.on('pageerror',lambda e:errs.append(str(e)));page.on('dialog',lambda dialog:(msgs.append(dialog.message),dialog.accept()))
   page.goto(f'http://127.0.0.1:{server.server_port}/',wait_until='domcontentloaded')
-  page.locator('#newFolderAction').click();page.locator('#fwDlgInput').fill('PDF QA Projekt');page.locator('#fwDlgOk').click()
-  page.locator('#createMenu summary').click()
+  page.locator('#createMenu').click();page.locator('#newFolderAction').click();page.locator('#fwDlgInput').fill('PDF QA Projekt');page.locator('#fwDlgOk').click()
+  page.locator('#createMenu').click()
   with page.expect_file_chooser() as info:
-   page.get_by_role('button',name='PDF-Notizbuch importieren',exact=True).click()
+   page.locator('#creationWheel button',has_text='Import').click()
   info.value.set_files(str(path));page.locator('#fwDlgOk').click()
   page.wait_for_function("openBook()?.kind==='pdf' && openBook()?.pages.length===2", timeout=60000)
   data=page.evaluate("({id:openBook().id,kind:openBook().kind,folder:openBook().folderId,pages:openBook().pages.map(p=>({bg:!!p.bg,id:p.id}))})")

@@ -44,7 +44,7 @@ function setup() {
       listFolders: async () => [...folders.values()],
       putFolder: async folder => stored(folders, folder),
     },
-    GrimoireStore: { saveNow: async state => { seen.saves.push(JSON.parse(JSON.stringify(state))); } },
+    GrimoireStore: { backupOnly: () => false, saveNow: async state => { seen.saves.push(JSON.parse(JSON.stringify(state))); } },
   });
   ctx.window = ctx;
   events.addEventListener('federwerk:local-change', () => seen.announced++);

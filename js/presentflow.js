@@ -54,7 +54,6 @@
     if (!d || typeof d !== 'object') return null;
     var w = Math.round(num(d.w, 0));
     var h = Math.round(num(d.h, 0));
-    if (!isFinite(w) || !isFinite(h)) return null;
     if (w < MIN_DIM || h < MIN_DIM) return null;
     if (w > MAX_DIM || h > MAX_DIM) return null;
     return { w: w, h: h };
@@ -64,30 +63,23 @@
    *
    * Anders als `measureFlow()` (nur aus der Höhe abgeleitet) wird hier
    * min(breite, hoehe) gebildet – sonst läuft eine Querformat-Seite seitlich
-   * aus dem Bild. `pad` ist der Rand ringsum in CSS-Pixeln, `maxW` ein
-   * optionaler Deckel (sehr breite Schirme sollen die Seite nicht riesig
-   * ziehen, das sieht bei Papier aus wie ein Fehler).
+   * aus dem Bild. `pad` ist der Rand ringsum in CSS-Pixeln.
    *
    * → { w, h } in CSS-Pixeln, nie kleiner als 1, damit ein 0-Sichtbereich
    *   (Element noch nicht im Layout) nicht durch 0 teilt. */
-  function fitPage(dims, viewW, viewH, pad, maxW) {
+  function fitPage(dims, viewW, viewH, pad) {
     var d = safeDims(dims) || DEFAULT_DIMS;
     var p = Math.max(0, num(pad, 0));
     var vw = Math.max(0, num(viewW, 0)) - 2 * p;
     var vh = Math.max(0, num(viewH, 0)) - 2 * p;
     if (vw <= 0 || vh <= 0) return { w: 1, h: 1 };
     var s = Math.min(vw / d.w, vh / d.h);
-    var cap = num(maxW, 0);
-    if (cap > 0) s = Math.min(s, cap / d.w);
-    if (!(s > 0) || !isFinite(s)) s = 0.01;
     return { w: Math.max(1, Math.floor(d.w * s)), h: Math.max(1, Math.floor(d.h * s)) };
   }
 
-  /* Nächste/vorige Folie.
-   *   loop=false → null am Rand (PowerPoint bricht am Ende ab, kein Rundlauf).
-   *   loop=true  → am Ende zurück auf 0 (Ausstellungs-Automat).
+  /* Nächste/vorige Folie, null am Rand (kein Rundlauf).
    * dir=0 oder ungültige Eingabe → der Index selbst (nichts tun). */
-  function stepIndex(i, dir, count, loop) {
+  function stepIndex(i, dir, count) {
     var n = Math.floor(num(count, 0));
     if (!(n > 0)) return null;
     var cur = Math.floor(num(i, 0));
@@ -96,11 +88,7 @@
     var d = dir > 0 ? 1 : dir < 0 ? -1 : 0;
     if (d === 0) return cur;
     var next = cur + d;
-    if (next < 0 || next >= n) {
-      if (!loop) return null;
-      next = ((next % n) + n) % n;
-    }
-    return next;
+    return next < 0 || next >= n ? null : next;
   }
 
   /* Folienliste aus dem Dokument.
@@ -110,9 +98,8 @@
    * beginnt. `from` außerhalb (leeres Dokument, kaputter Aufruf) → 0.
    * Liegt `pages` nicht als Array vor, kommt eine leere Liste zurück, damit
    * der Controller ohne Sonderfall abbrechen kann. */
-  function planSlides(pages, from, loop) {
+  function planSlides(pages, from) {
     var src = (pages && typeof pages.length === 'number') ? pages : [];
-    if (!src.length) return { ids: [], start: 0, count: 0, loop: !!loop };
     var start = Math.floor(num(from, 0));
     if (!(start >= 0) || start >= src.length) start = 0;
     var ids = [];
@@ -120,7 +107,7 @@
       var p = src[i];
       ids.push(p && p.id != null ? String(p.id) : '');
     }
-    return { ids: ids, start: start, count: ids.length, loop: !!loop };
+    return { ids: ids, start: start, count: ids.length };
   }
 
   /* Transportweg wählen.
@@ -132,7 +119,6 @@
    *   presentationRequest – window.PresentationRequest vorhanden
    *   broadcastChannel  – window.BroadcastChannel vorhanden (Fenster-Fallback)
    *   windowOpen        – window.open vorhanden
-   *   receiver          – läuft diese Seite selbst als Empfänger?
    *
    * Reihenfolge ist Absicht: Presentation API zuerst, weil nur sie den
    * Bildschirmdialog des Browsers zeigt und den Nutzer gar nicht selbst
@@ -142,15 +128,8 @@
     var secure = !!e.secure;
     var canPresent = secure && !!e.presentationRequest;
     var canWindow = secure && !!e.broadcastChannel && !!e.windowOpen;
-    var mode = e.receiver ? 'receiver' : (canPresent ? 'presentation' : (canWindow ? 'window' : 'none'));
-    return {
-      canPresent: canPresent,
-      canWindow: canWindow,
-      canLoop: canPresent || canWindow,
-      mode: mode,
-      page: RECEIVER_PAGE,
-      channel: CHANNEL,
-    };
+    var mode = canPresent ? 'presentation' : (canWindow ? 'window' : 'none');
+    return { canLoop: canPresent || canWindow, mode: mode };
   }
 
   var api = {

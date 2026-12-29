@@ -22,10 +22,8 @@
   }
   function status(message) { const s = el('officeStatus'); if (s) s.textContent = message; }
   function persist(book, soon = false) {
-    book.updatedAt = Math.max(Date.now(), Number(book.updatedAt || 0) + 1);
-    try { if (typeof GrimoireSearch !== 'undefined') GrimoireSearch.dropCorpusCache?.(book); } catch (_) {}
-    if (soon && typeof persistSoon === 'function') persistSoon();
-    else if (typeof persistNow === 'function') persistNow();
+    window.GrimoireSearch?.dropCorpusCache?.(book);
+    if (soon) persistSoon(); else persistNow();
   }
   function still(s) { return !!s && session === s && s.root.isConnected && el('viewOffice')?.classList.contains('active'); }
   function button(label, fn) {
@@ -43,13 +41,23 @@
     if (!still(s)) return false;
     try {
       if (!change(s.book, html, checkpoint)) return true;
-      s.input.value = html; persist(s.book, soon); status('HTML gespeichert · Revision ' + s.book.office.revision);
+      s.input.value = s.loaded = html; persist(s.book, soon); status('HTML gespeichert · Revision ' + s.book.office.revision);
       return true;
     } catch (e) { status(e.message); return false; }
   }
+  // Der Sync hat das Buch unter dem Textfeld ersetzt.
+  function keepTyped(s) {
+    const {book,input,loaded} = s, start = input.selectionStart, end = input.selectionEnd;
+    try { validate(input.value); } catch (e) { input.value = s.loaded = book.office.source; status(e.message); return; }
+    const copy = window.FederwerkOfficeDoc.keepConflictCopy(book, {office:{...book.office,
+      source:input.value, previous:loaded, revision:(book.office.revision || 1) + 1}});
+    persist(copy);
+    window.FederwerkOfficeWriter.openBook(copy.id);
+    session.input.focus(); session.input.setSelectionRange(start,end);
+    status('Neuere Fassung von einem anderen Gerät vorhanden · du schreibst in einer Konflikt-Kopie weiter');
+  }
   function open(book) {
     close();
-    if (book?.office?.kind !== 'web') return false;
     const host = el('officeBlocks'); if (!host) return false;
     host.replaceChildren();
     const root = document.createElement('section'); root.className = 'fw-web-editor';
@@ -62,22 +70,22 @@
     proposal.setAttribute('aria-label','KI-Änderungsvorschlag');
     const prompt = document.createElement('textarea'); prompt.placeholder = 'Was soll die KI an dieser Webseite ändern?';
     prompt.maxLength = 1000; prompt.setAttribute('aria-label','KI-Änderungsauftrag');
-    const s = session = {book,root,input,preview,proposal,prompt,checkpoint:true,ai:null,busy:false};
-    const run = button('Vorschau starten', () => { if (!still(s)) return; s.checkpoint=true; renderPreview(s, s.book.office.source); });
-    const save = button('Speichern', () => { if (!still(s)) return; if (typeof persistNow === 'function') persistNow(); s.checkpoint=true; status('HTML gespeichert · Revision ' + book.office.revision); });
+    const s = session = {book,root,input,loaded:input.value,preview,proposal,prompt,checkpoint:true,ai:null,busy:false};
+    const run = button('Vorschau starten', () => { s.checkpoint=true; renderPreview(s, s.book.office.source); });
+    const save = button('Speichern', () => { persistNow(); s.checkpoint=true; status('HTML gespeichert · Revision ' + book.office.revision); });
     const undo = button('Letzte Änderung rückgängig', () => {
-      if (!still(s) || typeof book.office.previous !== 'string') return status('Keine vorherige Revision vorhanden.');
+      if (typeof book.office.previous !== 'string') return status('Keine vorherige Revision vorhanden.');
       const before = book.office.previous;
       if (update(s,before,true)) { s.checkpoint=true; preview.replaceChildren(); }
     });
     input.addEventListener('input', () => {
-      const cursor = input.selectionStart, end = input.selectionEnd;
-      if (update(s,input.value,s.checkpoint,true)) { s.checkpoint=false; input.setSelectionRange(cursor,end); }
+      if (book.office.source !== s.loaded) return keepTyped(s);
+      if (update(s,input.value,s.checkpoint,true)) s.checkpoint=false;
       else { input.value = book.office.source; }
     });
     const ai = button('Quelltext und Auftrag an ChatGPT senden', () => askAI(s, ai, apply));
     const apply = button('KI-Vorschlag übernehmen', () => {
-      if (!still(s) || !s.ai || s.ai.base !== book.office.revision) return status('Dokument geändert – bitte neuen Vorschlag anfordern.');
+      if (!s.ai || s.ai.base !== book.office.revision) return status('Dokument geändert – bitte neuen Vorschlag anfordern.');
       if (update(s,s.ai.html,true)) { s.ai=null; proposal.hidden=true; apply.hidden=true; s.checkpoint=true; preview.replaceChildren(); }
     }); apply.hidden = true;
     actions.append(save,run,undo);
@@ -101,16 +109,14 @@
           const line=document.createElement('div');
           line.append(document.createTextNode((item.title || 'Webseite')+' · '+new Date(item.expiresAt).toLocaleString('de-DE')+' '));
           line.append(button('Gastlink widerrufen', async ()=>{
-            if (!still(s)) return;
             try { await FederwerkApi.shareRevoke(item.shareId); linkInput.value=''; linkInput.hidden=true; await refreshLinks(); status('Gastlink widerrufen.'); }
             catch(e) { status(e.message); }
           }));
           linkList.append(line);
         }
-      } catch { if (still(s)) linkList.replaceChildren(); }
+      } catch (e) { if (still(s)) linkList.textContent = 'Gastlinks konnten nicht geladen werden: ' + e.message; }
     }
     const shareButton=button('Leselink erzeugen', async()=>{
-      if (!still(s)) return;
       shareButton.disabled=true;
       try {
         const source = validate(book.office.source);
@@ -126,7 +132,7 @@
       finally { if (still(s)) shareButton.disabled=false; }
     });
     const copyLink=button('Link kopieren',async()=>{
-      if (!linkInput.value || !still(s)) return;
+      if (!linkInput.value) return;
       try { await navigator.clipboard.writeText(linkInput.value); status('Leselink kopiert.'); }
       catch { linkInput.select(); status('Link zum Kopieren ausgewählt.'); }
     });
@@ -178,26 +184,26 @@
     try {
       const revision=s.book.office.revision; const text=await file.text(); validate(text);
       if (!still(s) || s.book.office.revision !== revision) return status('Dokument geändert; Import abgebrochen.');
-      if (!window.confirm('HTML importieren und den bisherigen Quelltext ersetzen? Die vorige Revision bleibt rückgängig machbar.')) return;
+      if (!await window.FederwerkDialog.confirm('HTML importieren und den bisherigen Quelltext ersetzen? Die vorige Revision bleibt rückgängig machbar.', { okLabel: 'Ersetzen' })) return;
+      if (!still(s) || s.book.office.revision !== revision) return status('Dokument geändert; Import abgebrochen.');
       if (update(s,text,true)) { s.checkpoint=true; s.preview.replaceChildren(); }
     } catch (e) { if (still(s)) status(e.message); }
   }
-  function exportHtml() {
+  async function exportHtml() {
     const s=session; if (!still(s)) return;
     const text=validate(s.book.office.source);
     // Download as a file, not navigable same-origin HTML. Warn that exported
     // files execute outside the Federwerk sandbox when opened separately.
-    if (!window.confirm('HTML-Datei herunterladen? Beim Öffnen außerhalb Federwerks läuft sie ohne Federwerk-Sandbox.')) return;
-    const url=URL.createObjectURL(new Blob([text],{type:'application/octet-stream'}));
-    const a=document.createElement('a'); a.href=url; a.download=(s.book.title || 'Webseite').replace(/[^\w.-]+/g,'-')+'.html';
-    a.click(); setTimeout(()=>URL.revokeObjectURL(url),4000);
+    if (!await window.FederwerkDialog.confirm('HTML-Datei herunterladen? Beim Öffnen außerhalb Federwerks läuft sie ohne Federwerk-Sandbox.', { okLabel: 'Herunterladen' })) return;
+    if (!still(s)) return;
+    window.download((s.book.title || 'Webseite').replace(/[^\w.-]+/g,'-')+'.html', text, 'application/octet-stream');
   }
   function close() {
     if (!session) return;
     session.preview.replaceChildren();
     session.root.remove(); session=null;
   }
-  const apiExports={open,close,importHtml,exportHtml,validate,change,MAX_DOCUMENT_BYTES,MAX_AI_SOURCE};
+  const apiExports={open,close,importHtml,exportHtml,change,MAX_DOCUMENT_BYTES};
   if (typeof module === 'object' && module.exports) module.exports=apiExports;
   else window.FederwerkWebEditor=apiExports;
 })();

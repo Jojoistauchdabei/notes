@@ -24,8 +24,9 @@ test('computeState erkennt aktuelle und naechste Stunde inkl. Countdown', () => 
   const data = {
     timeZone: 'Europe/Berlin',
     lessons: [
-      { uid: 'a', date: '2026-01-05', start: '09:00', end: '10:30', startMinute: 540, endMinute: 630, subject: 'Mathe' },
+      { uid: 'd', date: '2026-01-06', start: '09:00', end: '10:30', startMinute: 540, endMinute: 630, subject: 'Kunst' },
       { uid: 'b', date: '2026-01-05', start: '11:00', end: '11:45', startMinute: 660, endMinute: 705, subject: 'Englisch' },
+      { uid: 'a', date: '2026-01-05', start: '09:00', end: '10:30', startMinute: 540, endMinute: 630, subject: 'Mathe' },
       { uid: 'c', date: '2026-01-05', start: '13:00', end: '15:00', startMinute: 780, endMinute: 900, subject: 'Physik', cancelled: true },
     ],
   };
@@ -37,7 +38,6 @@ test('computeState erkennt aktuelle und naechste Stunde inkl. Countdown', () => 
   assert.equal(st.next.uid, 'b');
   assert.equal(st.remainingMs, 45 * 60 * 1000);
   assert.equal(st.progress, 0.5);
-  assert.equal(st.current.subject, 'Mathe');
   // Ohne laufende Stunde: naechste Stunde, kein Countdown.
   const st2 = T.computeState(data, new Date('2026-01-05T09:50:00Z')); // 10:50 Uhr, keine laufende Stunde
   assert.equal(st2.current, null);
@@ -46,15 +46,14 @@ test('computeState erkennt aktuelle und naechste Stunde inkl. Countdown', () => 
 });
 
 test('Datums- und Anzeige-Helfer', () => {
-  const today = T.localTodayIso(new Date());
-  assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(today));
+  assert.equal(T.localTodayIso(new Date(2026, 0, 5)), '2026-01-05');
   assert.ok(T.isValidDate('2026-01-05'));
   assert.ok(!T.isValidDate('2026-1-5'));
   assert.ok(!T.isValidDate('2026-02-30'));
   assert.equal(T.shiftDate('2026-01-31', 1), '2026-02-01');
   assert.equal(T.shiftDate('2026-01-05', -10), '2025-12-26');
   assert.equal(T.formatDateLabel('2026-01-05'), 'Montag, 5. Januar 2026');
-  assert.ok(T.formatDateLabel('ungueltig'));
+  assert.equal(T.formatDateLabel('ungueltig'), 'ungueltig');
 });
 
 test('Lesson-Metadaten', () => {
@@ -88,8 +87,6 @@ test('gongViewLessons filtert nach Ansicht', () => {
 
 /* --- Statisches UI-/Verdrahtungspruefung --- */
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-const apiSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'api.js'), 'utf8');
-const swSrc = fs.readFileSync(path.join(__dirname, '..', 'sw.js'), 'utf8');
 
 test('index.html enthaelt Stundenplan-UI (Einstellungen, Widget, Overlay)', () => {
   for (const id of ['timetableEnabled', 'timetableLessonTimer', 'gongEnabled', 'gongDesign', 'timetableServer', 'timetableSchool',
@@ -100,7 +97,7 @@ test('index.html enthaelt Stundenplan-UI (Einstellungen, Widget, Overlay)', () =
   }
   assert.ok(html.includes('FederwerkTimetable.setEnabled'));
   assert.ok(html.includes('FederwerkTimetable.setLessonTimer'));
-  assert.ok(html.includes('js/timetable.js'));
+  assert.ok(html.includes('<script src="js/timetable.js"></script>'));
   assert.ok(html.includes('id="creditsSection"'));
   assert.ok(html.includes('data-gong-view="jetzt"'));
   assert.ok(html.includes('data-nav="timetable"'));
@@ -108,13 +105,50 @@ test('index.html enthaelt Stundenplan-UI (Einstellungen, Widget, Overlay)', () =
   assert.ok(html.includes('id="i-calendar"'));
 });
 
-test('js/api.js enthaelt die Zeitplan-API-Methoden', () => {
-  for (const m of ['timetableConfig', 'saveTimetableConfig', 'testTimetableConfig', 'deleteTimetableConfig',
-    'saveTimetablePreferences', 'timetableCurrent']) {
-    assert.ok(apiSrc.includes(m), 'fehlt ' + m);
+test('js/api.js ruft die Stundenplan-Endpunkte auf', async () => {
+  const Api = require('../js/api.js');
+  const originalFetch = global.fetch;
+  const calls = [];
+  global.fetch = async (url, { method, body }) => {
+    calls.push([method, String(url), body]);
+    return new Response('{}', { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    await Api.timetableConfig();
+    await Api.saveTimetableConfig({ a: 1 });
+    await Api.testTimetableConfig({ a: 2 });
+    await Api.deleteTimetableConfig();
+    await Api.saveTimetablePreferences({ a: 3 });
+    await Api.timetableCurrent({ date: '2026-01-05' });
+  } finally {
+    global.fetch = originalFetch;
   }
+  assert.deepEqual(calls, [
+    ['GET', '/api/timetable/config', undefined],
+    ['PUT', '/api/timetable/config', '{"a":1}'],
+    ['POST', '/api/timetable/test', '{"a":2}'],
+    ['DELETE', '/api/timetable/config', undefined],
+    ['PUT', '/api/timetable/preferences', '{"a":3}'],
+    ['GET', '/api/timetable/current?date=2026-01-05', undefined],
+  ]);
 });
 
-test('sw.js precacheiert js/timetable.js', () => {
-  assert.ok(swSrc.includes("'js/timetable.js'"));
+test('fehlgeschlagenes Speichern behält die getippten Zugangsdaten', async () => {
+  const elements = new Map();
+  const el = (id) => {
+    if (!elements.has(id)) elements.set(id, { value: '', style: {}, classList: { toggle() {} } });
+    return elements.get(id);
+  };
+  const document = { readyState: 'complete', getElementById: el, querySelector: () => null, addEventListener() {} };
+  const window = { FederwerkApi: {
+    timetableConfig: async () => ({ configured: false, enabled: true }),
+    saveTimetableConfig: async () => { throw new Error('Login abgelehnt'); },
+  } };
+  require('node:vm').runInNewContext(timetableSource, { window, document });
+  await new Promise(setImmediate);
+  const typed = { timetableServer: 'mese.webuntis.com', timetableSchool: 'Schule', timetableUsername: 'anna', timetablePassword: 'geheim' };
+  for (const [id, value] of Object.entries(typed)) el(id).value = value;
+  await window.FederwerkTimetable.saveCredentials();
+  assert.equal(el('timetableSettingsStatus').textContent, 'Login abgelehnt');
+  for (const [id, value] of Object.entries(typed)) assert.equal(el(id).value, value, id);
 });

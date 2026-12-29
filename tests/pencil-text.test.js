@@ -2,6 +2,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const P = require('../js/pencil.js');
+const { drawStroke } = require('../js/inkdraw.js');
 
 const approx = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps;
 
@@ -15,32 +16,25 @@ function memStore(initial) {
   };
 }
 
-describe('pressureWidth-Mapping', () => {
-  it('p=0 wird auf 0.5x geclampt (0.35 roh -> clamp)', () => {
-    assert.ok(approx(P.pressureWidth(10, 0), 5), P.pressureWidth(10, 0));
+describe('Druck -> Strichbreite', () => {
+  const width = (p) => {
+    let w = 0;
+    const ctx = { save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() { w = this.lineWidth; } };
+    drawStroke(ctx, { color: '#000', size: 10, points: [{ x: 0, y: 0, p }, { x: 9, y: 0, p }] });
+    return w;
+  };
+  it('schwacher Druck wird auf 0.5x geclampt', () => assert.ok(approx(width(0.01), 5), width(0.01)));
+  it('p=0.5 und fehlender Druck (0) ergeben 0.8x', () => {
+    assert.ok(approx(width(0.5), 8), width(0.5));
+    assert.ok(approx(width(0), 8), width(0));
   });
-  it('p=0.5 ergibt 0.8x', () => {
-    assert.ok(approx(P.pressureWidth(10, 0.5), 8), P.pressureWidth(10, 0.5));
-  });
-  it('p=1 ergibt 1.25x', () => {
-    assert.ok(approx(P.pressureWidth(10, 1), 12.5), P.pressureWidth(10, 1));
-  });
-  it('clamp oben bei 3x', () => {
-    assert.equal(P.pressureWidth(4, 10), 12);
-  });
-  it('clamp unten bei 0.5x', () => {
-    assert.equal(P.pressureWidth(4, -5), 2);
-  });
-  it('skaliert mit Basis (Stift vs. Marker x3)', () => {
-    assert.ok(approx(P.pressureWidth(3, 1), 3.75));
-    assert.ok(approx(P.pressureWidth(9, 1), 11.25));
+  it('p=1 und mehr ergibt 1.25x', () => {
+    assert.ok(approx(width(1), 12.5), width(1));
+    assert.ok(approx(width(4), 12.5), width(4));
   });
 });
 
 describe('Punkte-Normalisierung', () => {
-  it('fehlendes p wird 0.5', () => {
-    assert.equal(P.normalizePoint({ x: 1, y: 2 }).p, 0.5);
-  });
   it('p=0/unbekannt/NaN wird 0.5 (Fallback)', () => {
     assert.equal(P.normalizePoint({ x: 0, y: 0, p: 0 }).p, 0.5);
     assert.equal(P.normalizePressure(0), 0.5);
@@ -54,10 +48,6 @@ describe('Punkte-Normalisierung', () => {
   });
   it('x/y bleiben erhalten', () => {
     assert.deepEqual(P.normalizePoint({ x: 5, y: 7 }), { x: 5, y: 7, p: 0.5 });
-  });
-  it('strokeHasPressure erkennt Altbestand ohne p', () => {
-    assert.equal(P.strokeHasPressure([{ x: 1, y: 1 }, { x: 2, y: 2 }]), false);
-    assert.equal(P.strokeHasPressure([{ x: 1, y: 1, p: 0.5 }]), true);
   });
 });
 

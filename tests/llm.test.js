@@ -2,14 +2,9 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { createLlm, parseCards, DEFAULT_BASE_URL, DEFAULT_MODEL } = require('../mcpserver/llm');
+const { createLlm, parseCards } = require('../mcpserver/llm');
 
 describe('mcpserver llm', () => {
-  it('exposes default deepseek base url and model', () => {
-    assert.equal(DEFAULT_BASE_URL, 'https://api.deepseek.com/v1');
-    assert.equal(DEFAULT_MODEL, 'deepseek-chat');
-  });
-
   it('asks via openai-compatible chat completions', async () => {
     const calls = [];
     const fetchImpl = async (url, opts) => {

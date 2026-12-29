@@ -17,9 +17,8 @@
  * - Konflikt (beide Seiten geändert): Remote gewinnt, lokale Version bleibt
  *   als "(Konflikt)"-Kopie erhalten.
  * - Bild-Refs reisen als `awfile:<hash>` und werden up-/downgeloadet
- *   (js/appwrite-files.js: Dedupe + Recompress). Der Inhalt eines Dokuments
- *   liegt dagegen immer inline - die frühere 40-KB-Auslagerung war nur
- *   Appwrites Zeilenlimit geschuldet.
+ *   (js/appwrite-files.js). Das gilt für Seiten und Karteikarten. Der Inhalt
+ *   eines Dokuments liegt dagegen immer inline.
  * - Realtime: SSE-Kanal meldet "da ist etwas neu" und triggert einen Pull.
  * - DOM-frei ladbar: Entscheidungslogik ist rein und in Node testbar.
  */
@@ -28,17 +27,11 @@
 
   const DELETIONS_KEY = 'federwerkDeletedBooksV1';
   const OWNER_KEY = 'federwerkSyncOwnerV1';
-  const ROWMAP_KEY = 'federwerkRowMapV1';   // bookId -> {rowId, hash, remoteUpdatedAtMs, createdAtMs}
-  const LASTPULL_KEY = 'federwerkLastPullV1'; // {notes: iso|null, folders: iso|null}
+  const ROWMAP_KEY = 'federwerkRowMapV1';   // bookId -> {rowId, hash, remoteUpdatedAtMs, createdAtMs, syncedLocalMs}
   const FOLDERS_KEY = 'federwerkFoldersV1';   // id -> {name, parentId, updatedAtMs, deleted?}
   const FOLDERMETA_KEY = 'federwerkFolderMetaV1'; // id -> {hash, remoteUpdatedAtMs}
   const CONFLICTS_KEY = 'federwerkConflictsV1'; // [{id, title, at, sourceId}] – unbestätigte Konflikt-Kopien
   const CONFLICTS_MAX = 50;
-  // Frueher 40000 - die Grenze kam von Appwrites 64-KB-Zeilenlimit. Der
-  // eigene Server hat sie nicht, Inhalte gehen immer inline (siehe
-  // contentToPayload). Die Konstante bleibt als Export bestehen, weil Tests
-  // und Aufrufer sie lesen.
-  const OFFLOAD_BYTES = Infinity;
   const AWFILE = 'awfile:';
 
   function emitStatus(detail) {
@@ -46,9 +39,7 @@
     catch { /* Statusanzeige darf den Sync nicht stoeren. */ }
   }
 
-  let lsBackend = null;
   function ls() {
-    if (lsBackend) return lsBackend;
     try { if (typeof localStorage !== 'undefined') return globalThis.FederwerkScope?.storage || localStorage; } catch { /* ignore */ }
     return null;
   }
@@ -84,43 +75,33 @@
   }
   function isAwFileRef(s) { return typeof s === 'string' && s.startsWith(AWFILE) && s.length > AWFILE.length + 31; }
   function hashFromAwRef(s) { return isAwFileRef(s) ? s.slice(AWFILE.length).toLowerCase() : null; }
-  // Klont Seiten und ersetzt Bild-Refs: push (ref->hash) bzw. pull (hash->ref).
-  function rewriteRefs(pages, map, dir) {
-    const out = JSON.parse(JSON.stringify(pages || []));
-    const missing = [];
-    const rep = (val) => {
-      if (typeof val !== 'string') return val;
-      if (dir === 'push') {
-        if (map[val]) return AWFILE + map[val];
-        return val;
-      }
+  // Ersetzt in Seiten und Karteikarten jede Bild-Ref durch das Ergebnis von fn.
+  function mapRefs(pages, cards, fn) {
+    for (const p of pages || []) {
+      if (Array.isArray(p.images)) for (const im of p.images) if (im && typeof im.src === 'string') im.src = fn(im.src);
+      if (typeof p.bg === 'string') p.bg = fn(p.bg);
+    }
+    if (Array.isArray(cards)) for (const c of cards) {
+      for (const side of ['frontImg', 'backImg']) if (c && typeof c[side] === 'string') c[side] = fn(c[side]);
+    }
+  }
+  // Klont Seiten und Karten und ersetzt Bild-Refs: push (ref->hash) bzw. pull (hash->ref).
+  function rewriteRefs(pages, map, dir, cards) {
+    const out = JSON.parse(JSON.stringify({ pages: pages || [], cards }));
+    const missing = new Set();
+    mapRefs(out.pages, out.cards, (val) => {
+      if (dir === 'push') return map[val] ? AWFILE + map[val] : val;
       const h = hashFromAwRef(val);
       if (!h) return val;
       if (map[h]) return map[h];
-      missing.push(h);
-      return null; // nicht materialisierbar -> Aufrufer entfernt Eintrag
-    };
-    for (const p of out) {
-      if (Array.isArray(p.images)) {
-        for (const im of p.images) if (im) im.src = rep(im.src);
-        p.images = p.images.filter(im => im && im.src);
-      }
-      if (typeof p.bg === 'string') {
-        const nb = rep(p.bg);
-        p.bg = nb || null;
-      }
+      missing.add(h);
+      return null;
+    });
+    for (const p of out.pages) {
+      if (Array.isArray(p.images)) p.images = p.images.filter(im => im && im.src);
+      if (p.bg === '') p.bg = null;
     }
-    return { pages: out, missing: [...new Set(missing)] };
-  }
-  function bookContentJson(book) {
-    return JSON.stringify(bookEnvelope(book));
-  }
-  function parseContentJson(json) {
-    try {
-      const p = JSON.parse(json || '');
-      if (p && Array.isArray(p.pages)) return p.pages;
-    } catch { /* ignore */ }
-    return null;
+    return { ...out, missing: [...missing] };
   }
   // Karteikarten-Deck im Sync (v2-Envelope, wie MCP/mcpserver/content.js):
   // Notebooks reisen weiter als schlankes v1 ({v:1, pages}), Decks als
@@ -337,8 +318,6 @@
 
   function loadRowMap() { return lsGet(ROWMAP_KEY, {}); }
   function saveRowMap(m) { lsSet(ROWMAP_KEY, m || {}); }
-  function loadLastPull() { return lsGet(LASTPULL_KEY, { notes: null, folders: null }); }
-  function saveLastPull(v) { lsSet(LASTPULL_KEY, v || { notes: null, folders: null }); }
   function loadFolders() { return lsGet(FOLDERS_KEY, {}); }
   function saveFolders(f) { lsSet(FOLDERS_KEY, f || {}); }
   function loadFolderMeta() { return lsGet(FOLDERMETA_KEY, {}); }
@@ -346,20 +325,8 @@
 
   /* ---------- Tabellen-REST (Browser) ---------- */
 
-  function filesApi() {
-    if (typeof window !== 'undefined' && window.FederwerkFiles) return window.FederwerkFiles;
-    if (typeof require === 'function') {
-      try { return require('./appwrite-files.js'); } catch { /* ignore */ }
-    }
-    throw new Error('FederwerkFiles fehlt (js/appwrite-files.js einbinden)');
-  }
-  function api() {
-    if (typeof window !== 'undefined' && window.FederwerkApi) return window.FederwerkApi;
-    if (typeof require === 'function') {
-      try { return require('./api.js'); } catch { /* ignore */ }
-    }
-    throw new Error('FederwerkApi fehlt (js/api.js einbinden)');
-  }
+  const filesApi = () => window.FederwerkFiles;
+  const api = () => window.FederwerkApi;
 
   /* ---- Zeilen-Normalisierung ----
    *
@@ -372,37 +339,26 @@
    * getestet. Sie auf eine andere Feldform umzubauen waere Aenderungsrisiko
    * ohne Gegenwert - die Protokollseite ist trotzdem vollstaendig neu (eigene
    * Routen, Cookie-Auth, kein Query-Dialekt, SSE statt Realtime-WS). */
-  function msToIsoLocal(ms) {
-    const n = Number(ms);
-    if (!n) return null;
-    return new Date(n).toISOString();
-  }
   function toRow(d) {
     const row = {
       $id: d.id, name: d.name, parentId: d.parentId || null,
       title: d.title || '',
       folderId: d.folderId || null,
-      createdAt: msToIsoLocal(d.createdAt),
-      updatedAt: msToIsoLocal(d.updatedAt),
-      deletedAt: d.deletedAt ? msToIsoLocal(d.deletedAt) : null,
+      createdAt: msToIso(d.createdAt),
+      updatedAt: msToIso(d.updatedAt),
+      deletedAt: d.deletedAt ? msToIso(d.deletedAt) : null,
     };
     if (Object.prototype.hasOwnProperty.call(d, 'content')) row.content = d.content || '';
     return row;
   }
 
-  // Kein Query-Dialekt mehr: der Server kennt nur ?since= und ?limit=. Der Sync
-  // braucht ohnehin den vollstaendigen Bestand (sonst laesst sich "unveraendert"
-  // nicht von "lokal geloescht" unterscheiden), also genau eine Anfrage.
-  const Q = null;
-  function q() { return ''; }
-  async function tablesRest(cfg, method, path, body) {
-    return api().call(method, path, body);
-  }
-  async function listRows(cfg, table, queries) {
+  // Der Sync braucht den vollstaendigen Bestand, sonst laesst sich "unveraendert"
+  // nicht von "lokal geloescht" unterscheiden.
+  async function listRows(table) {
     if (table === 'folders') return (await api().listFolders()).map(toRow);
     return (await api().listDocs(0, 1000, true)).map(toRow);
   }
-  async function upsertRow(cfg, table, rowId, data, userId) {
+  async function upsertRow(table, rowId, data) {
     if (table === 'folders') {
       return api().putFolder({
         id: rowId,
@@ -434,17 +390,8 @@
   /* ---------- Sync-Fluss ---------- */
 
   function getBooks(includeGuests = false) {
-    try {
-      if (typeof window !== 'undefined' && window.state && Array.isArray(window.state.books)) {
-        return includeGuests ? window.state.books : window.state.books.filter(b => !b?._guestSession);
-      }
-    } catch { /* ignore */ }
-    return [];
-  }
-  function getStore() {
-    try { if (typeof window !== 'undefined' && window.GrimoireStore) return window.GrimoireStore; }
-    catch { /* ignore */ }
-    return null;
+    const books = window.state?.books || [];
+    return includeGuests ? books : books.filter(b => !b?._guestSession);
   }
   // persistNow('sync') verwirft den Speicher-Timer, ohne etwas zu melden. Eine
   // gerade wartende Bearbeitung muss darum selbst den nächsten Sync anstoßen.
@@ -466,68 +413,60 @@
       else if (typeof window.renderLibrary === 'function') window.renderLibrary();
     } catch { /* ignore */ }
   }
-  // Sammelt {ref -> hash} für alle auflösbaren Bild-Refs der Seiten.
-  async function hashRefsInPages(pages, store, F) {
+  // Sammelt {ref -> hash} für alle auflösbaren Bild-Refs eines Buchs.
+  async function hashRefs(book, store, F) {
     const out = {};
-    const jobs = [];
-    const visit = (val) => {
-      if (typeof val !== 'string' || out[val] || isAwFileRef(val)) return;
-      jobs.push((async () => {
-        try {
-          let bytes = null, mime = '';
-          if (val.startsWith('data:')) {
-            const d = F.dataUrlToBytes(val);
-            bytes = d.bytes; mime = d.mime;
-          } else if (store && store.dataUrl) {
-            const du = await store.dataUrl(val);
-            if (!du) return;
-            const d = F.dataUrlToBytes(du);
-            bytes = d.bytes; mime = d.mime;
-          }
-          if (bytes) out[val] = { hash: await F.sha256Hex(bytes), bytes, mime };
-        } catch { /* unauflösbar -> bleibt wie-is */ }
-      })());
-    };
-    for (const p of pages || []) {
-      if (Array.isArray(p.images)) for (const im of p.images) if (im) visit(im.src);
-      if (typeof p.bg === 'string') visit(p.bg);
-    }
-    await Promise.all(jobs);
+    const refs = new Set();
+    mapRefs(book.pages, book.cards, (val) => { if (!isAwFileRef(val)) refs.add(val); return val; });
+    await Promise.all([...refs].map(async (val) => {
+      try {
+        let bytes = null, mime = '';
+        if (val.startsWith('data:')) {
+          const d = F.dataUrlToBytes(val);
+          bytes = d.bytes; mime = d.mime;
+        } else if (store && store.dataUrl) {
+          const du = await store.dataUrl(val);
+          if (!du) return;
+          const d = F.dataUrlToBytes(du);
+          bytes = d.bytes; mime = d.mime;
+        }
+        if (bytes) out[val] = { hash: await F.sha256Hex(bytes), bytes, mime };
+      } catch { /* unauflösbar -> bleibt wie-is */ }
+    }));
     return out;
   }
   // Lokale Bild-Refs, deren Daten auf diesem Gerät fehlen.
-  function missingRefs(pages, hashed) {
+  function missingRefs(pages, hashed, cards) {
     const out = new Set();
-    const visit = v => { if (typeof v === 'string' && v.startsWith('blob:') && !hashed[v]) out.add(v); };
-    for (const p of pages || []) {
-      visit(p.bg);
-      for (const im of p.images || []) if (im) visit(im.src);
-    }
+    mapRefs(pages, cards, (v) => { if (v.startsWith('blob:') && !hashed[v]) out.add(v); return v; });
     return out;
   }
-  // Fehlende Bilder durch das Bild an derselben Stelle (Seiten-/Bild-ID) der
-  // Vergleichsfassung ersetzen (in place). Liefert die ersetzten Stellen.
-  function healRefs(pages, basePages, missing) {
+  // Fehlende Bilder durch das Bild an derselben Stelle (Seiten-/Bild-/Karten-ID)
+  // der Vergleichsfassung ersetzen (in place). Liefert die ersetzten Stellen.
+  function healRefs(pages, basePages, missing, cards, baseCards) {
     const healed = [];
-    const base = new Map((basePages || []).map(p => [p.id, p]));
     const heal = (obj, key, from) => {
       if (!missing.has(obj[key]) || typeof from !== 'string' || !from || from === obj[key]) return;
       if (from.startsWith('blob:') && missing.has(from)) return;
       healed.push({ ref: obj[key], from });
       obj[key] = from;
     };
-    for (const p of pages || []) {
-      const q = p.id && base.get(p.id);
-      if (!q) continue;
+    const eachPair = (list, baseList, fn) => {
+      const base = new Map((baseList || []).filter(x => x?.id).map(x => [x.id, x]));
+      for (const x of list || []) if (x?.id && base.has(x.id)) fn(x, base.get(x.id));
+    };
+    eachPair(pages, basePages, (p, q) => {
       heal(p, 'bg', q.bg);
-      for (const im of p.images || []) {
-        if (im && im.id) heal(im, 'src', (q.images || []).find(x => x && x.id === im.id)?.src);
-      }
-    }
+      eachPair(p.images, q.images, (im, from) => heal(im, 'src', from.src));
+    });
+    eachPair(cards, baseCards, (c, q) => {
+      heal(c, 'frontImg', q.frontImg);
+      heal(c, 'backImg', q.backImg);
+    });
     return healed;
   }
-  // Stellt sicher, dass alle Hashes im Bucket liegen (Dedupe via 409).
-  async function ensureUploaded(F, cfg, hashed) {
+  // Stellt sicher, dass alle Hashes auf dem Server liegen.
+  async function ensureUploaded(F, hashed) {
     for (const h of Object.keys(hashed)) {
       const e = hashed[h];
       if (!e || !e.bytes) continue;
@@ -536,69 +475,42 @@
     }
   }
   // Materialisiert awfile-Refs lokal (lädt + legt Blob an). Gibt {hash -> neue blob-Ref}.
-  async function materializeRefs(F, cfg, store, hashes) {
+  async function materializeRefs(F, store, hashes) {
     const out = {};
     for (const h of hashes || []) {
       if (!h) continue;
       try {
         const { bytes, mime } = await F.downloadEntry(h);
         if (store && store.putBlob && typeof Blob !== 'undefined') {
-          const ref = await store.putBlob(new Blob([bytes], { type: mime || 'application/octet-stream' }));
-          if (ref) out[h] = ref;
-        } else if (store && store.putDataUrl) {
-          const ref = await store.putDataUrl(F.bytesToBase64(bytes) && ('data:' + (mime || 'image/jpeg') + ';base64,' + F.bytesToBase64(bytes)));
+          // Unveraendert einlagern, sonst passt der Hash nicht mehr zum Server.
+          const ref = await store.putBlob(new Blob([bytes], { type: mime || 'application/octet-stream' }), true);
           if (ref) out[h] = ref;
         }
       } catch { /* fehlt weiter -> Aufrufer droppt Eintrag */ }
     }
     return out;
   }
-  /* Inhalt wird immer inline gespeichert.
-   *
-   * Frueher gab es OFFLOAD_BYTES: alles Groessere wurde als eigene Datei in
-   * den Bucket gelegt, weil Appwrite Zeilen auf 64 KB begrenzt hatte. Der
-   * eigene Server hat diese Grenze nicht - SQLite nimmt mehrfarbige
-   * Megabyte-JSON direkt. Damit fallen contentFileId, der Datei-Upload beim
-   * Push und der Nachladeweg beim Pull ersatzlos weg. */
-  async function contentToPayload(F, cfg, book, hashedByRef) {
+  function contentToPayload(book, hashedByRef) {
     const map = {};
     for (const ref of Object.keys(hashedByRef)) map[ref] = hashedByRef[ref].hash;
-    const { pages } = rewriteRefs(book.pages, map, 'push');
-    const json = JSON.stringify(bookEnvelope(book, pages));
-    return { content: json, contentFileId: null };
+    const { pages, cards } = rewriteRefs(book.pages, map, 'push', book.cards);
+    return JSON.stringify(bookEnvelope({ ...book, cards }, pages));
   }
-  async function payloadToEnvelope(F, cfg, store, row) {
+  async function payloadToEnvelope(F, store, row) {
     if (row.content === undefined && row.$id) {
       const full = await api().getDoc(row.$id);
       if (!full) return null;
       if (full.deletedAt || toRow(full).updatedAt !== row.updatedAt) throw new Error('Cloud-Version während des Abgleichs geändert.');
       row = Object.assign({}, row, toRow(full));
     }
-    let json = row.content || '';
-    if (!json && row.contentFileId) {
-      try {
-        const dl = await F.downloadEntry(row.contentFileId);
-        json = new TextDecoder().decode(dl.bytes);
-      } catch { return null; }
-    }
-    const env = parseEnvelope(json);
+    const env = parseEnvelope(row.content);
     if (!env.pages) return null;
-    // awfile-Refs einsammeln + materialisieren
     const need = new Set();
-    const scan = (v) => { const h = hashFromAwRef(v); if (h) need.add(h); };
-    for (const p of env.pages) {
-      if (Array.isArray(p.images)) for (const im of p.images) if (im) scan(im.src);
-      if (typeof p.bg === 'string') scan(p.bg);
-    }
-    const refByHash = await materializeRefs(F, cfg, store, [...need]);
-    const { pages: out } = rewriteRefs(env.pages, refByHash, 'pull');
-    if ([...need].some(hash => !refByHash[hash])) throw new Error('Mindestens ein Bild konnte nicht geladen werden.');
-    env.pages = out;
-    return env;
-  }
-  async function payloadToPages(F, cfg, store, row) {
-    const env = await payloadToEnvelope(F, cfg, store, row);
-    return env ? env.pages : null;
+    mapRefs(env.pages, env.cards, (val) => { const h = hashFromAwRef(val); if (h) need.add(h); return val; });
+    const refByHash = await materializeRefs(F, store, need);
+    const { pages, cards, missing } = rewriteRefs(env.pages, refByHash, 'pull', env.cards);
+    if (missing.length) throw new Error('Mindestens ein Bild konnte nicht geladen werden.');
+    return { ...env, pages, cards };
   }
 
   // Align by stable page IDs. Missing pages represent additions or deletions.
@@ -630,13 +542,13 @@
 
   const Sync = {
     conflictPages, mergePages,
-    ROWMAP_KEY, LASTPULL_KEY, FOLDERS_KEY, OFFLOAD_BYTES, Q,
+    ROWMAP_KEY, FOLDERS_KEY,
     msToIso, isoToMs, rowIdForBook, isAwFileRef, hashFromAwRef,
-    rewriteRefs, missingRefs, healRefs, bookContentJson, parseContentJson, folderHash,
+    rewriteRefs, missingRefs, healRefs, folderHash,
     isDeckBook, bookEnvelope, parseEnvelope, applyEnvelopeToBook, hashableBook,
     normDeckCards, normDeckOptions, normReviewLog,
     planRows, makeConflictTitle, rowToNoteMeta,
-    loadRowMap, saveRowMap, loadLastPull, saveLastPull,
+    loadRowMap, saveRowMap,
     loadFolders, saveFolders, loadFolderMeta, saveFolderMeta,
     CONFLICTS_KEY, isConflictTitle,
     loadConflicts, saveConflicts, recordConflictCopies,
@@ -660,7 +572,7 @@
         throw new Error('Diese lokale Bibliothek ist mit einem anderen Konto oder Server verknüpft. Bitte das ursprüngliche Konto oder ein separates Browserprofil verwenden.');
       }
       lsSet(OWNER_KEY, owner);
-      const store = getStore();
+      const store = window.GrimoireStore || null;
       // Plan against a filtered view, but commit insertions/deletions to the
       // actual library array as well. A guest copy is never a sync candidate.
       const allBooks = getBooks(true);
@@ -668,7 +580,6 @@
       const byId = {};
       for (const b of books) byId[b.id] = b;
       let map = loadRowMap();
-      const lastPull = loadLastPull();
       const summary = { pushed: 0, pulled: 0, downloaded: 0, conflicts: [], conflictCopies: [], deleted: 0, missingImages: [], errors: [] };
 
       // --- Vollständigen Remote-Bestand holen ---
@@ -676,36 +587,32 @@
       // „lokal gelöscht“ unterscheiden. Der vollständige, paginierte Bestand
       // ist nötig, damit Löschungen als Tombstones synchronisiert werden.
       say('Frage Cloud-Stand ab …');
-      const rows = await listRows(cfg, 'notes', null);
-      if (rows.length >= 1000) throw new Error('Unvollständige Dokumentliste. Abgleich abgebrochen.');
+      const rows = await listRows('notes');
       const remote = {};
-      let maxSeen = lastPull.notes || null;
       for (const r of rows) {
         const bid = books.find(b => b && b.cloudRowId === r.$id)?.id
           || Object.keys(map).find(k => (map[k] || {}).rowId === r.$id) || r.$id;
         remote[bid] = Object.assign(rowToNoteMeta(r), { row: r });
-        if (!maxSeen || r.updatedAt > maxSeen) maxSeen = r.updatedAt;
       }
       const local = {};
       for (const b of books) {
         local[b.id] = { hash: '', updatedAtMs: b.updatedAt || 0 };
       }
-      const F2 = F;
       const contentHashOf = async (b) => {
-        const hashed = await hashRefsInPages(b.pages, store, F2);
+        const hashed = await hashRefs(b, store, F);
         const rmap = {};
         for (const ref of Object.keys(hashed)) rmap[ref] = hashed[ref].hash;
-        const { pages } = rewriteRefs(b.pages, rmap, 'push');
-        return F2.sha256Hex(new TextEncoder().encode(JSON.stringify(hashableBook(Object.assign({}, b, { pages })))));
+        const { pages, cards } = rewriteRefs(b.pages, rmap, 'push', b.cards);
+        return F.sha256Hex(new TextEncoder().encode(JSON.stringify(hashableBook({ ...b, pages, cards }))));
       };
       // Content-Hash aller lokalen Bücher (Buchzahl klein, Hash schnell).
       for (const b of books) {
         try { local[b.id].hash = await contentHashOf(b); }
         catch (e) { summary.errors.push('hash ' + b.id + ': ' + e.message); return summary; }
       }
-      const localClean = {};
-      for (const k of Object.keys(local)) if (local[k]) localClean[k] = local[k];
-      const plan = planRows(localClean, remote, map);
+      // Merkt, welcher lokale Stand auf dem Server liegt (js/p2p-sync.js).
+      for (const b of books) if (map[b.id] && map[b.id].hash === local[b.id].hash) map[b.id].syncedLocalMs = local[b.id].updatedAtMs;
+      const plan = planRows(local, remote, map);
       const deleted = lsGet(DELETIONS_KEY, {});
       // A missing IndexedDB entry is not evidence that the user deleted it.
       for (const item of plan.pushDelete) if (!deleted[item.id]) plan.download.push(item);
@@ -715,7 +622,7 @@
       const touchMeta = (id, patch) => { map[id] = Object.assign({}, map[id], patch); };
 
       const checkCurrent = id => {
-        if (!getBooks(true).includes(byId[id]) || (byId[id].updatedAt || 0) !== localClean[id].updatedAtMs)
+        if (!getBooks(true).includes(byId[id]) || (byId[id].updatedAt || 0) !== local[id].updatedAtMs)
           throw new Error('Während des Abgleichs geändert.');
       };
 
@@ -723,20 +630,22 @@
       for (const { id } of plan.adopt) {
         const r = remote[id].row;
         try {
-          const env = await payloadToEnvelope(F, cfg, store, r);
+          const env = await payloadToEnvelope(F, store, r);
           const rh = env ? await contentHashOf({...env, title:r.title, folderId:r.folderId}) : 'unlesbar';
-          if (rh === localClean[id].hash) {
+          if (rh === local[id].hash) {
             touchMeta(id, { rowId: r.$id, hash: rh, remoteUpdatedAtMs: remote[id].updatedAtMs });
           } else {
             plan.conflict.push({ id });
           }
         } catch (e) { summary.errors.push('adopt ' + id + ': ' + e.message); }
       }
+      // Sofort neu laden: Sonst tippt der Nutzer bis zum Ende des Abgleichs im alten Stand.
+      const officeOpen = id => window.state?.openOfficeId === id && document.getElementById('viewOffice')?.classList.contains('active');
       // --- Pull ---
       for (const { id } of plan.pull) {
         const r = remote[id].row;
         try {
-          const env = await payloadToEnvelope(F, cfg, store, r);
+          const env = await payloadToEnvelope(F, store, r);
           if (!env) throw new Error('Inhalt unlesbar');
           const b = byId[id];
           checkCurrent(id);
@@ -747,32 +656,35 @@
           applyEnvelopeToBook(b, env);
           b.updatedAt = remote[id].updatedAtMs;
           if (store && store.extractBook) await store.extractBook(b).catch(() => {});
-          touchMeta(id, { rowId: r.$id, hash: localClean[id] ? await contentHashOf(b) : undefined, remoteUpdatedAtMs: remote[id].updatedAtMs });
+          touchMeta(id, { rowId: r.$id, hash: await contentHashOf(b), remoteUpdatedAtMs: remote[id].updatedAtMs });
           summary.pulled++;
+          if (officeOpen(id)) window.FederwerkOfficeWriter.openBook(id);
         } catch (e) { summary.errors.push('pull ' + id + ': ' + e.message); }
       }
       // --- Konflikt: Remote gewinnt, lokal als Kopie ---
       for (const { id } of plan.conflict) {
         const r = remote[id].row;
         try {
-          const env = await payloadToEnvelope(F, cfg, store, r);
+          const env = await payloadToEnvelope(F, store, r);
           if (!env) throw new Error('Inhalt unlesbar');
           const b = byId[id];
           // A lost acknowledgement can make both revisions look newer.
           const remoteHash = await contentHashOf({...env, title:r.title, folderId:r.folderId});
           checkCurrent(id);
-          if (remoteHash === localClean[id].hash) {
+          if (remoteHash === local[id].hash) {
             touchMeta(id, {rowId:r.$id, hash:remoteHash, remoteUpdatedAtMs:remote[id].updatedAtMs});
             continue;
           }
           const copy = JSON.parse(JSON.stringify(b));
           // Images missing only on this device are not an edit.
-          const usable = await hashRefsInPages([...copy.pages, ...env.pages], store, F);
-          if (healRefs(copy.pages, env.pages, missingRefs([...copy.pages, ...env.pages], usable)).length) {
+          const both = { pages: [...copy.pages, ...env.pages], cards: [...(copy.cards || []), ...env.cards] };
+          const missing = missingRefs(both.pages, await hashRefs(both, store, F), both.cards);
+          if (healRefs(copy.pages, env.pages, missing, copy.cards, env.cards).length) {
             const healedHash = await contentHashOf(copy);
             checkCurrent(id);
             if (healedHash === remoteHash) {
               b.pages = env.pages;
+              applyEnvelopeToBook(b, env);
               b.updatedAt = remote[id].updatedAtMs;
               touchMeta(id, {rowId:r.$id, hash:remoteHash, remoteUpdatedAtMs:remote[id].updatedAtMs});
               summary.pulled++;
@@ -800,6 +712,7 @@
           try { touchMeta(id, { hash: await contentHashOf(b) }); } catch { /* ignore */ }
           summary.conflicts.push(b.title);
           summary.conflictCopies.push({ id: copy.id, title: copy.title });
+          if (officeOpen(id)) window.FederwerkOfficeWriter.openBook(id);
         } catch (e) { summary.errors.push('konflikt ' + id + ': ' + e.message); }
       }
       // --- Download (nur remote vorhanden) ---
@@ -807,7 +720,7 @@
       for (const { id } of plan.download) {
         const r = remote[id].row;
         try {
-          const env = await payloadToEnvelope(F, cfg, store, r);
+          const env = await payloadToEnvelope(F, store, r);
           if (!env) throw new Error('Inhalt unlesbar');
           const nb = {
             id: r.$id && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,35}$/.test(r.$id) ? r.$id : rowIdForBook(id),
@@ -834,41 +747,35 @@
         say(`Lade hoch (${reason}) …`);
         try {
           const rowId = (byId[id] && byId[id].cloudRowId) || (map[id] && map[id].rowId) || rowIdForBook(id);
-          if (localClean[id]) checkCurrent(id);
+          if (local[id]) checkCurrent(id);
           const outgoing = JSON.parse(JSON.stringify(b));
-          const hashed = await hashRefsInPages(outgoing.pages, store, F);
-          await ensureUploaded(F, cfg, hashed);
+          const hashed = await hashRefs(outgoing, store, F);
+          await ensureUploaded(F, hashed);
           const sentHash = await contentHashOf(outgoing);
           // A missing local image must never replace the uploaded one.
-          const missing = missingRefs(outgoing.pages, hashed);
+          const missing = missingRefs(outgoing.pages, hashed, outgoing.cards);
           let healed = [];
           if (missing.size) {
             const base = remote[id] && !remote[id].deletedAtMs ? await api().getDoc(rowId) : null;
             if (base) {
               if (base.updatedAt !== remote[id].updatedAtMs) throw new Error('Cloud-Version während des Abgleichs geändert.');
-              const uploaded = parseContentJson(base.content) || [];
-              for (const p of uploaded) {
-                if (!isAwFileRef(p.bg)) p.bg = null;
-                for (const im of p.images || []) if (im && !isAwFileRef(im.src)) im.src = null;
-              }
-              healed = healRefs(outgoing.pages, uploaded, missing);
+              const uploaded = parseEnvelope(base.content);
+              mapRefs(uploaded.pages, uploaded.cards, v => isAwFileRef(v) ? v : null);
+              healed = healRefs(outgoing.pages, uploaded.pages, missing, outgoing.cards, uploaded.cards);
             }
           }
-          const payload = await contentToPayload(F, cfg, outgoing, hashed);
           const nowIso = msToIso(Date.now());
           const m = map[id] || {};
           const data = {
-            userId,
             title: outgoing.title || '',
             expectedUpdatedAt: remote[id]?.updatedAtMs || 0,
-            content: payload.content,
-            contentFileId: payload.contentFileId,
+            content: contentToPayload(outgoing, hashed),
             folderId: outgoing.folderId || null,
             createdAt: m.createdAtMs ? msToIso(m.createdAtMs) : nowIso,
             updatedAt: nowIso,
             deletedAt: null,
           };
-          const saved = await upsertRow(cfg, 'notes', rowId, data, userId);
+          const saved = await upsertRow('notes', rowId, data);
           if (saved.content !== data.content || saved.deletedAt || saved.title !== data.title) {
             throw new Error('Der Server hat bereits eine neuere Version.');
           }
@@ -881,15 +788,15 @@
           summary.pushed++;
           if (healed.length) {
             // Show the cloud image here as well, unless the local one reappeared.
-            const refs = await materializeRefs(F, cfg, store, [...new Set(healed.map(h => hashFromAwRef(h.from)))]);
+            const refs = await materializeRefs(F, store, [...new Set(healed.map(h => hashFromAwRef(h.from)))]);
             if (healed.every(h => refs[hashFromAwRef(h.from)])) {
-              const pages = rewriteRefs(outgoing.pages, refs, 'pull').pages;
-              const stillMissing = missingRefs(b.pages, await hashRefsInPages(b.pages, store, F));
-              healRefs(b.pages, pages, stillMissing);
-              touchMeta(id, { hash: await contentHashOf({ ...outgoing, pages }) });
+              const { pages, cards } = rewriteRefs(outgoing.pages, refs, 'pull', outgoing.cards);
+              const stillMissing = missingRefs(b.pages, await hashRefs(b, store, F), b.cards);
+              healRefs(b.pages, pages, stillMissing, b.cards, cards);
+              touchMeta(id, { hash: await contentHashOf({ ...outgoing, pages, cards }) });
             }
           }
-          const lost = missingRefs(outgoing.pages, hashed).size;
+          const lost = missingRefs(outgoing.pages, hashed, outgoing.cards).size;
           if (lost) summary.missingImages.push({ id, title: outgoing.title || 'Unbenannt', count: lost });
         } catch (e) { summary.errors.push('push ' + id + ': ' + e.message); }
       }
@@ -901,12 +808,12 @@
           const rowId = (map[id] && map[id].rowId) || rowIdForBook(id);
           const nowIso = msToIso(Date.now());
           const m = map[id] || {};
-          const saved = await upsertRow(cfg, 'notes', rowId, {
+          const saved = await upsertRow('notes', rowId, {
             expectedUpdatedAt: remote[id].updatedAtMs,
-            userId, title: '(gelöscht)', content: '', contentFileId: null, folderId: null,
+            title: '(gelöscht)', content: '', folderId: null,
             createdAt: m.createdAtMs ? msToIso(m.createdAtMs) : nowIso,
             updatedAt: nowIso, deletedAt: nowIso,
-          }, userId);
+          });
           if (!saved?.deletedAt) throw new Error('Der Server hat die Löschung nicht bestätigt.');
           touchMeta(id, { rowId, remoteUpdatedAtMs: saved.updatedAt });
           summary.deleted++;
@@ -928,10 +835,9 @@
       for (const { id } of plan.metaDrop) delete map[id];
 
       // --- Ordner-Spiegel ---
-      try { await Sync.syncFolders(cfg, userId, say); }
+      try { await Sync.syncFolders(); }
       catch (e) { summary.errors.push('folders: ' + e.message); }
 
-      if (maxSeen) { lastPull.notes = maxSeen; saveLastPull(lastPull); }
       saveRowMap(map);
       const pendingDeletes = lsGet(DELETIONS_KEY, {});
       for (const id of Object.keys(deleted)) {
@@ -946,16 +852,11 @@
         && plan.download.length === 0 && summary.downloaded === 0;
       afterChange(!idle);
       const active = window.state?.openOfficeId;
-      if (active && document.getElementById('viewOffice')?.classList.contains('active')) {
-        if (!books.some(b => b.id === active)) window.FederwerkOfficeWriter.closeOffice();
-        else if ([...plan.pull, ...plan.conflict].some(item => item.id === active)
-          && !summary.errors.length) window.FederwerkOfficeWriter.openBook(active);
-      }
+      if (active && officeOpen(active) && !books.some(b => b.id === active)) window.FederwerkOfficeWriter.closeOffice();
       return summary;
     },
 
-    async syncFolders(cfg, userId, say) {
-      say = typeof say === 'function' ? say : () => {};
+    async syncFolders() {
       const mirror = loadFolders();
       const initialMirror = JSON.stringify(mirror);
       const fmeta = loadFolderMeta();
@@ -978,9 +879,7 @@
           }
         }
       } catch { /* Mirror bleibt */ }
-      // Ordner haben ihr eigenes updated_at (der Server legt es selbst an) -
-      // attribute in the table schema.
-      const rows = await listRows(cfg, 'folders', null);
+      const rows = await listRows('folders');
       const remote = {};
       for (const r of rows) {
         // Lokale Ordner-IDs sind die fachliche ID; der Server verwendet daraus
@@ -999,22 +898,16 @@
       // Pull: remote neuer/ unbekannt
       for (const rid of Object.keys(remote)) {
         const r = remote[rid];
-        const rms = isoToMs(r.$updatedAt || r.updatedAt);
+        const rms = isoToMs(r.updatedAt);
         const m = fmeta[rid];
         const cur = mirror[rid];
         if (cur && cur.deleted) continue;
-        const curHash = cur ? folderHash(cur) : undefined;
         if (localChanged.has(rid)) continue;
         if (!m || rms > (m.remoteUpdatedAtMs || 0)) {
           if (r.name == null) continue;
-          if (!cur || (m && curHash === m.hash)) {
-            mirror[rid] = { name: r.name || '', parentId: r.parentId || null, updatedAtMs: rms };
-            fmeta[rid] = { hash: folderHash(mirror[rid]), remoteUpdatedAtMs: rms, rowId: r.$id };
-          } else {
-            // beidseitig geändert -> remote gewinnt (Ordner sind billig)
-            mirror[rid] = { name: r.name || '', parentId: r.parentId || null, updatedAtMs: rms };
-            fmeta[rid] = { hash: folderHash(mirror[rid]), remoteUpdatedAtMs: rms, rowId: r.$id };
-          }
+          // beidseitig geändert -> remote gewinnt (Ordner sind billig)
+          mirror[rid] = { name: r.name || '', parentId: r.parentId || null, updatedAtMs: rms };
+          fmeta[rid] = { hash: folderHash(mirror[rid]), remoteUpdatedAtMs: rms, rowId: r.$id };
         }
       }
       // Push: lokal neu/geändert (Bücher-Referenzen einsammeln)
@@ -1032,9 +925,9 @@
         const h = folderHash(cur);
         if (m.hash !== h) {
           const nowIso = msToIso(Date.now());
-          await upsertRow(cfg, 'folders', rowIdForBook(fid), {
-            userId, name: cur.name || '', parentId: cur.parentId || null,
-          }, userId);
+          await upsertRow('folders', rowIdForBook(fid), {
+            name: cur.name || '', parentId: cur.parentId || null,
+          });
           fmeta[fid] = { hash: h, remoteUpdatedAtMs: isoToMs(nowIso), rowId: rowIdForBook(fid) };
         }
       }
@@ -1042,25 +935,17 @@
       if (initialMirror !== JSON.stringify(loadFolders())) throw new Error('Ordner während der Übertragung geändert. Bitte erneut synchronisieren.');
       saveFolders(mirror); saveFolderMeta(fmeta);
       // Mirror zurück in state.folders spiegeln + UI aktualisieren
-      try {
-        if (typeof window !== 'undefined' && window.state) {
-          const F = (typeof window.GrimoireFolders !== 'undefined') ? window.GrimoireFolders
-            : (typeof require === 'function' ? require('./folders.js') : null);
-          if (F && F.fromMirror) {
-            const next = F.fromMirror(mirror);
-            if (JSON.stringify(next) === JSON.stringify(window.state.folders)) return;
-            window.state.folders = next;
-            if (typeof window.persistNow === 'function') { try { persistSync(); } catch { /* ignore */ } }
-            else if (typeof window.renderLibrary === 'function') { try { window.renderLibrary(); } catch { /* ignore */ } }
-            else if (typeof window.refreshFoldersFromMirror === 'function') { try { window.refreshFoldersFromMirror(); } catch { /* ignore */ } }
-          }
-        }
-      } catch { /* UI-Refresh optional */ }
+      const F = window.GrimoireFolders;
+      if (F) {
+        const next = F.fromMirror(mirror);
+        if (JSON.stringify(next) === JSON.stringify(window.state.folders)) return;
+        window.state.folders = next;
+        persistSync();
+      }
     },
 
     /* ---------- Realtime: SSE statt WebSocket ---------- */
     _rt: { es: null, onChange: null, connected: false },
-    rtChannels() { return ['docs', 'folders']; },
     startRealtime(onChange) {
       Sync.stopRealtime();
       const st = Sync._rt;
@@ -1076,7 +961,7 @@
       };
       st.fire = fire;
 
-      const handle = api().subscribe(Sync.rtChannels(), null, fire);
+      const handle = api().subscribe(['docs', 'folders'], null, fire);
       st.es = handle.es;
 
       function connection(connected) {
@@ -1152,15 +1037,9 @@
         try {
           const F = window.FederwerkFiles;
           if (F) F.saveConfig({ realtime: !!on });
-          if (on) {
-            UI.boot();
-            UI._say('☁ Live-Kanal verbindet …');
-            emitStatus({ state: 'realtime', connected: false, enabled: true });
-          } else {
-            UI.boot();
-            UI._say('☁ Realtime aus – nur manueller Sync.');
-            emitStatus({ state: 'realtime', connected: false, enabled: false });
-          }
+          UI.boot();
+          UI._say(on ? '☁ Live-Kanal verbindet …' : '☁ Realtime aus – nur manueller Sync.');
+          if (on) emitStatus({ state: 'realtime', connected: false, enabled: true });
         } catch (e) { UI._say('☁ Realtime-Fehler: ' + e.message); }
       },
       openDiagnostics() {

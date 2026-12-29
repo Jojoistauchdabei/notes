@@ -22,7 +22,6 @@ export type PbNote = {
 export type SyncResult = {
   ok: boolean;
   uploaded: number;
-  deleted: number;
   error?: string;
 };
 

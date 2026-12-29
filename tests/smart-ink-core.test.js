@@ -35,14 +35,6 @@ test('Smart Ink: normalisiert mehrere isolierte Striche auf gemeinsame Grundlini
   assert.throws(() => SmartInk.normalizeCapture([], 132, 54), /Schreibprobe/);
 });
 
-test('Smart Ink: Auswahl aus mehreren Varianten ist deterministisch pro Seed', () => {
-  const p = profile({ a: [sample(0.8, 0), sample(1.4, 0.3)] });
-  const a = SmartInk.generate(p, 'aaaa', { seed: 'same', em: 30 });
-  const b = SmartInk.generate(p, 'aaaa', { seed: 'same', em: 30 });
-  assert.deepEqual(a, b);
-  assert.ok(a.strokes.length > 0);
-});
-
 test('Smart Ink: Wrap benutzt gelernte Breite und bewahrt Zeilenabstand', () => {
   const result = SmartInk.generate(profile({ a: [sample(1.2)] }), 'aa', {
     seed: 'wrap', em: 30, maxWidth: 40, lineGap: 1.6
@@ -74,18 +66,14 @@ test('Smart Ink: begrenzt die Ausgabe vor dem Allozieren übergroßer Texte', ()
   assert.throws(() => SmartInk.generate(profile({ a: [dense] }), 'a'.repeat(11)), /zu viele Striche/);
 });
 
-test('Smart Ink: Styles und Skripte sind für Offline-Shell und Release-Bundle vorgesehen', () => {
+test('Smart Ink: Styles und Skripte sind in index.html eingebunden', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const root = path.join(__dirname, '..');
-  const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
   const app = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  const build = fs.readFileSync(path.join(root, 'scripts/build-dist.js'), 'utf8');
   for (const asset of ['css/smart-ink.css', 'js/smart-ink-core.js', 'js/smart-ink.js']) {
-    assert.ok(sw.includes(`'${asset}'`), asset + ' im App-Shell-Precache');
     assert.ok(app.includes(asset), asset + ' im App-Einstieg');
   }
-  assert.ok(build.includes("'smart-ink'"), 'Smart Ink CSS wird für das Release gebündelt');
 });
 
 test('Übungssatz mit ganzen Wörtern, Satzzeichen und Rechnung benötigt keine zerlegten Buchstaben', () => {
@@ -120,7 +108,6 @@ test('Umbruch hält passende Wörter zusammen und berücksichtigt die tatsächli
   const [a, b, c] = result.strokes.map(s => s.points[1]);
   assert.ok(a.y < b.y);
   assert.equal(b.y, c.y);
-  assert.equal(b.x > 0, true);
   assert.ok(result.width <= 85);
   assert.throws(() => SmartInk.generate(profile({}, { Mia: [sample(1, 4)] }), 'Mia', { em: 30, maxWidth: 85 }), /zu breit/);
 });

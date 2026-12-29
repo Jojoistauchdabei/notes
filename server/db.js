@@ -1,7 +1,7 @@
 'use strict';
 /* Federwerk: SQLite-Zugriff.
  *
- * Zwei Datenbanken, aus zwei Gruenden bewusst getrennt:
+ * Drei Arten von Datenbanken, bewusst getrennt:
  *
  *   auth.db            users + sessions. Wird bei JEDEM Login gelesen. Laege
  *                     die Zuordnung Nutzer->Datenbank hier drin, muesste
@@ -9,8 +9,10 @@
  *                     das Passwort zu finden. Also: eine flache Tabelle, ein
  *                     Index, fertig.
  *
- *   users/<id>/docs.db Everything, was dem Nutzer gehoert: Dokumente,
- *                     Ordner, Anteile, Datei-Ablage, Freigaben.
+ *   users/<id>/docs.db Alles, was dem Nutzer gehoert: Dokumente, Ordner,
+ *                     Datei-Index.
+ *
+ *   social.db          Freigaben - nutzeruebergreifend, siehe SOCIAL_SCHEMA.
  *
  * Damit ist "SQLite pro Nutzer" woertlich umgesetzt und die Isolierung
  * faellt nebenbei ab: ein Nutzer kann strukturell nicht in die Daten eines
@@ -39,7 +41,6 @@ CREATE TABLE IF NOT EXISTS docs (
   deleted_at INTEGER
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_docs_updated  ON docs (updated_at);
-CREATE INDEX IF NOT EXISTS idx_docs_folder   ON docs (folder_id);
 
 CREATE TABLE IF NOT EXISTS folders (
   id         TEXT PRIMARY KEY,
@@ -59,9 +60,9 @@ CREATE TABLE IF NOT EXISTS users (
   name       TEXT NOT NULL DEFAULT '',
   pass_hash  TEXT NOT NULL,
   pass_salt  TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  email_verified_at INTEGER
 ) STRICT;
-CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
 
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
@@ -141,22 +142,17 @@ CREATE TABLE IF NOT EXISTS share_events (
 CREATE INDEX IF NOT EXISTS idx_share_events_share ON share_events (share_id, seq);
 `;
 
-// Datei-Schema aus schema.sql: die Schnittstelle zu server/gc.js. Bewusst
-// nicht hier inline, damit GC und Server garantiert dieselbe Definition
-// benutzen - zwei Kopien driften.
-function fileSchema() {
-  const p = path.join(__dirname, 'schema.sql');
-  return fs.readFileSync(p, 'utf8');
-}
-
 let authDb = null;
 function auth() {
   if (authDb) return authDb;
   fs.mkdirSync(DATA_DIR, { recursive: true });
   authDb = new DatabaseSync(path.join(DATA_DIR, 'auth.db'));
   authDb.exec(AUTH_SCHEMA);
+  // Aeltere Datenbanken: NULL heisst "nie bestaetigt" (auth.js:createFederatedUser).
+  if (!authDb.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'email_verified_at')) {
+    authDb.exec('ALTER TABLE users ADD COLUMN email_verified_at INTEGER');
+  }
   authDb.exec('PRAGMA journal_mode = WAL');
-  authDb.exec('PRAGMA foreign_keys = ON');
   return authDb;
 }
 
@@ -185,7 +181,10 @@ function docs(userId) {
   const dir = require('./user-store').home(userId);
   const db = new DatabaseSync(path.join(dir, 'docs.db'));
   db.exec(DOCS_SCHEMA);
-  db.exec(fileSchema());
+  // Datei-Schema aus schema.sql: die Schnittstelle zu server/gc.js. Bewusst
+  // nicht hier inline, damit GC und Server garantiert dieselbe Definition
+  // benutzen - zwei Kopien driften.
+  db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA busy_timeout = 5000');
   userDbs.set(userId, db);
@@ -236,4 +235,4 @@ function closeAll() {
   socialDb = null;
 }
 
-module.exports = { DATA_DIR, auth, social, docs, tierPaths, fileSchema, closeAll };
+module.exports = { DATA_DIR, auth, social, docs, tierPaths, closeAll };

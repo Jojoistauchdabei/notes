@@ -15,13 +15,6 @@ describe('markdown/datei', () => {
     assert.ok(!/\b(document|window|navigator|localStorage|alert)\b/.test(SRC),
       'js/markdown.js muss ohne DOM auskommen');
   });
-  it('exportiert die vereinbarte API (+ Aliase)', () => {
-    for (const k of ['mdToHtml', 'htmlToMd', 'markdownToHtml', 'htmlToMarkdown', 'isMarkdown']) {
-      assert.equal(typeof M[k], 'function', k);
-    }
-    assert.equal(M.markdownToHtml, M.mdToHtml);
-    assert.equal(M.htmlToMarkdown, M.htmlToMd);
-  });
 });
 
 describe('markdown/mdToHtml', () => {
@@ -155,20 +148,5 @@ describe('markdown/roundtrip', () => {
       assert.doesNotThrow(() => M.mdToHtml(bad));
       assert.doesNotThrow(() => M.htmlToMd(M.mdToHtml(bad)));
     }
-  });
-});
-
-describe('markdown/isMarkdown', () => {
-  it('erkennt Markdown-Quelle', () => {
-    for (const md of ['# T', '**f**', '- a\n- b', '[[N]]', '> [!note] x', '==m==', '- [ ] t', '[a](http://b)']) {
-      assert.equal(M.isMarkdown(md), true, md);
-    }
-  });
-  it('lehnt HTML + Plain-Text ab (alte Boxen laden unveraendert)', () => {
-    assert.equal(M.isMarkdown('<p>Hallo <b>Welt</b></p>'), false);
-    assert.equal(M.isMarkdown('<h1>T</h1><ul><li>a</li></ul>'), false);
-    assert.equal(M.isMarkdown('nur Text ohne Syntax'), false);
-    assert.equal(M.isMarkdown(''), false);
-    assert.equal(M.isMarkdown(null), false);
   });
 });

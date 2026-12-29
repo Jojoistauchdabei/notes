@@ -2,17 +2,15 @@ import { ScrollView, Text, TextInput, View, Switch, Button } from 'react-native'
 import { useEffect, useState } from 'react';
 import { API_URL, connectDevice } from '../services/backend';
 import { syncNow } from '../services/sync';
-import { requestNotificationPermission, registerPushToken, getAllScheduledReminders } from '../services/reminders';
+import { requestNotificationPermission, registerPushToken } from '../services/reminders';
 
 export default function SettingsScreen() {
   const [code,setCode]=useState('');
   const [syncMsg, setSyncMsg] = useState<string>('');
   const [pushGranted, setPushGranted] = useState<boolean | null>(null);
-  const [scheduledCount, setScheduledCount] = useState(0);
 
   useEffect(() => {
     void requestNotificationPermission().then((ok) => setPushGranted(ok));
-    void getAllScheduledReminders().then((items) => setScheduledCount(items.length));
   }, []);
 
   const doSync = async () => {
@@ -39,10 +37,7 @@ export default function SettingsScreen() {
       <Text style={{ color: '#7A7A7A', fontSize: 12, marginTop: 4 }}>{API_URL}</Text>
 
       <Text style={{ fontWeight: '600', marginTop: 16 }}>Offline-Sync</Text>
-      <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4, gap: 8 }}>
-        <Switch value={Boolean(syncMsg)} onValueChange={() => undefined} />
-        <Text>Lokale Notizen synchronisieren (SQLite + Sync-Queue)</Text>
-      </View>
+      <Text style={{ marginTop: 4 }}>Lokale Notizen synchronisieren (SQLite + Sync-Queue)</Text>
       <Button title="Jetzt synchronisieren" onPress={doSync} />
       {syncMsg && <Text style={{ color: '#7A7A7A', fontSize: 12, marginTop: 4 }}>{syncMsg}</Text>}
 
@@ -52,7 +47,6 @@ export default function SettingsScreen() {
         <Text>Benachrichtigungen erlaubt: {String(pushGranted ?? '?')}</Text>
       </View>
       <Button title="Push-Token beim Backend registrieren" onPress={registerPushToken} />
-      <Text style={{ color: '#7A7A7A', fontSize: 12, marginTop: 4 }}>Geplante Erinnerungen: {scheduledCount}</Text>
     </ScrollView>
   );
 }

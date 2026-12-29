@@ -23,20 +23,10 @@ function validId(id) {
 }
 
 function rowToDoc(r) {
-  if (!r) return null;
-  return {
-    id: r.id,
-    title: r.title || '',
-    folderId: r.folder_id || null,
-    content: r.content || '',
-    createdAt: r.created_at,
-    updatedAt: r.updated_at,
-    deletedAt: r.deleted_at || null,
-  };
+  return r ? { ...rowToMeta(r), content: r.content || '' } : null;
 }
 
 function rowToFolder(r) {
-  if (!r) return null;
   return {
     id: r.id,
     name: r.name || '',
@@ -48,7 +38,6 @@ function rowToFolder(r) {
 }
 
 function rowToMeta(r) {
-  if (!r) return null;
   return {
     id: r.id,
     title: r.title || '',
@@ -59,19 +48,35 @@ function rowToMeta(r) {
   };
 }
 
-/* Dokumente seit einem Zeitpunkt, nach Aktualitaet sortiert. Der Client
- * zieht seinen Delta-Pull ueber genau diese Grenze; ohne Index waere das
- * ein Tabellenscan pro Sync. */
-function since(userId, sinceMs, kind, limit, metadataOnly = false) {
+/* Dokumente seit einem Zeitpunkt, seitenweise: `next` ist der Cursor fuer die
+ * naechste Seite oder null. Passt alles in eine Antwort, ist sie nach
+ * Aktualitaet sortiert.
+ *
+ * Geblaettert wird nach id, nicht nach updated_at: die id aendert sich nie.
+ * Ein waehrenddessen geaendertes Dokument behaelt so seinen Platz und kommt
+ * weder doppelt vor noch faellt es heraus. */
+function page(userId, { since, limit, after, metadataOnly } = {}) {
   const d = db.docs(userId);
-  const lim = Math.min(Math.max(Number(limit) || 200, 1), 1000);
-  if (kind === 'folder') {
-    return d.prepare('SELECT * FROM folders WHERE updated_at > ? ORDER BY updated_at ASC, id ASC LIMIT ?')
-      .all(Number(sinceMs) || 0, lim).map(rowToFolder);
-  }
+  const from = Number(since) || 0;
+  const lim = Math.min(Math.max(Math.floor(Number(limit)) || 200, 1), 1000);
   const columns = metadataOnly ? 'id, title, folder_id, created_at, updated_at, deleted_at' : '*';
-  return d.prepare(`SELECT ${columns} FROM docs WHERE updated_at > ? ORDER BY updated_at ASC, id ASC LIMIT ?`)
-    .all(Number(sinceMs) || 0, lim).map(metadataOnly ? rowToMeta : rowToDoc);
+  const convert = metadataOnly ? rowToMeta : rowToDoc;
+  if (!after) {
+    const { n } = d.prepare('SELECT count(*) AS n FROM docs WHERE updated_at > ?').get(from);
+    if (n <= lim) {
+      return {
+        items: d.prepare(`SELECT ${columns} FROM docs WHERE updated_at > ? ORDER BY updated_at ASC, id ASC`)
+          .all(from).map(convert),
+        next: null,
+      };
+    }
+  }
+  const lastId = after ? validId(Buffer.from(String(after), 'base64url').toString('utf8')) : '';
+  const items = d.prepare(`SELECT ${columns} FROM docs WHERE updated_at > ? AND id > ? ORDER BY id ASC LIMIT ?`)
+    .all(from, lastId, lim).map(convert);
+  const last = items.at(-1);
+  const more = last && d.prepare('SELECT 1 FROM docs WHERE updated_at > ? AND id > ? LIMIT 1').get(from, last.id);
+  return { items, next: more ? Buffer.from(last.id).toString('base64url') : null };
 }
 
 function get(userId, id) {
@@ -153,15 +158,13 @@ function upsert(userId, input) {
 function remove(userId, id) {
   const d = db.docs(userId);
   const vid = validId(id);
-  const row = d.prepare('SELECT created_at FROM docs WHERE id = ?').get(vid);
   const now = Date.now();
-  if (!row) {
-    d.prepare('INSERT INTO docs (id, title, folder_id, content, created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?,?)')
-      .run(vid, '', null, '', now, now, now);
-  } else {
-    d.prepare('UPDATE docs SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, vid);
-  }
-  // Hard delete: alle Referenzen des Dokuments weg. Die Dateien selbst bleiben
+  // Auch eine unbekannte ID bekommt ihren Grabstein, sonst braechte sie ein
+  // anderes Geraet beim naechsten Push zurueck.
+  d.prepare(`INSERT INTO docs (id, created_at, updated_at, deleted_at) VALUES (?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at, updated_at = excluded.updated_at`)
+    .run(vid, now, now, now);
+  // Die Zeile bleibt als Grabstein, ihre Referenzen nicht. Die Dateien selbst bleiben
   // liegen und werden vom GC bewertet - sie koennen noch in anderen Dokumenten
   // stecken, und das entscheidet der Index, nicht das Loeschen.
   d.prepare('DELETE FROM file_refs WHERE doc_id = ?').run(vid);
@@ -200,13 +203,9 @@ function removeFolder(userId, id) {
   const d = db.docs(userId);
   const vid = validId(id);
   const now = Date.now();
-  const prev = d.prepare('SELECT created_at FROM folders WHERE id = ?').get(vid);
-  if (!prev) {
-    d.prepare('INSERT INTO folders (id, name, parent_id, created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,?)')
-      .run(vid, '', null, now, now, now);
-  } else {
-    d.prepare('UPDATE folders SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, vid);
-  }
+  d.prepare(`INSERT INTO folders (id, created_at, updated_at, deleted_at) VALUES (?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at, updated_at = excluded.updated_at`)
+    .run(vid, now, now, now);
   return { id: vid, deletedAt: now };
 }
 
@@ -214,4 +213,4 @@ function allFolders(userId) {
   return db.docs(userId).prepare('SELECT * FROM folders ORDER BY updated_at ASC, id ASC').all().map(rowToFolder);
 }
 
-module.exports = { since, get, upsert, remove, upsertFolder, removeFolder, allFolders, rowToDoc, rowToFolder, MAX_CONTENT };
+module.exports = { page, get, upsert, remove, upsertFolder, removeFolder, allFolders, rowToFolder };

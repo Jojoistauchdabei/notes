@@ -1,19 +1,19 @@
 /* Federwerk P2P-Sync – direkter Abgleich zwischen zwei Geräten mit Serveranmeldung.
  *
- * Transport 1 (Standard): WebRTC DataChannel im lokalen Netzwerk. Der
+ * Transport: WebRTC DataChannel im lokalen Netzwerk. Der
  * Signalisierungsweg ist bewusst manuell (Offer-/Antwort-Code kopieren), damit
  * kein Signalisierungsserver nötig ist. Es werden keine STUN/TURN-Server
  * verwendet; die Kandidaten sind lokale Host-Kandidaten (WLAN/Hotspot/LAN).
  *
- * Der Server bestätigt beide Sitzungen vor dem Austausch von Daten.
+ * Der Server bestätigt vor dem Austausch von Daten, dass beide Sitzungen zum
+ * selben Konto gehören (server/p2p.js).
  *
  * Abgleich: Beide Seiten senden ihren Manifest (Ordner + Buch-ID/Titel/updatedAt).
  * Anschließend fordert jede Seite nur fehlende oder neuere Bücher an; der Peer
  * liefert sie in Chunks (DataChannel-Nachrichten bleiben klein). Ordner werden
  * über ihren Pfad gemergt und die folderId der Bücher auf lokale IDs gemappt.
- *
- * Nur Clients im selben Account (gleiche Anmeldung) tauschen Bibliotheken
- * über P2P aus; ein Hello ohne account-Info bleibt im Gast-Modus erlaubt.
+ * Lokale Änderungen, die eine neuere Fassung ersetzen würde, bleiben als
+ * "(Konflikt)"-Kopie erhalten.
  */
 (function (root) {
   'use strict';
@@ -24,9 +24,6 @@
   const MAX_INCOMING_BOOKS = 2;
   const MAX_CHUNK_CHARS = 24000;
   const MAX_SIGNAL_CHARS = 200000;
-  const BLE_SERVICE = '6f646531-7379-6e63-0001-666564657277';
-  const BLE_WRITE = '6f646531-7379-6e63-0002-666564657277';
-  const BLE_NOTIFY = '6f646531-7379-6e63-0003-666564657277';
 
   /* ---------- reine, testbare Helfer ---------- */
 
@@ -35,19 +32,13 @@
     for (let i = 0; i < bytes.length; i += 0x8000) {
       bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     }
-    if (typeof root.btoa === 'function') return root.btoa(bin);
-    if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64');
-    throw new Error('Base64 nicht verfügbar');
+    return root.btoa(bin);
   }
   function base64ToBytes(text) {
-    if (typeof root.atob === 'function') {
-      const bin = root.atob(text);
-      const out = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-      return out;
-    }
-    if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(text, 'base64'));
-    throw new Error('Base64 nicht verfügbar');
+    const bin = root.atob(text);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
   }
 
   function encodeSignal(desc) {
@@ -80,21 +71,6 @@
     delete copy.cloudRowId;
     return copy;
   }
-  function fingerprintBook(book) {
-    const pages = Array.isArray(book && book.pages) ? book.pages : [];
-    return JSON.stringify([
-      String(book && book.title || ''),
-      book && book.folderId || null,
-      pages.length,
-      pages.map(p => [
-        Array.isArray(p && p.strokes) ? p.strokes.length : 0,
-        Array.isArray(p && p.texts) ? p.texts.length : 0,
-        Array.isArray(p && p.images) ? p.images.length : 0,
-        p && p.bg ? 1 : 0,
-        p && p.handwriting ? 1 : 0,
-      ]),
-    ]);
-  }
   function manifestOf(books) {
     const out = [];
     for (const b of (Array.isArray(books) ? books : [])) {
@@ -103,18 +79,9 @@
         id: String(b.id),
         title: String(b.title || ''),
         updatedAt: Number(b.updatedAt) || 0,
-        sig: fingerprintBook(b),
       });
     }
     return out;
-  }
-  /* Nur Clients im selben Account tauschen Bibliotheken ueber P2P aus. */
-  function accountIdOf(me) {
-    return (me && me.id) ? String(me.id) : null;
-  }
-  function sameAccount(a, b) {
-    if (!a || !b) return !a && !b;
-    return a === b;
   }
   function planRequests(localManifest, remoteManifest) {
     const local = Object.create(null);
@@ -196,9 +163,26 @@
       else if (!(state.folders || []).some(f => f && f.id === clean.folderId)) clean.folderId = null;
     } else clean.folderId = null;
     const existing = state.books.find(b => b && b.id === clean.id);
+    const { p2pBase: base, serverRev = 0 } = clean;
+    delete clean.serverRev;
+    clean.p2pBase = Number(clean.updatedAt) || 0;
     if (existing) {
       if ((Number(existing.updatedAt) || 0) > (Number(clean.updatedAt) || 0)) {
         return { action: 'skipped', book: existing };
+      }
+      // Der lokale Stand weicht nur dann ersatzlos, wenn er unverändert von einem
+      // Peer stammt, der Peer auf ihm aufbaut oder beide ihn vom Server kennen.
+      const sync = root.FederwerkSync;
+      const mine = Number(existing.updatedAt) || 0;
+      const meta = sync.loadRowMap()[existing.id] || {};
+      if (mine !== existing.p2pBase && mine !== base
+          && !(mine === meta.syncedLocalMs && serverRev >= meta.remoteUpdatedAtMs)) {
+        const copy = cloneClean(existing);
+        delete copy.cloudRowId;
+        copy.id = 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        copy.title = sync.makeConflictTitle(existing.title, Date.now());
+        state.books.splice(state.books.indexOf(existing) + 1, 0, copy);
+        sync.recordConflictCopies([{ id: copy.id, title: copy.title, sourceId: existing.id }]);
       }
       const keepCloudId = existing.cloudRowId;
       for (const key of Object.keys(existing)) {
@@ -215,7 +199,6 @@
   /* ---------- Browser-Transport & UI ---------- */
 
   let pc = null, channel = null, activeSession = null, bound = false;
-  let overlayEl = null;
   function doc() { return typeof document !== 'undefined' ? document : null; }
   function el(id) { const d = doc(); return d ? d.getElementById(id) : null; }
   function setStatus(text) {
@@ -227,22 +210,10 @@
     return (s && Array.isArray(s.books)) ? s : null;
   }
 
-  async function currentAccountId() {
-    try {
-      const api = root.FederwerkApi;
-      if (api && typeof api.session === 'function') {
-        const me = await api.session();
-        return accountIdOf(me);
-      }
-    } catch { /* API nicht verfuegbar oder nicht angemeldet */ }
-    return null;
-  }
-
   function createSession(transport) {
     return {
       transport,
       finished: false,
-      remoteManifest: [],
       folderMap: Object.create(null),
       requests: [],
       incoming: Object.create(null),
@@ -265,10 +236,8 @@
     try {
       if (root.GrimoireFolders && root.GrimoireFolders.ensureFolders) root.GrimoireFolders.ensureFolders(s);
     } catch { /* ignore */ }
-    let account = null;
-    try { account = await currentAccountId(); } catch { /* ignore */ }
     await sendMessage(session, {
-      t: 'hello', v: 1, account: account,
+      t: 'hello', v: 1,
       folders: cleanFolders(s.folders),
       manifest: manifestOf(s.books),
     });
@@ -280,7 +249,8 @@
     if (root.GrimoireStore && typeof root.GrimoireStore.inlineBook === 'function') {
       source = await root.GrimoireStore.inlineBook(book);
     }
-    const json = JSON.stringify(portableBook(source));
+    const serverRev = root.FederwerkSync?.loadRowMap()[book.id]?.remoteUpdatedAtMs;
+    const json = JSON.stringify({ ...portableBook(source), serverRev });
     if (json.length > MAX_BOOK_CHARS) throw new Error('Buch ist für P2P zu groß.');
     const chunks = Math.max(1, Math.ceil(json.length / CHUNK_SIZE));
     await sendMessage(session, { t: 'bookStart', id: book.id, chunks, updatedAt: Number(book.updatedAt) || 0 });
@@ -324,14 +294,6 @@
   async function handleMessage(session, msg) {
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
     if (msg.t === 'hello') {
-      // Nur Clients im selben Account tauschen Bibliotheken ueber P2P aus.
-      const remoteAccount = (typeof msg.account === 'string' && msg.account) ? msg.account : null;
-      let localAccount = null;
-      try { localAccount = await currentAccountId(); } catch { /* ignore */ }
-      if (!sameAccount(localAccount, remoteAccount)) {
-        setStatus('P2P nur zwischen Geräten im selben Account.');
-        return;
-      }
       const s = state();
       if (!s) return;
       const remoteFolders = Array.isArray(msg.folders) ? msg.folders : [];
@@ -345,8 +307,7 @@
           if (merged.created && typeof root.persistNow === 'function') { try { root.persistNow(); } catch { /* ignore */ } }
         } catch (e) { session.stats.errors++; }
       }
-      session.remoteManifest = Array.isArray(msg.manifest) ? msg.manifest : [];
-      session.requests = planRequests(manifestOf(s.books), session.remoteManifest);
+      session.requests = planRequests(manifestOf(s.books), msg.manifest);
       await sendMessage(session, { t: 'req', ids: session.requests });
       setStatus('Vergleiche abgeschlossen – ' + session.requests.length + ' Buch/Bücher werden angefordert …');
       return;
@@ -539,14 +500,13 @@
     channel = null; pc = null;
   }
 
-  function waitForIce(connection, timeoutMs) {
+  function waitForIce(connection) {
     return new Promise((resolve) => {
       const done = () => {
         clearTimeout(timer);
-        try { resolve(connection.localDescription); }
-        catch { resolve(null); }
+        resolve(connection.localDescription);
       };
-      const timer = setTimeout(done, timeoutMs || 7000);
+      const timer = setTimeout(done, 7000);
       if (connection.iceGatheringState === 'complete') { done(); return; }
       const check = () => { if (connection.iceGatheringState === 'complete') done(); };
       connection.addEventListener('icegatheringstatechange', check);
@@ -676,8 +636,6 @@
     hostOffer, join: joinWithOffer, finishHost,
     encodeSignal, decodeSignal,
     portableBook, manifestOf, planRequests, ensureRemoteFolders, mergeRemoteBook,
-    safeFolderPath: folderSegments,
-    accountIdOf, sameAccount,
   };
   if (root) root.FederwerkP2P = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

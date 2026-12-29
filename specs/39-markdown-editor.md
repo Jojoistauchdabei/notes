@@ -116,12 +116,6 @@ Manuell (der Node-Test kann keine Caret-Interaktion prüfen):
 4. `[[Testnotiz]]` anklicken → neues Dokument öffnet sich.
 5. Design wechseln, Seite neu laden, offline schalten: alles noch da.
 
-## 6. Aufwand
-
-M — Parser und Sanitizer waren da, der OFM-Layer (Wikilinks/Callouts/Highlight)
-existierte als Spec; neu sind Renderer-Pipeline, Marker-Technik, Cursor-Rettung
-beim Neurendern, Store, Oberfläche und Build-/SW-Verdrahtung.
-
 ## 7. Offene Entscheidung
 
 `js/markdown.js` (Textboxen im Notizbuch) bleibt bewusst der alte, dependency-freie

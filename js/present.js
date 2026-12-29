@@ -21,7 +21,6 @@
  * Nachrichten (t = Typ):
  *   → deck      Folienliste, Startposition, Titel
  *   → slide     die aktuelle Seite, vollständig gerendert-fähig serialisiert
- *   → prefetch  die nächste Seite, nur vorgecacht (nie angezeigt)
  *   → laser     Laserpointer-Position, normiert 0..1
  *   → black     Bildschirm schwarz (Pause)
  *   → bye       Präsentation beendet
@@ -40,12 +39,10 @@
   var conn = null;         // PresentationConnection (Presentation API)
   var win = null;          // Fensterproxy (Fallback)
   var bc = null;           // BroadcastChannel (Fallback)
-  var deck = null;         // { ids, start, count, loop }
+  var deck = null;         // { ids, start, count }
   var idx = 0;             // Index in deck.ids
-  var ready = false;       // Empfänger hat sich gemeldet
   var lastKey = '';        // zuletzt gesendeter Inhaltsschlüssel (s. contentKey)
   var blackOn = false;
-  var laserPending = false;
   var laserRaf = 0;
   var laserLast = null;
 
@@ -53,21 +50,12 @@
 
   /* Was kann dieser Browser? */
   function env() {
-    var secure = false;
-    try { secure = (typeof isSecureContext !== 'undefined') ? !!isSecureContext : (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1'); }
-    catch { secure = false; }
     return {
-      secure: secure,
-      presentationRequest: (typeof window !== 'undefined' && typeof window.PresentationRequest === 'function'),
-      broadcastChannel: (typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function'),
-      windowOpen: (typeof window !== 'undefined' && typeof window.open === 'function'),
+      secure: window.isSecureContext,
+      presentationRequest: typeof window.PresentationRequest === 'function',
+      broadcastChannel: typeof window.BroadcastChannel === 'function',
+      windowOpen: typeof window.open === 'function',
     };
-  }
-
-  function supported() {
-    var f = F();
-    if (!f) return false;
-    try { return f.detectTransport(env()).canLoop; } catch { return false; }
   }
 
   /* Der Knopf im Hauptfenster. Läuft bereits eine Show → beenden, sonst
@@ -76,13 +64,8 @@
    * gesagt – ein alert() wäre ein Ruck im Vollbild einer laufenden Show. */
   function toggle() {
     if (on) { stop(); return true; }
-    var p = start();
-    if (p && typeof p.then === 'function') {
-      p.then(function (started) { if (!started) flash('Präsentieren geht hier nicht – Seite über https:// öffnen.'); }, function () { /* abort() meldet */ });
-      return true;
-    }
-    flash('Präsentieren geht hier nicht – Seite über https:// öffnen.');
-    return false;
+    start().then(function (started) { if (!started) flash('Präsentieren geht hier nicht – Seite über https:// öffnen.'); });
+    return true;
   }
 
   function flash(msg) {
@@ -97,9 +80,6 @@
   }
   var flashTimer = 0;
 
-  function isActive() { return on; }
-  function currentIndex() { return idx; }
-
   /* Relative URL der Empfängerseite – nebenbei, muss sie im selben Verzeichnis
    * wie index.html liegen, sonst findet sie der Bildschirmdialog nicht. */
   function receiverUrl() {
@@ -111,23 +91,22 @@
 
   function send(msg) {
     if (!on || !msg) return;
-    if (conn) { try { conn.send(msg); } catch { /* Verbindung zu */ } }
+    if (conn) { try { conn.send(JSON.stringify(msg)); } catch { /* Verbindung zu */ } }
     if (bc) { try { bc.postMessage(msg); } catch { /* Kanal zu */ } }
   }
 
   /* Folienliste aus dem gerade geöffneten Buch der aktiven Pane. */
   function buildDeck() {
     var f = F();
-    var b = null;
-    try { b = openBook(); } catch { b = null; }
-    if (!b || !b.pages || !b.pages.length) return { ids: [], start: 0, count: 0, loop: false, title: '' };
+    var b = openBook();
+    if (!b || !b.pages || !b.pages.length) return { ids: [], start: 0, count: 0, title: '' };
     var from = 0;
     try {
       var pid = activePageId();
       var at = b.pages.findIndex(function (p) { return p && p.id === pid; });
       if (at > 0) from = at;
     } catch { /* Start vorne */ }
-    var plan = f.planSlides(b.pages, from, false);
+    var plan = f.planSlides(b.pages, from);
     plan.title = b.title || 'Federwerk';
     return plan;
   }
@@ -161,8 +140,7 @@
    * braucht, steckt hier – er kennt das Dokument nicht und darf es nicht
    * kennen (auf dem Apple TV gibt es keine Datenbank). */
   function buildSlide(k) {
-    var b = null;
-    try { b = openBook(); } catch { b = null; }
+    var b = openBook();
     if (!b || !b.pages || !b.pages[k]) return Promise.resolve(null);
     var p = b.pages[k];
     var f = F();
@@ -172,30 +150,27 @@
     try {
       if (typeof FederwerkPaper !== 'undefined' && FederwerkPaper.cssClasses) paper = FederwerkPaper.cssClasses(b.paper) || [];
     } catch { /* ohne Vorlage: glatt */ }
-    return Promise.all([assetUrl(p.bg)])
-      .then(function (bg) {
-        return {
-          t: 'slide',
-          k: k,
-          n: deck ? deck.count : 0,
-          total: b.pages.length,
-          title: b.title || '',
-          w: dims.w,
-          h: dims.h,
-          paper: paper,
-          bg: bg[0] || null,
-          strokes: p.strokes || [],
-          texts: (p.texts || []).map(function (t) {
-            return { x: t.x, y: t.y, html: cleanHtml(t.html), fontSize: t.fontSize, color: t.color, align: t.align };
-          }),
-          images: Promise.all((p.images || []).map(function (im) {
-            return assetUrl(im.src).then(function (src) { return { x: im.x, y: im.y, w: im.w, src: src }; });
-          })),
-        };
-      })
-      .then(function (slide) {
-        return slide.images.then(function (imgs) { slide.images = imgs; return slide; });
-      });
+    return Promise.all([
+      assetUrl(p.bg),
+      Promise.all((p.images || []).map(function (im) {
+        return assetUrl(im.src).then(function (src) { return { x: im.x, y: im.y, w: im.w, src: src }; });
+      })),
+    ]).then(function (assets) {
+      return {
+        t: 'slide',
+        k: k,
+        title: b.title || '',
+        w: dims.w,
+        h: dims.h,
+        paper: paper,
+        bg: assets[0],
+        strokes: p.strokes || [],
+        texts: (p.texts || []).map(function (t) {
+          return { x: t.x, y: t.y, html: cleanHtml(t.html), fontSize: t.fontSize, color: t.color, align: t.align };
+        }),
+        images: assets[1],
+      };
+    });
   }
 
   /* Inhaltsschlüssel: billiger Fingerabdruck, damit ein Neusenden nur bei
@@ -213,26 +188,17 @@
 
   function sendDeck() {
     if (!on) return;
-    send({ t: 'deck', ids: deck.ids, start: deck.start, count: deck.count, loop: deck.loop, title: deck.title, index: idx });
-    ready = true;
+    send({ t: 'deck', ids: deck.ids, start: deck.start, count: deck.count, title: deck.title, index: idx });
   }
 
-  /* Aktuelle Seite senden. `prefetch` holt die nächste Seite vor, damit das
-   * Blättern auf dem Fernseher nicht erst auf das Auflösen von Bildern wartet.
+  /* Aktuelle Seite senden.
    * Race: wer bis zum Auflösen weiterblättert, verwirft das Ergebnis (k !== idx). */
-  function sendSlide(prefetch) {
+  function sendSlide() {
     if (!on || !deck || !deck.count) return;
     var k = idx;
     lastKey = contentKey();
     buildSlide(k).then(function (slide) {
-      if (!on || !slide || k !== idx) return;
-      send(slide);
-      if (!prefetch) return;
-      var n = F().stepIndex(k, 1, deck.count, deck.loop);
-      if (n == null) return;
-      buildSlide(n).then(function (next) {
-        if (on && next) send({ t: 'prefetch', slide: next });
-      });
+      if (on && slide && k === idx) send(slide);
     });
   }
 
@@ -252,8 +218,7 @@
     var t;
     try { t = f.detectTransport(env()); } catch { return Promise.resolve(false); }
     if (!t.canLoop) return Promise.resolve(false);
-    var b = null;
-    try { b = openBook(); } catch { b = null; }
+    var b = openBook();
     if (!b || !b.pages || !b.pages.length) return Promise.resolve(false);
 
     on = true;
@@ -261,7 +226,7 @@
     deck = buildDeck();
     deckSig = deckSignature(b);
     idx = deck.count ? deck.start : 0;
-    lastKey = ''; blackOn = false; ready = false;
+    lastKey = ''; blackOn = false;
     syncChrome();
 
     if (t.mode !== 'presentation') return Promise.resolve(openWindowChannel(f));
@@ -322,7 +287,7 @@
 
   function voidReset() {
     on = false; mode = 'none'; conn = null; win = null; bc = null;
-    deck = null; idx = 0; ready = false; lastKey = ''; blackOn = false; deckSig = '';
+    deck = null; idx = 0; lastKey = ''; blackOn = false; deckSig = '';
     if (laserRaf) { try { cancelAnimationFrame(laserRaf); } catch { /* ignore */ } laserRaf = 0; }
     laserLast = null;
   }
@@ -341,22 +306,18 @@
   /* Empfänger hat sich gemeldet: Deck + aktuelle Seite nachreichen. */
   function onHello() {
     if (!on) return;
-    ready = true;
     sendDeck();
-    sendSlide(true);
+    sendSlide();
   }
-
-  function next() { return step(1); }
-  function prev() { return step(-1); }
 
   /* Blättern. Geht über `stepPanePage`, damit Hauptfenster und Schirm an
    * derselben Stelle stehen: derselbe Aufruf, den auch Bild-ab in der Haupt-UI
-   * auslöst. Am Rand (kein Rundlauf) gibt es ein kurzes Blinken in der
+   * auslöst. Am Rand gibt es ein kurzes Blinken in der
    * Statuszeile – die Rückmeldung, dass Schluss ist. */
   function step(dir) {
     if (!on || !deck) return false;
     var f = F();
-    var n = f.stepIndex(idx, dir, deck.count, deck.loop);
+    var n = f.stepIndex(idx, dir, deck.count);
     if (n == null) {
       try { if (typeof flowBoundaryFeedback === 'function') flowBoundaryFeedback(activePaneIdx()); } catch { /* optional */ }
       return false;
@@ -371,7 +332,7 @@
         : null;
       if (target) { try { activatePanePage(activePaneIdx(), target.id); } catch { /* ignore */ } }
     } catch { /* Hauptfenster folgt nicht, Schirm schon */ }
-    sendSlide(true);
+    sendSlide();
     return true;
   }
 
@@ -381,7 +342,7 @@
     var i = F().clamp(Math.floor(Number(n) || 0), 0, deck.count - 1);
     if (i === idx) return false;
     idx = i;
-    sendSlide(true);
+    sendSlide();
     return true;
   }
 
@@ -391,7 +352,6 @@
     syncChrome();
     return blackOn;
   }
-  function toggleBlack() { return setBlack(!blackOn); }
 
   /* ------------------------------------------------------------------ Deck */
 
@@ -408,8 +368,7 @@
 
   function syncDeck() {
     if (!on) return false;
-    var b = null;
-    try { b = openBook(); } catch { b = null; }
+    var b = openBook();
     var sig = deckSignature(b);
     if (sig === deckSig) return false;
     var prevId = deck && deck.ids[idx];
@@ -419,9 +378,8 @@
     // Position halten: dieselbe Seite weiter anzeigen, sonst auf den Anfang.
     var at = prevId == null ? -1 : fresh.ids.indexOf(String(prevId));
     idx = at >= 0 ? at : 0;
-    if (idx >= deck.count) idx = Math.max(0, deck.count - 1);
     sendDeck();
-    sendSlide(true);
+    sendSlide();
     return true;
   }
   var deckSig = '';
@@ -436,7 +394,7 @@
     var at = deck.ids.indexOf(String(pageId));
     if (at < 0 || at === idx) return;
     idx = at;
-    sendSlide(true);
+    sendSlide();
   }
 
   /* Wird nach jedem inhaltlichen Neuzeichnen der aktiven Seite gerufen
@@ -446,13 +404,12 @@
     var key = contentKey();
     if (key === lastKey) return;
     syncDeck();
-    var p = null;
-    try { p = currentPage(); } catch { p = null; }
+    var p = currentPage();
     if (!p) return;
     var at = deck.ids.indexOf(String(p.id));
     if (at < 0) return;
     if (at !== idx) { idx = at; }
-    sendSlide(false);
+    sendSlide();
   }
 
   /* Wird vom Laserpointer gefüttert (laserPushFor), in Seitenkoordinaten.
@@ -465,23 +422,19 @@
     try { d = (typeof paneDims === 'function') ? paneDims(paneIdx) : null; } catch { d = null; }
     if (!d || !d.w || !d.h) return;
     laserLast = { nx: pos.x / d.w, ny: pos.y / d.h };
-    if (laserPending) return;
-    laserPending = true;
-    try {
+    if (!laserRaf) {
       laserRaf = requestAnimationFrame(function () {
-        laserPending = false;
+        laserRaf = 0;
         if (laserLast) send({ t: 'laser', nx: laserLast.nx, ny: laserLast.ny });
       });
-    } catch {
-      // Kein rAF (Tests): sofort senden.
-      laserPending = false;
-      if (laserLast) send({ t: 'laser', nx: laserLast.nx, ny: laserLast.ny });
     }
   }
 
   /* ------------------------------------------------------------- Verdrahtung */
 
   function handleMessage(data) {
+    // Die Presentation API transportiert nur Text, der BroadcastChannel Objekte.
+    if (typeof data === 'string') { try { data = JSON.parse(data); } catch { return; } }
     if (!data || typeof data !== 'object') return;
     switch (data.t) {
       case 'hello': onHello(); break;
@@ -526,33 +479,12 @@
     } catch { /* Chrome optional */ }
   }
 
-  var api = {
-    supported: supported,
-    isActive: isActive,
-    currentIndex: currentIndex,
-    toggle: toggle,
-    start: start,
-    stop: stop,
-    next: next,
-    prev: prev,
-    gotoSlide: gotoSlide,
-    setBlack: setBlack,
-    toggleBlack: toggleBlack,
+  window.FederwerkPresent = {
     onPage: onPage,
     onCanvas: onCanvas,
     onLaser: onLaser,
-    syncChrome: syncChrome,
   };
-
-  if (typeof window !== 'undefined') {
-    window.FederwerkPresent = api;
-    // Flach exportiert, damit index.html onclick="presentStart()" schreiben kann –
-    // dasselbe Muster wie js/flash-ui.js.
-    window.presentStart = start;
-    window.presentStop = stop;
-    window.presentToggle = toggle;
-    window.presentNext = next;
-    window.presentPrev = prev;
-    window.presentBlack = toggleBlack;
-  }
+  // Flach exportiert für die onclick-Attribute in index.html.
+  window.presentStop = stop;
+  window.presentToggle = toggle;
 })();

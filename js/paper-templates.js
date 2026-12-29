@@ -18,7 +18,7 @@
  *   Der Renderer nutzt unverändert `pageDimsOf` (fällt auf Buch-Vorlage
  *   zurück, wenn die Seite kein `size` trägt – siehe `effectiveDims`).
  * - A4-Hoch (1000×1414) ist der Default und wird NICHT persistiert
- *   (`sizeForPersistence` -> null), damit Alt-Exporte/Leser unverändert
+ *   (`sizeForTemplateId` -> null), damit Alt-Exporte/Leser unverändert
  *   funktionieren.
  *
  * Datenmodell:
@@ -55,22 +55,20 @@
    * - cssClass: auf `.stage` zu legende Klasse(n, leerzeichengetrennt).
    *   Legacy-Klassen `lined`/`grid` werden für die beiden Klassiker
    *   wiederverwendet (Alt-CSS bleibt gültig).
-   * - pattern: Design-Deskriptor (blank|lined|grid|dots|cornell|todo|music)
-   * - lineGap: Rasterabstand in Canvas-px (Doku-/Test-Wert)
    * - bg: Seiten-Grundfarbe (PNG-Export/Thumbs ohne CSS-Pattern) */
   const TEMPLATES = [
-    { id: 'blank-a4', name: 'Blanko A4', group: 'Blanko & Formate', w: 1000, h: 1414, cssClass: '', pattern: 'blank', bg: '#fffdf6' },
-    { id: 'blank-a5', name: 'Blanko A5 hoch', group: 'Blanko & Formate', w: 1000, h: 1419, cssClass: '', pattern: 'blank', bg: '#fffdf6' },
-    { id: 'blank-square', name: 'Blanko Quadrat', group: 'Blanko & Formate', w: 1000, h: 1000, cssClass: '', pattern: 'blank', bg: '#fffdf6' },
-    { id: 'blank-letter', name: 'Blanko US-Letter', group: 'Blanko & Formate', w: 1000, h: 1294, cssClass: '', pattern: 'blank', bg: '#fffdf6' },
-    { id: 'lined-a4', name: 'Liniert A4', group: 'Linien & Raster', w: 1000, h: 1414, cssClass: 'lined', pattern: 'lined', lineGap: 32, bg: '#fffdf6' },
-    { id: 'lined-margin-a4', name: 'Liniert mit Rand', group: 'Linien & Raster', w: 1000, h: 1414, cssClass: 'lined paper-margin', pattern: 'lined', lineGap: 32, bg: '#fffdf6' },
-    { id: 'grid-a4', name: 'Kariert klein A4', group: 'Linien & Raster', w: 1000, h: 1414, cssClass: 'grid', pattern: 'grid', lineGap: 24, bg: '#ffffff' },
-    { id: 'grid-large-a4', name: 'Kariert groß A4', group: 'Linien & Raster', w: 1000, h: 1414, cssClass: 'paper-grid-lg', pattern: 'grid', lineGap: 48, bg: '#ffffff' },
-    { id: 'dots-a4', name: 'Punktraster A4', group: 'Linien & Raster', w: 1000, h: 1414, cssClass: 'paper-dots', pattern: 'dots', lineGap: 24, bg: '#fffdf6' },
-    { id: 'cornell-a4', name: 'Cornell-Notizen', group: 'Spezial', w: 1000, h: 1414, cssClass: 'paper-cornell', pattern: 'cornell', lineGap: 32, bg: '#fffdf6' },
-    { id: 'todo-a4', name: 'Checkliste / Todo', group: 'Spezial', w: 1000, h: 1414, cssClass: 'paper-todo', pattern: 'todo', lineGap: 40, bg: '#fffdf6' },
-    { id: 'music-a4', name: 'Notenlinien', group: 'Spezial', w: 1000, h: 1414, cssClass: 'paper-music', pattern: 'music', lineGap: 12, bg: '#fffdf6' },
+    { id: 'blank-a4', name: 'Blanko A4', group: 'Blanko & Formate', w: 1000, h: 1414, cssClass: '', bg: '#fffdf6' },
+    { id: 'blank-a5', name: 'Blanko A5 hoch', group: 'Blanko & Formate', w: 1000, h: 1419, cssClass: '', bg: '#fffdf6' },
+    { id: 'blank-square', name: 'Blanko Quadrat', group: 'Blanko & Formate', w: 1000, h: 1000, cssClass: '', bg: '#fffdf6' },
+    { id: 'blank-letter', name: 'Blanko US-Letter', group: 'Blanko & Formate', w: 1000, h: 1294, cssClass: '', bg: '#fffdf6' },
+    { id: 'lined-a4', name: 'Liniert A4', group: 'Linien & Raster', w: 1000, h: 1414, cssClass: 'lined', bg: '#fffdf6' },
+    { id: 'lined-margin-a4', name: 'Liniert mit Rand', group: 'Linien & Raster', w: 1000, h: 1414, cssClass: 'lined paper-margin', bg: '#fffdf6' },
+    { id: 'grid-a4', name: 'Kariert klein A4', group: 'Linien & Raster', w: 1000, h: 1414, cssClass: 'grid', bg: '#ffffff' },
+    { id: 'grid-large-a4', name: 'Kariert groß A4', group: 'Linien & Raster', w: 1000, h: 1414, cssClass: 'paper-grid-lg', bg: '#ffffff' },
+    { id: 'dots-a4', name: 'Punktraster A4', group: 'Linien & Raster', w: 1000, h: 1414, cssClass: 'paper-dots', bg: '#fffdf6' },
+    { id: 'cornell-a4', name: 'Cornell-Notizen', group: 'Spezial', w: 1000, h: 1414, cssClass: 'paper-cornell', bg: '#fffdf6' },
+    { id: 'todo-a4', name: 'Checkliste / Todo', group: 'Spezial', w: 1000, h: 1414, cssClass: 'paper-todo', bg: '#fffdf6' },
+    { id: 'music-a4', name: 'Notenlinien', group: 'Spezial', w: 1000, h: 1414, cssClass: 'paper-music', bg: '#fffdf6' },
   ];
 
   /* Alle CSS-Klassen, die je auf `.stage` liegen können (zum Abräumen
@@ -95,7 +93,7 @@
 
   /* Vorlage auflösen (fällt nie auf null – immer renderbar). */
   function resolve(v) {
-    return byId(normalizeId(v)) || byId(DEFAULT_ID);
+    return byId(normalizeId(v));
   }
 
   function dimsFor(v) {
@@ -104,20 +102,15 @@
   }
 
   function cssClasses(v) {
-    const t = resolve(v);
-    return String(t.cssClass || '').split(/\s+/).filter(Boolean);
+    return resolve(v).cssClass.split(/\s+/).filter(Boolean);
   }
 
   function allCssClasses() {
     return ALL_CSS_CLASSES.slice();
   }
 
-  function patternFor(v) {
-    return resolve(v).pattern || 'blank';
-  }
-
   function bgFor(v) {
-    return resolve(v).bg || '#fffdf6';
+    return resolve(v).bg;
   }
 
   /* `{w,h}`-Größe sanitizen (Bounds wie pageDimsOf/PagesImport: 200..2400)
@@ -125,26 +118,18 @@
    * KEIN Clamp – korrupte Werte gelten als „kein Format", Aufrufer fällt
    * auf die Buch-Vorlage zurück). */
   function sanitizeSize(v) {
-    if (v == null) return null;
-    if (typeof v !== 'object') return null;
+    if (!v || typeof v !== 'object') return null;
     const w = Math.round(Number(v.w)), h = Math.round(Number(v.h));
     if (!isFinite(w) || !isFinite(h)) return null;
     if (w < MIN_EDGE || w > MAX_EDGE || h < MIN_EDGE || h > MAX_EDGE) return null;
     return { w, h };
   }
 
-  /* Persistier-Größe für Template-Maße: A4-Default -> null (kein Ballast
+  /* Persistier-Größe einer Vorlage: A4-Default -> null (kein Ballast
    * im State, Altbestand-kompatibel), sonst {w,h}. */
-  function sizeForPersistence(w, h) {
-    const s = sanitizeSize({ w, h });
-    if (!s) return null;
-    if (s.w === DEFAULT_W && s.h === DEFAULT_H) return null;
-    return s;
-  }
-
   function sizeForTemplateId(id) {
     const d = dimsFor(id);
-    return sizeForPersistence(d.w, d.h);
+    return d.w === DEFAULT_W && d.h === DEFAULT_H ? null : d;
   }
 
   /* Effektive Seitenmaße (immer gültig): `page.size` gewinnt (Bild-/PDF-
@@ -170,7 +155,7 @@
     const out = [];
     const seen = new Map();
     for (const t of TEMPLATES) {
-      const label = t.group || 'Vorlagen';
+      const label = t.group;
       if (!seen.has(label)) { seen.set(label, []); out.push({ label, items: seen.get(label) }); }
       seen.get(label).push(t);
     }
@@ -178,10 +163,7 @@
   }
 
   const api = {
-    DEFAULT_W,
-    DEFAULT_H,
     DEFAULT_ID,
-    LEGACY_MAP,
     TEMPLATES,
     byId,
     normalizeId,
@@ -189,10 +171,8 @@
     dimsFor,
     cssClasses,
     allCssClasses,
-    patternFor,
     bgFor,
     sanitizeSize,
-    sizeForPersistence,
     sizeForTemplateId,
     effectiveDims,
     followsTemplate,

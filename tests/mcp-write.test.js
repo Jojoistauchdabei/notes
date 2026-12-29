@@ -189,6 +189,24 @@ describe('mcpserver/content', () => {
     assert.equal(v2.cards.length, 1);
   });
 
+  it('Office, Zeichnung und unbekannte Felder überstehen decode/encode', () => {
+    const pages = C.contentToPages('Text', 'markdown');
+    for (const envelope of [
+      { v: 3, pages, office: { kind: 'doc', artcraftBytes: 'QUJD' }, conflictSource: 'b1' },
+      { v: 3, pages, drawing: '{"type":"excalidraw","elements":[]}' },
+      { v: 4, pages, kind: 'mindmap', nodes: [1, 2] },
+      { v: 1, pages, kind: 'pdf', neu: true },
+      { v: 1, pages },
+    ]) {
+      const parts = C.decodeContent(JSON.stringify(envelope));
+      assert.deepEqual(JSON.parse(C.encodeContent(parts)), envelope);
+      const row = C.rowDataFromDocParts({ title: 'Neu' }, 'u', parts);
+      assert.deepEqual(JSON.parse(row.content), envelope);
+    }
+    const deck = { v: 2, pages, kind: 'flashcards', cards: [C.newCard('f', 'b')], deckOptions: C.normalizeDeckOptions(null), reviewLog: [], neu: 1 };
+    assert.deepEqual(JSON.parse(C.encodeContent(C.decodeContent(JSON.stringify(deck)))), deck);
+  });
+
   it('Markdown-lite Roundtrip behält Struktur', () => {
     const md = '# Titel\n\n- [ ] offen\n- [x] fertig\n\n**fett** und `code`';
     const html = C.mdToHtmlLite(md);

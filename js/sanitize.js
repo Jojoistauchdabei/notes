@@ -45,7 +45,6 @@ var GrimoireSanitize = (function () {
   var SCHEMES = /^(?:https?|mailto|tel|blob|ftp)$/i;
   var DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon)[;,]/i;
   var CONTROL = new RegExp('[\\u0000-\\u0020\\u007f\\u00a0\\u2028\\u2029\\ufeff]', 'g');
-  var UNSAFE_CHARS = new RegExp('[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]', 'g');
   var CLASS_OK = /^[A-Za-z0-9_ -]+$/;
   var STYLE_VALUE_OK = /^[A-Za-z0-9#%.,()'" -]+$/;
   var STYLE_VALUE_BAD = /(?:url\(|expression\(|javascript:|@import|\\)/i;
@@ -135,10 +134,6 @@ var GrimoireSanitize = (function () {
         continue;
       }
       if (name === 'rel') { el.setAttribute('rel', 'noopener noreferrer nofollow'); continue; }
-      if (name === 'type') {
-        el.setAttribute('type', String(val).toLowerCase() === 'checkbox' ? 'checkbox' : 'text');
-        continue;
-      }
     }
     if (tag === 'input') el.setAttribute('disabled', 'disabled');
     if (tag === 'a' && el.getAttribute('target') === '_blank') {
@@ -173,25 +168,17 @@ var GrimoireSanitize = (function () {
    *
    * sanitizeHtml() ist eine reine Funktion des Eingabetexts, also merken wir
    * das Ergebnis. Die Boxen aendern ihren Text nur beim Tippen, die Trefferquote
-   * ist entsprechend sehr hoch. LRU mit harter Obergrenze, damit langes Tippen
-   * den Cache nicht unbegrenzt wachsen laesst. */
-  var memo = (typeof Map !== 'undefined') ? new Map() : null;
+   * ist entsprechend sehr hoch. Beim Erreichen der Obergrenze wird er komplett
+   * geleert, damit langes Tippen ihn nicht unbegrenzt wachsen laesst. */
+  var memo = new Map();
   var MEMO_MAX = 400;
-
-  function clearSanitizeCache() { if (memo) memo.clear(); }
 
   function sanitizeHtml(html) {
     if (html == null) return '';
     var src = String(html);
     if (!src) return '';
     if (src.indexOf('<') === -1 && src.indexOf('>') === -1) return src;
-    if (!memo) return sanitizeUncached(src);
-    if (memo.has(src)) {
-      var hit = memo.get(src);
-      memo.delete(src);      // LRU: Treffer ans Ende schieben
-      memo.set(src, hit);
-      return hit;
-    }
+    if (memo.has(src)) return memo.get(src);
     var out = sanitizeUncached(src);
     if (memo.size >= MEMO_MAX) memo.clear();
     memo.set(src, out);
@@ -229,20 +216,14 @@ var GrimoireSanitize = (function () {
       });
   }
 
-  function sanitizeText(value) {
-    return String(value == null ? '' : value).replace(UNSAFE_CHARS, '').slice(0, 20000);
-  }
-
   return {
     sanitizeHtml: sanitizeHtml,
-    clearSanitizeCache: clearSanitizeCache,
     safeUrl: safeUrl,
     cleanStyle: cleanStyle,
     cleanClass: cleanClass,
     isAllowedTag: isAllowedTag,
     isDropTag: isDropTag,
-    isAllowedAttr: isAllowedAttr,
-    sanitizeText: sanitizeText
+    isAllowedAttr: isAllowedAttr
   };
 })();
 

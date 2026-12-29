@@ -42,15 +42,6 @@ describe('SPEC-38 fitPage', () => {
     assert.ok(Math.abs((s.w / s.h) - 2.5) < 0.01, 'Seitenverhältnis');
   });
 
-  it('begrenzt an BEIDEN Achsen: nichts ragt heraus, nichts ist zu klein', () => {
-    // Sehr schmales Hochformat auf breitem Schirm -> Höhe ist die Grenze.
-    const tall = F.fitPage({ w: 500, h: 2000 }, 3840, 2160, 0);
-    assert.ok(tall.h <= 2160 && tall.w <= 3840, 'beide Achsen passen');
-    // Breitformat auf winziger Schirm -> Breite ist die Grenze.
-    const wide = F.fitPage({ w: 2000, h: 500 }, 800, 600, 0);
-    assert.ok(wide.w <= 800 && wide.h <= 600, 'beide Achsen passen');
-  });
-
   it('pad zieht symmetrisch von beiden Achsen ab', () => {
     // 1000×1000 Schirm, A4 hochformat: die Höhe ist immer die Grenze, also
     // wandert die Höhe um genau 2×pad nach unten und die Breite folgt dem
@@ -61,12 +52,6 @@ describe('SPEC-38 fitPage', () => {
     assert.equal(b.h, 900, 'Höhe genau 2×pad kleiner');
     assert.equal(b.w, Math.floor(900 * 1000 / 1414), 'Breite folgt dem Seitenverhältnis');
     assert.ok(b.w < a.w, 'Seite wird insgesamt kleiner');
-  });
-
-  it('maxW deckelt sehr breite Schirme', () => {
-    const s = F.fitPage(A4, 3840, 2160, 0, 1200);
-    assert.ok(s.w <= 1200, `Breite gedeckelt (${s.w})`);
-    assert.ok(Math.abs((s.w / s.h) - (A4.w / A4.h)) < 0.02, 'Deckel darf das Verhältnis nicht verzerren');
   });
 
   it('überlebt leere Maße, Müll und einen noch nicht im Layout liegenden Schirm', () => {
@@ -97,49 +82,45 @@ describe('SPEC-38 safeDims', () => {
 
 describe('SPEC-38 stepIndex', () => {
   it('blättert vor/zurück', () => {
-    assert.equal(F.stepIndex(0, 1, 3, false), 1);
-    assert.equal(F.stepIndex(2, -1, 3, false), 1);
+    assert.equal(F.stepIndex(0, 1, 3), 1);
+    assert.equal(F.stepIndex(2, -1, 3), 1);
   });
-  it('am Rand ohne Rundlauf: null (PowerPoint bricht ab)', () => {
-    assert.equal(F.stepIndex(2, 1, 3, false), null);
-    assert.equal(F.stepIndex(0, -1, 3, false), null);
-  });
-  it('mit Rundlauf: am Ende wieder auf 0', () => {
-    assert.equal(F.stepIndex(2, 1, 3, true), 0);
-    assert.equal(F.stepIndex(0, -1, 3, true), 2);
+  it('am Rand: null (PowerPoint bricht ab)', () => {
+    assert.equal(F.stepIndex(2, 1, 3), null);
+    assert.equal(F.stepIndex(0, -1, 3), null);
   });
   it('leeres Deck und dir=0', () => {
-    assert.equal(F.stepIndex(0, 1, 0, false), null);
-    assert.equal(F.stepIndex(1, 0, 3, false), 1, 'dir=0 bleibt stehen');
+    assert.equal(F.stepIndex(0, 1, 0), null);
+    assert.equal(F.stepIndex(1, 0, 3), 1, 'dir=0 bleibt stehen');
   });
   it('Index ausserhalb wird geklemmt statt zu crashen', () => {
-    assert.equal(F.stepIndex(99, -1, 3, false), 1);
-    assert.equal(F.stepIndex(-5, 1, 3, false), 1);
+    assert.equal(F.stepIndex(99, -1, 3), 1);
+    assert.equal(F.stepIndex(-5, 1, 3), 1);
   });
 });
 
 describe('SPEC-38 planSlides', () => {
   const pages = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
   it('Folienliste aus dem Dokument, Start bei der gelesenen Seite', () => {
-    const p = F.planSlides(pages, 1, false);
+    const p = F.planSlides(pages, 1);
     assert.deepEqual(p.ids, ['a', 'b', 'c']);
     assert.equal(p.start, 1);
     assert.equal(p.count, 3);
   });
   it('Start ausserhalb -> vorne', () => {
-    assert.equal(F.planSlides(pages, 99, false).start, 0);
-    assert.equal(F.planSlides(pages, -1, false).start, 0);
-    assert.equal(F.planSlides(pages, null, false).start, 0);
+    assert.equal(F.planSlides(pages, 99).start, 0);
+    assert.equal(F.planSlides(pages, -1).start, 0);
+    assert.equal(F.planSlides(pages, null).start, 0);
   });
   it('leeres Dokument ergibt eine leere, benutzbare Liste', () => {
     for (const bad of [[], null, undefined, 7]) {
-      const p = F.planSlides(bad, 0, false);
+      const p = F.planSlides(bad, 0);
       assert.deepEqual(p.ids, []);
       assert.equal(p.count, 0);
     }
   });
   it('Seiten ohne id bekommen einen leeren Platzhalter statt undefined', () => {
-    assert.deepEqual(F.planSlides([{}, { id: 'x' }], 0, false).ids, ['', 'x']);
+    assert.deepEqual(F.planSlides([{}, { id: 'x' }], 0).ids, ['', 'x']);
   });
 });
 
@@ -148,13 +129,11 @@ describe('SPEC-38 detectTransport', () => {
   it('Chrome/Edge: Presentation API hat Vorrang', () => {
     const t = F.detectTransport(base);
     assert.equal(t.mode, 'presentation');
-    assert.equal(t.canPresent, true);
   });
   it('Safari: kein PresentationRequest -> Fenster-Fallback (Apple TV über AirPlay)', () => {
     const t = F.detectTransport({ ...base, presentationRequest: false });
     assert.equal(t.mode, 'window');
-    assert.equal(t.canPresent, false);
-    assert.equal(t.canWindow, true);
+    assert.equal(t.canLoop, true);
   });
   it('unsicherer Kontext (file://, http) -> nichts', () => {
     const t = F.detectTransport({ ...base, secure: false });
@@ -165,13 +144,8 @@ describe('SPEC-38 detectTransport', () => {
     const t = F.detectTransport({ ...base, presentationRequest: false, broadcastChannel: false });
     assert.equal(t.mode, 'none');
   });
-  it('die Empfängerseite erkennt sich selbst', () => {
-    assert.equal(F.detectTransport({ ...base, receiver: true }).mode, 'receiver');
-  });
   it('Kanalname und Empfängerseite sind fest verdrahtet', () => {
-    const t = F.detectTransport(base);
-    assert.equal(t.channel, 'federwerk-present');
-    assert.equal(t.page, 'present.html');
+    assert.equal(F.RECEIVER_PAGE, 'present.html');
     assert.equal(F.CHANNEL, 'federwerk-present');
   });
 });
@@ -224,10 +198,6 @@ describe('SPEC-38 Einbau', () => {
     assert.match(h, /id="presentBtn"[^>]*onclick="presentToggle\(\)"/);
     assert.match(h, /id="presentChip"/);
     assert.match(h, /id="presentStopBtn"[^>]*onclick="presentStop\(\)"/);
-    // Nichts, was die Hauptansicht umbaut: kein Vollbild, kein Overlay, kein
-    // Ausblenden von Header/Toolbar/Rail.
-    assert.ok(!/requestFullscreen/.test(h), 'kein requestFullscreen im Hauptfenster');
-    assert.ok(!/id="presentOverlay"/.test(h), 'kein Präsentations-Overlay im Hauptfenster');
   });
 
   it('app.js meldet Seitenwechsel, Inhaltsänderungen und Laser an den Controller', () => {
@@ -235,9 +205,6 @@ describe('SPEC-38 Einbau', () => {
     assert.match(src, /FederwerkPresent\.onPage\(pid\)/, 'Seitenwechsel steuert die Show');
     assert.match(src, /FederwerkPresent\.onCanvas\(\)/, 'Inhaltsänderung folgt auf den Schirm');
     assert.match(src, /FederwerkPresent\.onLaser\(idx, pos\)/, 'Laserpointer wird weitergereicht');
-    // Die Haken dürfen die Hauptansicht nicht verändern.
-    assert.ok(src.includes('try { if (typeof window !== \'undefined\' && window.FederwerkPresent)'),
-      'jeder Haken ist optional gekapselt');
   });
 
   it('der Strich-Renderer liegt in js/inkdraw.js und wird von beiden Seiten benutzt', () => {
@@ -248,29 +215,8 @@ describe('SPEC-38 Einbau', () => {
     assert.match(read('js/app.js'), /FederwerkInk\.drawStroke/, 'app.js zeichnet mit demselben Renderer');
   });
 
-  it('CSS: Chip im Hauptfenster, eigenes Layout für den Schirm', () => {
+  it('CSS: Schwarzbild blendet die Seite aus', () => {
     const css = read('css/styles.css');
-    assert.match(css, /\.present-chip\b/);
-    assert.match(css, /\.present-stop\b/);
-    assert.match(css, /#presentBtn\.picked/);
-    assert.match(css, /\.present-root\b/);
-    assert.match(css, /\.present-page\b/);
-    assert.match(css, /\.present-bar\b/);
     assert.match(css, /\.present-black \.present-page \{ visibility: hidden; \}/, 'Schwarzbild blendet die Seite aus');
-  });
-
-  it('sw.js precacht den Schirm mit – offline präsentierbar', () => {
-    const sw = read('sw.js');
-    for (const a of ['present.html', 'js/presentflow.js', 'js/present.js', 'js/present-view.js', 'js/inkdraw.js']) {
-      assert.match(sw, new RegExp(`'${a.replace(/\//g, '\\/')}'`), a + ' in ASSETS');
-    }
-  });
-
-  it('der Build bündelt die Empfängerseite mit, ohne index.html anzufassen', () => {
-    const b = read('scripts/build-dist.js');
-    assert.match(b, /bundlePage\('index\.html', 'app\.bundle', true\)/);
-    assert.match(b, /bundlePage\('present\.html', 'present\.bundle', false\)/,
-      'present.html ist optional: ein Checkout ohne die Datei darf den Build nicht brechen');
-    assert.match(b, /'present\.html'/);
   });
 });

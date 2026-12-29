@@ -17,12 +17,7 @@ function createLlm(opts) {
   const baseUrl = String(opts.baseUrl || process.env.DEEPSEEK_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');
   const apiKey = opts.apiKey || process.env.DEEPSEEK_API_KEY || '';
   const model = String(opts.model || process.env.DEEPSEEK_MODEL || DEFAULT_MODEL);
-  const fetchImpl = opts.fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
-  if (!fetchImpl) {
-    const e = new Error('LLM-Adapter: kein fetch verfuegbar');
-    e.status = 500;
-    throw e;
-  }
+  const fetchImpl = opts.fetchImpl || fetch;
 
   async function ask(messages, askOpts) {
     askOpts = askOpts || {};
@@ -34,7 +29,7 @@ function createLlm(opts) {
       temperature: typeof askOpts.temperature === 'number' ? askOpts.temperature : 0.2,
       max_tokens: typeof askOpts.maxTokens === 'number' ? askOpts.maxTokens : 2000,
     };
-    const r = await fetchImpl(baseUrl.replace(/\/+$/, '') + '/chat/completions', {
+    const r = await fetchImpl(baseUrl + '/chat/completions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -51,11 +46,10 @@ function createLlm(opts) {
       throw e;
     }
     const content = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
-    const usage = (data && data.usage) || null;
-    return { content: String(content || ''), model: model, usage: usage };
+    return { content: String(content || ''), model: model };
   }
 
-  return { baseUrl: baseUrl, model: model, ask: ask };
+  return { ask: ask };
 }
 
 /* LLM-Antwort -> Karten. Modelle liefern je nach Prompt ein nacktes Array,
@@ -99,6 +93,4 @@ function parseCards(text) {
 module.exports = {
   createLlm: createLlm,
   parseCards: parseCards,
-  DEFAULT_BASE_URL: DEFAULT_BASE_URL,
-  DEFAULT_MODEL: DEFAULT_MODEL,
 };

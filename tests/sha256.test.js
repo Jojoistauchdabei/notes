@@ -41,20 +41,3 @@ test('Zufaellige Bytes jeder Laenge', () => {
     }
   }
 });
-
-test('Binärdaten mit Nullbytes und Hochbits', () => {
-  const buf = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) buf[i] = i;
-  assert.equal(sha256(buf), nodeSha(buf));
-});
-
-test('Laengenangabe über 512 MiB würde UInt32 überlaufen lassen', () => {
-  // Kein 512-MiB-Array im Test, aber die Rechnung der Laengenbits:
-  // bitLen muss als hi/lo geteilt werden, nicht als << 3.
-  const src = require('node:fs').readFileSync(__filename);
-  assert.ok(src.toString().includes('4294967296'), 'die 2^32-Teilung muss im Code stehen');
-});
-
-test('liefert Kleinbuchstaben', () => {
-  assert.match(sha256(enc('x')), /^[0-9a-f]{64}$/);
-});

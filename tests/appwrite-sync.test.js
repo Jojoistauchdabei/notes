@@ -13,24 +13,6 @@ describe('appwrite-sync/datei', () => {
     assert.deepEqual(S.loadRowMap(), {});
     assert.deepEqual(S.loadFolders(), {});
   });
-  it('exportiert die vereinbarte API', () => {
-    for (const k of ['msToIso', 'isoToMs', 'rowIdForBook', 'isAwFileRef',
-      'hashFromAwRef', 'rewriteRefs', 'bookContentJson', 'parseContentJson',
-      'folderHash', 'planRows', 'makeConflictTitle', 'rowToNoteMeta',
-      'isDeckBook', 'bookEnvelope', 'parseEnvelope', 'applyEnvelopeToBook',
-      'hashableBook', 'normDeckCards', 'normDeckOptions', 'normReviewLog',
-      'syncNow', 'syncFolders', 'startRealtime', 'stopRealtime', 'rtChannels']) {
-      assert.equal(typeof S[k], 'function', k);
-    }
-  });
-});
-
-describe('appwrite-sync/queries', () => {
-  it('hat keinen Query-Bauer mehr', () => {
-    // Der Server kennt nur noch ?since= und ?limit=. Der Appwrite-Dialekt
-    // aus {method,attribute,values}-Objekten ist mit ihm zusammen verschwunden.
-    assert.equal(S.Q, null);
-  });
 });
 
 describe('appwrite-sync/zeit-und-ids', () => {
@@ -72,13 +54,20 @@ describe('appwrite-sync/refs', () => {
     assert.equal(out[0].bg, null);
     assert.deepEqual(missing, [H2]);
   });
+  it('Karteikarten-Bilder reisen in beide Richtungen als Hash', () => {
+    const cards = [{ front: 'F', frontImg: 'blob:a', backImg: null }];
+    const up = S.rewriteRefs([], { 'blob:a': H1 }, 'push', cards);
+    assert.deepEqual(up.cards, [{ front: 'F', frontImg: 'awfile:' + H1, backImg: null }]);
+    assert.equal(cards[0].frontImg, 'blob:a');
+    assert.equal(S.rewriteRefs([], { [H1]: 'blob:neu' }, 'pull', up.cards).cards[0].frontImg, 'blob:neu');
+    assert.deepEqual(S.rewriteRefs([], {}, 'pull', up.cards).missing, [H1]);
+  });
   it('content roundtrip', () => {
-    const j = S.bookContentJson({ pages });
-    assert.deepEqual(S.parseContentJson(j), pages);
-    assert.equal(S.parseContentJson('müll'), null);
+    const j = JSON.stringify(S.bookEnvelope({ pages }));
+    assert.deepEqual(S.parseEnvelope(j).pages, pages);
   });
   it('notebook bleibt v1 (kompakt, abwärtskompatibel)', () => {
-    const j = S.bookContentJson({ title: 'N', pages });
+    const j = JSON.stringify(S.bookEnvelope({ title: 'N', pages }));
     assert.deepEqual(JSON.parse(j), { v: 1, pages });
   });
   it('deck reist als v2-Envelope mit Karten', () => {
@@ -88,15 +77,13 @@ describe('appwrite-sync/refs', () => {
       deckOptions: { newPerDay: 5, maxReviewsPerDay: 50 },
       reviewLog: [{ t: 1700000000000, g: 'good', id: 'c1' }],
     };
-    const env = S.parseEnvelope(S.bookContentJson(book));
+    const env = S.parseEnvelope(JSON.stringify(S.bookEnvelope(book)));
     assert.equal(env.kind, 'flashcards');
     assert.deepEqual(env.pages, pages);
     assert.equal(env.cards.length, 1);
     assert.equal(env.cards[0].front, 'F');
     assert.deepEqual(env.deckOptions, { newPerDay: 5, maxReviewsPerDay: 50 });
     assert.deepEqual(env.reviewLog, [{ t: 1700000000000, g: 'good', id: 'c1' }]);
-    // parseContentJson liefert weiter nur Seiten (Bestands-API)
-    assert.deepEqual(S.parseContentJson(S.bookContentJson(book)), pages);
   });
   it('parseEnvelope heilt v1/Altbestand/Müll tolerant', () => {
     const v1 = S.parseEnvelope(JSON.stringify({ v: 1, pages }));
@@ -111,9 +98,9 @@ describe('appwrite-sync/refs', () => {
   });
   it('applyEnvelopeToBook übernimmt Decks, löscht Karten nie still', () => {
     const b = { title: 'X', kind: 'notebook', pages };
-    S.applyEnvelopeToBook(b, S.parseEnvelope(S.bookContentJson({
+    S.applyEnvelopeToBook(b, S.parseEnvelope(JSON.stringify(S.bookEnvelope({
       kind: 'flashcards', pages, cards: [{ front: 'a', back: 'b' }],
-    })));
+    }))));
     assert.equal(b.kind, 'flashcards');
     assert.equal(b.cards.length, 1);
     assert.equal(b.deckOptions.newPerDay, 20);
@@ -214,11 +201,6 @@ describe('appwrite-sync/folders', () => {
 });
 
 describe('appwrite-sync/realtime', () => {
-  it('Channels benennen Dokumente und Ordner', () => {
-    const ch = S.rtChannels();
-    assert.ok(ch.includes('docs'));
-    assert.ok(ch.includes('folders'));
-  });
   it('stop ohne Start crasht nicht', () => {
     S.stopRealtime();
     assert.equal(S.rtStatus(), 'aus');
@@ -226,7 +208,6 @@ describe('appwrite-sync/realtime', () => {
 });
 
 describe('ArtCraft-Dokumente im Server-Sync', () => {
-  const sync = require('../js/appwrite-sync.js');
   for (const office of [
     {kind:'doc', blocks:[{type:'p', html:'Hallo'}]},
     {kind:'sheet', sheets:[{name:'Tabelle1', cells:{A1:'42'}}]},
@@ -234,11 +215,11 @@ describe('ArtCraft-Dokumente im Server-Sync', () => {
   ]) {
     it(office.kind + ' bleibt bei leerer Seitenliste erhalten und ändert den Hash', () => {
       const book = {title:'Test', pages:[], office};
-      const envelope = sync.parseEnvelope(JSON.stringify(sync.bookEnvelope(book)));
-      const received = sync.applyEnvelopeToBook({title:'Test', pages:envelope.pages}, envelope);
+      const envelope = S.parseEnvelope(JSON.stringify(S.bookEnvelope(book)));
+      const received = S.applyEnvelopeToBook({title:'Test', pages:envelope.pages}, envelope);
       assert.deepEqual(received.office, office);
-      assert.deepEqual(sync.hashableBook(received), sync.hashableBook(book));
-      assert.notDeepEqual(sync.hashableBook(received), sync.hashableBook({...book, office:undefined}));
+      assert.deepEqual(S.hashableBook(received), S.hashableBook(book));
+      assert.notDeepEqual(S.hashableBook(received), S.hashableBook({...book, office:undefined}));
     });
   }
 });
@@ -260,7 +241,7 @@ describe('appwrite-sync/Excalidraw-Szenen', () => {
   const scene = JSON.stringify({type:'excalidraw',version:2,elements:[{id:'e',type:'rectangle'}],appState:{},files:{}});
   it('transportiert die gesamte Szene beim Download und erfasst Änderungen im Hash', () => {
     const book = {title:'Zeichnung',pages,drawing:scene};
-    const env = S.parseEnvelope(S.bookContentJson(book));
+    const env = S.parseEnvelope(JSON.stringify(S.bookEnvelope(book)));
     const downloaded = S.applyEnvelopeToBook({title:book.title,pages:env.pages},env);
     assert.equal(downloaded.drawing,scene);
     assert.deepEqual(S.hashableBook(downloaded),S.hashableBook(book));

@@ -227,4 +227,78 @@ describe('mcp/appwrite-function', () => {
     assert.equal(mcpFunction.authValue({ 'x-mcp-token': 'ghi' }), 'ghi');
     assert.equal(mcpFunction.authValue({ 'X-MCP-Token': 'jkl' }), 'jkl');
   });
+
+  describe('Schreiben auf Office-Dokumente', () => {
+    const realFetch = global.fetch;
+    const office = { kind: 'doc', artcraftBytes: 'QUJD' };
+    const content = JSON.stringify({ v: 3, pages: [], office, neu: 1 });
+    let store, offloaded;
+
+    beforeEach(() => {
+      offloaded = false;
+      store = {
+        notes: { n1: { $id: 'n1', userId: 'u', title: 'Alt', folderId: null, content, contentFileId: null, createdAt: 'x' } },
+        folders: { f1: { $id: 'f1', userId: 'u', name: 'Ordner' } },
+      };
+      global.fetch = async (url, init = {}) => {
+        const { pathname } = new URL(url);
+        const reply = (status, data) => ({ ok: status < 400, status, text: async () => JSON.stringify(data) });
+        if (pathname.includes('/storage/')) return { ok: offloaded, status: offloaded ? 200 : 503, text: async () => content };
+        const [, table, id] = /\/tables\/(\w+)\/rows(?:\/(\w+))?$/.exec(pathname);
+        const body = init.body && JSON.parse(init.body);
+        if (init.method === 'POST' && store[table][body.rowId]) return reply(409, {});
+        if (init.method === 'POST') return reply(201, store[table][body.rowId] = { $id: body.rowId, ...body.data });
+        if (init.method === 'PUT') return reply(200, store[table][id] = { $id: id, ...body.data });
+        if (id) return store[table][id] ? reply(200, store[table][id]) : reply(404, {});
+        return reply(200, { rows: Object.values(store[table]) });
+      };
+    });
+    afterEach(() => { global.fetch = realFetch; });
+
+    async function call(name, args) {
+      const handler = mcpFunction.createAppwriteHandler({
+        endpoint: 'https://x/v1', projectId: 'p', databaseId: 'db', notesTableId: 'notes', foldersTableId: 'folders', apiKey: 'k', userId: 'u',
+      });
+      const res = await handler({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+      if (res.error) throw new Error(res.error.message);
+      return res.result.structuredContent;
+    }
+
+    it('Umbenennen und Verschieben lassen den Inhalt unberührt', async () => {
+      await call('update_document', { id: 'n1', title: 'Neu' });
+      await call('move_document', { id: 'n1', folderId: 'f1' });
+      assert.equal(store.notes.n1.title, 'Neu');
+      assert.equal(store.notes.n1.folderId, 'f1');
+      assert.equal(store.notes.n1.content, content);
+    });
+
+    it('Duplizieren und Anhängen behalten Office- und unbekannte Felder', async () => {
+      const copy = await call('duplicate_document', { id: 'n1' });
+      assert.deepEqual(JSON.parse(store.notes[copy.id].content), JSON.parse(content));
+      await call('update_document', { id: 'n1', content: 'Zusatz', append: true });
+      const saved = JSON.parse(store.notes.n1.content);
+      assert.deepEqual(saved.office, office);
+      assert.equal(saved.neu, 1);
+      assert.equal(saved.pages.length, 1);
+    });
+
+    it('schreibt nichts Leeres, wenn der ausgelagerte Inhalt nicht ladbar ist', async () => {
+      Object.assign(store.notes.n1, { content: '', contentFileId: 'fw1' });
+      await call('update_document', { id: 'n1', title: 'Neu' });
+      assert.equal(store.notes.n1.contentFileId, 'fw1');
+      await assert.rejects(call('update_document', { id: 'n1', content: 'x', append: true }), /nicht geladen/);
+      await assert.rejects(call('duplicate_document', { id: 'n1' }), /nicht geladen/);
+      assert.equal(store.notes.n1.contentFileId, 'fw1');
+      offloaded = true;
+      const copy = await call('duplicate_document', { id: 'n1' });
+      assert.deepEqual(JSON.parse(store.notes[copy.id].content).office, office);
+    });
+  });
+
+  it('enthält unveränderte Kopien der mcpserver-Quellen', () => {
+    const read = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    for (const [source, copy] of [['index.js', 'mcpserver.js'], ['content.js', 'content.js'], ['llm.js', 'llm.js']]) {
+      assert.equal(read('mcp/' + copy), read('mcpserver/' + source), copy + ' veraltet: npm run build:mcp');
+    }
+  });
 });

@@ -147,12 +147,25 @@ describe('liveshare/snapshot-und-chunks', () => {
     assert.equal(snap.pageId, 'p1');
     assert.ok(L.snapshotFits(snap));
     const target = { id: 'p1', strokes: [], texts: [] };
-    const r = L.applyPageSnapshot(target, snap);
-    assert.equal(r.added, 1);
-    assert.equal(r.tAdded, 1);
-    // Zweites Apply: nichts Neues (stale/>= bei Text ersetzt, zählt als changed)
-    const r2 = L.applyPageSnapshot(target, snap);
-    assert.equal(r2.added, 0);
+    L.applyPageSnapshot(target, snap);
+    L.applyPageSnapshot(target, snap);
+    assert.equal(target.strokes.length, 1);
+    assert.equal(target.texts.length, 1);
+  });
+  it('Chunks aus echtem JSON passen trotz Escaping in ein Event', () => {
+    const strokes = Array.from({ length: 60 }, (_, i) => ({ id: 's' + i, updatedAt: 1,
+      points: Array.from({ length: 40 }, (_, n) => ({ x: n + 0.123, y: i + 0.456, p: 0.5 })) }));
+    const json = JSON.stringify(L.buildPageSnapshot({ id: 'p1', strokes, texts: [] }));
+    assert.ok(json.length > 48000);
+    const store = {};
+    let done = null;
+    for (const e of L.makeSyncChunks(L.makeShareCode(), { userId: 'u1' }, json)) done = L.collectSyncChunks(store, e);
+    assert.equal(done.json, json);
+  });
+  it('Events über der Servergrenze von 256 KB werden abgelehnt', () => {
+    const ev = n => ({ shareId: L.makeShareCode(), userId: 'u1', kind: 'sync-chunk', payload: 'ä'.repeat(n) });
+    assert.ok(L.buildEvent(ev(128 * 1024)));
+    assert.throws(() => L.buildEvent(ev(128 * 1024 + 1)), /zu groß/);
   });
   it('Chunk-Transfer roundtrip', () => {
     const big = 'x'.repeat(70000);
@@ -230,7 +243,7 @@ describe('liveshare/konvergenz', () => {
 
 describe('liveshare/presence-und-cursor', () => {
   it('see + prune + list', () => {
-    let p = L.presenceNew();
+    let p = {};
     p = L.presenceSee(p, { userId: 'u1', userName: 'B', userColor: 'red' }, 1000);
     p = L.presenceSee(p, { userId: 'u2', userName: 'A', userColor: 'blue' }, 1000);
     assert.deepEqual(L.presenceList(p).map(x => x.userName), ['A', 'B']);
@@ -252,20 +265,5 @@ describe('liveshare/appwrite-zeilen', () => {
     const b = L.shareRowBody({ shareId: code, bookId: 'b1', ownerId: 'u1', mode: 'edit' });
     assert.equal(b.shareId, code);
     assert.equal(b.mode, 'edit');
-    assert.ok(L.sharePerms('u1').some(s => s.includes('u1')));
-    assert.ok(L.eventPerms('u9').some(s => s.includes('u9')));
-  });
-  it('eventRowBody validiert', () => {
-    const code = L.makeShareCode();
-    const ev = L.buildEvent({ shareId: code, userId: 'u1', kind: 'cursor', payload: {} });
-    const b = L.eventRowBody(ev);
-    assert.equal(b.row.shareId, code);
-    assert.throws(() => L.eventRowBody({ kind: 'cursor' }));
-  });
-  it('eventQueries baut 2.x-Queries', () => {
-    const code = L.makeShareCode();
-    const qs = L.eventQueries(code, '2026-01-01T00:00:00.000Z');
-    assert.ok(qs.length >= 3);
-    assert.deepEqual(JSON.parse(qs[0]), { method: 'equal', attribute: 'shareId', values: [code] });
   });
 });

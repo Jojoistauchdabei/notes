@@ -1,13 +1,15 @@
 const el = id => document.getElementById(id);
 const examples = {
-  python: 'print("Hallo aus Python!")\n',
-  java: `public class Main {
+  'main.py': 'print("Hallo aus Python!")\n',
+  'Main.java': `public class Main {
     public static void main(String[] args) {
         System.out.println("Hallo aus Java!");
     }
 }
 `
 };
+const languages = {py:'python',java:'java',js:'javascript',jsx:'javascript',ts:'typescript',tsx:'typescript',html:'html',htm:'html',css:'css',json:'json',md:'markdown',txt:'plaintext',xml:'xml',yml:'yaml',yaml:'yaml',sh:'shell',sql:'sql',rs:'rust',c:'c',h:'c',cpp:'cpp',hpp:'cpp',go:'go',rb:'ruby',php:'php',toml:'ini',ini:'ini',properties:'ini',kt:'kotlin',swift:'swift'};
+const languageOf = name => languages[name.split('.').pop().toLowerCase()];
 
 require.config({ paths: { vs: new URL('vs', location.href).href } });
 require(['vs/editor/editor.main'], () => {
@@ -21,8 +23,7 @@ require(['vs/editor/editor.main'], () => {
     worker = null;
     el('status').textContent = message;
     el('stop').disabled = true;
-    const activeName = [...files.entries()].find(([, model]) => model === editor.getModel())?.[0] || '';
-    el('run').disabled = !/\.(py|java)$/i.test(activeName);
+    el('run').disabled = !/\.(py|java)$/i.test(selected);
   }
   const files = new Map();
   const entries = new Map();
@@ -62,14 +63,13 @@ require(['vs/editor/editor.main'], () => {
       event.returnValue = '';
     }
   });
-  el('discard').onclick = () => {
-    if (dirty.has(selected) && confirm('Änderungen in ' + selected + ' verwerfen?')) {
-      files.get(selected).setValue(original.get(selected));
-    }
+  el('discard').onclick = async () => {
+    const name = selected, model = files.get(name);
+    if (!dirty.has(name) || !await FederwerkDialog.confirm('Änderungen in ' + name + ' verwerfen?', { okLabel: 'Verwerfen', danger: true })) return;
+    if (files.get(name) === model) model.setValue(original.get(name));
   };
   function addFile(name, source, handle = null, activate = true) {
-    const ext = name.split('.').pop().toLowerCase();
-    const language = ({py:'python',java:'java',js:'javascript',jsx:'javascript',ts:'typescript',tsx:'typescript',html:'html',htm:'html',css:'css',json:'json',md:'markdown',txt:'plaintext',xml:'xml',yml:'yaml',yaml:'yaml',sh:'shell',sql:'sql',rs:'rust',c:'c',h:'c',cpp:'cpp',hpp:'cpp',go:'go',rb:'ruby',php:'php',toml:'ini',ini:'ini',properties:'ini',kt:'kotlin',swift:'swift'})[ext];
+    const language = languageOf(name);
     if (!language) return false;
     let model = files.get(name);
     if (dirty.has(name)) {
@@ -109,9 +109,7 @@ require(['vs/editor/editor.main'], () => {
     el('run').disabled = Boolean(worker) || !/\.(py|java)$/i.test(name);
     if (model) editor.focus();
   }
-  for (const [language, example] of Object.entries(examples)) {
-    addFile(language === 'python' ? 'main.py' : 'Main.java', example, null, false);
-  }
+  for (const [name, example] of Object.entries(examples)) addFile(name, example, null, false);
   let initial = 'Main.java';
   try {
     const saved = scope?.active() && JSON.parse(sessionStorage.getItem(draftKey));
@@ -137,7 +135,8 @@ require(['vs/editor/editor.main'], () => {
       try {
         const directoryHandle = await showDirectoryPicker({ mode: 'readwrite' });
         if (version !== folderVersion) return;
-        if (dirty.size && !confirm('Alle geänderten Dateien verwerfen und Ordner öffnen?')) return;
+        if (dirty.size && !await FederwerkDialog.confirm('Alle geänderten Dateien verwerfen und Ordner öffnen?', { okLabel: 'Verwerfen', danger: true })) return;
+        if (version !== folderVersion) return;
         version = ++folderVersion;
         dirty.clear(); original.clear(); checkpoint();
         if (worker) finish('Abgebrochen');
@@ -163,8 +162,7 @@ require(['vs/editor/editor.main'], () => {
         entries.set(path, { kind: 'file', openable: false });
         const file = await handle.getFile();
         if (version !== folderVersion) return;
-        const ext = name.split('.').pop().toLowerCase();
-        if (file.size <= 2 * 1024 * 1024 && ({py:1,java:1,js:1,jsx:1,ts:1,tsx:1,html:1,htm:1,css:1,json:1,md:1,txt:1,xml:1,yml:1,yaml:1,sh:1,sql:1,rs:1,c:1,h:1,cpp:1,hpp:1,go:1,rb:1,php:1,toml:1,ini:1,properties:1,kt:1,swift:1})[ext]) {
+        if (file.size <= 2 * 1024 * 1024 && languageOf(name)) {
           const source = await file.text();
           if (version !== folderVersion) return;
           addFile(path, source, handle, false);
@@ -203,11 +201,9 @@ require(['vs/editor/editor.main'], () => {
   const params = new URLSearchParams(location.search);
   const handoff = params.get('handoff');
   el('save').onclick = () => {
-    const active = [...files.entries()].find(([, model]) => model === editor.getModel());
-    const handle = active && handles.get(active[0]);
-    if (!active) return;
+    const name = selected, model = files.get(name), handle = handles.get(name);
+    if (!model) return;
     if (handle) {
-      const [name, model] = active;
       const snapshot = model.getValue();
       handle.createWritable().then(async writable => {
         await writable.write(snapshot);
@@ -222,8 +218,8 @@ require(['vs/editor/editor.main'], () => {
       return;
     }
     const link = document.createElement('a');
-    link.download = active?.[0].split('/').pop() || 'main.txt';
-    link.href = URL.createObjectURL(new Blob([editor.getValue()], { type: 'text/plain' }));
+    link.download = name.split('/').pop();
+    link.href = URL.createObjectURL(new Blob([model.getValue()], { type: 'text/plain' }));
     link.click();
     el('status').textContent = 'Download angefordert';
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);

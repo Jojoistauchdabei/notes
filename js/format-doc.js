@@ -68,64 +68,13 @@
     return obj;
   }
 
-  function isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
-
-  function checkPoint(p, path, errs) {
-    if (!isObj(p)) { errs.push(path + ': Punkt muss {x,y} sein'); return; }
-    if (typeof p.x !== 'number' || typeof p.y !== 'number') errs.push(path + ': x/y müssen Zahlen sein');
-    if (p.p != null && typeof p.p !== 'number') errs.push(path + ': p (Druck) muss Zahl 0..1 sein');
-  }
-
-  function checkPage(pg, path, errs) {
-    if (!isObj(pg)) { errs.push(path + ': Seite muss Objekt sein'); return; }
-    for (const k of ['strokes', 'texts', 'images']) {
-      if (pg[k] != null && !Array.isArray(pg[k])) errs.push(path + '.' + k + ' muss Array sein');
-    }
-    (pg.strokes || []).forEach((s, i) => {
-      if (!isObj(s) || !Array.isArray(s.points)) { errs.push(path + '.strokes[' + i + ']: braucht points[]'); return; }
-      s.points.forEach((pt, j) => checkPoint(pt, path + '.strokes[' + i + '].points[' + j + ']', errs));
-    });
-    (pg.texts || []).forEach((t, i) => {
-      if (!isObj(t)) { errs.push(path + '.texts[' + i + ']: muss Objekt sein'); return; }
-      if (typeof t.html !== 'string') errs.push(path + '.texts[' + i + '].html muss String sein');
-    });
-    (pg.images || []).forEach((im, i) => {
-      if (!isObj(im)) { errs.push(path + '.images[' + i + ']: muss Objekt sein'); return; }
-      if (typeof im.src !== 'string') errs.push(path + '.images[' + i + '].src muss String sein (dataURL/blob)');
-    });
-    if (pg.bg != null && typeof pg.bg !== 'string') errs.push(path + '.bg muss dataURL-String oder null sein');
-  }
-
-  function checkBook(b, path, errs) {
-    if (!isObj(b)) { errs.push(path + ': Buch muss Objekt sein'); return; }
-    if (!Array.isArray(b.pages)) { errs.push(path + '.pages muss Array sein'); return; }
-    b.pages.forEach((pg, i) => checkPage(pg, path + '.pages[' + i + ']', errs));
-  }
-
-  // Minimale Hand-Validierung ohne Dependencies: gibt Fehler-Array zurück
-  // (leer = ok). Akzeptiert Gesamt-Export ({books:[...]}) oder Einzelbuch ({pages:[...]}).
-  function validateExport(obj) {
-    const errs = [];
-    if (!isObj(obj)) return ['Export muss Objekt sein'];
-    if (Array.isArray(obj.books)) {
-      obj.books.forEach((b, i) => checkBook(b, 'books[' + i + ']', errs));
-      if (obj.folders != null && !Array.isArray(obj.folders)) errs.push('folders muss Array sein');
-    } else if (Array.isArray(obj.pages)) {
-      checkBook(obj, 'book', errs);
-    } else {
-      errs.push('Export braucht books[] (gesamt) oder pages[] (Einzelbuch)');
-    }
-    return errs;
-  }
-
   var api = {
     FORMAT_VERSION: FORMAT_VERSION,
     SCHEMA_URL: SCHEMA_URL,
     FORMAT_DOC: FORMAT_DOC,
     fieldDocs: fieldDocs,
     aiHint: aiHint,
-    attachFormatMeta: attachFormatMeta,
-    validateExport: validateExport
+    attachFormatMeta: attachFormatMeta
   };
 
   if (typeof window !== 'undefined') window.GrimoireFormat = api;

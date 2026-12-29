@@ -5,22 +5,11 @@ const ORT_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VERSION + 
 const ORT_WASM = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@' + ORT_VERSION + '/dist/';
 const MODEL_REVISION = '6241c1ff0fd42725e0dc46fcd3217469cac851bb';
 const MODEL_URL = 'https://huggingface.co/naeyn/de-htr-web-v2/resolve/' + MODEL_REVISION + '/model.onnx';
-let runtimePromise = null, modelPromise = null, activeId = 0;
+let modelPromise = null, activeId = 0;
 
-function progress(status, file, loaded, total) {
+function progress(status, loaded, total) {
   if (!activeId) return;
-  self.postMessage({ id: activeId, type: 'progress', status, file, loaded: loaded || 0, total: total || 0 });
-}
-
-async function getRuntime() {
-  if (!runtimePromise) {
-    runtimePromise = import(ORT_URL).then(ort => {
-      ort.env.wasm.numThreads = 1;
-      ort.env.wasm.wasmPaths = ORT_WASM;
-      return ort;
-    }).catch(error => { runtimePromise = null; throw error; });
-  }
-  return runtimePromise;
+  self.postMessage({ id: activeId, type: 'progress', status, loaded: loaded || 0, total: total || 0 });
 }
 
 async function modelBytes() {
@@ -30,23 +19,12 @@ async function modelBytes() {
   if (cache) {
     try {
       const hit = await cache.match(MODEL_URL);
-      if (hit) {
-        const bytes = await hit.arrayBuffer();
-        progress('done', 'model.onnx', bytes.byteLength, bytes.byteLength);
-        return bytes;
-      }
+      if (hit) return await hit.arrayBuffer();
     } catch { /* cache is an optimization */ }
   }
-  progress('initiate', 'model.onnx');
   const response = await fetch(MODEL_URL, { mode: 'cors', credentials: 'omit', cache: 'force-cache' });
   if (!response.ok) throw new Error('Deutsches OCR-Modell konnte nicht geladen werden (HTTP ' + response.status + ').');
   const total = Number(response.headers.get('content-length')) || 0;
-  if (!response.body || !response.body.getReader) {
-    const bytes = await response.arrayBuffer();
-    if (cache) cache.put(MODEL_URL, new Response(bytes.slice(0), { headers: { 'Content-Type': 'application/octet-stream' } })).catch(() => {});
-    progress('done', 'model.onnx', bytes.byteLength, total || bytes.byteLength);
-    return bytes;
-  }
   const reader = response.body.getReader(), chunks = [];
   let loaded = 0;
   while (true) {
@@ -54,23 +32,23 @@ async function modelBytes() {
     if (part.done) break;
     chunks.push(part.value);
     loaded += part.value.byteLength;
-    progress('progress', 'model.onnx', loaded, total);
+    progress('progress', loaded, total);
   }
   const joined = new Uint8Array(loaded);
   let offset = 0;
   for (const chunk of chunks) { joined.set(chunk, offset); offset += chunk.byteLength; }
   if (cache) cache.put(MODEL_URL, new Response(joined.slice().buffer, { headers: { 'Content-Type': 'application/octet-stream' } })).catch(() => {});
-  progress('done', 'model.onnx', loaded, total || loaded);
   return joined.buffer;
 }
 
 async function loadModel() {
   if (!modelPromise) {
     modelPromise = (async () => {
-      const ort = await getRuntime();
-      progress('initiate', 'onnxruntime-web');
+      const ort = await import(ORT_URL);
+      ort.env.wasm.numThreads = 1;
+      ort.env.wasm.wasmPaths = ORT_WASM;
       const bytes = await modelBytes();
-      progress('inference', 'model-initialisierung');
+      progress('inference');
       const session = await ort.InferenceSession.create(new Uint8Array(bytes), {
         executionProviders: ['wasm'], graphOptimizationLevel: 'all',
       });
@@ -94,7 +72,7 @@ self.onmessage = async ({ data }) => {
     const model = await loadModel();
     const image = preprocess(pixels, width, height, model.config);
     const tensor = new model.ort.Tensor('float32', image.data, [1, 1, image.height, image.width]);
-    progress('inference', 'handschrift');
+    progress('inference');
     const result = await model.session.run({ [model.config.input_name || 'image']: tensor });
     const output = result[model.config.output_name || 'logits'];
     if (!output || !output.data || !output.dims) throw new Error('OCR-Modell hat kein gültiges Ergebnis geliefert.');

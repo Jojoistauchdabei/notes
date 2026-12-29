@@ -96,7 +96,6 @@ if (process.argv.includes('--check')) {
   }
   console.log('css/themes/papier.css ist aktuell.');
 } else {
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
   fs.writeFileSync(outPath, file, 'utf8');
   console.log(`css/themes/papier.css geschrieben (${file.length} Bytes) – Quelle: css/styles.css`);
 }

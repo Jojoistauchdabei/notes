@@ -60,14 +60,6 @@ async function run() {
   const register = (p,name) => p.evaluate(n => FederwerkApi.register(n+'@example.org','test-password-123',n), name);
   const login = () => b.evaluate(() => FederwerkApi.login('alpha@example.org','test-password-123'));
   await register(a,'alpha');
-  const invitation = await a.evaluate(async () => (await FederwerkApi.guestWebCreate({
-    bookId:'web1',title:'Test',source:'<b>shared</b>',revision:1,expiresAt:Date.now()+3600000
-  })).invitationToken);
-  assert.equal(await b.evaluate(async invitationToken => {
-    const {token} = await FederwerkApi.call('POST','/api/guest/join',{invitationToken});
-    return (await FederwerkApi.guestWebContent(token)).source;
-  },invitation),'<b>shared</b>');
-  console.log('PASS isolated guest link');
   async function pair(mode) {
     for (const p of [a,b]) await p.evaluate(() => { FederwerkP2P.close(); wire.length=0; p2pStatus.textContent=''; });
     const offer = await a.evaluate(async () => { await FederwerkP2P.hostOffer(); return p2pOfferOut.value; });

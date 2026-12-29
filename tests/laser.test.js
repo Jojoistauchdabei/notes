@@ -2,15 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Laser = require('../js/laser.js');
 
-test('laser: isLaserTool erkennt nur "laser"', () => {
-  assert.equal(Laser.isLaserTool('laser'), true);
-  assert.equal(Laser.isLaserTool('pen'), false);
-  assert.equal(Laser.isLaserTool('marker'), false);
-  assert.equal(Laser.isLaserTool(undefined), false);
-});
-
 test('laser: push deckelt Trail auf TRAIL_MAX', () => {
-  let t = Laser.createTrail();
+  let t = [];
   for (let i = 0; i < Laser.TRAIL_MAX + 10; i++) t = Laser.push(t, { x: i, y: i, t: 1000 + i });
   assert.equal(t.length, Laser.TRAIL_MAX);
   assert.equal(t[t.length - 1].x, Laser.TRAIL_MAX + 9);
@@ -31,7 +24,7 @@ test('laser: alphaFor 1 -> 0 über FADE_MS', () => {
 });
 
 test('laser: push ignoriert ungültige Punkte', () => {
-  let t = Laser.createTrail();
+  let t = [];
   t = Laser.push(t, null);
   t = Laser.push(t, { x: NaN, y: 1 });
   assert.equal(t.length, 0);

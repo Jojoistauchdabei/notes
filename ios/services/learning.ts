@@ -1,6 +1,5 @@
 /** Federwerk iOS – Lernen-Modul: Fächer, Themen, Ressourcen, Quiz-Missionen, XP/Level/Streak. */
 
-export type LearnSubjectId = 'physik' | 'mathe' | 'chemie' | 'informatik';
 export type LearnResourceType = 'video' | 'website';
 
 export interface LearnResource {
@@ -374,15 +373,6 @@ export function levelTitleFor(level: number): string {
   const t = ['Starter', 'Anfaenger', 'Sicher', 'Fortgeschritten', 'Experte', 'Meister', 'Legende'];
   const i = Math.max(0, Math.min(t.length - 1, level - 1));
   return t[i];
-}
-
-export function levelProgress(xp: number): { level: number; title: string; xp: number; into: number; span: number; pct: number } {
-  const level = levelFromXp(xp);
-  const cur = 100 * (level - 1) * (level - 1);
-  const next = 100 * level * level;
-  const into = xp - cur;
-  const span = Math.max(1, next - cur);
-  return { level, title: levelTitleFor(level), xp, into, span, pct: Math.round((into / span) * 100) };
 }
 
 export function dayKey(d: Date | number | string): string {

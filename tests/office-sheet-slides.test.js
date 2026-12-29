@@ -1,18 +1,14 @@
 'use strict';
 // tests/office-sheet-slides.test.js – die zweite und dritte Stufe von SPEC-40:
 // Tabellen- und Präsentationsmodell gegen die JSON-Verträge von GridCraft und
-// DeckCraft (office-wasm), dazu der kleine Formelrechner aus office-sheet.js
-// und die Verdrahtung in index.html.
+// DeckCraft (office-wasm) und die Verdrahtung in index.html.
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const Bridge = require('../js/office-bridge.js');
-const Sheet = require('../js/office-sheet.js');
-const Doc = require('../js/office-doc.js');
 
 const root = path.join(__dirname, '..');
-const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 
 function blatt(cells, name) {
   return { id: 's1', name: name || 'Tabelle1', rows: 40, cols: 12, cells };
@@ -33,7 +29,6 @@ describe('office-bridge: Spalten und A1-Adressen', () => {
     assert.deepEqual(Bridge.cellRefAus('B7'), { row: 6, col: 1 });
     assert.deepEqual(Bridge.cellRefAus('$C$3'), { row: 2, col: 2 });
     assert.equal(Bridge.cellRefAus('Hallo'), null);
-    assert.equal(Bridge.cellRefA1({ row: 0, col: 0 }), 'A1');
   });
 });
 
@@ -91,50 +86,6 @@ describe('office-bridge: Federwerk -> GridCraft', () => {
   });
 });
 
-describe('office-bridge: GridCraft -> Federwerk', () => {
-  it('liest Baender zurueck in A1-Schluessel', () => {
-    const out = Bridge.fromCellStore({
-      bands: { 0: { rows: { 0: { 0: { value: { t: 'Number', v: 7 }, formula: null, style: 0 },
-                            1: { value: { t: 'Empty' }, formula: { text: 'A1*2', array: null }, style: 0 } } } } },
-      len: 2,
-    });
-    assert.deepEqual(out.A1, { v: 7 });
-    assert.deepEqual(out.B1, { f: 'A1*2' });
-  });
-
-  it('round-trippt eine Tabelle ohne Verlust von Werten', () => {
-    const book = Doc.create('sheet', 'Runden');
-    book.office.sheets[0].cells = { A1: { v: 10 }, A2: { v: 'Mitte' }, B1: { f: 'A1*2' } };
-    const json = Bridge.toSheetJson(book);
-    const zurueck = Bridge.fromSheetJson(json);
-    assert.equal(zurueck.sheets.length, 1);
-    assert.equal(zurueck.title, 'Runden');
-    assert.deepEqual(zurueck.sheets[0].cells.A1, { v: 10 });
-    assert.deepEqual(zurueck.sheets[0].cells.A2, { v: 'Mitte' });
-    assert.deepEqual(zurueck.sheets[0].cells.B1, { f: 'A1*2' });
-  });
-
-  it('erkennt auch das blosse Workbook-Objekt', () => {
-    const out = Bridge.fromSheetJson({ sheets: [{ name: 'A', cells: { bands: {} }, default_row_height: 20 }] });
-    assert.equal(out.sheets[0].name, 'A');
-  });
-
-  it('vergrößert das Blatt um den benutzten Bereich', () => {
-    const out = Bridge.fromSheetJson({ sheets: [{ name: 'A', cells: Bridge.toCellStore({ E40: { v: 1 } }) }] });
-    assert.ok(out.sheets[0].rows >= 40, 'Zeilen decken den Inhalt ab');
-    assert.ok(out.sheets[0].cols >= 8);
-  });
-
-  it('lehnt etwas ab, das keine Arbeitsmappe ist', () => {
-    assert.throws(() => Bridge.fromSheetJson('{"nope":1}'), /Arbeitsmappe/);
-  });
-
-  it('reicht Warnungen des Readers durch', () => {
-    const out = Bridge.fromSheetJson({ workbook: { sheets: [{ name: 'A', cells: { bands: {} } }] }, warnings: ['Pivot unlesbar'] });
-    assert.deepEqual(out.warnungen, ['Pivot unlesbar']);
-  });
-});
-
 describe('office-bridge: Federwerk -> DeckCraft', () => {
   const deck = {
     title: 'Pitch',
@@ -180,147 +131,6 @@ describe('office-bridge: Federwerk -> DeckCraft', () => {
   });
 });
 
-describe('office-bridge: DeckCraft -> Federwerk', () => {
-  it('holt Punkte zurück in Prozent und den Text aus den Runs', () => {
-    const p = JSON.parse(Bridge.toDeckJson({
-      title: 'Rueck',
-      office: { kind: 'slides', slides: [{ id: 'd', name: 'F', items: [{ text: 'Zeile1\nZeile2', x: 10, y: 20, w: 50, h: 10 }] }] },
-    }));
-    const zurueck = Bridge.fromDeckJson(p);
-    const it0 = zurueck.slides[0].items[0];
-    assert.equal(it0.text, 'Zeile1\nZeile2');
-    assert.equal(Math.round(it0.x), 10);
-    assert.equal(Math.round(it0.h), 10);
-    assert.equal(zurueck.title, 'Rueck');
-  });
-
-  it('meldet leere Textfelder, statt sie zu verschlucken', () => {
-    const zurueck = Bridge.fromDeckJson({ slides: [{ name: 'F', shapes: [{ kind: { type: 'shape' }, xfrm: { x: 0, y: 0, w: 10, h: 10 }, text: { paragraphs: [] } }] }] });
-    assert.equal(zurueck.slides[0].items.length, 1);
-    assert.match(zurueck.warnungen[0], /Bilder und Diagramme/);
-  });
-
-  it('legt für eine Präsentation ohne Folien eine an', () => {
-    const zurueck = Bridge.fromDeckJson({ slides: [] });
-    assert.equal(zurueck.slides.length, 1);
-  });
-
-  it('lehnt etwas ab, das kein Deck ist', () => {
-    assert.throws(() => Bridge.fromDeckJson('{"nope":1}'), /Präsentation/);
-  });
-});
-
-describe('office-sheet: Formelrechner', () => {
-  const zellen = { A1: { v: 4 }, A2: { v: 6 }, A3: { v: 'Text' }, A4: { f: 'A1*A2' }, B1: { v: 10 } };
-
-  const wert = (f) => {
-    const r = Sheet.auswerten(f, zellen);
-    return r.ok ? r.wert : r.fehler;
-  };
-
-  it('rechnet Zahlen und Bezüge', () => {
-    assert.equal(wert('1+2*3'), 7);
-    assert.equal(wert('(1+2)*3'), 9);
-    assert.equal(wert('A1+A2'), 10);
-    assert.equal(wert('A1^2'), 16);
-    assert.equal(wert('-A1'), -4);
-    assert.equal(wert('A4'), 24, 'Formelzelle wird mit gerechnet');
-  });
-
-  it('verkettet mit & und vergleicht', () => {
-    assert.equal(wert('"a"&"b"'), 'ab');
-    assert.equal(wert('A1>2'), true);
-    assert.equal(wert('A1>99'), false);
-    assert.equal(wert('A3="Text"'), true);
-  });
-
-  it('rechnet Bereiche in den üblichen Funktionen', () => {
-    assert.equal(wert('SUM(A1:B1)'), 14);
-    assert.equal(wert('AVERAGE(A1:B1)'), 7);
-    assert.equal(wert('MIN(A1:B1)'), 4);
-    assert.equal(wert('MAX(A1:B1)'), 10);
-    assert.equal(wert('COUNT(A1:B1)'), 2);
-    assert.equal(wert('COUNTA(A1:B1)'), 2);
-    assert.equal(wert('ROUND(A1/3,2)'), 1.33);
-    assert.equal(wert('ABS(0-A1)'), 4);
-    assert.equal(wert('SQRT(A1)'), 2);
-  });
-
-  it('zählt Text nicht als Zahl mit', () => {
-    assert.equal(wert('SUM(A1:A3)'), 10);
-  });
-
-  it('meldet statt zu raten', () => {
-    assert.equal(wert('A1/0'), '#WERT?');
-    assert.equal(wert('A1+"x"'), '#WERT?');
-    assert.equal(wert('WURZEL(A1)'), '#NAME?');
-    assert.equal(wert('A1+'), '#WERT?');
-  });
-
-  it('kennt eine Zelle ohne Inhalt als leer', () => {
-    assert.equal(wert('SUM(A1:A2)+Z9'), 10);
-  });
-
-  it('zerlegt eine Formel in überschaubare Stücke', () => {
-    const t = Sheet.tokenisieren('SUM(A1:A2)+3');
-    assert.deepEqual(t.map((x) => x.t), ['name', 'op', 'bereich', 'op', 'op', 'zahl']);
-    assert.equal(t[0].v, 'SUM');
-    assert.deepEqual(t[2].von, { row: 0, col: 0 });
-  });
-
-  it('zeigt in der Zelle den gerechneten Wert statt der Formel', () => {
-    assert.equal(Sheet.zelleAnzeigen({ f: 'A1+A2', __map: zellen }), '10');
-    assert.equal(Sheet.zelleAnzeigen({ v: 'klar' }), 'klar');
-    assert.equal(Sheet.zelleAnzeigen(null), '');
-  });
-});
-
-describe('office-sheet: Blattgeometrie', () => {
-  it('bildet den A1-Schlüssel einer Zelle', () => {
-    assert.equal(Sheet.zelleKey(0, 0), 'A1');
-    assert.equal(Sheet.zelleKey(9, 27), 'AB10');
-  });
-
-  it('deckt benutzte Zellen mit dem Raster ab', () => {
-    const size = Sheet.zeilenUndSpalten({ rows: 40, cols: 12, cells: { D60: { v: 1 } } });
-    assert.ok(size.rows >= 60, 'Zeile 60 ist sichtbar');
-    assert.ok(size.cols >= 12);
-  });
-
-  it('hält das Raster in GridCrafts Grenzen', () => {
-    const size = Sheet.zeilenUndSpalten({ rows: 40, cols: 12, cells: { A5000: { v: 1 } } });
-    assert.ok(size.rows <= 1000);
-  });
-});
-
-describe('office-bridge: echte Engine-Ausgabe', () => {
-  // Die beiden Fixtures sind echte Ausgaben von gridcraft_xlsx::read_xlsx und
-  // deckcraft_pptx::import - also das, was im Browser wirklich ankommt und
-  // nicht das, was wir selbst schreiben. Ohne sie prueft der Test nur sich
-  // selbst; mit ihm bricht er, sobald sich ein Upstream-Feld aendert.
-  it('liest eine echte Arbeitsmappe in Federwerk-Zellen', () => {
-    const roh = JSON.parse(fs.readFileSync(path.join(root, 'tests', 'fixtures', 'gridcraft-workbook.json'), 'utf8'));
-    const out = Bridge.fromSheetJson(roh);
-    assert.equal(out.sheets.length, 1);
-    assert.equal(out.sheets[0].name, 'Tabelle1');
-    assert.deepEqual(out.sheets[0].cells.A1, { v: 4 });
-    assert.deepEqual(out.sheets[0].cells.B1, { v: 'Wort' });
-    assert.deepEqual(out.sheets[0].cells.A2, { f: 'SUM(A1:A1)' });
-  });
-
-  it('liest eine echte Präsentation in Folien mit Textfeldern', () => {
-    const roh = JSON.parse(fs.readFileSync(path.join(root, 'tests', 'fixtures', 'deckcraft-presentation.json'), 'utf8'));
-    const out = Bridge.fromDeckJson(roh);
-    assert.equal(out.slides.length, 1);
-    const item = out.slides[0].items[0];
-    assert.equal(item.text, 'Hallo');
-    assert.equal(Math.round(item.x), 10);
-    assert.equal(Math.round(item.y), 20);
-    assert.equal(Math.round(item.w), 50);
-    assert.equal(Math.round(item.h), 10);
-  });
-});
-
 // Globale, die der Browser bzw. Node mitbringen - alles andere muss in der
 // Datei selbst stehen.
 const GLOBALS = new Set([
@@ -336,7 +146,7 @@ const GLOBALS = new Set([
 /* Kleiner JS-Scanner: liefert den Quelltext ohne Kommentare und ohne
    Zeichenketten, ohne dabei Regex-Literale zu zerlegen. Ein Regex-Ansatz
    waere hier naemlich unzuverlaessig - sobald ein Slash-Paar im Code steht
-   (etwa /\\/ in office-sheet.js), verliert er die Spur. */
+   (etwa /\\/), verliert er die Spur. */
 function ohneKommentareUndStrings(src) {
   let out = '';
   let i = 0;
@@ -396,7 +206,7 @@ describe('Office-Dateien sind in sich geschlossen', () => {
   // (`node --check` ist gruen, esbuild minifiziert), erst der Klick im Browser
   // wirft ReferenceError - zum Beispiel "zaehler ist nicht definiert". Diese
   // Pruefung faengt genau solche faelle ohne Browser.
-  for (const datei of ['office-sheet.js', 'office-slides.js', 'office-bridge.js', 'office-writer.js']) {
+  for (const datei of ['office-bridge.js', 'office-writer.js']) {
     it(datei + ' kennt jeden Bezeichner, den es aufruft', () => {
       const roh = fs.readFileSync(path.join(root, 'js', datei), 'utf8');
       // Kommentare und Zeichenketten raus: dort stehen Schemata, Fliesstext
@@ -428,28 +238,4 @@ describe('Office-Dateien sind in sich geschlossen', () => {
       }
     });
   }
-});
-
-describe('Office Tabelle und Präsentation sind verdrahtet', () => {
-  it('index.html lädt beide Editoren nach der Brücke', () => {
-    const bruecke = html.indexOf('js/office-bridge.js');
-    assert.ok(bruecke > 0, 'office-bridge.js fehlt in index.html');
-    for (const datei of ['js/office-sheet.js', 'js/office-slides.js']) {
-      const pos = html.indexOf(datei);
-      assert.ok(pos > 0, datei + ' fehlt in index.html');
-      assert.ok(pos > bruecke, datei + ' muss nach der Brücke laden');
-    }
-  });
-
-  it('der Writer kennt beide Editoren und schickt sie an', () => {
-    const writer = fs.readFileSync(path.join(root, 'js', 'office-writer.js'), 'utf8');
-    assert.match(writer, /FederwerkOfficeSheet/);
-    assert.match(writer, /FederwerkOfficeSlides/);
-    assert.doesNotMatch(writer, /ist für Stufe 2\/3 vorgesehen/, 'der Platzhalter-Hinweis ist raus');
-  });
-
-  it('die Datei-Wahl nennt alle drei Office-Arten', () => {
-    const writer = fs.readFileSync(path.join(root, 'js', 'office-writer.js'), 'utf8');
-    for (const teil of ['.docx', '.xlsx', '.pptx']) assert.ok(writer.includes(teil), teil + ' fehlt');
-  });
 });
