@@ -1557,7 +1557,7 @@ function setPaper(v) {
   // Maße auf template-folgende Seiten übertragen (PDF-/Bildseiten behalten
   // ihr Format); Strokes proportional mitnehmen wie bei setPageSize.
   if (oldDims.w !== newDims.w || oldDims.h !== newDims.h) {
-    snapshot(true);
+    const track = trackPages();
     const targetSize = FederwerkPaper.sizeForTemplateId(id); // null = A4-Default -> nicht persistieren
     b.pages.forEach(p => {
       if (!p || !FederwerkPaper.followsTemplate(p, oldDims)) return;
@@ -1565,6 +1565,7 @@ function setPaper(v) {
       if (targetSize) p.size = { w: targetSize.w, h: targetSize.h };
       else delete p.size;
     });
+    track();
   }
   touchBook(); persistSoon(); renderAll();
 }
@@ -1588,10 +1589,11 @@ function setPageSize(v) {
     syncPaneChrome(activePaneIdx());
     return;
   }
-  snapshot(true);
+  const track = trackPages();
   if (!sameDims) p.strokes = PagesImport.retargetStrokes(p.strokes, from, to);
   if (size) p.size = { w: size.w, h: size.h };
   else delete p.size;
+  track();
   touchBook(); persistSoon(); renderAll();
 }
 
@@ -2274,6 +2276,7 @@ function moveHistory(from, to) {
   if (!from.length) return;
   const entry = from[from.length - 1], s = JSON.parse(entry);
   const b = openBook(); if (!b || b.id !== s.bookId) return;
+  if (s.change) return replayPageChange(from, to, s, b);
   // Die Gegen-Aufzeichnung traegt die Seiten-ID, die VOR dem Rueckgang aktiv
   // war – historyState() liest sie selbst. Damit holt ein Undo die Seite aus
   // der Historie und ein Redo die davor: Seitenwechsel sind Teil des Zustands,
@@ -2284,6 +2287,52 @@ function moveHistory(from, to) {
   from.pop();
   restore(entry);
   window.refreshInkEditor?.();
+}
+/* Seitenaktionen (hinzufuegen, loeschen, Format …) merken sich nur die Seiten,
+ * die sie selbst geaendert haben. Ein Gesamtstand loescht beim Undo alles, was
+ * im anderen Bereich desselben Buchs inzwischen entstanden ist.
+ * Aufruf vor der Aenderung; die Rueckgabe danach aufrufen, optional nur fuer
+ * bestimmte Seiten-IDs. Bis dahin steht der Gesamtstand im Verlauf. */
+function trackPages() {
+  const b = openBook(), pageId = activePageId();
+  const list = () => new Map(b.pages.map(p => [p.id, JSON.stringify(p)]));
+  const page = json => json && JSON.parse(json);
+  const before = list();
+  snapshot(true);
+  const stack = undoStack, entry = stack[stack.length - 1];
+  return only => {
+    const at = stack.lastIndexOf(entry), after = list();
+    if (at < 0) return;
+    const pages = [...new Set([...before.keys(), ...after.keys()])]
+      .filter(id => before.get(id) !== after.get(id) && (!only || only.includes(id)))
+      .map(id => ({ id, from: page(before.get(id)), to: page(after.get(id)) }));
+    stack[at] = JSON.stringify({ bookId: b.id, pageId, change: { from: [...before.keys()], to: [...after.keys()] }, pages });
+  };
+}
+function replayPageChange(from, to, s, b) {
+  const { change } = s, order = change.from, pages = b.pages.slice();
+  let kept = false;
+  for (const id of order.concat(change.to)) {
+    const c = s.pages.find(x => x.id === id);
+    const at = pages.findIndex(p => p.id === id);
+    // Seither geaenderte, geloeschte oder schon vorhandene Seiten bleiben, wie sie sind.
+    if (!c || JSON.stringify(pages[at]) === JSON.stringify(c.from)) continue;
+    if (JSON.stringify(pages[at]) !== JSON.stringify(c.to)) { kept = true; continue; }
+    if (at >= 0) {
+      if (c.from) pages[at] = c.from;
+      else if (pages.length > 1) pages.splice(at, 1);
+    } else {
+      const prev = order.slice(0, order.indexOf(id)).reverse().map(x => pages.findIndex(p => p.id === x)).find(i => i >= 0);
+      pages.splice(prev === undefined ? 0 : prev + 1, 0, c.from);
+    }
+  }
+  to.push(JSON.stringify({ bookId: b.id, pageId: activePageId(),
+    change: { from: change.to, to: order }, pages: s.pages.map(c => ({ id: c.id, from: c.to, to: c.from })) }));
+  trimHistory(to);
+  from.pop();
+  restore(JSON.stringify({ bookId: b.id, pageId: s.pageId, pages }));
+  window.refreshInkEditor?.();
+  if (kept) window.FederwerkUX?.toast?.('Inzwischen bearbeitete Seiten bleiben erhalten.');
 }
 function undo() { moveHistory(undoStack, redoStack); }
 function redo() { moveHistory(redoStack, undoStack); }
@@ -2302,20 +2351,22 @@ function setPanePageAndRender(i, pid) {
 }
 function addPage() {
   const b = openBook(); if (!b) return;
-  snapshot(true);
+  const track = trackPages();
   const p = newPage();
   stampPageSizeForBook(p, b.paper); // neue Seite erbt das Buch-Format
   const idx = b.pages.findIndex(x => x.id === activePageId());
   b.pages.splice(idx + 1, 0, p);
+  track();
   setActivePageId(p.id);
   touchBook(); persistSoon(); renderAll();
 }
 function duplicatePage() {
   const b = openBook(); const p = currentPage(); if (!b || !p) return;
-  snapshot(true);
+  const track = trackPages();
   const copy = JSON.parse(JSON.stringify(p)); copy.id = uid();
   const idx = b.pages.findIndex(x => x.id === p.id);
   b.pages.splice(idx + 1, 0, copy);
+  track();
   setActivePageId(copy.id);
   touchBook(); persistSoon(); renderAll();
 }
@@ -2325,11 +2376,12 @@ function duplicatePage() {
  * Button hängt am Ende des Rails nach der letzten Seite. */
 function duplicatePageAsTemplate() {
   const b = openBook(); const p = currentPage(); if (!b || !p) return;
-  snapshot(true);
+  const track = trackPages();
   const tpl = PagesImport.buildTemplatePage(p);
   tpl.id = uid();
   const idx = b.pages.findIndex(x => x.id === p.id);
   b.pages.splice(idx + 1, 0, tpl);
+  track();
   setActivePageId(tpl.id);
   touchBook(); persistSoon(); renderAll();
 }
@@ -2349,10 +2401,11 @@ function importPagesFromBook(sourceBookId, pageRangeStr, targetPaneIdx) {
   const clones = PagesImport.clonePagesForImport(src.pages, wanted);
   if (!clones.length) return [];
   setActivePane(ti, true);
-  snapshot(true);
+  const track = trackPages();
   const b = openBook(); if (!b) return [];
   const at = b.pages.findIndex(x => x.id === activePageId());
   b.pages.splice(at + 1, 0, ...clones);
+  track();
   setActivePageId(clones[0].id);
   touchBook(); persistSoon(); renderAll();
   return clones.map(c => c.id);
@@ -2381,9 +2434,10 @@ async function deletePage() {
   const b = openBook(); if (!b || b.pages.length <= 1) { alert('Die letzte Seite kann nicht gelöscht werden.'); return; }
   const ok = await FederwerkDialog.confirm('Seite löschen?', { title: 'Seite löschen', danger: true }).catch(() => false);
   if (!ok) return;
-  snapshot(true);
+  const track = trackPages();
   const idx = b.pages.findIndex(x => x.id === activePageId());
   b.pages.splice(idx, 1);
+  track();
   setActivePageId(b.pages[Math.max(0, idx - 1)].id);
   touchBook(); persistSoon(); renderAll();
 }
@@ -4406,12 +4460,13 @@ async function importDocumentsAsPages(ev) {
     return append(PagesImport.documentTextPages([{title:'Text',text:value}],file.name));
   };
   try {
-    snapshot(true);
+    const track = trackPages();
     for (const f of files) {
       setSaveStatus('Importiere ' + f.name + ' …');
       try { imported.push(...await importOne(f,false)); }
       catch (e) { failed.push(f.name + ': ' + (e.message || 'Importfehler')); }
     }
+    track(imported); // Während des Imports kann im anderen Bereich gezeichnet werden.
     if (openBook() === book && imported.length) { setActivePageId(imported[0]); renderAll(); }
     persistSoon();
     setSaveStatus('💾 ' + imported.length + ' Seite(n) importiert');

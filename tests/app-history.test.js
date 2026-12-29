@@ -327,3 +327,101 @@ describe('app/drag element bleibt angehängt', () => {
     assert.deepEqual(ctx._windowStub._listeners['pointermove'] || [], []);
   });
 });
+
+describe('app/history: dasselbe Buch in beiden Bereichen', () => {
+  const plain = v => JSON.parse(JSON.stringify(v));
+  const actions = {
+    addPage: ctx => ctx.addPage(),
+    duplicatePage: ctx => ctx.duplicatePage(),
+    duplicatePageAsTemplate: ctx => ctx.duplicatePageAsTemplate(),
+    deletePage: ctx => ctx.deletePage(),
+    setPageSize: ctx => ctx.setPageSize('square'),
+    setPaper: ctx => ctx.setPaper('blank-square'),
+    importPagesFromBook: ctx => {
+      const src = ctx.newBook('Quelle');
+      src.pages[0].strokes.push({ id: 'import', points: [] });
+      T(ctx).state.books.push(src);
+      assert.equal(ctx.importPagesFromBook(src.id, '').length, 1);
+    },
+  };
+  function setup() {
+    const ctx = loadApp(), t = T(ctx);
+    const b = freshBook(ctx, [1, 2, 3].map(n => ({ strokes: [{ id: 's' + n, points: [{ x: 10, y: 10, p: 1 }] }] })));
+    ctx.syncPaneChrome = ctx.applySplitLayout = ctx.syncToolbar = () => {};
+    t.split.enabled = true;
+    t.split.panes[1] = { bookId: b.id, pageId: 'p3' };
+    const draw = (id, pageId) => {
+      ctx.setActivePageId(pageId);
+      ctx.snapshot();
+      ctx.openBook().pages.find(p => p.id === pageId).strokes.push({ id, points: [] });
+    };
+    return { ctx, t, b, draw, strokes: () => b.pages.flatMap(p => p.strokes.map(s => s.id)) };
+  }
+
+  for (const [name, run] of Object.entries(actions)) {
+    it(name + ': Undo und Redo stellen ohne fremde Änderung den exakten Stand her', async () => {
+      const { ctx, t, b } = setup();
+      ctx.setActivePageId('p2');
+      const before = plain(b.pages);
+      await run(ctx);
+      const after = plain(b.pages), page = t.split.panes[0].pageId;
+      assert.notDeepEqual(after, before);
+      for (let i = 0; i < 2; i++) {
+        ctx.undo();
+        assert.deepEqual(plain(b.pages), before);
+        assert.equal(t.split.panes[0].pageId, 'p2');
+        ctx.redo();
+        assert.deepEqual(plain(b.pages), after);
+        assert.equal(t.split.panes[0].pageId, page);
+      }
+    });
+    it(name + ': Undo und Redo behalten Strich und neue Seite aus dem anderen Bereich', async () => {
+      const { ctx, t, b, draw, strokes } = setup();
+      ctx.setActivePageId('p2');
+      await run(ctx);
+      ctx.setActivePane(1, true);
+      draw('rechts', 'p3');
+      ctx.addPage();
+      const added = t.split.panes[1].pageId;
+      draw('rechts-neu', added);
+      ctx.setActivePane(0, true);
+      for (const step of [ctx.undo, ctx.redo, ctx.undo]) {
+        step();
+        assert.ok(strokes().includes('rechts'));
+        assert.ok(strokes().includes('rechts-neu'));
+      }
+      assert.ok(['s1', 's2', 's3'].every(id => strokes().includes(id)));
+      assert.equal(b.pages.length, 4);
+      ctx.setActivePane(1, true);
+      ctx.undo(); ctx.undo(); ctx.undo();
+      assert.deepEqual(strokes(), ['s1', 's2', 's3']);
+      assert.deepEqual(pageIds(ctx), ['p1', 'p2', 'p3']);
+    });
+  }
+
+  it('addPage: eine rechts beschriebene neue Seite bleibt, eine wieder leere geht', () => {
+    const { ctx, t, b, draw, strokes } = setup();
+    ctx.addPage();
+    const added = t.split.panes[0].pageId;
+    ctx.setActivePane(1, true);
+    draw('rechts', added);
+    ctx.setActivePane(0, true);
+    ctx.undo();
+    assert.ok(strokes().includes('rechts'));
+    ctx.redo();
+    assert.equal(b.pages.filter(p => p.id === added).length, 1);
+    ctx.setActivePane(1, true);
+    ctx.undo();
+    ctx.setActivePane(0, true);
+    ctx.undo();
+    assert.deepEqual(pageIds(ctx), ['p1', 'p2', 'p3']);
+  });
+
+  it('addPage: Undo lässt nie ein Buch ohne Seiten zurück', async () => {
+    const { ctx, b } = setup();
+    ctx.addPage();
+    b.pages.splice(0, b.pages.length, b.pages.find(p => !/^p\d$/.test(p.id)));
+    ctx.undo();
+    assert.equal(b.pages.length, 1);
+  });
+});
