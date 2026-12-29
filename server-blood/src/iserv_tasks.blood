@@ -1,0 +1,211 @@
+/// Aufgaben und Kalender von IServ.
+namespace federwerk.iserv
+
+/// `/^\/iserv\/exercise(?:\/|$)/`.
+priv fn is_task_path(path: str) -> bool { path == "/iserv/exercise" || path.starts_with("/iserv/exercise/") }
+
+priv fn verdict(ok: bool) -> str { if ok { "ok" } else { "fehlgeschlagen" } }
+
+priv struct TaskPage { res: Res, url: Url }
+
+/// Laedt eine Aufgabenseite; Weiterleitungen nur innerhalb des Aufgabenmoduls.
+priv fn fetch_task(c: Conf, path: str) -> TaskPage needs { Scope } fails { federwerk.web.HttpError } {
+    let base = parse_url(c.server) catch { _ => fail err(500, "Invalid URL") }
+    let url = parse_url(path, .Some(base)) catch { _ => fail err(500, "Invalid URL") }
+    for _ in 0..6 {
+        let same = url.origin() == c.server
+        let allowed = is_task_path(url.path)
+        if !same || !allowed {
+            fail err(400, "IServ-Aufgabenpfad abgelehnt (Hostprüfung ${verdict(same)}, Pfadprüfung ${verdict(allowed)}).")
+        }
+        let r = fetch(Call { url: url.wire(), headers: [("Cookie", c.cookie.clone()), ("Accept", "text/html")] })
+        dns_check(r)?
+        if r.status == 0 { fail outage("IServ-Aufgabe konnte nicht geladen werden.", r) }
+        if !is_redirect(r.status) { return TaskPage { res: r, url } }
+        let location = r.header("Location")
+        if location.is_empty() { fail err(502, "IServ-Aufgabe hat eine unvollständige Weiterleitung geliefert.") }
+        url = parse_url(location, .Some(url)) catch { _ => fail err(500, "Invalid URL") }
+    }
+    fail err(502, "Zu viele Weiterleitungen beim Laden der IServ-Aufgabe.")
+}
+
+/// `/^\/iserv\/exercise\/(?:show|enter)\/[A-Za-z0-9_-]+$/`.
+priv fn is_submit_path(path: str) -> bool {
+    for p in ["/iserv/exercise/show/", "/iserv/exercise/enter/"] {
+        if !path.starts_with(p) || path.len() == p.len() { continue }
+        for i in p.len()..path.len() { if !is_name(path.byte(i)) { return false } }
+        return true
+    }
+    false
+}
+priv fn header_safe(s: str) -> str { s.replace("\"", "").replace("\r", "").replace("\n", "") }
+
+/// Felder des Abgabeformulars: (Ziel, Name des Dateifelds, uebrige Felder).
+priv fn submit_form(html: str, c: Conf, path: str, comment: str) -> (Url, str, Vec<(str, str)>) fails { federwerk.web.HttpError } {
+    let pick: Option<(str, str)> = .None
+    for f in forms(html) { if has_file_input(f.1) { pick = .Some((f.0.clone(), f.1.clone())); break } }
+    let (attrs, inside) = pick ?? fail err(409, "Diese Aufgabe nimmt keine Datei über ein Abgabeformular an.")
+    let base = parse_url(c.server) catch { _ => fail err(500, "Invalid URL") }
+    let action = parse_url(attr(attrs, "action") ?? path.clone(), .Some(base)) catch { _ => fail err(500, "Invalid URL") }
+    if action.origin() != c.server || !action.path.starts_with("/iserv/exercise/") { fail err(502, "IServ-Abgabeformular verweist auf einen nicht erlaubten Pfad.") }
+    let file_field = attr(file_tag(inside) ?? "", "name") ?? fail err(502, "Dateifeld im IServ-Abgabeformular fehlt.")
+    let inputs = tags(inside, "input")
+    let fields: Vec<(str, str)> = []
+    for t in inputs {
+        let kind = std.text.ascii_lower_str(type_of(t) ?? "text")
+        let name = attr(t, "name") ?? continue
+        if kind == "hidden" && name != file_field { fields.push((name, attr(t, "value", true) ?? "")) }
+    }
+    let note: Option<str> = match tag(inside, "textarea", 0) { .Some(t) => attr(inside[t.at..t.end], "name"), .None => .None }
+    if note is .None {
+        for t in inputs { if !is_type_file(t) && is_comment_field(t) { note = attr(t, "name"); break } }
+    }
+    if note is .Some(name) { if !js_trim(comment).is_empty() { fields.push((name.clone(), federwerk.web.slice16(comment, 10_000))) } }
+    (action, file_field, fields)
+}
+
+pub fn submit_exercise(user: str, input: std.json.Value) -> str needs { Scope } fails { federwerk.web.HttpError } {
+    let c = read_conf(user) ?? fail err(409, "IServ ist nicht verbunden.")
+    let path = federwerk.web.text(input, "path")
+    if !is_submit_path(path) { fail err(400, "Ungültige Aufgabe.") }
+    let file = attachment_of(input)? ?? fail err(400, "Bitte zuerst eine Dokumentseite anhängen.")
+    let comment = match input.get_view("comment") { .Some(v) => federwerk.web.to_string(v), .None => "" }
+    let page = fetch_task(c, path)?
+    if !page.res.ok() { fail outage("Aufgabe konnte nicht geladen werden.", page.res) }
+    let (action, file_field, fields) = submit_form(page.res.text(), c, path, comment)?
+
+    let boundary = "----Federwerk${federwerk.crypto.random_hex(12)}"
+    let body = std.bytes.Bytes.with_capacity(file.data.len() + 4096)
+    for f in fields { body.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"${header_safe(f.0)}\"\r\n\r\n${f.1}\r\n") }
+    body.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"${header_safe(file_field)}\"; filename=\"${file.name}\"\r\nContent-Type: ${file.mime}\r\n\r\n")
+    body.push_bytes(file.data)
+    body.push_str("\r\n--$boundary--\r\n")
+    let r = fetch(Call {
+        method: "POST", url: action.wire(), timeout_ms: 20_000, body: std.bytes.Bytes.into_vec(move body),
+        headers: [("Cookie", c.cookie.clone()), ("Content-Type", "multipart/form-data; boundary=$boundary"), ("Referer", page.url.wire())],
+    })
+    if r.status == 0 || r.status >= 400 { fail outage("IServ hat die Aufgabenabgabe abgelehnt.", r) }
+    check_submitted(c, action, r)?
+    State.invalidate(user, ["tasks"])
+    "{\"submitted\":true}"
+}
+
+/// Hat IServ die Abgabe wirklich angenommen?
+priv fn check_submitted(c: Conf, action: Url, r: Res) fails { federwerk.web.HttpError } {
+    let expired = err(401, "IServ-Sitzung ist abgelaufen. Bitte erneut verbinden.")
+    let location = r.header("Location")
+    for w in ["login", "anmeldung", "signin", "sign-in", "sign_in"] { if ci_has(location, w) { fail expired } }
+    if r.status >= 300 {
+        if location.is_empty() { fail err(502, "IServ hat die Aufgabenabgabe nicht bestätigt.") }
+        let target = parse_url(location, .Some(action.clone())) catch { _ => fail err(502, "IServ hat eine ungültige Rückleitung nach der Aufgabenabgabe geliefert.") }
+        if target.origin() != c.server || !is_task_path(target.path) { fail err(502, "IServ hat nach der Aufgabenabgabe auf ein fremdes oder sachfremdes Ziel verwiesen.") }
+        return
+    }
+    if !r.header("Content-Type").contains("html") { return }
+    let html = federwerk.web.slice16(r.text(), 1_000_000)
+    if has_name(html, "_username") && has_name(html, "_password") { fail expired }
+    if has_form_error(html) { fail err(422, "IServ meldet einen Fehler im Abgabeformular. Bitte die Aufgabe und den Anhang prüfen.") }
+    if has_file_input(html) && !ci_has(html, "alert-success") { fail err(409, "IServ hat die Abgabe nicht bestätigt. Bitte vor einem erneuten Versuch den Abgabestatus prüfen.") }
+}
+
+// Kalender
+
+/// `/^\d{4}-\d\d-\d\d$/`.
+priv fn is_date(s: str) -> bool {
+    if s.len() != 10 { return false }
+    for i in 0..10 { if (i == 4 || i == 7) != (s.byte(i) == '-') || (i != 4 && i != 7 && !std.text.is_ascii_digit(s.byte(i))) { return false } }
+    true
+}
+/// Heutiges Datum in UTC, um `days` verschoben.
+priv fn utc_date(days: i64) -> str needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    std.time.format_date(std.time.utc(std.time.Timestamp { ns: t.ns + days * 86_400_000_000_000 }).date)
+}
+/// `new Date(day + 'T…Z').toISOString()`: der 31. Februar wird wie in JavaScript zum 3. Maerz.
+priv fn iso_day(day: str, time: str) -> Option<str> {
+    let y = std.num.parse_i64(day[0..4]) ?? return .None
+    let m = std.num.parse_i64(day[5..7]) ?? return .None
+    let d = std.num.parse_i64(day[8..10]) ?? return .None
+    if m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    let first = std.time.parse_date("${day[0..8]}01") catch { _ => return .None }
+    let _ = y
+    .Some("${std.time.format_date(std.time.add_days(first, d - 1))}T$time.000Z")
+}
+
+priv fn calendar(user: str, c: Conf, start: str, end: str) -> Listing needs { Scope } fails { federwerk.web.HttpError } {
+    let key = "$user|calendar|$start|$end"
+    if recall(key) is .Some(l) { return l }
+    let epoch = State.epoch(user)
+    let content: Option<str> = .None
+    let kind: str = "application/json"
+    let r = fetch(Call { url: "${c.server}/iserv/calendar/feed/calendar-multi?${form([("start", start.clone()), ("end", end.clone())])}", headers: [("Cookie", c.cookie.clone()), ("Accept", "application/json,text/calendar")] })
+    dns_check(r)?
+    if r.ok() && !r.over {
+        kind = r.header("Content-Type")
+        if kind.contains("json") {
+            match r.json() {
+                .Some(v) if is_object(v) => { content = .Some(js_json(v)) },
+                .Some(v) => { if v.as_str() is .Some(s) { if !s.is_empty() { content = .Some(jstr(s)) } } },
+                .None => {},
+            }
+        } else {
+            let text = federwerk.web.slice16(r.text(), 2_000_000)
+            if !text.is_empty() { content = .Some(jstr(text)) }
+        }
+    }
+    if content is .None {
+        content = .Some(calendar_sources(c, start, end)?)
+        kind = "application/json"
+    }
+    let shown = if kind.contains("calendar") { "text/calendar" } else if kind.is_empty() { "application/json" } else { kind }
+    remember(user, key, epoch, listing_text("calendar", shown, content ?? "null"))
+}
+
+/// Aeltere IServ-Versionen: jede Quelle einzeln, zusammen hoechstens 30 Sekunden.
+priv fn calendar_sources(c: Conf, start: str, end: str) -> str needs { Scope } fails { federwerk.web.HttpError } {
+    let json: Vec<(str, str)> = [("Cookie", c.cookie.clone()), ("Accept", "application/json")]
+    let r = fetch(Call { url: "${c.server}/iserv/calendar/api/eventsources", headers: json.clone() })
+    dns_check(r)?
+    if !r.ok() { fail outage("IServ-Kalender konnte nicht geladen werden.", r) }
+    let bad = err(502, "IServ-Kalenderquellen haben ein unerwartetes Format.")
+    let v = r.json() ?? fail bad.clone()
+    let .List { items } = v else { fail bad }
+    let until = federwerk.web.now_ms() + 30_000
+    let keys: Vec<str> = []
+    let values: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        let source = items.get(i).clone()
+        let id = federwerk.web.text(source, "id")
+        let rows: Option<std.json.Value> = .None
+        if !id.is_empty() && federwerk.web.len16(id) <= 300 && !id.contains("\\0") {
+            let plugin = federwerk.web.text(source, "type") == "plugin"
+            let params: Vec<(str, str)> = [("cal", id.clone()), ("start", start.clone()), ("end", end.clone())]
+            let paths: Vec<str> = ["/iserv/calendar/api/calendar-appointments"]
+            if plugin {
+                let from = iso_day(start, "00:00:00") ?? fail err(500, "Invalid time value")
+                let to = iso_day(end, "23:59:59") ?? fail err(500, "Invalid time value")
+                params = [("plugin", id.clone()), ("start", from), ("end", to)]
+                paths = ["/iserv/calendar4/plugin", "/iserv/calendar/api/plugin"]
+            }
+            for path in paths {
+                let left = until - federwerk.web.now_ms()
+                if left <= 0 { break }
+                let a = fetch(Call { url: "${c.server}$path?${form(params)}", headers: json.clone(), timeout_ms: std.num.min(15_000, left) })
+                dns_check(a)?
+                if !a.ok() { continue }
+                let got = a.json() ?? continue
+                if got.is_array() { rows = .Some(got); break }
+            }
+        }
+        keys.push(id)
+        values.push(rows ?? federwerk.web.list([]))
+    }
+    js_json(.Object { keys: keys.items, values: values.items })
+}
+
+test "Aufgabenpfade und Daten" {
+    assert is_task_path("/iserv/exercise") && is_task_path("/iserv/exercise/x") && !is_task_path("/iserv/exercises")
+    assert is_submit_path("/iserv/exercise/show/7") && !is_submit_path("/iserv/exercise/show/") && !is_submit_path("/iserv/exercise/show/7/x")
+    assert is_date("2027-01-31") && !is_date("2027-1-31") && !is_date("2027-01-3x")
+    assert iso_day("2027-02-31", "00:00:00") == .Some("2027-03-03T00:00:00.000Z") && iso_day("2027-13-01", "00:00:00") is .None
+}

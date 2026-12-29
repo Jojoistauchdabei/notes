@@ -1,0 +1,233 @@
+/// Anmeldung bei IServ ueber die Webseite, wie ein Browser: Formular, Weiterleitungen,
+/// Zwei-Faktor-Code. Ergebnis sind Sitzungs-Cookies und das Matrix-Token.
+namespace federwerk.iserv
+
+/// Eine laufende Anmeldung: Cookies und der einzige erlaubte Server.
+priv struct Session { server: str, jar: Vec<(str, str)> = [] }
+
+priv fn cookie_line(jar: Vec<(str, str)>) -> str {
+    let out: Vec<str> = []
+    for c in jar { out.push("${c.0}=${c.1}") }
+    std.text.join(out, "; ")
+}
+
+priv fn take_cookies(mut s: Session, r: Res) {
+    for h in r.headers {
+        if !std.text.eq_ignore_ascii_case(h.0, "Set-Cookie") { continue }
+        let pair = h.1.split(";")[0].clone()
+        let eq = pair.find("=") ?? 0
+        if eq == 0 { continue }
+        let (name, value) = (pair[0..eq].clone(), pair[eq + 1..pair.len()].clone())
+        let known = false
+        for c in mut s.jar { if c.0 == name { c.1 = value.clone(); known = true } }
+        if !known { s.jar.push((name, value)) }
+    }
+}
+
+/// Abruf innerhalb der Anmeldung; verlaesst nie den eigenen Server. `Res.status` darf 0 sein.
+priv fn visit(mut s: Session, url: str, method: str = "GET", headers: Vec<(str, str)> = [], body: str = "") -> Res
+    needs { federwerk.native.Sys, federwerk.web.Vars } fails { federwerk.web.HttpError }
+{
+    let u = parse_url(url) catch { _ => fail err(500, "Invalid URL") }
+    if u.origin() != s.server { fail err(502, "IServ-Weiterleitung auf fremden Server abgelehnt.") }
+    let all: Vec<(str, str)> = []
+    let accept = false
+    for h in headers {
+        if h.0 == "Accept" { accept = true }
+        all.push((h.0.clone(), h.1.clone()))
+    }
+    if !accept { all.push(("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")) }
+    if !s.jar.is_empty() { all.push(("Cookie", cookie_line(s.jar))) }
+    let r = fetch(Call { method: method.clone(), url: url.clone(), headers: all, body: std.bytes.of_str(body), timeout_ms: 12_000 })
+    take_cookies(mut s, r)
+    r
+}
+
+/// Wie eine nicht abgefangene Ausnahme von `fetch`.
+priv fn required(move r: Res) -> Res fails { federwerk.web.HttpError } {
+    if r.status == 0 || r.over { fail err(500, if r.cause == "TIMEOUT" { "The operation was aborted due to timeout" } else { "fetch failed" }) }
+    r
+}
+
+priv fn join_url(target: str, base: Url) -> str fails { federwerk.web.HttpError } {
+    let u = parse_url(target, .Some(base.clone())) catch { _ => fail err(500, "Invalid URL") }
+    // Fremde Schemata scheitern danach an der Herkunftspruefung.
+    if u.origin() == "null" { "${u.scheme}:${u.path}" } else { u.wire() }
+}
+
+priv struct Page { res: Res, html: str }
+
+/// Folgt Weiterleitungen per Kopfzeile und `<meta refresh>`, hoechstens zwoelfmal.
+priv fn follow(mut s: Session, move first: Res) -> Page needs { federwerk.native.Sys, federwerk.web.Vars } fails { federwerk.web.HttpError } {
+    let res = required(first)?
+    let html: str = ""
+    for _ in 0..12 {
+        let location = res.header("Location")
+        if res.status >= 300 && res.status < 400 && !location.is_empty() {
+            let next = join_url(location, res.url)?
+            res = required(visit(mut s, next)?)?
+            continue
+        }
+        html = res.text()
+        let target = meta_refresh(html) ?? return Page { res, html }
+        let next = join_url(target, res.url)?
+        res = required(visit(mut s, next)?)?
+    }
+    Page { res, html }
+}
+
+const FORM: str = "application/x-www-form-urlencoded"
+
+priv fn has_factor_field(html: str) -> bool {
+    let at: u64 = 0
+    while (try html.find_from("name=", at)).ok() is .Some(p) {
+        let q = p + 5
+        if q < html.len() && is_quote(html.byte(q)) {
+            if std.text.matches_at(html, q + 1, "two_factor_login_form[") || std.text.matches_at(html, q + 1, "_two_factor_token") { return true }
+        }
+        at = p + 1
+    }
+    false
+}
+priv fn is_factor_page(p: Page) -> bool { p.res.url.path == "/iserv/auth/twofactor/confirm" || has_factor_field(p.html) }
+
+/// `teil@teil.teil`, nur ein `@`, ohne Leerraum und Trennzeichen.
+priv fn is_address(s: str, local_host: bool) -> bool {
+    if has_ws(s) || s.contains(",") || s.contains(";") || std.text.count(s, "@") != 1 { return false }
+    let at = s.find("@") ?? return false
+    let host = s[at + 1..s.len()].clone()
+    if at == 0 { return false }
+    if local_host && host == "localhost" { return true }
+    for i in 1..std.num.max(1, host.len()) { if host.byte(i) == '.' && i + 1 < host.len() { return true } }
+    false
+}
+priv fn after_at(address: str) -> str {
+    let at = std.text.rfind(address, "@") ?? return address.clone()
+    address[at + 1..address.len()].clone()
+}
+
+priv struct Wanted { server: str, host: str, username: str, password: str, code: str, address: str, smtp_host: str, smtp_port: i64 }
+
+/// Prueft die Eingaben in der Reihenfolge der Vorlage.
+priv fn check_input(v: std.json.Value) -> Wanted needs { federwerk.native.Sys, federwerk.web.Vars } fails { federwerk.web.HttpError } {
+    let u = parse_url(federwerk.web.text(v, "server")) catch { _ => fail err(400, "IServ-Adresse ist ungültig.") }
+    let local = u.scheme == "http" && local_allowed(u.host)
+    if (u.scheme != "https" && !local) || !u.user.is_empty() || !u.pass.is_empty() || !u.search().is_empty() || (u.hash ?? "") != "" {
+        fail err(400, "Bitte eine HTTPS-IServ-Adresse ohne Zugangsdaten angeben.")
+    }
+    let server = u.origin()
+    let account = js_trim(federwerk.web.text(v, "username"))
+    let own = std.text.lower(account).ends_with("@${u.host}")
+    let username = if own { account[0..std.text.rfind(account, "@") ?? account.len()].clone() } else { account }
+    let password = federwerk.web.text(v, "password")
+    let code = drop_ws(federwerk.web.text(v, "twoFactorCode"))
+    let address = js_trim(federwerk.web.text(v, "emailAddress"))
+    if address.is_empty() { address = if username.contains("@") { username.clone() } else { "$username@${u.host}" } }
+    let port: f64 = if federwerk.web.truthy(v, "smtpPort") { federwerk.web.number(v, "smtpPort") ?? 0.0 } else { 465.0 }
+    if username.is_empty() || federwerk.web.len16(username) > 200 || password.is_empty() || federwerk.web.len16(password) > 1000 { fail err(400, "Benutzername und Passwort fehlen oder sind ungültig.") }
+    if !is_address(address, true) || federwerk.web.len16(address) > 320 { fail err(400, "Bitte die vollständige IServ-E-Mail-Adresse prüfen.") }
+    if port != 465.0 && port != 587.0 { fail err(400, "SMTP-Port muss 465 (SSL) oder 587 (STARTTLS) sein.") }
+    if !code.is_empty() && (code.len() != 6 || !is_digits(code)) { fail err(400, "Der Zwei-Faktor-Code muss aus sechs Ziffern bestehen.") }
+    let _ = check_host(server)?
+    let smtp_host = std.text.lower(js_trim(federwerk.web.text(v, "smtpHost")))
+    if smtp_host.is_empty() {
+        let domain = std.text.lower(after_at(address))
+        smtp_host = if domain == "localhost" || is_dotted(domain) { u.host.clone() } else { "smtp.$domain" }
+    }
+    let good = try {
+        let h = parse_url("https://$smtp_host")?
+        h.host == smtp_host && h.path == "/" && h.user.is_empty() && h.pass.is_empty()
+    } catch { _ => false }
+    if !good { fail err(400, "SMTP-Server muss ein Hostname ohne Port sein.") }
+    Wanted { server, host: u.host.clone(), username, password, code, address, smtp_host, smtp_port: port.to_i64() }
+}
+/// `/^\d+(?:\.\d+){3}$/`.
+priv fn is_dotted(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() != 4 { return false }
+    for p in parts { if !is_digits(p) { return false } }
+    true
+}
+
+/// Meldet das Konto an und speichert den Zugang; liefert die Einstellungen als JSON.
+pub fn connect(user: str, input: std.json.Value) -> str needs { Scope } fails { federwerk.web.HttpError } {
+    let w = check_input(input)?
+    let s = Session { server: w.server.clone() }
+    let start = visit(mut s, "${w.server}/iserv/")?
+    let page = follow(mut s, start)?
+    if !has_name(page.html, "_username") && !has_name(page.html, "_password") {
+        let login = visit(mut s, "${w.server}/iserv/auth/login")?
+        page = follow(mut s, login)?
+    }
+    let fields = form_fields(page.html)
+    set_field(mut fields, "_username", w.username)
+    set_field(mut fields, "_password", w.password)
+    page = submit_login(mut s, page, fields)?
+    if is_factor_page(page) {
+        if w.code.is_empty() { fail err(401, "IServ verlangt einen 6-stelligen Zwei-Faktor-Code.") }
+        let otp = form_fields(page.html)
+        if has_name(page.html, "_two_factor_token") { set_field(mut otp, "_two_factor_token", w.code) } else {
+            set_field(mut otp, "otp", w.code)
+            for i in 0..6 {
+                let digit = w.code[i..i + 1].clone()
+                set_field(mut otp, "two_factor_login_form[two_factor_code_digit_${i + 1}]", digit)
+            }
+        }
+        page = submit_login(mut s, page, otp)?
+    }
+    let h = page.html.clone()
+    let refused = ci_has(h, "Anmeldung fehlgeschlagen") || ci_has(h, "Account existiert nicht") || ci_has(h, "two_factor_login_form[") || has_name(h, "_two_factor_token")
+        || (has_name(h, "_username") && has_name(h, "_password")) || page.res.url.path == "/iserv/auth/twofactor/confirm"
+    if refused { fail err(401, if w.code.is_empty() { "IServ-Anmeldung fehlgeschlagen." } else { "IServ-Anmeldung oder Zwei-Faktor-Code wurde abgelehnt." }) }
+    if s.jar.is_empty() { fail err(401, "IServ hat keine Sitzung geliefert.") }
+
+    let probe = visit(mut s, "${w.server}/iserv/file/api/list/Files", "GET", [("X-ISERV-CSRF-PROTECTION", "yes pls"), ("Accept", "application/json")])?
+    if probe.status == 0 { fail outage("IServ antwortet nach der Anmeldung nicht auf die Dateianfrage.", probe) }
+    if probe.status == 403 { fail err(403, "IServ verweigert den Zugriff auf Dateien. Bitte die Modulrechte prüfen.") }
+    if probe.status == 401 || probe.status == 302 || probe.status == 303 { fail err(401, "IServ hat nach dem Login keine gültige Sitzung für Dateien bestätigt. Bitte erneut verbinden.") }
+    if !probe.ok() { fail outage("IServ-Dateiprüfung fehlgeschlagen (HTTP ${probe.status}).", probe) }
+    let listed = match probe.json() { .Some(v) => (match v.get_view("data") { .Some(d) => d is .List { .. }, .None => false }), .None => false }
+    if !listed { fail err(502, "IServ hat nach der Anmeldung keine gültige Dateiliste geliefert.") }
+
+    let (token, matrix_user) = matrix_login(mut s) catch { _ => ("", "") }
+    clear_docs(user)
+    let c = Conf {
+        server: w.server, username: w.username, password: w.password, mail_account: w.address, smtp_host: w.smtp_host, smtp_port: w.smtp_port,
+        cookie: cookie_line(s.jar), matrix_token: token, matrix_user, updated: federwerk.web.now_ms(),
+    }
+    federwerk.db.atomic() { write_conf(user, c)? }?
+    State.invalidate(user, [])
+    conf_json(user, false)
+}
+
+/// Schickt das Formular der Seite ab.
+priv fn submit_login(mut s: Session, page: Page, fields: Vec<(str, str)>) -> Page needs { federwerk.native.Sys, federwerk.web.Vars } fails { federwerk.web.HttpError } {
+    let url = match form_action(page.html) { .Some(a) => join_url(a, page.res.url)?, .None => page.res.url.wire() }
+    let answer = visit(mut s, url, "POST", [("Content-Type", FORM)], form(fields))?
+    follow(mut s, answer)?
+}
+
+/// Der Messenger ist freiwillig: ohne ihn bleibt alles andere verbunden.
+priv fn matrix_login(mut s: Session) -> (str, str) needs { federwerk.native.Sys, federwerk.web.Vars } fails { federwerk.web.HttpError } {
+    if !visit(mut s, "${s.server}/iserv/messenger/")?.ok() { return ("", "") }
+    let r = visit(mut s, "${s.server}/iserv/messenger/authenticate", "POST", [("Accept", "application/json"), ("Origin", s.server.clone())])?
+    if !r.ok() { return ("", "") }
+    let v = r.json() ?? return ("", "")
+    (federwerk.web.text(v, "access_token"), federwerk.web.text(v, "user_id"))
+}
+
+pub fn disconnect(user: str) -> str needs { Scope } {
+    clear_docs(user)
+    std.sys.Fs.remove(conf_file(user)) ?? ()
+    State.invalidate(user, [])
+    "{\"connected\":false}"
+}
+
+test "Adressen und Cookies" {
+    for a in ["a@b.de", "a@localhost", "x.y@127.0.0.1", "a@b..de"] { assert is_address(a, true) }
+    for a in ["a@b", "@b.de", "a@b.", "a@.de", "a b@c.de", "a@b@c.de", "a@b,c.de", ""] { assert !is_address(a, true) }
+    assert !is_address("a@localhost", false) && is_dotted("1.2.3.4") && !is_dotted("1.2.3")
+    let s = Session { server: "https://h" }
+    take_cookies(mut s, Res { headers: [("Set-Cookie", "a=1; Path=/"), ("set-cookie", "b=x=y"), ("Set-Cookie", "=z"), ("Set-Cookie", "a=2")] })
+    assert cookie_line(s.jar) == "a=2; b=x=y"
+}

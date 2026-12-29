@@ -63,7 +63,7 @@ priv fn health(started_ms: i64) -> Answer needs { std.sys.Clock, federwerk.web.V
 }
 
 pub fn api(mut req: http.Request, started_ms: i64) -> Answer
-    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, federwerk.events.Live, federwerk.mobile.Codes, federwerk.p2p.Tickets, federwerk.guests.Budget, federwerk.webuntis.Upstream, federwerk.chatgpt.Flow, federwerk.workos.Logins, std.sys.Clock, federwerk.web.Vars, std.sys.Fs }
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, federwerk.events.Live, federwerk.mobile.Codes, federwerk.p2p.Tickets, federwerk.guests.Budget, federwerk.webuntis.Upstream, federwerk.chatgpt.Flow, federwerk.workos.Logins, std.sys.Clock, federwerk.web.Vars, std.sys.Fs, federwerk.iserv.State, federwerk.iserv.Docs, std.sys.Process }
     fails { federwerk.web.HttpError }
 {
     let path = federwerk.web.path(req)
@@ -108,5 +108,7 @@ pub fn api(mut req: http.Request, started_ms: i64) -> Answer
         } }
     }
     if federwerk.webuntis.route(req, path, method, user)? is .Some(a) { return a.clone() }
+    if federwerk.iserv.route(req, path, method, user)? is .Some(a) { return a }
+    match move federwerk.mcp.route(req, path, method, user)? { .Some(a) => return a, .None => {} }
     fail federwerk.web.err(404, "Unbekannte Route: $path")
 }

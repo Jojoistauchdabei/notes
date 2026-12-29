@@ -1,0 +1,193 @@
+/// Lernhilfe des MCP: Kontext aus den eigenen Notizen, Prompts und der Aufruf eines
+/// OpenAI-kompatiblen Backends (`DEEPSEEK_BASE_URL`, `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL`).
+namespace federwerk.mcp_llm
+
+pub struct Answer { pub content: std.bytes.Bytes, pub model: str }
+
+/// Fragt das Modell. Blockiert den Worker, also nie innerhalb von `federwerk.db.atomic`.
+pub fn ask(system: [u8], prompt: [u8]) -> Answer
+    needs { federwerk.native.Sys, federwerk.web.Vars } fails { federwerk.web.HttpError }
+{
+    let base = federwerk.web.env_or("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
+    let model = federwerk.web.env_or("DEEPSEEK_MODEL", "deepseek-chat")
+    let key = federwerk.web.env("DEEPSEEK_API_KEY")
+    let body = std.bytes.Bytes.new()
+    body.push_str("{\"model\":")
+    federwerk.mcp_js.put_text(mut body, model)
+    body.push_str(",\"messages\":[{\"role\":\"system\",\"content\":")
+    federwerk.mcp_js.put_text(mut body, system)
+    body.push_str("},{\"role\":\"user\",\"content\":")
+    federwerk.mcp_js.put_text(mut body, prompt)
+    body.push_str("}],\"temperature\":0.2,\"max_tokens\":3000}")
+    let headers: Vec<(str, str)> = [("Content-Type", "application/json")]
+    if !key.is_empty() { headers.push(("Authorization", "Bearer $key")) }
+    let r = federwerk.net.send(federwerk.net.Request {
+        method: "POST", url: "${base[0..end]}/chat/completions", headers,
+        body: std.bytes.Bytes.into_vec(move body), timeout_ms: 300_000,
+    }) catch { _ => fail federwerk.web.err(502, "fetch failed") }
+    let text: [u8] = r.body
+    if federwerk.mcp_js.starts(text, "\u{feff}") { text = r.body.view_of()[3..r.body.len()] }
+    let data = federwerk.mcp_js.Obj.parse(federwerk.mcp_js.canonical(text) ?? std.bytes.Bytes.new())
+    if !r.ok() {
+        let reason = federwerk.mcp_js.of(data.get("error"))
+        let detail = federwerk.mcp_js.of(federwerk.mcp_js.Obj.parse(reason).get("message"))
+        if federwerk.mcp_js.truthy(detail) { reason = move detail }
+        let msg = if federwerk.mcp_js.truthy(reason) { federwerk.mcp_js.to_str(federwerk.mcp_js.text(reason)) } else { "HTTP ${r.status}" }
+        fail federwerk.web.err(r.status, "LLM-Anfrage fehlgeschlagen: $msg")
+    }
+    let choices = federwerk.mcp_js.elements(data.get("choices"))
+    let content = std.bytes.Bytes.new()
+    if !choices.is_empty() {
+        let message = federwerk.mcp_js.Obj.parse(federwerk.mcp_js.Obj.parse(choices[0]).get("message"))
+        content = federwerk.mcp_js.text_or_empty(message.get("content"))
+    }
+    Answer { content, model }
+}
+
+// Lernkontext
+
+/// Karten des Decks `deck` (leer = keins) und die ersten drei Notizen als Text.
+pub fn context(user: str, deck: str) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let out = std.bytes.Bytes.new()
+    if !deck.is_empty() {
+        if federwerk.mcp_store.get(user, deck)? is .Some(d) {
+            let e = federwerk.mcp_content.open_content(d.content)
+            if d.live && e.kind == .Flashcards && has_dates(d) {
+                line(mut out, "Deck: ${if d.title.is_empty() { "Unbenannt" } else { d.title.clone() }}")
+                let cards = federwerk.mcp_content.read_cards(e.cards, 20, federwerk.web.now_ms().to_f64())
+                if !cards.is_empty() { line(mut out, "Karteikarten:") }
+                for i in 0..cards.len() {
+                    line(mut out, "${i + 1}. F: ")
+                    out.push_bytes(federwerk.mcp_js.text(cards[i].get("front")))
+                    out.push_str(" | A: ")
+                    out.push_bytes(federwerk.mcp_js.text(cards[i].get("back")))
+                }
+            }
+        }
+    }
+    let notes: u64 = 0
+    let row: i64 = std.i64.MIN
+    while notes < 3 {
+        let .Some(d) = federwerk.mcp_store.next(user, row)? else { break }
+        row = d.row
+        let e = federwerk.mcp_content.open_content(d.content)
+        if e.kind == .Flashcards || !has_dates(d) { continue }
+        if notes == 0 { line(mut out, "Eigene Notizen:") }
+        notes += 1
+        line(mut out, "Notiz \"${if d.title.is_empty() { "Unbenannt" } else { d.title.clone() }}\": ")
+        out.push_bytes(federwerk.mcp_js.slice16(e.markdown(1200), 0, 1200))
+    }
+    out
+}
+priv fn line(mut out: std.bytes.Bytes, t: str) {
+    if !out.is_empty() { out.push_byte('\n') }
+    out.push_str(t)
+}
+priv fn has_dates(d: federwerk.mcp_store.Doc) -> bool {
+    (federwerk.mcp_js.iso(d.created) is .Some(_)) && (federwerk.mcp_js.iso(d.updated) is .Some(_))
+}
+
+pub fn tutor_system(mode: str) -> str {
+    match mode {
+        "socratic" => "Du bist ein geduldiger sokratischer KI-Tutor. Stelle gezielte Rueckfragen, statt die Antwort vorwegzunehmen. Fuehr das Gespraech schrittweise, bis das Verstaendnis da ist.",
+        "solve" => "Du bist ein KI-Tutor, der eine Aufgabe Schritt fuer Schritt durchfuehrt. Erklae den Schritt und pruefe nach jedem Schritt die Vorstellung des Schuelers.",
+        "quiz" => "Du erstellst ein kleines Quiz zum Thema. Stelle zielgerichtete Fragen und gib danach die Antwort.",
+        _ => "Du bist ein geduldiger KI-Tutor. Erklae Schritt fuer Schritt, pruefe nach jedem Schritt, ob der Schueler es verstanden hat, und biete bei Bedarf Rueckfragen an.",
+    }
+}
+pub fn tutor_prompt(mode: str, question: [u8], context: [u8]) -> std.bytes.Bytes {
+    let out = federwerk.mcp_js.of("Schuelerfrage: ")
+    out.push_bytes(question)
+    if !context.is_empty() {
+        out.push_str("\nLernkontext:\n")
+        out.push_bytes(context)
+    }
+    if mode == "socratic" { out.push_str("\nStarte mit einer Rueckfrage.") }
+    if mode == "quiz" { out.push_str("\nStelle zuerst Fragen.") }
+    out
+}
+
+pub const CARDS_SYSTEM: str = "Du erstellst Karteikarten fuer einen Lern-Deck. Antworte AUSSCHLIESSLICH mit einem JSON-Array oder Objekt {\"cards\":[...]}. Jede Karte: {\"front\": \"Fragewort\", \"back\": \"Antwort\"}."
+
+pub fn cards_prompt(topic: [u8], count: f64, context: [u8]) -> std.bytes.Bytes {
+    let out = federwerk.mcp_js.of("Thema: ")
+    out.push_bytes(topic)
+    out.push_str("\nAnzahl: ")
+    federwerk.mcp_js.put_num(mut out, count)
+    out.push_str("\n\nKontext:\n")
+    out.push_bytes(context)
+    out
+}
+
+// Antwort -> Karten
+
+/// Erster ```-Block, ohne die Sprachangabe `json`.
+priv fn fenced(raw: [u8]) -> std.bytes.Bytes {
+    let n = raw.len()
+    let from = federwerk.mcp_js.find(raw, 0, "```")
+    if from == n { return std.bytes.Bytes.new() }
+    from += 3
+    if federwerk.mcp_js.word_at(raw, from, "json") { from += 4 }
+    let end = federwerk.mcp_js.find(raw, from, "```")
+    if end == n { return std.bytes.Bytes.new() }
+    federwerk.mcp_js.of(federwerk.mcp_js.trim(raw[from..end]))
+}
+priv fn between(raw: [u8], open: u8, close: u8) -> std.bytes.Bytes {
+    let from = std.bytes.find_byte(raw, 0, raw.len(), open)
+    match std.bytes.rfind_byte(raw, close) {
+        .Some(to) if from < raw.len() && to > from => federwerk.mcp_js.of(raw[from..to + 1]),
+        _ => std.bytes.Bytes.new(),
+    }
+}
+priv fn first_text(o: federwerk.mcp_js.Obj, keys: [str]) -> std.bytes.Bytes {
+    for k in keys {
+        let v = o.get(k)
+        if federwerk.mcp_js.truthy(v) { return federwerk.mcp_js.of(federwerk.mcp_js.trim(federwerk.mcp_js.text(v))) }
+    }
+    std.bytes.Bytes.new()
+}
+
+/// Karten als JSON-Liste `[{front, back}]`. Modelle liefern je nach Prompt ein nacktes Array,
+/// ein `{cards:[…]}`-Objekt oder Fliesstext mit JSON darin.
+pub fn parse_cards(text: [u8], max: u64) -> std.bytes.Bytes {
+    let raw = federwerk.mcp_js.trim(text)
+    let tries: Vec<std.bytes.Bytes> = []
+    if !raw.is_empty() && (raw[0] == '[' || raw[0] == '{') { tries.push(federwerk.mcp_js.of(raw)) }
+    tries.push(fenced(raw))
+    tries.push(between(raw, '{', '}'))
+    tries.push(between(raw, '[', ']'))
+    for t in tries {
+        if t.is_empty() { continue }
+        let v = federwerk.mcp_js.canonical(t) ?? continue
+        if !federwerk.mcp_js.is_list(v) {
+            let o = federwerk.mcp_js.Obj.parse(v)
+            v = federwerk.mcp_js.of(if federwerk.mcp_js.truthy(o.get("cards")) { o.get("cards") } else { o.get("flashcards") })
+        }
+        let out: Vec<std.bytes.Bytes> = []
+        for c in federwerk.mcp_js.elements(v) {
+            let o = federwerk.mcp_js.Obj.parse(c)
+            let front = first_text(o, ["front", "frontText", "question"])
+            let back = first_text(o, ["back", "backText", "answer"])
+            if front.is_empty() && back.is_empty() { continue }
+            if out.len() == max { break }
+            let card = federwerk.mcp_js.Obj {}
+            card.set_text("front", front)
+            card.set_text("back", back)
+            out.push(card.json())
+        }
+        if !out.is_empty() { return federwerk.mcp_js.list_json(out) }
+    }
+    std.bytes.Bytes.new()
+}
+
+test "Karten aus Modellantworten" {
+    let want = "[{\"front\":\"a\",\"back\":\"b\"}]"
+    assert parse_cards("[{\"front\":\" a\",\"back\":\"b\"}]", 5).to_str()? == want
+    assert parse_cards("Hier:\n```json\n{\"cards\":[{\"question\":\"a\",\"answer\":\"b\"},{}]}\n```\nfertig", 5).to_str()? == want
+    assert parse_cards("Text [{\"frontText\":\"a\",\"back\":\"b\"},{\"front\":1}] Ende", 1).to_str()? == want
+    assert parse_cards("nichts", 5).is_empty() && parse_cards("", 5).is_empty()
+}

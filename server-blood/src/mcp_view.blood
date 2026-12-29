@@ -1,0 +1,65 @@
+/// Dokumentseiten als Sammelbild (`view_pages`).
+///
+/// Gezeichnet wird mit demselben Strich-Renderer wie in der App, also in einem kurzlebigen
+/// Node-Prozess (`helpers/page-render-cli.js`). Der Server haelt dafuer nichts im Speicher.
+/// `FW_RENDER_HELPER` und `FW_NODE` ueberschreiben Skript und Programm.
+namespace federwerk.mcp_view
+
+pub struct Sheet { pub jpeg: std.bytes.Bytes, pub page_width: std.bytes.Bytes, pub missing: std.bytes.Bytes }
+
+const TIMEOUT_NS: u64 = 60_000_000_000
+const MAX_OUTPUT: u64 = 67_108_864
+
+priv fn unavailable() -> federwerk.web.HttpError {
+    federwerk.web.err(503, "Seitenansicht auf diesem Server nicht installiert (npm ci und js/ pruefen).")
+}
+
+/// Startet das Hilfsskript, reicht `input` hinein und liest bis zum Ende.
+priv fn run(input: [u8]) -> std.bytes.Bytes needs { std.sys.Process, federwerk.web.Vars } fails { std.sys.IoError } {
+    let cmd = std.sys.command(federwerk.web.env_or("FW_NODE", "node"))
+    std.sys.arg(mut cmd, federwerk.web.env_or("FW_RENDER_HELPER", "${federwerk.web.env_or("FW_APP_DIR", "/srv/federwerk/app")}/helpers/page-render-cli.js"))
+    std.sys.timeout(mut cmd, TIMEOUT_NS)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
+    let out = std.bytes.Bytes.new()
+    let fault: Option<std.sys.IoError> = .None
+    try {
+        child.write_all(input)?
+        child.close_stdin()
+        while child.read_stdout_some(mut out)? > 0 {
+            if out.len() > MAX_OUTPUT { break }
+        }
+    } catch {
+        // Beendet sich das Skript, ohne alles zu lesen, zaehlt seine Ausgabe.
+        std.sys.IoError { path, kind } => { if !(kind is .BrokenPipe) { fault = .Some(std.sys.IoError { path, kind }) } },
+    }
+    std.sys.IoChild.abort(move child)
+    if fault is .Some(e) { fail std.sys.io(e.kind, e.path) }
+    out
+}
+
+/// Zeichnet `pages` (JSON-Liste); `first` ist die Nummer der ersten Seite.
+pub fn render(user: str, pages: [u8], first: u64, paper: [u8]) -> Sheet
+    needs { federwerk.native.Sys, std.sys.Process, federwerk.web.Vars } fails { federwerk.web.HttpError }
+{
+    // Jeder Prozess kostet ueber 100 MB.
+    if federwerk.native.Sys.outside_enter(1, 2) != 1 { fail federwerk.web.err(503, "Seitenansicht ist gerade ausgelastet. Bitte erneut versuchen.") }
+    defer federwerk.native.Sys.outside_leave(1)
+    let input = std.bytes.Bytes.with_capacity(pages.len() + 200)
+    input.push_str("{\"userId\":")
+    federwerk.mcp_js.put_text(mut input, user)
+    input.push_str(",\"firstPage\":$first,\"paper\":")
+    input.push_bytes(paper)
+    input.push_str(",\"pages\":")
+    input.push_bytes(pages)
+    input.push_byte('}')
+    let out = run(input) catch {
+        std.sys.IoError { kind, .. } => fail if kind is .TimedOut { federwerk.web.err(503, "Seitenansicht hat zu lange gebraucht.") } else { unavailable() },
+    }
+    // Erste Zeile: Angaben als JSON, danach das Bild.
+    let end = std.bytes.find_byte(out, 0, out.len(), '\n')
+    if end == out.len() { fail unavailable() }
+    let info = federwerk.mcp_js.Obj.parse(federwerk.mcp_js.canonical(out.view_range(0, end)) ?? std.bytes.Bytes.new())
+    if federwerk.mcp_js.is_text(info.get("error")) { fail federwerk.web.err(500, federwerk.mcp_js.to_str(federwerk.mcp_js.text(info.get("error")))) }
+    if federwerk.mcp_js.is_missing(info.get("pageWidth")) || end + 1 == out.len() { fail unavailable() }
+    Sheet { jpeg: federwerk.mcp_js.of(out.view_range(end + 1, out.len())), page_width: federwerk.mcp_js.of(info.get("pageWidth")), missing: federwerk.mcp_js.of(info.get("missing")) }
+}

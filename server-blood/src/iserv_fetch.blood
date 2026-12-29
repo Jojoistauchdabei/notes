@@ -1,0 +1,140 @@
+/// Abrufe beim Schulserver: jede Verbindung geht nur an eine zuvor gepruefte Adresse.
+namespace federwerk.iserv
+
+/// Obergrenze fuer Antworten, die Node unbegrenzt liest.
+const TEXT_LIMIT: u64 = 16_777_216
+/// Ohne eigenes Zeitlimit gilt in Node der Standard von undici.
+const DEFAULT_MS: i64 = 300_000
+const DNS_MESSAGE: str = "Die IServ-Adresse konnte nicht aufgelöst werden (DNS). Bitte prüfe die Serveradresse in den Einstellungen oder versuche es später erneut."
+
+/// Antwort oder Transportfehler (`status == 0`, dann nennt `cause` den Grund).
+pub struct Res {
+    pub status: u16 = 0,
+    pub headers: Vec<(str, str)> = [],
+    pub body: Vec<u8> = [],
+    pub url: Url = Url { scheme: "" },
+    pub cause: str = "",
+    /// Der Koerper war groesser als erlaubt und fehlt deshalb.
+    pub over: bool = false,
+}
+
+pub fn Res.ok(r: Res) -> bool { r.status >= 200 && r.status < 300 }
+pub fn Res.header(r: Res, name: str) -> str {
+    for h in r.headers { if std.text.eq_ignore_ascii_case(h.0, name) { return h.1.clone() } }
+    ""
+}
+/// Medientyp ohne Parameter; `application/octet-stream`, wenn er fehlt.
+pub fn Res.mime(r: Res) -> str {
+    let t = r.header("Content-Type")
+    if t.is_empty() { return "application/octet-stream" }
+    std.text.ascii_lower_str(t.split(";")[0])
+}
+pub fn Res.text(r: Res) -> str {
+    let b = r.body.view_of()
+    let from: u64 = if b.len() >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf { 3 } else { 0 }
+    std.text.from_utf8_lossy(b[from..b.len()])
+}
+pub fn Res.json(r: Res) -> Option<std.json.Value> {
+    if r.over { return .None }
+    try { .Some(std.json.Value.parse(r.text())?) } catch { _ => .None }
+}
+/// Koerper oder 413 mit `message`.
+priv fn bounded(move r: Res, message: str) -> Vec<u8> fails { federwerk.web.HttpError } {
+    if r.over { fail err(413, message) }
+    let Res { status: _, headers: _, body, url: _, cause: _, over: _ } = move r
+    body
+}
+
+/// Erwarteter Ausfall des Schulservers.
+priv fn outage(message: str, r: Res) -> federwerk.web.HttpError {
+    federwerk.web.HttpError { status: 502, message: message.clone(), upstream: if r.status != 0 { "HTTP ${r.status}" } else { r.cause.clone() } }
+}
+/// Namensaufloesung gescheitert: eigene Meldung vor der des Aufrufers.
+priv fn dns_check(r: Res) fails { federwerk.web.HttpError } {
+    if r.status == 0 && r.cause == "ENOTFOUND" { fail outage(DNS_MESSAGE, r) }
+}
+
+priv fn local_allowed(host: str) -> bool needs { federwerk.web.Vars } {
+    federwerk.web.env("FW_ISERV_ALLOW_LOCAL") == "1" && (host == "127.0.0.1" || host == "localhost" || host == "[::1]")
+}
+
+/// Private und lokale Adressen; strenger als die Vorlage bei `0.x` und IPv4 in IPv6.
+pub fn is_private(ip: str) -> bool {
+    let a = std.text.ascii_lower_str(ip)
+    for p in ["127.", "10.", "192.168.", "169.254.", "0.", "fc", "fd", "fe80:"] { if a.starts_with(p) { return true } }
+    if a == "::1" || a == "::" { return true }
+    if a.starts_with("::ffff:") { return is_private(a[7..a.len()]) }
+    if !a.starts_with("172.") { return false }
+    let second = std.num.parse_u64(a.split(".")[1]) ?? 0
+    second >= 16 && second <= 31
+}
+
+enum Address { Local, Public(str), Unknown, Private }
+
+/// Loest `host` auf; `Public` enthaelt die geprueften Adressen im Format von `net.Request.pin`.
+priv fn address(host: str) -> Address needs { federwerk.native.Sys, federwerk.web.Vars } {
+    // `[::1]` scheitert wie in der Vorlage an der Namensaufloesung.
+    if local_allowed(host) && host != "[::1]" { return .Local }
+    let ips = federwerk.net.lookup(host) catch { _ => return .Unknown }
+    let out: Vec<str> = []
+    for ip in ips {
+        if ip.is_empty() { continue }
+        if is_private(ip) { return .Private }
+        out.push(if ip.contains(":") { "[$ip]" } else { ip.clone() })
+    }
+    if out.is_empty() { .Unknown } else { .Public(std.text.join(out, ",")) }
+}
+
+/// Prueft den Host einer Adresse und liefert die gepruefte IP fuer `pin` (leer = lokal erlaubt).
+pub fn check_host(base: str) -> str needs { federwerk.native.Sys, federwerk.web.Vars } fails { federwerk.web.HttpError } {
+    let u = parse_url(base) catch { _ => fail err(400, "IServ-Server konnte nicht gefunden werden.") }
+    match address(u.host) {
+        .Local => "",
+        .Public(ips) => ips.clone(),
+        .Unknown => fail err(400, "IServ-Server konnte nicht gefunden werden."),
+        .Private => fail err(400, "Private IServ-Adressen sind nicht zugelassen."),
+    }
+}
+
+struct Call {
+    method: str = "GET",
+    url: str,
+    headers: Vec<(str, str)> = [],
+    body: Vec<u8> = [],
+    timeout_ms: i64 = 15_000,
+    limit: u64 = TEXT_LIMIT,
+}
+
+/// Fuehrt einen Abruf aus, ohne Weiterleitungen zu folgen. Scheitert nie: siehe `Res.cause`.
+priv fn fetch(move c: Call) -> Res needs { federwerk.native.Sys, federwerk.web.Vars } {
+    let url = parse_url(c.url) catch { _ => return Res { cause: "INVALID_URL" } }
+    let pin = match address(url.host) {
+        .Local => "",
+        .Public(ips) => "${url.host}:${if !url.port.is_empty() { url.port.clone() } else if url.scheme == "https" { "443" } else { "80" }}:$ips",
+        .Unknown => return Res { cause: "ENOTFOUND", url },
+        .Private => return Res { cause: "PRIVATE", url },
+    }
+    let headers: Vec<(str, str)> = [("User-Agent", "node"), ("Accept-Language", "*"), ("Sec-Fetch-Mode", "cors")]
+    let typed = false
+    for h in c.headers {
+        if std.text.eq_ignore_ascii_case(h.0, "Content-Type") { typed = true }
+        headers.push((h.0.clone(), h.1.clone()))
+    }
+    // Ein leerer Wert schaltet die Vorgabe von libcurl ab.
+    if c.method != "GET" {
+        headers.push(("Expect", ""))
+        if !typed { headers.push(("Content-Type", "")) }
+    }
+    let Call { method, url: _, headers: _, body, timeout_ms, limit } = move c
+    let got = try { federwerk.net.send_capped(federwerk.net.Request { method, url: url.wire(), headers, body, timeout_ms, limit, pin })? } catch {
+        e => return Res { cause: e.cause(), url },
+    }
+    let (answer, over) = move got
+    let federwerk.net.Response { status, headers: received, body: bytes } = move answer
+    Res { status, headers: received, body: bytes, url, over }
+}
+
+test "private Adressen" {
+    for a in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.9.9", "192.168.1.1", "169.254.1.1", "::1", "::", "fd00::1", "FE80::1", "::ffff:10.0.0.1", "0.0.0.0"] { assert is_private(a) }
+    for a in ["203.0.113.1", "172.15.0.1", "172.32.0.1", "2001:db8::1", "100.1.1.1", "11.0.0.1"] { assert !is_private(a) }
+}

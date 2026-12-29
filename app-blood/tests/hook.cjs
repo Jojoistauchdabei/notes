@@ -13,3 +13,23 @@ Module._resolveFilename = function (...args) {
   }
   return file;
 };
+
+/* Manche Tests lesen js/<modul>.js als Text und fuehren ihn in einem eigenen vm-Kontext aus:
+ * auch dort die Huelle liefern und ihr die Laufzeit als Globale mitgeben. */
+if (process.env.FW_ORIGINAL !== '1') {
+  const vm = require('vm'), read = fs.readFileSync, create = vm.createContext;
+  fs.readFileSync = function (file, ...rest) {
+    const full = typeof file === 'string' ? path.resolve(file) : '';
+    const mine = full.startsWith(js) ? path.join(host, full.slice(js.length)) : '';
+    return read.call(this, mine && fs.existsSync(mine) ? mine : file, ...rest);
+  };
+  const inject = (ctx) => {
+    for (const [name, file] of [['FederBlood', 'bridge.js'], ['FederDom', 'dom.js'], ['FederPack', 'pack.js']]) {
+      if (!(name in ctx) && fs.existsSync(path.join(host, file))) Object.defineProperty(ctx, name, { value: require(path.join(host, file)), configurable: true, writable: true });
+    }
+    return ctx;
+  };
+  vm.createContext = function (ctx = {}, ...rest) { return create.call(this, inject(ctx), ...rest); };
+  const runNew = vm.runInNewContext;
+  vm.runInNewContext = function (code, ctx = {}, ...rest) { return runNew.call(this, code, inject(ctx), ...rest); };
+}

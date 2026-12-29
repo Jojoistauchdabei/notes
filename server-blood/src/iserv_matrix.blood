@@ -1,0 +1,301 @@
+/// IServ-Messenger (Matrix): Raeume, Nachrichten und Medien.
+namespace federwerk.iserv
+
+/// `/^![^\s:]+:.+$/`, hoechstens 200 Zeichen.
+priv fn is_room(room: str) -> bool {
+    if !room.starts_with("!") || federwerk.web.len16(room) > 200 { return false }
+    let colon = room.find(":") ?? return false
+    colon > 1 && !has_ws(room[1..colon]) && colon + 1 < room.len() && !has_newline(room[colon..room.len()])
+}
+
+pub fn matrix_session(user: str) -> str needs { Scope } fails { federwerk.web.HttpError } {
+    let c = read_conf(user) ?? fail err(409, "IServ-Messenger ist nicht verbunden.")
+    if c.matrix_token.is_empty() || c.matrix_user.is_empty() { fail err(409, "IServ-Messenger ist nicht verbunden.") }
+    "{\"baseUrl\":${jstr(c.server)},\"userId\":${jstr(c.matrix_user)},\"accessToken\":${jstr(c.matrix_token)}}"
+}
+
+priv fn room_encryption(c: Conf, room: str) -> str needs { federwerk.native.Sys, federwerk.web.Vars } {
+    if !is_room(room) { return "unknown" }
+    let r = fetch(Call { url: "${c.server}/_matrix/client/v3/rooms/${enc_uri(room)}/state/m.room.encryption", timeout_ms: 10_000, headers: [("Authorization", "Bearer ${c.matrix_token}"), ("Accept", "application/json")] })
+    if r.status == 404 { return "unencrypted" }
+    if !r.ok() { return "unknown" }
+    let v = r.json() ?? return "unknown"
+    match v.get_view("algorithm") { .Some(a) if a.is_str() => "encrypted", _ => "unknown" }
+}
+
+// Raumliste: nur die Felder, die der Client liest; der volle Abzug hat etwa 1 MB.
+
+/// Haengt `"name":wert` an, wenn das Feld existiert.
+priv fn put(mut out: str, v: Option<view std.json.Value>, key: str) {
+    let .Some(o) = v else { return }
+    let x = o.get_view(key) ?? return
+    if !out.ends_with("{") { out.push(",") }
+    out.push("${jstr(key)}:")
+    push_json(mut out, x)
+}
+priv fn is_type(e: std.json.Value, kind: str) -> bool {
+    match e.get_view("type") { .Some(t) => t.as_str_view() == .Some(kind), .None => false }
+}
+priv fn is_joined_other(e: std.json.Value, me: str) -> bool {
+    if !is_type(e, "m.room.member") { return false }
+    if e.get_view("state_key") is .Some(k) { if !me.is_empty() && k.as_str_view() == .Some(me) { return false } }
+    let c = e.get_view("content") ?? return false
+    match c.get_view("membership") { .Some(m) => m.as_str_view() == .Some("join"), .None => false }
+}
+priv fn events_of(room: std.json.Value, part: str) -> std.json.Value {
+    let p = room.get_view(part) ?? return federwerk.web.list([])
+    let e = p.get_view("events") ?? return federwerk.web.list([])
+    if e.is_array() { e.to_owned() } else { federwerk.web.list([]) }
+}
+
+priv fn push_room(mut out: str, room: std.json.Value, me: str) {
+    let state = events_of(room, "state")
+    let name: Option<std.json.Value> = .None
+    if state is .List { items } {
+        for i in 0..items.len() { if is_type(items.get(i), "m.room.name") { name = .Some(items.get(i).clone()); break } }
+    }
+    let named = false
+    out.push("{\"state\":{\"events\":[")
+    if name is .Some(e) {
+        if e.get_view("content") is .Some(c) { named = federwerk.web.truthy(c, "name") }
+        out.push("{\"type\":\"m.room.name\",\"content\":{")
+        put(mut out, e.get_view("content"), "name")
+        out.push("}}")
+    }
+    if !named {
+        if state is .List { items } {
+            for i in 0..items.len() {
+                let e = items.get(i).clone()
+                if !is_joined_other(e, me) { continue }
+                if name is .Some(_) { out.push(",") }
+                out.push("{\"type\":\"m.room.member\"")
+                put(mut out, .Some(e), "state_key")
+                out.push(",\"content\":{\"membership\":\"join\"")
+                put(mut out, e.get_view("content"), "displayname")
+                out.push("}}")
+                break
+            }
+        }
+    }
+    out.push("]},\"timeline\":{\"events\":[")
+    if events_of(room, "timeline") is .List { items } {
+        for i in 0..items.len() {
+            let e = items.get(i).clone()
+            if i > 0 { out.push(",") }
+            out.push("{")
+            for k in ["type", "sender", "event_id", "origin_server_ts"] { put(mut out, .Some(e), k) }
+            if !out.ends_with("{") { out.push(",") }
+            out.push("\"content\":{")
+            put(mut out, e.get_view("content"), "body")
+            out.push("}}")
+        }
+    }
+    out.push("]}")
+    // Ein fehlender Zaehler heisst im Client "melden" und darf nicht zu 0 werden.
+    if federwerk.web.truthy(room, "unread_notifications") {
+        out.push(",\"unread_notifications\":{")
+        put(mut out, room.get_view("unread_notifications"), "notification_count")
+        out.push("}")
+    }
+    out.push("}")
+}
+
+priv fn project_rooms(v: std.json.Value, me: str) -> str {
+    let out: str = "{"
+    if federwerk.web.truthy(v, "rooms") {
+        out.push("\"rooms\":{")
+        let rooms = v.get_view("rooms") ?? return "{}"
+        if federwerk.web.truthy(rooms, "join") {
+            out.push("\"join\":{")
+            if rooms.get_view("join") is .Some(join) {
+                if join is .Object { keys, values } {
+                    let first = true
+                    for i in key_order(join) {
+                        if !first { out.push(",") }
+                        first = false
+                        out.push("${jstr(keys.get(i))}:")
+                        push_room(mut out, values.get(i), me)
+                    }
+                }
+            }
+            out.push("}")
+        }
+        out.push("},")
+    }
+    out.push("\"currentUserId\":${if me.is_empty() { "null" } else { jstr(me) }}}")
+    out
+}
+
+// Senden
+
+priv struct Attachment { name: str, mime: str, data: Vec<u8> }
+
+/// Anhang aus dem Anfragekoerper; `.None`, wenn keiner dabei ist.
+priv fn attachment_of(input: std.json.Value) -> Option<Attachment> fails { federwerk.web.HttpError } {
+    if !federwerk.web.truthy(input, "attachment") { return .None }
+    let a = input.get_view("attachment") ?? return .None
+    let pick = federwerk.web.text(a, "filename")
+    let name = if pick.is_empty() { "seite.png" } else { pick }
+    let kind = federwerk.web.text(a, "mime")
+    let mime = if kind.is_empty() { "image/png" } else { kind }
+    let raw = federwerk.web.text(a, "base64")
+    if !is_attachment_name(name) || !one_of(mime, ["image/png", "image/jpeg", "application/pdf"]) || raw.is_empty() || raw.len() > 7_000_000 || !is_base64(raw) { fail err(400, "Ungültiger Dokumentanhang.") }
+    let data = unb64(raw)
+    if data.is_empty() || data.len() > 5 * MB { fail err(413, "Dokumentanhang ist größer als 5 MB.") }
+    .Some(Attachment { name, mime, data })
+}
+/// `/^[\w .()-]{1,200}\.(png|jpg|jpeg|pdf)$/i`.
+priv fn is_attachment_name(name: str) -> bool {
+    let dot = std.text.rfind(name, ".") ?? return false
+    let ext = extension(name)
+    if dot == 0 || dot > 200 || !one_of(ext, ["png", "jpg", "jpeg", "pdf"]) { return false }
+    for i in 0..dot {
+        let b = name.byte(i)
+        if !is_name(b) && b != ' ' && b != '.' && b != '(' && b != ')' { return false }
+    }
+    true
+}
+/// `/^[A-Za-z0-9+/]+={0,2}$/`.
+priv fn is_base64(s: str) -> bool {
+    let end = s.len()
+    while end > 0 && s.len() - end < 2 && s.byte(end - 1) == '=' { end -= 1 }
+    for i in 0..end {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '+' && b != '/' { return false }
+    }
+    end > 0
+}
+
+pub fn send_message(user: str, input: std.json.Value) -> str needs { Scope } fails { federwerk.web.HttpError } {
+    let c = read_conf(user) ?? fail err(409, "IServ Messenger ist nicht verbunden.")
+    if c.matrix_token.is_empty() { fail err(409, "IServ Messenger ist nicht verbunden.") }
+    let room = federwerk.web.text(input, "roomId")
+    let body = js_trim(federwerk.web.text(input, "text"))
+    if !is_room(room) { fail err(400, "Ungültiger Messenger-Raum.") }
+    if body.is_empty() && !federwerk.web.truthy(input, "attachment") { fail err(400, "Nachricht oder Anhang fehlt.") }
+    if federwerk.web.len16(body) > 10_000 { fail err(400, "Nachricht ist zu lang.") }
+    let encryption = room_encryption(c, room)
+    if encryption == "encrypted" { fail err(409, "Dieser Messenger-Raum ist Ende-zu-Ende-verschlüsselt. Federwerk kann ihn derzeit nicht sicher bedienen; die Nachricht wurde nicht übertragen.") }
+    if encryption != "unencrypted" { fail err(409, "Die Verschlüsselung des Messenger-Raums konnte nicht geprüft werden. Die Nachricht wurde nicht übertragen.") }
+    let bearer = "Bearer ${c.matrix_token}"
+    let content: str = "{\"msgtype\":\"m.text\",\"body\":${jstr(body)}}"
+    if attachment_of(input)? is .Some(file) {
+        let r = fetch(Call { method: "POST", url: "${c.server}/_matrix/media/v3/upload?filename=${enc_uri(file.name)}", timeout_ms: 20_000, headers: [("Authorization", bearer.clone()), ("Content-Type", file.mime.clone())], body: file.data.clone() })
+        if !r.ok() { fail outage("IServ-Anhang konnte nicht hochgeladen werden.", r) }
+        let media = r.json() ?? .Null
+        if !federwerk.web.truthy(media, "content_uri") { fail err(502, "IServ hat keine Medienadresse geliefert.") }
+        let label = if body.is_empty() { file.name.clone() } else { "$body\n${file.name}" }
+        content = "{\"msgtype\":\"${if file.mime == "application/pdf" { "m.file" } else { "m.image" }}\",\"body\":${jstr(label)},\"url\":${field_json(media, "content_uri")},\"info\":{\"mimetype\":\"${file.mime}\",\"size\":${file.data.len()}}}"
+    }
+    let r = fetch(Call { method: "PUT", url: "${c.server}/_matrix/client/v3/rooms/${enc_uri(room)}/send/m.room.message/${federwerk.crypto.random_hex(12)}", headers: [("Authorization", bearer), ("Content-Type", "application/json")], body: std.bytes.of_str(content) })
+    dns_check(r)?
+    if !r.ok() { fail outage("IServ-Nachricht konnte nicht gesendet werden.", r) }
+    State.invalidate(user, ["messages"])
+    match r.json() { .Some(v) => js_json(v), .None => "{\"sent\":true}" }
+}
+
+// Medien
+
+/// Server und Kennung aus `mxc://server/id`.
+priv fn mxc_parts(value: str) -> Option<(str, str)> {
+    if !value.starts_with("mxc://") { return .None }
+    let rest = value[6..value.len()].clone()
+    let parts = rest.split("/")
+    if parts.len() != 2 { return .None }
+    let (host, id) = (parts[0].clone(), parts[1].clone())
+    if host.is_empty() || id.is_empty() || host.len() > 255 || id.len() > 255 { return .None }
+    for i in 0..host.len() { if !std.text.is_ascii_alnum(host.byte(i)) && host.byte(i) != '.' && host.byte(i) != ':' && host.byte(i) != '-' { return .None } }
+    for i in 0..id.len() { if !is_name(id.byte(i)) { return .None } }
+    .Some((host, id))
+}
+
+priv struct Part { headers: str, from: u64, to: u64, next: u64 }
+
+priv fn read_part(b: [u8], mark: [u8], at: u64) -> Option<Part> {
+    let start = find_bytes(b, mark, at)? + mark.len()
+    if start + 2 <= b.len() && b[start] == '-' && b[start + 1] == '-' { return .None }
+    if start + 2 <= b.len() && b[start] == '\r' && b[start + 1] == '\n' { start += 2 }
+    let head = find_bytes(b, "\r\n\r\n", start)?
+    if head - start > 8192 { return .None }
+    let from = head + 4
+    let next = find_bytes(b, mark, from)?
+    let to = if next >= from + 2 && b[next - 2] == '\r' && b[next - 1] == '\n' { next - 2 } else { next }
+    .Some(Part { headers: std.text.from_utf8_lossy(b[start..head]), from, to, next })
+}
+
+priv fn boundary_of(content_type: str) -> str {
+    let at: u64 = 0
+    while ci_find(content_type, "boundary=", at) is .Some(p) {
+        at = p + 1
+        if p > 0 && is_word(content_type.byte(p - 1)) { continue }
+        let from = p + 9
+        if from < content_type.len() && content_type.byte(from) == '"' {
+            let close = std.text.find_from(content_type, "\"", from + 1) ?? 0
+            if close > from + 1 { return content_type[from + 1..close].clone() }
+        }
+        let end = from
+        while end < content_type.len() && content_type.byte(end) != ';' && !is_ws(content_type.byte(end).to_u32()) { end += 1 }
+        if end > from { return content_type[from..end].clone() }
+    }
+    ""
+}
+
+/// Matrix verpackt Medien seit v1.11 als `multipart/mixed`: der zweite Teil ist die Datei.
+priv fn media_part(move bytes: Vec<u8>, content_type: str) -> Entry fails { federwerk.web.HttpError } {
+    if !std.text.ascii_lower_str(content_type).starts_with("multipart/mixed") {
+        return Entry { body: bytes, mime: std.text.ascii_lower_str(js_trim(content_type.split(";")[0])) }
+    }
+    let boundary = boundary_of(content_type)
+    if boundary.is_empty() || boundary.len() > 200 { fail err(502, "IServ-Messenger hat ein ungültiges Medienformat geliefert.") }
+    let mark = "--$boundary"
+    let missing = err(502, "IServ-Messenger hat keinen Medieninhalt geliefert.")
+    let meta = read_part(bytes, mark, 0) ?? fail missing.clone()
+    let part = read_part(bytes, mark, meta.next) ?? fail missing
+    let mime: str = ""
+    for line in part.headers.replace("\r", "\n").split("\n") {
+        if ci_at(line, 0, "content-type:") {
+            mime = std.text.ascii_lower_str(js_trim(line[13..line.len()].clone().split(";")[0]))
+            if !mime.is_empty() { break }
+        }
+    }
+    Entry { body: std.slice.to_vec(bytes.view_of()[part.from..part.to]), mime }
+}
+
+pub fn message_media(user: str, mxc: str, encrypted: bool) -> Entry needs { Scope } fails { federwerk.web.HttpError } {
+    let c = read_conf(user) ?? fail err(409, "IServ-Messenger ist nicht verbunden.")
+    if c.matrix_token.is_empty() { fail err(409, "IServ-Messenger ist nicht verbunden.") }
+    let (host, id) = mxc_parts(mxc) ?? fail err(400, "Ungültige Messenger-Mediendatei.")
+    let key = "$user|${if encrypted { "messages-encrypted-media" } else { "messages-media" }}|$mxc"
+    if State.hit(key) is .Some(e) { return e }
+    let epoch = State.epoch(user)
+    let r = fetch(Call {
+        url: "${c.server}/_matrix/client/v1/media/download/${enc_uri(host)}/${enc_uri(id)}", timeout_ms: 20_000, limit: if encrypted { 12 * MB } else { 6 * MB },
+        headers: [("Authorization", "Bearer ${c.matrix_token}"), ("Accept", if encrypted { "application/octet-stream" } else { "image/avif,image/webp,image/png,image/jpeg,image/gif,multipart/mixed" })],
+    })
+    if encrypted {
+        if !r.ok() { fail outage("Verschlüsselter Messenger-Anhang konnte nicht geladen werden.", r) }
+        let bytes = bounded(r, "Verschlüsselter Messenger-Anhang ist zu groß.")?
+        if bytes.is_empty() { fail err(502, "Verschlüsselter Messenger-Anhang ist leer.") }
+        let e = Entry { body: bytes, mime: "application/octet-stream" }
+        State.put(user, key, e.clone(), epoch)
+        return e
+    }
+    if !r.ok() { fail outage("Messenger-Bild konnte nicht geladen werden.", r) }
+    let kind = r.header("Content-Type")
+    let e = media_part(bounded(r, "Messenger-Bild ist zu groß.")?, kind)?
+    if !one_of(e.mime, ["image/avif", "image/webp", "image/png", "image/jpeg", "image/gif"]) { fail err(415, "Messenger-Anhang ist kein unterstütztes Bild.") }
+    if e.body.is_empty() || e.body.len() > 5 * MB { fail err(413, "Messenger-Bild ist leer oder zu groß.") }
+    State.put(user, key, e.clone(), epoch)
+    e
+}
+
+test "Raeume, Anhaenge, Medien" {
+    assert is_room("!a:b") && !is_room("!:b") && !is_room("!a b:c") && !is_room("a:b") && !is_room("!a:")
+    assert is_attachment_name("seite 1.PDF") && !is_attachment_name(".png") && !is_attachment_name("ä.png") && !is_attachment_name("a.exe")
+    assert is_base64("aGk=") && !is_base64("=") && !is_base64("a===") && !is_base64("a b")
+    assert mxc_parts("mxc://school:80/a_b") is .Some(_) && mxc_parts("mxc://school/a/b") is .None && mxc_parts("https://x/y") is .None
+    let body = "--b\r\nContent-Type: application/json\r\n\r\n{}\r\n--b\r\nContent-Type: image/PNG; x\r\n\r\nBILD\r\n--b--\r\n"
+    let e = media_part(std.bytes.of_str(body), "multipart/mixed; boundary=b")?
+    assert e.mime == "image/png" && e.body == std.bytes.of_str("BILD")
+    assert boundary_of("multipart/mixed; boundary=\"a b\"; x") == "a b"
+}

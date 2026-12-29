@@ -1,0 +1,281 @@
+/// IServ-Zugang je Nutzer: verschluesselte Ablage (Format des Node-Servers) und der
+/// fest begrenzte Kurzzeit-Cache.
+namespace federwerk.iserv
+
+/// Obergrenze des Antwort-Caches (Node: 64 MB). Groessere Antworten gehen ungecacht hinaus.
+const CACHE_BUDGET: u64 = 16_777_216
+const CACHE_ITEMS: u64 = 500
+const IDENTITY_MS: i64 = 600_000
+
+/// Alles, was die Funktionen dieses Moduls brauchen.
+pub bundle Scope = { federwerk.native.Sys, federwerk.web.Vars, State, Docs, std.sys.Clock, std.sys.Fs, std.sys.Process }
+
+pub struct Conf {
+    pub server: str,
+    pub username: str,
+    pub password: str,
+    pub mail_account: str,
+    pub smtp_host: str,
+    pub smtp_port: i64,
+    pub cookie: str,
+    pub matrix_token: str,
+    pub matrix_user: str,
+    pub updated: i64,
+    /// Nur im Speicher: Kennung des Kontos in der Wolke.
+    pub dav_id: str = "",
+}
+
+pub fn err(status: u16, message: str) -> federwerk.web.HttpError { federwerk.web.err(status, message) }
+
+/// Eine gemerkte Antwort. JSON-Antworten liegen als fertiger Text ohne das letzte
+/// Feld `cached` in `body`.
+pub struct Entry { pub body: Vec<u8>, pub mime: str = "", pub name: str = "" }
+
+/// Prozessweiter Zustand des Moduls.
+pub shareable service State {
+    /// Schluessel zu `secret`; scrypt laeuft nur einmal.
+    fn key(secret: str) -> Vec<u8>
+    /// Steigt bei jedem Kontowechsel: Antworten aelterer Abrufe werden nicht mehr gemerkt.
+    fn epoch(user: str) -> u64
+    fn hit(key: str) -> Option<Entry>
+    fn put(user: str, key: str, move e: Entry, epoch: u64)
+    /// Vergisst die Bereiche `areas`, leer = alles.
+    fn invalidate(user: str, areas: Vec<str>)
+    /// `.Some("")` heisst: nachgesehen und nichts gefunden.
+    fn identity(key: str) -> Option<str>
+    fn set_identity(key: str, value: str)
+    /// Meldet eine PDF-Vorschau an und wartet, bis sie an der Reihe ist; `false` bei Ueberlast.
+    fn cover_enter() -> bool
+    fn cover_leave()
+    /// Gibt abgelaufene Eintraege frei.
+    fn purge()
+}
+
+struct Slot { key: str, at: i64, entry: Entry }
+struct Identity { key: str, value: str, until: i64 }
+struct Memory {
+    key: Vec<u8> = [],
+    epochs: Map<str, u64> = Map.new(),
+    /// Aelteste zuerst.
+    slots: Vec<Slot> = [],
+    identities: Vec<Identity> = [],
+    covers: u64 = 0,
+}
+
+pub fn Entry.size(e: Entry) -> u64 { e.body.len() + e.mime.len() + e.name.len() + 64 }
+
+priv fn memory_new() -> std.sync.Mutex<Memory> { std.sync.Mutex.new<Memory>(Memory {}) }
+priv fn memory_drop(move m: std.sync.Mutex<Memory>) { let _ = std.sync.Mutex.into_inner(move m) }
+priv fn turn_new() -> std.sync.Semaphore { std.sync.Semaphore.new(1) }
+
+/// `Number(process.env.FW_ISERV_CACHE_MS || 60000)`.
+priv fn ttl() -> i64 needs { federwerk.web.Vars } {
+    (federwerk.web.parse_number(federwerk.web.env_or("FW_ISERV_CACHE_MS", "60000")) ?? 0.0).to_i64()
+}
+
+pub layer State.Memory: State needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock } {
+    let mem: std.sync.Mutex<Memory> = memory_new()
+    defer memory_drop(move mem)
+    let turn: std.sync.Semaphore = turn_new()
+
+    fn key(secret: str) -> Vec<u8> {
+        mem.with { mut m =>
+            if m.key.is_empty() { m.key = federwerk.crypto.scrypt(secret, "federwerk-iserv-v1", 32) }
+            m.key.clone()
+        }
+    }
+    fn epoch(user: str) -> u64 { mem.with { mut m => m.epochs.get_cloned(user) ?? 0 } }
+    fn hit(key: str) -> Option<Entry> {
+        let now = federwerk.web.now_ms()
+        let max = ttl()
+        mem.with { mut m =>
+            for s in m.slots { if s.key == key { return if now - s.at < max { .Some(s.entry.clone()) } else { .None } } }
+            .None
+        }
+    }
+    fn put(user: str, key: str, move e: Entry, epoch: u64) {
+        let now = federwerk.web.now_ms()
+        let max = ttl()
+        if max <= 0 || e.size() > CACHE_BUDGET { return }
+        mem.with { mut m =>
+            if (m.epochs.get_cloned(user) ?? 0) != epoch { return }
+            m.slots.retain { s => s.key != key && now - s.at < max }
+            m.slots.push(Slot { key: key.clone(), at: now, entry: e.clone() })
+            let total: u64 = 0
+            for s in m.slots { total += s.entry.size() }
+            let drop: u64 = 0
+            while total > CACHE_BUDGET || m.slots.len() - drop > CACHE_ITEMS {
+                total -= m.slots[drop].entry.size()
+                drop += 1
+            }
+            if drop > 0 {
+                let i: u64 = 0
+                m.slots.retain { _ => i += 1; i > drop }
+            }
+        }
+    }
+    fn invalidate(user: str, areas: Vec<str>) {
+        mem.with { mut m =>
+            m.epochs.insert(user.clone(), (m.epochs.get_cloned(user) ?? 0) + 1)
+            let prefix = "$user|"
+            m.slots.retain { s =>
+                if !s.key.starts_with(prefix) { return true }
+                let rest = s.key[prefix.len()..s.key.len()].clone()
+                !areas.is_empty() && !areas.contains(rest[0..rest.find("|") ?? rest.len()])
+            }
+        }
+    }
+    fn identity(key: str) -> Option<str> {
+        let now = federwerk.web.now_ms()
+        mem.with { mut m =>
+            for i in m.identities { if i.key == key && i.until > now { return .Some(i.value.clone()) } }
+            .None
+        }
+    }
+    fn set_identity(key: str, value: str) {
+        let now = federwerk.web.now_ms()
+        mem.with { mut m =>
+            m.identities.retain { i => i.key != key && i.until > now }
+            m.identities.push(Identity { key: key.clone(), value: value.clone(), until: now + IDENTITY_MS })
+            if m.identities.len() > 500 { let _ = (try m.identities.remove(0)).is_ok() }
+        }
+    }
+    fn cover_enter() -> bool {
+        let free = mem.with { mut m =>
+            if m.covers >= 64 { return false }
+            m.covers += 1
+            true
+        }
+        if free { turn.acquire(1) }
+        free
+    }
+    fn cover_leave() {
+        turn.release(1)
+        mem.with { mut m => m.covers -= 1 }
+    }
+    fn purge() {
+        let now = federwerk.web.now_ms()
+        let max = ttl()
+        mem.with { mut m =>
+            m.slots.retain { s => now - s.at < max }
+            m.identities.retain { i => i.until > now }
+        }
+    }
+}
+
+// Ablage
+
+pub fn data_dir() -> str needs { federwerk.web.Vars } { federwerk.web.env_or("FW_DATA_DIR", "/srv/federwerk/data") }
+priv fn store_dir() -> str needs { federwerk.web.Vars } { "${data_dir()}/iserv" }
+/// Pfad ohne Endung-Zusatz: `iserv/<sha256(user)>.json`.
+pub fn conf_file(user: str) -> str needs { federwerk.native.Sys, federwerk.web.Vars } { "${store_dir()}/${federwerk.crypto.sha256_hex(user)}.json" }
+
+priv fn seal(key: Vec<u8>, plain: str) -> Option<str> needs { federwerk.native.Sys } {
+    let iv = federwerk.crypto.random_bytes(12)
+    let tag = Vec.filled<u8>(16, 0)
+    let out = Vec.filled<u8>(plain.len(), 0)
+    let n = plain.len()
+    if federwerk.native.Sys.gcm(1, key, iv, plain, mut tag.items.slice_mut(0, 16), mut out.items.slice_mut(0, n)) != 0 { return .None }
+    .Some("{\"iv\":\"${b64(iv)}\",\"tag\":\"${b64(tag)}\",\"body\":\"${b64(out)}\"}")
+}
+
+priv fn unseal(key: Vec<u8>, sealed: str) -> Option<str> needs { federwerk.native.Sys } {
+    let v = try { std.json.Value.parse(sealed)? } catch { _ => return .None }
+    let iv = unb64(federwerk.web.text(v, "iv"))
+    let tag = unb64(federwerk.web.text(v, "tag"))
+    let body = unb64(federwerk.web.text(v, "body"))
+    if iv.len() != 12 || tag.len() != 16 { return .None }
+    let n = body.len()
+    let out = Vec.filled<u8>(n, 0)
+    if federwerk.native.Sys.gcm(0, key, iv, body, mut tag.items.slice_mut(0, 16), mut out.items.slice_mut(0, n)) != 0 { return .None }
+    try { .Some(std.text.from_utf8(out)?) } catch { _ => .None }
+}
+
+pub fn read_conf(user: str) -> Option<Conf> needs { federwerk.native.Sys, federwerk.web.Vars, State, std.sys.Fs } {
+    let secret = federwerk.web.env("FW_SESSION_SECRET")
+    if secret.is_empty() { return .None }
+    let sealed = try { std.sys.Fs.read_text(conf_file(user))? } catch { _ => return .None }
+    let plain = unseal(State.key(secret), sealed) ?? return .None
+    let v = try { std.json.Value.parse(plain)? } catch { _ => return .None }
+    .Some(Conf {
+        server: federwerk.web.text(v, "server"),
+        username: federwerk.web.text(v, "username"),
+        password: federwerk.web.text(v, "password"),
+        mail_account: federwerk.web.text(v, "mailAccount"),
+        smtp_host: federwerk.web.text(v, "smtpHost"),
+        smtp_port: federwerk.web.int_or(v, "smtpPort", 0),
+        cookie: federwerk.web.text(v, "cookie"),
+        matrix_token: federwerk.web.text(v, "matrixToken"),
+        matrix_user: federwerk.web.text(v, "matrixUserId"),
+        updated: federwerk.web.int_or(v, "updated", 0),
+    })
+}
+
+pub fn write_conf(user: str, c: Conf) needs { federwerk.native.Sys, federwerk.web.Vars, State, std.sys.Fs } fails { federwerk.web.HttpError } {
+    let secret = federwerk.web.env("FW_SESSION_SECRET")
+    if secret.is_empty() { fail err(503, "IServ benötigt FW_SESSION_SECRET.") }
+    let plain = "{\"server\":${jstr(c.server)},\"username\":${jstr(c.username)},\"password\":${jstr(c.password)},\"mailAccount\":${jstr(c.mail_account)},\"smtpHost\":${jstr(c.smtp_host)},\"smtpPort\":${c.smtp_port},\"cookie\":${jstr(c.cookie)}"
+    if !c.matrix_token.is_empty() { plain.push(",\"matrixToken\":${jstr(c.matrix_token)}") }
+    if !c.matrix_user.is_empty() { plain.push(",\"matrixUserId\":${jstr(c.matrix_user)}") }
+    plain.push(",\"updated\":${c.updated}}")
+    let sealed = seal(State.key(secret), plain) ?? fail err(500, "Verschlüsselung fehlgeschlagen.")
+    let path = conf_file(user)
+    try {
+        make_dirs(store_dir())?
+        write_private("$path.tmp", sealed)?
+        std.sys.Fs.rename("$path.tmp", path)?
+    } catch { std.sys.IoError { kind, .. } => fail err(500, "IServ-Zugang nicht gespeichert: $kind") }
+}
+
+/// Legt fehlende Verzeichnisse nur fuer den eigenen Nutzer lesbar an.
+pub fn make_dirs(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return }
+    let up = std.text.rfind(path, "/") ?? 0
+    if up > 0 { make_dirs(path[0..up])? }
+    std.sys.Fs.create_dir_mode(path, 0o700) catch {
+        std.sys.IoError { kind, path: p } => if !(kind is .Exists) { fail std.sys.IoError { kind, path: p } },
+    }
+}
+
+/// Schreibt (ueberschreibt) eine Datei mit Rechten 0600.
+pub fn write_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o600)?
+    match (try std.sys.Fs.write_all(fd, bytes)) {
+        .Ok(_) => std.sys.Fs.close(move fd)?,
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail e
+        },
+    }
+}
+
+/// Fuer den Client sichtbare Einstellungen.
+pub fn conf_json(user: str, check: bool) -> str needs { federwerk.native.Sys, federwerk.web.Vars, State, std.sys.Fs } {
+    let c = read_conf(user) ?? return "{\"connected\":false,\"messengerConnected\":false}"
+    let out = "{\"connected\":true,\"messengerConnected\":${!c.matrix_token.is_empty()},\"server\":${jstr(c.server)},\"username\":${jstr(c.username)},\"emailAddress\":${jstr(c.mail_account)},\"smtpHost\":${jstr(c.smtp_host)},\"smtpPort\":${if c.smtp_port == 0 { 465 } else { c.smtp_port }}"
+    if check { out.push(",\"addressAvailable\":${(try check_host(c.server)) is .Ok(_)}") }
+    out.push("}")
+    out
+}
+
+test "Cache: Budget, Kontowechsel, Bereiche" {
+    provide { std.sys.Host, federwerk.native.Sys, federwerk.web.Vars.Fixed(Map.new()) } {
+        provide { State.Memory } {
+            State.put("a", "a|files|x", Entry { body: std.bytes.of_str("1"), mime: "m" }, 0)
+            State.put("b", "b|files|x", Entry { body: std.bytes.of_str("2") }, 0)
+            assert State.hit("a|files|x") is .Some(_)
+            State.invalidate("a", ["messages"])
+            assert State.hit("a|files|x") is .Some(_)
+            State.put("a", "a|files|alt", Entry { body: [] }, 0)
+            assert State.hit("a|files|alt") is .None
+            State.invalidate("a", ["files"])
+            assert State.hit("a|files|x") is .None && State.hit("b|files|x") is .Some(_)
+            State.put("b", "b|big", Entry { body: Vec.filled<u8>(CACHE_BUDGET, 0) }, 0)
+            assert State.hit("b|big") is .None
+            for i in 0..5 { State.put("b", "b|n|$i", Entry { body: Vec.filled<u8>(5_000_000, 0) }, 0) }
+            assert State.hit("b|files|x") is .None && State.hit("b|n|1") is .None && State.hit("b|n|4") is .Some(_)
+            assert State.cover_enter()
+            State.cover_leave()
+        }
+    }
+}

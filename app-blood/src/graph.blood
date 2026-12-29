@@ -1,0 +1,95 @@
+/// Wikilink-Graph zwischen Buechern, Verhalten wie `js/graph.js`.
+namespace federapp.graph
+
+priv const LINK: federapp.rx.Re = federapp.rx.compile("\\[\\[([^\\[\\]\\n]+?)\\]\\]", "g")
+
+/// Ziele in Textreihenfolge, ohne Alias und Unterpfad.
+pub fn links(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !s.contains("[[") { return out }
+    LINK.each(s) { m =>
+        let inner = m.text(s, 1)
+        let end = inner.find("|") ?? inner.len()
+        let hash = inner.find("#") ?? inner.len()
+        let target = federapp.text.trim(inner[0..std.num.min(end, hash)].clone())
+        if !target.is_empty() { out.push(target) }
+    }
+    out
+}
+
+priv fn key(title: str) -> str { federapp.text.lower_js(federapp.text.trim(title)) }
+
+/// `id` als Text; leer lassen und `known = false`, wenn das Buch keine hat.
+@derive(std.Json)
+pub struct Book { pub id: str, pub known: bool, pub title: str, pub htmls: Vec<str> }
+
+/// Kanten als Paare von Buchstellen, je Paar von IDs nur eine.
+pub fn edges(books: Vec<Book>) -> Vec<Vec<u64>> {
+    let titles: Map<str, u64> = Map.new()
+    for i in 0..books.len() {
+        let k = key(books[i].title)
+        if !titles.contains(k) { titles.insert(k, i) }
+    }
+    let seen: Set<str> = Set.new()
+    let out: Vec<Vec<u64>> = []
+    for i in 0..books.len() {
+        for h in books[i].htmls {
+            for t in links(h) {
+                let to = titles.lookup(key(t)) ?? continue
+                if !books[to].known { continue }
+                if seen.insert("${books[i].id}→${books[to].id}") { out.push([i, to]) }
+            }
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct Around { pub ids: Vec<str>, pub titles: Vec<str>, pub from: Vec<str>, pub to: Vec<str>, pub want: str, pub depth: u64 }
+@derive(std.Json)
+pub struct Step { pub id: str, pub depth: u64 }
+/// `start`: Stelle des gesuchten Buchs in `ids`.
+@derive(std.Json)
+pub struct Near { pub start: u64, pub steps: Vec<Step> }
+
+/// Breitensuche, Kanten in beide Richtungen; `.None` = Titel unbekannt.
+pub fn around(q: Around) -> Option<Near> {
+    let want = key(q.want)
+    let start = q.titles.len()
+    for i in 0..q.titles.len() { if key(q.titles[i]) == want { start = i; break } }
+    if start >= q.ids.len() { return .None }
+    let at: Map<str, u64> = Map.new()
+    let next: Vec<Vec<u64>> = []
+    let names: Vec<str> = []
+    for id in q.ids {
+        if at.contains(id) { continue }
+        at.insert(id.clone(), names.len())
+        names.push(id.clone())
+        next.push([])
+    }
+    for i in 0..std.num.min(q.from.len(), q.to.len()) {
+        let a = at.lookup(q.from[i]) ?? continue
+        let b = at.lookup(q.to[i]) ?? continue
+        if !next[a].contains(b) { next[a].push(b) }
+        if !next[b].contains(a) { next[b].push(a) }
+    }
+    let seen = Vec.filled<bool>(names.len(), false)
+    let first = at.lookup(q.ids[start]) ?? return .None
+    seen[first] = true
+    let queue: Vec<(u64, u64)> = [(first, 0)]
+    let head: u64 = 0
+    while head < queue.len() {
+        let (n, d) = queue[head]
+        head += 1
+        if d >= q.depth { continue }
+        for m in next[n] { if !seen[m] { seen[m] = true; queue.push((m, d + 1)) } }
+    }
+    let steps = [Step { id: names[x.0].clone(), depth: x.1 } for x in queue]
+    .Some(Near { start, steps })
+}
+
+test "Graph" {
+    assert links("a [[Ziel|x]] [[#nur]] [[B#c|d]]") == ["Ziel", "B"]
+    let books: Vec<Book> = [Book { id: "1", known: true, title: "A", htmls: ["[[b]] [[B]] [[weg]]"] }, Book { id: "2", known: true, title: " b ", htmls: ["[[b]]"] }]
+    assert edges(books) == [[0, 1], [1, 1]]
+}

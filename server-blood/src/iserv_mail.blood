@@ -1,0 +1,290 @@
+/// IServ-Mail: Postfaecher, Anhaenge und Versand ueber den SMTP-Server der Schule.
+namespace federwerk.iserv
+
+priv fn mail_account(c: Conf) -> str {
+    if !c.mail_account.is_empty() { return c.mail_account.clone() }
+    if c.username.contains("@") { return c.username.clone() }
+    let host = try { parse_url(c.server)?.host } catch { _ => "" }
+    "${c.username}@$host"
+}
+
+/// Uebernimmt die Adresse, die IServ selbst fuer das Postfach nennt.
+priv fn resolve_mail(mut c: Conf) needs { Scope } {
+    let key = identity_key(c, "mail")
+    let address = match State.identity(key) {
+        .Some(v) => v.clone(),
+        .None => {
+            let v = find_mailbox(c)
+            State.set_identity(key, v)
+            v
+        },
+    }
+    if !address.is_empty() { c.mail_account = address }
+}
+priv fn find_mailbox(c: Conf) -> str needs { Scope } {
+    let r = fetch(Call { url: "${c.server}/iserv/mail", timeout_ms: 8000, limit: 2_000_000, headers: [("Cookie", c.cookie.clone()), ("Accept", "text/html")] })
+    if !r.ok() || r.over { return "" }
+    let data = php_data(r.text()) ?? return ""
+    let v = try { std.json.Value.parse(data)? } catch { _ => return "" }
+    let accounts = v.get_view("accounts") ?? return ""
+    let valid = accounts.get_view("valid") ?? return ""
+    let .Object { keys, values: _ } = valid else { return "" }
+    let own = std.text.lower(mail_account(c))
+    let first: str = ""
+    for i in key_order(valid) {
+        let k = keys.get(i).clone()
+        if !is_mailbox(k) { continue }
+        if std.text.lower(k) == own { return k }
+        if first.is_empty() { first = k }
+    }
+    first
+}
+/// `/^[^\s@,;/:]+@[^\s@,;/:]+$/`.
+priv fn is_mailbox(s: str) -> bool {
+    if has_ws(s) || std.text.count(s, "@") != 1 || s.starts_with("@") || s.ends_with("@") { return false }
+    for x in [",", ";", "/", ":"] { if s.contains(x) { return false } }
+    true
+}
+
+const FOLDERS_HEAD: str = "{\"area\":\"email-folders\",\"contentType\":\"application/json\",\"content\":{\"mailboxes\":"
+
+priv fn mail_folders(user: str, c: Conf) -> Listing needs { Scope } fails { federwerk.web.HttpError } {
+    let key = "$user|email-folders"
+    if recall(key) is .Some(l) { return l }
+    let epoch = State.epoch(user)
+    let boxes: str = ""
+    for path in ["/iserv/mail/api/v2/account/${enc_uri(mail_account(c))}/mailbox", "/iserv/mail/api/folder/list"] {
+        let r = fetch(Call { url: "${c.server}$path", headers: [("Cookie", c.cookie.clone()), ("Accept", "application/json"), ("X-ISERV-CSRF-PROTECTION", "yes pls")] })
+        dns_check(r)?
+        if !r.ok() { continue }
+        let v = r.json() ?? continue
+        boxes = mailboxes_in(v)
+        if !boxes.is_empty() { break }
+    }
+    if boxes.is_empty() { boxes = "[{\"absolutePath\":\"INBOX\",\"name\":\"Posteingang\",\"unreadCount\":0}]" }
+    remember(user, key, epoch, "$FOLDERS_HEAD$boxes}")
+}
+/// `content.mailboxes ?? content.data ?? content.folders`, leer wenn unbrauchbar.
+priv fn mailboxes_in(v: std.json.Value) -> str {
+    if v.is_array() { return if v.len() > 0 { js_json(v) } else { "" } }
+    for k in ["mailboxes", "data", "folders"] {
+        let x = v.get_view(k) ?? continue
+        if x.is_null() { continue }
+        return if is_object(x) && x.len() > 0 { js_json(x) } else { "" }
+    }
+    ""
+}
+/// Nur die Postfaecher aus einer gemerkten Antwort.
+priv fn mailboxes_of(l: Listing) -> str { l.text[FOLDERS_HEAD.len()..l.text.len() - 1].clone() }
+
+/// Anhang einer Nachricht.
+pub fn email_attachment(user: str, mailbox: str, uid: str, part: str) -> Entry needs { Scope } fails { federwerk.web.HttpError } {
+    let c = read_conf(user) ?? fail err(409, "IServ ist nicht verbunden.")
+    resolve_mail(mut c)
+    let folder = if mailbox.is_empty() { "INBOX" } else { mailbox.clone() }
+    let good = part.len() >= 1 && part.len() <= 120
+    for i in 0..part.len() { if !is_name(part.byte(i)) && part.byte(i) != '.' { good = false } }
+    if !is_mailbox_path(folder) || !is_digits(uid) || uid.len() > 20 || !good { fail err(400, "Ungültiger E-Mail-Anhang.") }
+    let r = fetch(Call {
+        url: "${c.server}/iserv/mail/api/v2/account/${enc_uri(mail_account(c))}/mailbox/${b64url(folder)}/message/$uid/part/${enc_uri(part)}", timeout_ms: 20_000, limit: DOC_LIMIT,
+        headers: [("Cookie", c.cookie.clone()), ("Accept", "application/octet-stream"), ("X-ISERV-CSRF-PROTECTION", "yes pls")],
+    })
+    if !r.ok() { fail outage("IServ-E-Mail-Anhang konnte nicht geladen werden.", r) }
+    let (mime, name) = (r.mime(), disposition_name(r.header("Content-Disposition")))
+    let bytes = bounded(r, "E-Mail-Anhang ist größer als 25 MB.")?
+    if bytes.is_empty() { fail err(413, "E-Mail-Anhang ist leer oder größer als 25 MB.") }
+    Entry { body: bytes, mime, name }
+}
+priv fn is_mailbox_path(s: str) -> bool { federwerk.web.len16(s) <= 300 && !s.contains("\r") && !s.contains("\n") && !s.contains("\0") }
+
+/// Dateiname aus `Content-Disposition`, auf ASCII gebracht:
+/// `/filename\*?=(?:UTF-8''|")?([^";]+)/i`.
+priv fn disposition_name(header: str) -> str {
+    let at: u64 = 0
+    let raw: Option<str> = .None
+    while ci_find(header, "filename", at) is .Some(p) {
+        at = p + 1
+        let i = p + 8
+        if i < header.len() && header.byte(i) == '*' { i += 1 }
+        if i >= header.len() || header.byte(i) != '=' { continue }
+        i += 1
+        let from = if ci_at(header, i, "UTF-8''") { i + 7 } else if i < header.len() && header.byte(i) == '"' { i + 1 } else { i }
+        // Folgt auf `UTF-8''` nichts, gehoert es nach den Regeln des Ausdrucks zum Namen.
+        for start in [from, i] {
+            let end = start
+            while end < header.len() && header.byte(end) != '"' && header.byte(end) != ';' { end += 1 }
+            if end > start { raw = .Some(header[start..end].clone()); break }
+        }
+        if raw is .Some(_) { break }
+    }
+    let name = match raw { .Some(x) => dec_uri(js_trim(x)) ?? "IServ-Anhang", .None => "IServ-Anhang" }
+    federwerk.web.slice16(ascii_name(name), 200)
+}
+
+// Versand
+
+priv struct Recipient { header: str, address: str }
+
+/// `Name<a@b>` und `a@b`; der Hostname geht als kleingeschriebenes ASCII hinaus.
+priv fn recipient(raw: str) -> Recipient {
+    let text = js_trim(raw)
+    let open = text.find("<") ?? std.u64.MAX
+    if open != std.u64.MAX && text.ends_with(">") && open + 1 < text.len() - 1 {
+        let bare = text[open + 1..text.len() - 1].clone()
+        let address = ascii_host(bare)
+        let label = text[0..open].clone()
+        let name = js_trim(label).replace("\"", "")
+        return Recipient { header: if name.is_empty() { address.clone() } else { "${encoded_word(name)} <$address>" }, address }
+    }
+    let address = ascii_host(text)
+    Recipient { header: address.clone(), address }
+}
+priv fn ascii_host(address: str) -> str {
+    let at = std.text.rfind(address, "@") ?? return address.clone()
+    let host = address[at + 1..address.len()].clone()
+    if std.text.is_ascii(host) { return "${address[0..at]}@${std.text.ascii_lower_str(host)}" }
+    let ascii = std.url.domain_to_ascii(host) catch { _ => return address.clone() }
+    "${address[0..at]}@$ascii"
+}
+
+/// Kopfzeilentext: ASCII bleibt, alles andere wird RFC-2047-kodiert. Zeilenumbrueche
+/// duerfen keine weiteren Kopfzeilen erzeugen.
+priv fn encoded_word(raw: str) -> str {
+    let text = raw.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("\0", "")
+    let plain = std.text.is_ascii(text) && !text.contains("=?") && text.len() <= 200
+    for i in 0..text.len() { if text.byte(i) < 0x20 || text.byte(i) == 0x7f { plain = false } }
+    if plain { return text }
+    let words: Vec<str> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let to = std.text.floor_char_boundary(text, std.num.min(text.len(), from + 45))
+        words.push("=?UTF-8?B?${b64(text[from..to])}?=")
+        from = to
+    }
+    std.text.join(words, "\r\n ")
+}
+
+/// Quoted-Printable mit CRLF-Zeilen von hoechstens 76 Zeichen.
+priv fn push_quoted(mut out: std.bytes.Bytes, text: str) {
+    let hex = "0123456789ABCDEF"
+    let lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for l in 0..lines.len() {
+        let line = lines[l].clone()
+        let used: u64 = 0
+        for i in 0..line.len() {
+            let b = line.byte(i)
+            let last = i + 1 == line.len()
+            let raw = (b > 32 && b < 127 && b != '=') || ((b == ' ' || b == '\t') && !last)
+            let need: u64 = if raw { 1 } else { 3 }
+            if used + need > 75 {
+                out.push_str("=\r\n")
+                used = 0
+            }
+            if raw { out.push_byte(b) } else {
+                out.push_byte('=')
+                out.push_byte(hex.byte((b >> 4).to_u64()))
+                out.push_byte(hex.byte((b & 15).to_u64()))
+            }
+            used += need
+        }
+        if l + 1 < lines.len() { out.push_str("\r\n") }
+    }
+}
+
+priv fn push_base64_lines(mut out: std.bytes.Bytes, data: [u8]) {
+    let at: u64 = 0
+    while at < data.len() {
+        let to = std.num.min(data.len(), at + 57)
+        out.push_str(b64(data[at..to]))
+        out.push_str("\r\n")
+        at = to
+    }
+}
+
+priv fn push_file(mut out: std.bytes.Bytes, f: Attachment) {
+    out.push_str("Content-Type: ${f.mime}; name=\"${f.name}\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"${f.name}\"\r\n\r\n")
+    push_base64_lines(mut out, f.data)
+}
+
+/// Setzt die ganze Nachricht zusammen.
+priv fn mime_message(sender: str, to: str, subject: str, text: str, file: Option<Attachment>, stamp: str, id: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 2048 + (match file { .Some(f) => f.data.len() / 57 * 78 + 100, .None => 0 }))
+    out.push_str("From: $sender\r\nTo: $to\r\nSubject: ${encoded_word(subject)}\r\nMessage-ID: <$id@${after_at(sender)}>\r\nDate: $stamp\r\nMIME-Version: 1.0\r\n")
+    let body = "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
+    match file {
+        .None => {
+            out.push_str(body)
+            push_quoted(mut out, text)
+            out.push_str("\r\n")
+        },
+        .Some(f) if text.is_empty() => push_file(mut out, f),
+        .Some(f) => {
+            let mark = "--_fw-$id"
+            out.push_str("Content-Type: multipart/mixed; boundary=\"_fw-$id\"\r\n\r\n$mark\r\n$body")
+            push_quoted(mut out, text)
+            out.push_str("\r\n$mark\r\n")
+            push_file(mut out, f)
+            out.push_str("$mark--\r\n")
+        },
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `Tue, 29 Dec 2026 21:03:04 +0000`.
+priv fn mail_date() -> str needs { std.sys.Clock } {
+    let t = std.time.utc(std.sys.Clock.wall())
+    let day = std.time.format_civil(t, "%d")
+    let year = std.time.format_civil(t, "%Y")
+    let time = std.time.format_civil(t, "%H:%M:%S")
+    "${std.time.weekday_short(std.time.weekday(t.date))}, $day ${std.time.month_short(t.date.month)} $year $time +0000"
+}
+
+pub fn send_email(user: str, input: std.json.Value) -> str needs { Scope } fails { federwerk.web.HttpError } {
+    let c = read_conf(user) ?? fail err(409, "IServ-E-Mail ist nicht verbunden.")
+    if c.password.is_empty() { fail err(409, "IServ-E-Mail ist nicht verbunden.") }
+    let to = js_trim(federwerk.web.text(input, "to"))
+    let subject = js_trim(federwerk.web.text(input, "subject"))
+    let text = federwerk.web.text(input, "text")
+    let file = attachment_of(input)?
+    let list = to.replace(";", ",").split(",")
+    let good = !to.is_empty() && federwerk.web.len16(to) <= 2000
+    for x in list { if !is_address(js_trim(x), false) { good = false } }
+    if !good { fail err(400, "Bitte gültige Empfängeradressen angeben.") }
+    if subject.is_empty() || federwerk.web.len16(subject) > 500 || federwerk.web.len16(text) > 100_000 { fail err(400, "Betreff fehlt oder Nachricht ist zu lang.") }
+    resolve_mail(mut c)
+    let sender = mail_account(c)
+    let host = if c.smtp_host.is_empty() { "smtp.${after_at(sender)}" } else { c.smtp_host.clone() }
+    let port: i64 = if c.smtp_port == 587 { 587 } else { 465 }
+    let ips = check_host("https://$host")?
+    let addresses: Vec<str> = []
+    let headers: Vec<str> = []
+    for x in list {
+        let r = recipient(x)
+        addresses.push(r.address.clone())
+        headers.push(r.header.clone())
+    }
+    let from = ascii_host(sender)
+    let message = mime_message(from, std.text.join(headers, ",\r\n "), subject, text, file, mail_date(), federwerk.crypto.random_hex(16))
+    try {
+        federwerk.net.send_mail(federwerk.net.Mail {
+            url: "${if port == 465 { "smtps" } else { "smtp" }}://$host:$port", user: sender.clone(), password: c.password.clone(), from, to: addresses, message,
+            pin: if ips.is_empty() { "" } else { "$host:$port:$ips" }, timeout_ms: 120_000,
+        })?
+    } catch { e => fail federwerk.web.HttpError { status: 502, message: "IServ-E-Mail konnte nicht gesendet werden.", upstream: e.cause() } }
+    State.invalidate(user, ["email", "email-folders"])
+    "{\"sent\":true}"
+}
+
+test "MIME und Namen" {
+    assert encoded_word("Hallo") == "Hallo" && encoded_word("a\r\nBcc: x") == "a Bcc: x" && encoded_word("ü") == "=?UTF-8?B?w7w=?="
+    let q = std.bytes.Bytes.new()
+    push_quoted(mut q, "ü = x \nEnde.")
+    assert q.to_str()? == "=C3=BC =3D x=20\r\nEnde."
+    let long = std.bytes.Bytes.new()
+    push_quoted(mut long, std.text.repeat("a", 200))
+    for line in long.to_str()?.split("\r\n") { assert line.len() <= 76 }
+    assert recipient(" Ada<ada@x.de> ").header == "Ada <ada@x.de>" && recipient("a@b.de").address == "a@b.de"
+    assert disposition_name("attachment; filename*=UTF-8''%C3%9Cbung.pdf") == "U_bung.pdf"
+    assert disposition_name("inline; filename=\"a b.pdf\"; x") == "a b.pdf" && disposition_name("") == "IServ-Anhang"
+    assert is_mailbox("a@b") && !is_mailbox("a@b:c") && !is_mailbox("@b")
+}

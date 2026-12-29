@@ -4,7 +4,13 @@
 namespace federwerk.web
 
 /// Fachlicher Fehler mit HTTP-Status; `message` geht an den Client.
-pub struct HttpError { pub status: u16, pub message: str, pub code: str = "" }
+pub struct HttpError {
+    pub status: u16,
+    pub message: str,
+    pub code: str = "",
+    /// Ursache eines erwarteten Ausfalls beim Schulserver; `server` protokolliert ihn einzeilig.
+    pub upstream: str = "",
+}
 
 pub fn err(status: u16, message: str) -> HttpError { HttpError { status, message: message.clone() } }
 

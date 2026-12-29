@@ -19,9 +19,29 @@ pub fn Event.num(e: Event, key: str) -> Option<f64> {
     match e.data.get_view(key) { .Some(v) => v.as_f64(), .None => .None }
 }
 
+/// Elemente einer Liste, je als eigenes Ereignis lesbar; fehlende Listen sind leer.
+pub fn Event.rows(e: Event, key: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    let .Some(list) = e.data.get_view(key) else { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(v) { out.push(Event { msg: "", data: v.to_owned() }) }
+    }
+    out
+}
+
 /// Auftrag an den Browser: Name eines Handlers in `host/`, Argumente, Antwortnachricht.
 @derive(std.Json)
 pub struct Fx { pub run: str, pub args: std.json.Value, pub reply: str }
+
+/// Auftrag ohne Antwort mit fertigem Argument.
+pub fn tell(mut fx: Vec<Fx>, run: str, move args: std.json.Value) { fx.push(Fx { run: run.clone(), args, reply: "" }) }
+pub fn string(s: str) -> std.json.Value { .Str { value: s.clone() } }
+pub fn list(move items: Vec<std.json.Value>) -> std.json.Value { .List { items: items.items } }
+pub fn object(move pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs { o.push(p.0, p.1) }
+    o.finish()
+}
 
 pub trait Component {
     fn update(mut s: Self, e: Event, mut fx: Vec<Fx>)
@@ -29,19 +49,65 @@ pub trait Component {
 }
 
 /// Alle Bauteile. Neue hier eintragen; der Name steht in `host/dom.js` beim Einhaengen.
-pub enum Any { SyncStatus(federapp.sync_status.State) }
+pub enum Any {
+    SyncStatus(federapp.sync_status.State),
+    LiveDialog(federapp.live_view.Dialog),
+    LiveBar(federapp.live_view.Bar),
+    LiveCursors(federapp.live_view.Cursors),
+    P2pDialog(federapp.p2p_view.Dialog),
+    P2pSession(federapp.p2p.Session),
+    PresentScreen(federapp.present.Screen),
+    MdOutline(federapp.md_editor.Outline),
+    MdDocs(federapp.md_editor.Docs),
+    MdPage(federapp.md_editor.Page),
+    PresentControl(federapp.present.Control),
+}
 
 priv fn create(name: str) -> Option<Any> {
     match name {
         "sync-status" => .Some(.SyncStatus(federapp.sync_status.State {})),
+        "live-dialog" => .Some(.LiveDialog(federapp.live_view.Dialog {})),
+        "live-bar" => .Some(.LiveBar(federapp.live_view.Bar {})),
+        "live-cursors" => .Some(.LiveCursors(federapp.live_view.Cursors {})),
+        "p2p-dialog" => .Some(.P2pDialog(federapp.p2p_view.Dialog {})),
+        "p2p-session" => .Some(.P2pSession(federapp.p2p.Session {})),
+        "present-control" => .Some(.PresentControl(federapp.present.Control {})),
+        "present-screen" => .Some(.PresentScreen(federapp.present.Screen {})),
+        "md-page" => .Some(.MdPage(federapp.md_editor.Page {})),
+        "md-docs" => .Some(.MdDocs(federapp.md_editor.Docs {})),
+        "md-outline" => .Some(.MdOutline(federapp.md_editor.Outline {})),
         _ => .None,
     }
 }
 priv fn Any.update(move a: Any, e: Event, mut fx: Vec<Fx>) -> Any {
-    match move a { .SyncStatus(s) => { Component.update(mut s, e, mut fx); .SyncStatus(s) } }
+    match move a {
+        .SyncStatus(s) => { Component.update(mut s, e, mut fx); .SyncStatus(s) },
+        .LiveDialog(s) => { Component.update(mut s, e, mut fx); .LiveDialog(s) },
+        .LiveBar(s) => { Component.update(mut s, e, mut fx); .LiveBar(s) },
+        .LiveCursors(s) => { Component.update(mut s, e, mut fx); .LiveCursors(s) },
+        .P2pDialog(s) => { Component.update(mut s, e, mut fx); .P2pDialog(s) },
+        .P2pSession(s) => { Component.update(mut s, e, mut fx); .P2pSession(s) },
+        .PresentScreen(s) => { Component.update(mut s, e, mut fx); .PresentScreen(s) },
+        .MdOutline(s) => { Component.update(mut s, e, mut fx); .MdOutline(s) },
+        .MdDocs(s) => { Component.update(mut s, e, mut fx); .MdDocs(s) },
+        .MdPage(s) => { Component.update(mut s, e, mut fx); .MdPage(s) },
+        .PresentControl(s) => { Component.update(mut s, e, mut fx); .PresentControl(s) },
+    }
 }
 priv fn Any.view(a: Any) -> federapp.dom.Elem {
-    match a { .SyncStatus(s) => Component.view(s) }
+    match a {
+        .SyncStatus(s) => Component.view(s),
+        .LiveDialog(s) => Component.view(s),
+        .LiveBar(s) => Component.view(s),
+        .LiveCursors(s) => Component.view(s),
+        .P2pDialog(s) => Component.view(s),
+        .P2pSession(s) => Component.view(s),
+        .PresentScreen(s) => Component.view(s),
+        .MdOutline(s) => Component.view(s),
+        .MdDocs(s) => Component.view(s),
+        .MdPage(s) => Component.view(s),
+        .PresentControl(s) => Component.view(s),
+    }
 }
 
 /// `state` ist nur waehrend `update` leer.

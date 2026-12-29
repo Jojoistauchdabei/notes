@@ -1,0 +1,83 @@
+/// Dialog des P2P-Abgleichs: zwei Geraete, vier Codefelder, eine Statuszeile.
+namespace federapp.p2p_view
+
+pub struct Dialog {
+    open: bool = false,
+    status: str = "Bereit.",
+    offer_out: str = "",
+    offer_in: str = "",
+    answer_out: str = "",
+    answer_in: str = "",
+}
+
+priv fn t(s: str) -> federapp.dom.Node { federapp.dom.text(s) }
+priv fn el(tag: str, move attrs: Vec<(str, str)>, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el(tag, attrs, kids) }
+
+impl federapp.ui.Component for Dialog {
+    fn update(mut s: Dialog, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "open" => { s.open = true; s.status = "Bereit." },
+            "close" => s.open = false,
+            "status" => s.status = e.text("text"),
+            "offer-out" => s.offer_out = e.text("text"),
+            "answer-out" => s.answer_out = e.text("text"),
+            "offer-in" => s.offer_in = e.text("value"),
+            "answer-in" => s.answer_in = e.text("value"),
+            "backdrop" => if e.flag("self") { ask(mut fx, "close") },
+            "ask-close" => ask(mut fx, "close"),
+            "host" | "join" | "finish" | "copy-offer" | "copy-answer" => ask(mut fx, e.msg),
+            _ => {},
+        }
+    }
+
+    fn view(s: Dialog) -> federapp.dom.Elem {
+        federapp.dom.Elem {
+            tag: "div",
+            attrs: [("class", if s.open { "editor-overlay active" } else { "editor-overlay" })],
+            on: [("click", "backdrop")],
+            kids: [el("div", [("class", "editor-modal p2p-modal"), ("role", "dialog"), ("aria-modal", "true"), ("aria-label", "P2P-Sync")], [
+                el("div", [("class", "editor-header")], [
+                    el("div", [("class", "editor-header-title")], [t("📡 P2P-SYNC")]),
+                    el("button", [("type", "button"), ("class", "mini-button"), ("style", "font-size:14px;padding:2px 8px;line-height:1"), ("aria-label", "P2P-Sync schließen")], [t("✕")]).on("click", "ask-close"),
+                ]),
+                el("div", [("class", "p2p-body")], [
+                    el("p", [("class", "p2p-hint")], [t("Direkter Abgleich über WebRTC im lokalen Netzwerk. Beide Geräte müssen online und im selben Konto angemeldet sein. Beide Geräte tauschen Verbindungscodes aus. Es werden nur fehlende oder neuere Notizbücher und Ordner übernommen.")]),
+                    el("div", [("class", "p2p-grid")], [
+                        el("section", [], [
+                            el("h3", [], [t("Gerät A · Angebot")]),
+                            button("p2pHostBtn", "1. Verbindungscode erzeugen", "host"),
+                            shown("p2pOfferOut", "Offer-Code erscheint hier", s.offer_out),
+                            button("p2pCopyOffer", "Offer kopieren", "copy-offer"),
+                            el("label", [], [t("Antwort-Code von Gerät B "), typed("p2pAnswerIn", "Hier Antwort-Code einfügen", s.answer_in, "answer-in")]),
+                            button("p2pFinishHost", "2. Verbinden & abgleichen", "finish"),
+                        ]),
+                        el("section", [], [
+                            el("h3", [], [t("Gerät B · Beitreten")]),
+                            el("label", [], [t("Offer-Code von Gerät A "), typed("p2pOfferIn", "Offer-Code hier einfügen", s.offer_in, "offer-in")]),
+                            button("p2pJoinBtn", "1. Beitreten & Antwort-Code erzeugen", "join"),
+                            shown("p2pAnswerOut", "Antwort-Code erscheint hier", s.answer_out),
+                            button("p2pCopyAnswer", "Antwort kopieren", "copy-answer"),
+                        ]),
+                    ]),
+                    el("div", [("id", "p2pStatus"), ("class", "p2p-status"), ("role", "status"), ("aria-live", "polite")], [t(s.status)]),
+                ]),
+                el("div", [("class", "editor-footer"), ("style", "justify-content:space-between")], [
+                    el("span", [("class", "p2p-hint")], [t("Der Server prüft die Anmeldung. Dokumente gehen direkt von Gerät zu Gerät.")]),
+                    el("button", [("type", "button"), ("class", "inactive")], [t("Schließen")]).on("click", "ask-close"),
+                ]),
+            ])],
+        }
+    }
+}
+priv fn ask(mut fx: Vec<federapp.ui.Fx>, what: str) {
+    fx.push(federapp.ui.Fx { run: "p2p-$what", args: .Null, reply: "" })
+}
+priv fn button(id: str, face: str, msg: str) -> federapp.dom.Node {
+    el("button", [("type", "button"), ("class", "mini-button"), ("id", id.clone())], [t(face)]).on("click", msg)
+}
+priv fn shown(id: str, hint: str, value: str) -> federapp.dom.Node {
+    el("textarea", [("id", id.clone()), ("rows", "3"), ("readonly", ""), ("placeholder", hint.clone()), ("value", value.clone())], [])
+}
+priv fn typed(id: str, hint: str, value: str, msg: str) -> federapp.dom.Node {
+    el("textarea", [("id", id.clone()), ("rows", "3"), ("placeholder", hint.clone()), ("value", value.clone())], []).on("input", msg)
+}

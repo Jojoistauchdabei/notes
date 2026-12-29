@@ -1,0 +1,19 @@
+/* Bausteine fuer den Sanitizer-Vergleich (Node und Browser). */
+(function () {
+  const tags = 'a b big blockquote br code del details div em font h1 h2 h3 h4 h5 h6 hr i img input ins li mark ol p pre s small span strike strong sub summary sup table tbody td tfoot th thead tr u ul script style iframe frame frameset object embed applet link meta base form svg math template noscript title head html body portal audio video source track canvas marquee dialog slot button select textarea x-y SCRIPT Img sVg LIN\u212A \u017Fcript constructor __proto__ tostring image picture animate foreignObject mglyph annotation-xml plaintext xmp noembed'.split(' ');
+  const attrs = 'class title style dir lang data-fold data-marker data-lang data-x data- href target rel src alt width height loading type checked disabled color face size colspan rowspan start value onclick ONERROR onx on id name srcset xlink:href action formaction srcdoc background poster HREF Style constructor __proto__ is contenteditable'.split(' ');
+  const url = ['http:', 'HTTPS:', 'https://a.de/', 'mailto:', 'tel:', 'blob:', 'ftp:', 'javascript:', 'JaVa', 'Script:', 'java\tscript:', 'java\nscript:', '\u0000', '\u0001', ' ', '\u00a0', '\u2028', '\ufeff', '\u200b', '#', '/', '?', ':', ';', ',', 'data:', 'data:image/png;', 'data:image/svg+xml,', 'DATA:IMAGE/JPEG;', 'image/png,', 'data:text/html,', 'vbscript:', 'file:', 'x', 'ä', '😀', '&#106;', '%6a', 'alert(1)', '\\', '//', 'x-icon', '+', '.', '-'];
+  const style = ['color', 'COLOR', 'background-color', 'background', 'font-size', 'position', 'text-align', 'margin-left', 'constructor', ':', ':', ':', ';', ';', ' ', 'red', '#fff', '12px', 'url(', 'URL(x)', 'expression(', 'javascript:', '@import', '\\', '"Arial"', "'x'", '\n', '\t', '\u00a0', '/*', '*/', '!important', 'ä', 'rgb(1,2,3)', '}', '<'];
+  const name = ['a', 'B', 'ab_c', 'x-1', ' ', 'ä', '"', '\n', '.', 'md-marker', 'on', 'data-', 'class'];
+  const vals = ['', 'x', 'checkbox', 'CheckBox', 'text', '_blank', '_top', '12', ' 7 ', '123456', '-1', '1e3', 'closed', 'a b', 'a"b', 'noopener'];
+  const ent = (s) => s.replace(/&(?!#)/g, '&amp;').replace(/"/g, '&quot;');
+  const html = ['<', '>', '"', "'", '&', '&lt;', '&#60;', 'Text', 'ä😀', ' ', '\n', '\0', '<!--', '-->', '<![CDATA[', ']]>', '<!doctype x>', '</', '/>', '<p', ' onclick=x', " href='javascript:y'", ' src="data:image/png;base64,A"', '<script>alert(1)</script>', '< script >', '</ script >', '<style>x{}</style>', '<svg><script>x</script></svg>', '<svg><a xlink:href="javascript:1">k</a></svg>', '<math><mtext><img src=x onerror=y></mtext></math>', '<noscript><p title="</noscript><img src=x onerror=y>">', '<template><b onclick=x>t</b></template>', '<form><input name=attributes><input type=checkbox></form>', '<table><tr><td><b>c</td>', '<title><b>', '<textarea><img src=x onerror=y>', '<select><option>o', '<img src=x onerror=alert(1)>', '<img src="javascript:x" alt=q>', '<a href="java&#10;script:x" target=_blank>', '<a href="#x" target="_top" rel="q">', '<input type=checkbox checked onclick=x>', '<input>', '<input type="text" value="q">', '<ol start=" 3 " type=a>', '<li value=x>'];
+  for (const t of tags) { html.push('<' + t + '>', '</' + t + '>'); }
+  for (let i = 0; i < 400; i++) {
+    const t = tags[(i * 7) % tags.length]; let s = '<' + t;
+    for (let k = i % 4; k >= 0; k--) { const a = attrs[(i * 5 + k * 11) % attrs.length]; const v = /href|src/i.test(a) ? url[(i * 3) % url.length] + url[(i * 13 + 5) % url.length] : /style/i.test(a) ? 'color:red;' + style[i % style.length] + ':' + style[(i * 3) % style.length] : vals[(i * 5) % vals.length]; s += ' ' + a + (i % 9 ? '="' + ent(v) + '"' : ''); }
+    html.push(s + '>');
+  }
+  const api = { tags, attrs, url, style, name, html };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else globalThis.SanitizeCases = api;
+})();

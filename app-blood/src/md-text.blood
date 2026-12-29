@@ -1,0 +1,157 @@
+/// Gemeinsames des Markdown-Editors: Entities, Gliederung, Kennzahlen (wie `js/md-render.js`).
+namespace federapp.md_text
+
+priv const ENTITY: federapp.rx.Re = federapp.rx.compile("&(#x?[0-9a-fA-F]+|[a-zA-Z]+);", "g")
+
+/// Zahl hinter `&#`; `.None` = unlesbar oder ausserhalb von Unicode.
+priv fn code_point(body: str) -> Option<u32> {
+    let hex = body.starts_with("#x")
+    let from: u64 = if hex { 2 } else { 1 }
+    let v: u64 = 0
+    let i = from
+    while i < body.len() {
+        let c = std.text.ascii_lower(body.byte(i))
+        if !hex && c > '9' { break }
+        v = v * (if hex { 16 } else { 10 }) + (if c <= '9' { c - '0' } else { c - 'a' + 10 }).to_u64()
+        if v > 0x10FFFF { return .None }
+        i += 1
+    }
+    if i == from { .None } else { .Some(v.to_u32()) }
+}
+
+pub fn decode(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    ENTITY.replace_with(s, { m =>
+        let body = m.text(s, 1)
+        if body.starts_with("#") {
+            let c = code_point(body) ?? return m.text(s, 0)
+            let out: str = ""
+            std.text.push_scalar(mut out, if c >= 0xD800 && c < 0xE000 { 0xFFFD } else { c })
+            return out
+        }
+        match body {
+            "amp" => "&",
+            "lt" => "<",
+            "gt" => ">",
+            "quot" => "\"",
+            "apos" => "'",
+            "nbsp" => " ",
+            _ => m.text(s, 0),
+        }
+    })
+}
+
+priv const ODD: federapp.rx.Re = federapp.rx.compile("[^\\w\\u00c0-\\u1fff -]+", "g")
+priv const SPACE: federapp.rx.Re = federapp.rx.compile("\\s+", "g")
+
+/// Sprungmarke aus einem Titel.
+pub fn slug(s: str) -> str {
+    let t = federapp.text.lower_js(federapp.text.drop_tags(decode(s), ""))
+    let out = federapp.text.slice16(SPACE.replace(federapp.text.trim(ODD.replace(t, "")), "-"), 0, 60)
+    if out.is_empty() { "abschnitt" } else { out }
+}
+
+priv const WIKI: federapp.rx.Re = federapp.rx.compile("!?\\[\\[([^\\[\\]\\n|]+)(?:\\|([^\\[\\]\\n]+))?\\]\\]", "g")
+priv const IMAGE: federapp.rx.Re = federapp.rx.compile("!\\[([^\\]\\n]*)\\]\\([^)]*\\)", "g")
+priv const LINK: federapp.rx.Re = federapp.rx.compile("\\[([^\\]\\n]*)\\]\\([^)]*\\)", "g")
+priv const SIGNS: federapp.rx.Re = federapp.rx.compile("[`*_~=]{1,3}", "g")
+
+/// Reiner Text einer Markdown-Zeile.
+pub fn plain(s: str) -> str {
+    let t = WIKI.replace_with(s, { m => federapp.text.trim(m.text(s, if m.has(2) { 2 } else { 1 })) })
+    t = LINK.replace(IMAGE.replace(t, "$1"), "$1")
+    federapp.text.trim(SPACE.replace(SIGNS.replace(t, ""), " "))
+}
+
+@derive(std.Json)
+pub struct Heading { pub level: u64, pub text: str, pub id: str }
+
+priv const FENCE: federapp.rx.Re = federapp.rx.compile("^\\s*(`{3,}|~{3,})", "")
+priv const HEADING: federapp.rx.Re = federapp.rx.compile("^(#{1,6})\\s+(.*?)\\s*$", "")
+
+pub fn outline(src: str) -> Vec<Heading> {
+    let out: Vec<Heading> = []
+    let fenced = false
+    for line in src.split("\n") {
+        if FENCE.test(line) { fenced = !fenced; continue }
+        if fenced || !line.starts_with("#") { continue }
+        let .Some(m) = HEADING.find(line, 0) else { continue }
+        let text = plain(m.text(line, 2))
+        out.push(Heading { level: m.to(1), text: text.clone(), id: "h-${slug(text)}" })
+    }
+    out
+}
+
+pub fn title(src: str) -> str {
+    let heads = outline(src)
+    if !heads.is_empty() { return federapp.text.slice16(heads[0].text, 0, 80) }
+    for line in src.split("\n") {
+        if federapp.text.trim(line).is_empty() { continue }
+        let t = federapp.text.slice16(plain(line), 0, 80)
+        return if t.is_empty() { "Ohne Titel" } else { t }
+    }
+    "Ohne Titel"
+}
+
+@derive(std.Json, Copy)
+pub struct Stats { pub words: u64, pub chars: u64, pub charsNoSpace: u64, pub lines: u64, pub minutes: u64, pub headings: u64 }
+
+priv const S_BLOCK: federapp.rx.Re = federapp.rx.compile("```[\\s\\S]*?```", "g")
+priv const S_CODE: federapp.rx.Re = federapp.rx.compile("`[^`\\n]*`", "g")
+priv const S_WIKI: federapp.rx.Re = federapp.rx.compile("!?\\[\\[[^\\]\\n]*\\]\\]", "g")
+priv const S_LINK: federapp.rx.Re = federapp.rx.compile("!?\\[[^\\]\\n]*\\]\\([^)]*\\)", "g")
+priv const S_HEAD: federapp.rx.Re = federapp.rx.compile("^\\s{0,3}#{1,6}\\s+", "gm")
+priv const S_QUOTE: federapp.rx.Re = federapp.rx.compile("^\\s{0,3}>\\s?", "gm")
+priv const S_BULLET: federapp.rx.Re = federapp.rx.compile("^\\s*[-*+]\\s+", "gm")
+priv const S_NUMBER: federapp.rx.Re = federapp.rx.compile("^\\s*\\d{1,9}[.)]\\s+", "gm")
+priv const S_ROW: federapp.rx.Re = federapp.rx.compile("^\\s*\\|.*\\|\\s*$", "gm")
+priv const S_SIGN: federapp.rx.Re = federapp.rx.compile("[*_~=`|]", "g")
+
+/// Zeichen in UTF-16-Einheiten, wahlweise ohne Leerraum.
+priv fn count(s: str, spaces: bool) -> u64 {
+    if spaces { return federapp.text.units16(s, s.len()) }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let w = federapp.text.space(s, i)
+        if w > 0 { i += w; continue }
+        let k = federapp.text.width(s.byte(i))
+        n += if k == 4 { 2 } else { 1 }
+        i += k
+    }
+    n
+}
+
+priv fn words(s: str) -> u64 {
+    let n: u64 = 0
+    let inside = false
+    let i: u64 = 0
+    while i < s.len() {
+        let w = federapp.text.space(s, i)
+        if w > 0 { inside = false; i += w; continue }
+        if !inside { n += 1; inside = true }
+        i += federapp.text.width(s.byte(i))
+    }
+    n
+}
+
+pub fn stats(src: str) -> Stats {
+    let t = S_CODE.replace(S_BLOCK.replace(src, " "), " ")
+    t = S_LINK.replace(S_WIKI.replace(t, " "), " ")
+    t = S_QUOTE.replace(S_HEAD.replace(t, ""), "")
+    t = S_NUMBER.replace(S_BULLET.replace(t, ""), "")
+    t = S_SIGN.replace(S_ROW.replace(t, " "), " ")
+    let n = words(t)
+    Stats {
+        words: n, chars: count(src, true), charsNoSpace: count(src, false),
+        lines: if src.is_empty() { 0 } else { src.split("\n").len() },
+        minutes: std.num.max(1, (n + 100) / 200), headings: outline(src).len(),
+    }
+}
+
+test "Gliederung und Titel" {
+    let o = outline("# Über [[Ziel|das]] **Fette**\n```\n# nein\n```\n### b ")
+    assert o.len() == 2 && o[0].id == "h-über-das-fette" && o[1].level == 3
+    assert decode("&#x41;&amp;&#xZ;&foo;&#1114112;") == "A&&#xZ;&foo;&#1114112;"
+    assert title("\n \n**x** y") == "x y"
+}

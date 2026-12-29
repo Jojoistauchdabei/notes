@@ -1,0 +1,250 @@
+/// Abfragesprache der Bibliothekssuche, Verhalten wie `js/search.js`.
+namespace federapp.search
+
+// ---------- Text, Tags, Aufgaben ----------
+
+priv const SCRIPT: federapp.rx.Re = federapp.rx.compile("<script[\\s\\S]*?<\\/script>", "gi")
+priv const STYLE: federapp.rx.Re = federapp.rx.compile("<style[\\s\\S]*?<\\/style>", "gi")
+priv const APOS: federapp.rx.Re = federapp.rx.compile("&#x27;", "gi")
+
+pub fn strip(h: str) -> str {
+    let t = h.clone()
+    if t.contains("<") { t = federapp.text.drop_tags(STYLE.replace(SCRIPT.replace(t, " "), " "), " ") }
+    if t.contains("&") {
+        t = t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+        t = APOS.replace(t, "'").replace("&amp;", "&")
+    }
+    federapp.text.squeeze(t, true)
+}
+
+priv const HASHTAG: federapp.rx.Re = federapp.rx.compile("(^|\\s)#([\\w\\/-]+)", "g")
+pub fn tags(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.contains("#") { HASHTAG.each(s) { m => out.push(std.text.ascii_lower_str(m.text(s, 2))) } }
+    out
+}
+
+@derive(std.Json)
+pub struct TaskInput { pub htmls: Vec<str>, pub plain: str }
+@derive(std.Json)
+pub struct Tasks { pub todo: Vec<str>, pub done: Vec<str> }
+
+priv const CHECKBOX: federapp.rx.Re = federapp.rx.compile("<input[^>]*type=\"checkbox\"[^>]*>\\s*([^<]*)", "gi")
+priv const MARKER: federapp.rx.Re = federapp.rx.compile("data-marker=\"([ xX\\/])\"", "")
+priv const CHECKED: federapp.rx.Re = federapp.rx.compile("checked", "i")
+priv const TODO: federapp.rx.Re = federapp.rx.compile("-\\s*\\[\\s\\]\\s*(.*)$", "")
+priv const DONE: federapp.rx.Re = federapp.rx.compile("-\\s*\\[[xX]\\]\\s*(.*)$", "")
+
+/// `[/]` (halb) zaehlt weder als offen noch als erledigt.
+pub fn tasks(q: TaskInput) -> Tasks {
+    let todo: Vec<str> = []
+    let done: Vec<str> = []
+    for h in q.htmls {
+        if !h.contains("<") { continue }
+        CHECKBOX.each(h) { m =>
+            let whole = m.text(h, 0)
+            let label = federapp.text.trim(strip(m.text(h, 1)))
+            let state = match MARKER.find(whole, 0) {
+                .Some(k) => std.text.ascii_lower_str(k.text(whole, 1)),
+                .None => if CHECKED.test(whole) { "x" } else { " " },
+            }
+            if state == "x" { done.push(label) } else if state != "/" { todo.push(label) }
+        }
+    }
+    if q.plain.contains("[") {
+        for l in q.plain.split("\n") {
+            if !l.contains("[") { continue }
+            if TODO.find(l, 0) is .Some(m) { todo.push(federapp.text.trim(m.text(l, 1))); continue }
+            if DONE.find(l, 0) is .Some(m) { done.push(federapp.text.trim(m.text(l, 1))) }
+        }
+    }
+    Tasks { todo, done }
+}
+
+// ---------- Abfrage ----------
+
+@derive(std.Json)
+pub struct Term { pub field: str, pub value: str, pub phrase: bool, pub negated: bool }
+
+priv struct Token { text: str, negated: bool, phrase: bool, quoted: bool }
+
+/// Bis zum schliessenden `"`; fehlt es, gilt der Rest als Phrase.
+priv fn quoted(s: str, mut at: u64) -> str {
+    let end = s.find_from("\"", at) ?? s.len()
+    let part = s[at..end].clone()
+    at = if end < s.len() { end + 1 } else { end }
+    part
+}
+
+priv fn tokens(s: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let w = federapp.text.space(s, i)
+        if w > 0 { i += w; continue }
+        let negated = s.byte(i) == '-' && i + 1 < s.len() && federapp.text.space(s, i + 1) == 0
+        if negated { i += 1 }
+        if s.byte(i) == '"' {
+            i += 1
+            out.push(Token { text: quoted(s, mut i), negated, phrase: true, quoted: false })
+            continue
+        }
+        let text: str = ""
+        let q = false
+        while i < s.len() && federapp.text.space(s, i) == 0 {
+            if s.byte(i) == '"' { q = true; i += 1; text.push(quoted(s, mut i)); continue }
+            let n = federapp.text.width(s.byte(i))
+            text.push(s[i..i + n])
+            i += n
+        }
+        out.push(Token { text, negated, phrase: false, quoted: q })
+    }
+    out
+}
+
+priv const OPERATOR: federapp.rx.Re = federapp.rx.compile("^(file|path|tag|task-todo|task-done|task):([\\s\\S]*)$", "i")
+
+priv fn is_task(field: str) -> bool { field == "task" || field == "task-todo" || field == "task-done" }
+
+/// ODER-Gruppen aus UND-verknuepften Begriffen.
+pub fn parse(q: str) -> Vec<Vec<Term>> {
+    let groups: Vec<Vec<Term>> = []
+    let cur: Vec<Term> = []
+    for t in tokens(q) {
+        if !t.negated && !t.phrase && !t.quoted && t.text == "OR" {
+            if !cur.is_empty() { groups.push(std.mem.take(mut cur)) }
+            continue
+        }
+        let term = Term { field: "text", value: federapp.text.trim(t.text), phrase: t.phrase || t.quoted, negated: t.negated }
+        if !t.phrase {
+            if OPERATOR.find(t.text, 0) is .Some(m) {
+                term.field = std.text.ascii_lower_str(m.text(t.text, 1))
+                term.value = federapp.text.trim(m.text(t.text, 2))
+                term.phrase = t.quoted
+            }
+        }
+        // Ohne Wert fragt nur task: nach dem blossen Vorhandensein.
+        if (term.value.is_empty() || (term.field == "text" && term.value == "-")) && !is_task(term.field) { continue }
+        cur.push(term)
+    }
+    if !cur.is_empty() { groups.push(cur) }
+    groups
+}
+
+// ---------- Buch ----------
+
+@derive(std.Json)
+pub struct BookInput { pub title: str, pub pages: u64, pub htmls: Vec<str> }
+
+/// Aufbereiteter Text eines Buchs; liegt hinter einem Handle, damit jeder Tastendruck
+/// nur noch vergleicht.
+pub struct Corpus { priv title: str, priv file: str, priv text: str, priv tags: Vec<str>, priv todo: Vec<str>, priv done: Vec<str> }
+
+pub fn build(b: BookInput) -> Corpus {
+    let parts: Vec<str> = []
+    for h in b.htmls { parts.push(strip(h)) }
+    let plain = std.text.join(parts, "\n")
+    let file = "${b.title} "
+    for k in 1..=b.pages { file.push(if k == 1 { "seite $k" } else { " seite $k" }) }
+    let t = tasks(TaskInput { htmls: b.htmls.clone(), plain: plain.clone() })
+    let todo = [federapp.text.lower_js(x) for x in t.todo]
+    let done = [federapp.text.lower_js(x) for x in t.done]
+    Corpus {
+        title: federapp.text.lower_js(b.title), file: federapp.text.lower_js(file), text: federapp.text.lower_js(plain),
+        tags: tags("${b.title}\n$plain"), todo, done,
+    }
+}
+
+/// 0 = kein Platz mehr.
+pub fn open(b: BookInput) -> u64 { match std.hot.try_box_new(build(b)) { .Ok(h) => h, .Err(_) => 0 } }
+pub fn close(h: u64) { let _ = std.hot.try_box_drop<Corpus>(h) }
+
+priv const NON_WORD: federapp.rx.Re = federapp.rx.compile("[^a-z0-9äöüß]+", "g")
+priv fn words(low: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in NON_WORD.replace(low, "\n").split("\n") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}
+
+/// Anfang des Ganzen, oder jedes Wort ist Anfang eines Worts.
+priv fn prefix(hay: str, needle: str) -> bool {
+    if hay.starts_with(needle) { return true }
+    let nd = words(needle)
+    if nd.is_empty() { return hay.contains(needle) }
+    let hw = words(hay)
+    for w in nd {
+        let hit = for h in hw { if h.starts_with(w) { break true } } else { false }
+        if !hit { return false }
+    }
+    true
+}
+
+priv const HASHES: federapp.rx.Re = federapp.rx.compile("^#+", "")
+priv fn tag_hit(list: Vec<str>, value: str) -> bool {
+    let v = federapp.text.trim(HASHES.replace(value, ""))
+    if v.is_empty() { return true }
+    for t in list { if t.starts_with(v) { return true } }
+    false
+}
+
+priv fn any_contains(list: Vec<str>, needle: str) -> bool {
+    for x in list { if x.contains(needle) { return true } }
+    false
+}
+
+priv fn hit(c: Corpus, field: str, v: str) -> bool {
+    match field {
+        "file" | "path" => v.is_empty() || prefix(c.file, v),
+        "tag" => v.is_empty() || tag_hit(c.tags, v),
+        "task-todo" => any_contains(c.todo, v),
+        "task-done" => any_contains(c.done, v),
+        "task" => any_contains(c.todo, v) || any_contains(c.done, v),
+        _ => v.is_empty() || c.title.contains(v) || c.text.contains(v),
+    }
+}
+
+priv fn score(c: Corpus, t: Term, v: str) -> u64 {
+    if t.negated { return 0 }
+    let weight: u64 = if t.field == "file" || t.field == "path" { 10 } else if t.field == "tag" { 5 } else if is_task(t.field) { 3 } else { 0 }
+    if weight > 0 { return if hit(c, t.field, v) { weight } else { 0 } }
+    if v.is_empty() { return 0 }
+    let n: u64 = 0
+    if c.title.contains(v) { n += 10 }
+    if tag_hit(c.tags, v) { n += 5 }
+    if c.text.contains(v) { n += 1 }
+    n
+}
+
+@derive(std.Json)
+pub struct Ask { pub book: str, pub groups: Vec<Vec<Term>> }
+/// `known`: Handle war gueltig.
+@derive(std.Json, Copy)
+pub struct Answer { pub known: bool, pub hit: bool, pub score: u64 }
+
+pub fn ask(q: Ask) -> Answer {
+    let h = std.num.parse_u64(q.book) ?? 0
+    match std.hot.try_with_box<Corpus, Answer>(h, { c =>
+        let any = false
+        let total: u64 = 0
+        for g in q.groups {
+            let all = true
+            for t in g {
+                let v = federapp.text.lower_js(t.value)
+                if all && hit(c, t.field, v) == t.negated { all = false }
+                total += score(c, t, v)
+            }
+            if all { any = true }
+        }
+        Answer { known: true, hit: any, score: total }
+    }) { .Some(a) => a, .None => Answer { known: false, hit: false, score: 0 } }
+}
+
+test "Abfrage und Treffer" {
+    let g = parse("tag:x -\"a b\" OR task-todo:")
+    assert g.len() == 2 && g[0].len() == 2 && g[0][1].negated && g[1][0].field == "task-todo"
+    let h = open(BookInput { title: "Bio", pages: 2, htmls: ["<p>#x Zelle</p><input type=\"checkbox\"> lernen"] })
+    let a = ask(Ask { book: "$h", groups: parse("tag:x zelle task-todo:lern path:\"seite 2\"") })
+    assert a.known && a.hit && a.score == 19
+    close(h)
+    assert !ask(Ask { book: "$h", groups: [] }).known
+}

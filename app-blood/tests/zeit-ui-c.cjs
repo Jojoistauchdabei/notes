@@ -1,0 +1,20 @@
+/* Kosten je Ereignis an der Grenze. */
+const { page } = require('./fake-page.cjs'), B = require('../host/bridge.js');
+const t = (name, f, k = 2000) => { for (let i = 0; i < k; i++) f(i); const s = performance.now(); for (let i = 0; i < k; i++) f(i); console.log(name.padEnd(52), ((performance.now() - s) / k * 1000).toFixed(1), 'µs'); };
+const g = page(['liveOverlay', 'liveBar', 'x']);
+const peers = Array.from({ length: 10 }, (_, i) => ({ name: 'Gast ' + i, color: '#123456', initial: 'G', nx: 0.5, ny: 0.5 }));
+const bar = g.FederDom.mount(g.$('liveBar'), 'live-bar'), cur = g.FederDom.mount(g.$('x'), 'live-cursors'), dlg = g.FederDom.mount(g.$('liveOverlay'), 'live-dialog');
+t('Cursor-Ereignis, 10 Gaeste (Leiste + Cursor)', (i) => { peers[3].nx = (i % 100) / 100; bar.send('peers', { joined: true, me: 'x', peers }); cur.send('peers', { peers }); });
+t('Tippen im Live-Dialog', (i) => dlg.send('set-code', { value: 'x' + i }));
+const m = B.callText(500, 'p2p-session'), step = (msg, data) => JSON.parse(B.callText(501, JSON.stringify({ h: m, msg, data })));
+const print = 'a=fingerprint:sha-256 ' + Array(32).fill('AA').join(':'), yes = { ok: true, user: true, owner: '', claim: '', now: 0 }, C = 'c'.repeat(43);
+const say = (t, more) => step('message', { now: 1, t, id: 'b', value: C, v1: true, lists: true, chunks: 2000, ...more });
+step('open', { role: 'offer', local: print, remote: print }); step('issued', { challenge: C }); say('challenge'); step('confirmed', yes); say('ready'); step('paired', yes); say('hello'); step('checked', yes); say('bookStart'); step('checked', yes);
+let stored = 0, part = 0;
+t('P2P-Automat, ein Schritt je Textteil (24 KB)', () => { stored += say('chunk', { i: part++, text: true, len: 24000 }).fx.length; }, 1000);
+if (stored !== 2000) throw new Error('nur ' + stored + ' Teile angenommen');
+if (step('message', { now: 1, t: 'chunk', id: 'b', i: 0, text: true, len: 1 }).fx.length) throw new Error('Teil doppelt angenommen');
+const ctl = B.callText(500, 'present-control'), ids = Array.from({ length: 500 }, (_, i) => 'p' + i);
+B.callText(501, JSON.stringify({ h: ctl, msg: 'start', data: { mode: 'window', ids, start: 0, title: 'x' } }));
+t('Praesentieren: Seitenwechsel bei 500 Seiten', (i) => B.callText(501, JSON.stringify({ h: ctl, msg: 'page', data: { ids, start: 0, title: 'x', id: 'p' + (i % 500) } })));
+t('Praesentieren: Neuzeichnen ohne Aenderung', () => B.callText(501, JSON.stringify({ h: ctl, msg: 'canvas', data: { key: '' } })));

@@ -1,0 +1,161 @@
+/// Vorschlagssuche der Autokorrektur, Verhalten wie `js/autocorrect.js`.
+/// Rechtschreibmodell (nspell), Eingabefelder und Lernspeicher bleiben in der Huelle.
+namespace federapp.autocorrect
+
+/// Wortstaemme einer Sprache am Stueck; Laengen und Abstaende zaehlen wie in JS in UTF-16.
+priv struct Words { text: str, ends: Vec<u64>, units: Vec<u64>, fold: Vec<u16>, fold_ends: Vec<u64> }
+priv struct Lexicon { de: Words, en: Words, chat: Map<str, f64> }
+
+priv fn Words.new() -> Words { Words { text: "", ends: [], units: [], fold: [], fold_ends: [] } }
+
+priv fn Words.add(mut w: Words, word: str) {
+    w.text.push(word)
+    w.ends.push(w.text.len())
+    w.units.push(federapp.text.units16(word, word.len()))
+    for u in std.utf16.utf8_to_utf16(federapp.text.lower_js(word)) { w.fold.push(u) }
+    w.fold_ends.push(w.fold.len())
+}
+
+/// Leeres Woerterbuch, 0 = kein Platz.
+pub fn open() -> u64 { match std.hot.try_box_new(Lexicon { de: Words.new(), en: Words.new(), chat: Map.new() }) { .Ok(h) => h, .Err(_) => 0 } }
+pub fn close(h: u64) { let _ = std.hot.try_box_drop<Lexicon>(h) }
+
+/// Kopfzeile `handle sprache`, danach je Zeile ein Wort. In Stuecken aufrufbar.
+pub fn add(input: str) -> bool {
+    let head = input.find("\n") ?? return false
+    let sp = input.find(" ") ?? return false
+    if sp > head { return false }
+    let h = std.num.parse_u64(input[0..sp]) ?? 0
+    let german = input[sp + 1..head] == "de"
+    std.hot.try_with_box_mut<Lexicon, bool>(h, { mut l =>
+        let at = head + 1
+        while at < input.len() {
+            let end = input.find_from("\n", at) ?? input.len()
+            let word = input[at..end].clone()
+            if german { l.de.add(word) } else { l.en.add(word) }
+            at = end + 1
+        }
+        true
+    }) ?? false
+}
+
+@derive(std.Json)
+pub struct Row { pub word: str, pub count: f64 }
+@derive(std.Json)
+pub struct Chat { pub lexicon: str, pub rows: Vec<Row> }
+
+/// Haeufigkeiten aus eigenen Chats; liefert die Zahl verschiedener Woerter.
+pub fn chat(q: Chat) -> u64 {
+    std.hot.try_with_box_mut<Lexicon, u64>(std.num.parse_u64(q.lexicon) ?? 0, { mut l =>
+        for r in q.rows { l.chat.insert(federapp.text.lower_js(r.word), r.count) }
+        l.chat.len()
+    }) ?? 0
+}
+
+/// Abstand mit Vertauschung benachbarter Zeichen; ueber `limit` nur "groesser als limit".
+/// `rows` ist Arbeitsspeicher fuer drei Zeilen.
+priv fn distance(a: [u16], b: [u16], limit: u64, mut rows: Vec<u64>) -> u64 {
+    let w = b.len() + 1
+    if rows.len() < w * 3 { rows = Vec.filled<u64>(w * 3, 0) }
+    let before: u64 = 0
+    let prev = w
+    let cur = w * 2
+    for j in 0..w { rows[prev + j] = j }
+    // Eine Vertauschung greift zwei Zeilen zurueck: erst zwei zu grosse Zeilen beenden die Suche.
+    let last_low: u64 = 0
+    for i in 1..=a.len() {
+        rows[cur] = i
+        let low = i
+        for j in 1..w {
+            let same: u64 = if a[i - 1] == b[j - 1] { 0 } else { 1 }
+            let v = std.num.min(std.num.min(rows[cur + j - 1], rows[prev + j]) + 1, rows[prev + j - 1] + same)
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { v = std.num.min(v, rows[before + j - 2] + 1) }
+            rows[cur + j] = v
+            if v < low { low = v }
+        }
+        if low > limit && last_low > limit { return limit + 1 }
+        last_low = low
+        let t = before
+        before = prev
+        prev = cur
+        cur = t
+    }
+    rows[prev + b.len()]
+}
+
+priv struct Candidate { key: str, word: str, distance: u64, count: f64 }
+
+priv fn place(mut list: Vec<Candidate>, l: Lexicon, word: str, d: u64, overwrite: bool) {
+    let key = federapp.text.lower_js(word)
+    let count = l.chat.lookup(key) ?? 0.0
+    for i in 0..list.len() {
+        if list[i].key != key { continue }
+        if overwrite || d < list[i].distance { list[i] = Candidate { key, word: word.clone(), distance: d, count } }
+        return
+    }
+    list.push(Candidate { key, word: word.clone(), distance: d, count })
+}
+
+priv fn scan(mut list: Vec<Candidate>, l: Lexicon, w: Words, key: [u16], limit: u64, mut rows: Vec<u64>) {
+    let from: u64 = 0
+    for i in 0..w.ends.len() {
+        let to = w.fold_ends[i]
+        let n = w.units[i]
+        if n + limit >= key.len() && n <= key.len() + limit {
+            let d = distance(key, w.fold.view_of()[from..to], limit, mut rows)
+            if d > 0 && d <= limit { place(mut list, l, w.text[(if i == 0 { 0 } else { w.ends[i - 1] })..w.ends[i]].clone(), d, false) }
+        }
+        from = to
+    }
+}
+
+/// `models`: Vorschlaege der Rechtschreibmodelle, schon in deren Reihenfolge.
+@derive(std.Json)
+pub struct Ask { pub lexicon: str, pub word: str, pub de: bool, pub en: bool, pub models: Vec<Vec<str>> }
+
+/// Die drei naechsten Woerter; bei gleichem Abstand gewinnt das im Chat haeufigere.
+pub fn suggest(q: Ask) -> Vec<str> {
+    let key = std.utf16.utf8_to_utf16(federapp.text.lower_js(q.word))
+    let limit: u64 = if key.len() < 5 { 1 } else { 2 }
+    std.hot.try_with_box<Lexicon, Vec<str>>(std.num.parse_u64(q.lexicon) ?? 0, { l =>
+        let list: Vec<Candidate> = []
+        let rows: Vec<u64> = []
+        for m in q.models {
+            for i in 0..std.num.min(m.len(), 8) {
+                let d = distance(key, std.utf16.utf8_to_utf16(federapp.text.lower_js(m[i])), limit, mut rows)
+                if d > 0 && d <= limit { place(mut list, l, m[i], d, true) }
+            }
+        }
+        if q.de { scan(mut list, l, l.de, key, limit, mut rows) }
+        if q.en { scan(mut list, l, l.en, key, limit, mut rows) }
+        list.sort_by({ (a: Candidate, b: Candidate) -> Ordering =>
+            if a.distance != b.distance { a.distance.cmp(b.distance) } else if a.count > b.count { Ordering.Less } else if a.count < b.count { Ordering.Greater } else { Ordering.Equal }
+        })
+        list.truncate(3)
+        [c.word.clone() for c in list]
+    }) ?? []
+}
+
+@derive(std.Json)
+pub struct Learned { pub key: str, pub words: Vec<Row> }
+
+/// Selbst getippte Woerter mit hoechstens einem Fehler Abstand, haeufigste zuerst.
+pub fn learned(q: Learned) -> Vec<str> {
+    let key = std.utf16.utf8_to_utf16(q.key)
+    let rows: Vec<u64> = []
+    let hits: Vec<Row> = []
+    for r in q.words { if r.word != q.key && distance(key, std.utf16.utf8_to_utf16(r.word), 1, mut rows) <= 1 { hits.push(r.clone()) } }
+    hits.sort_by({ (a: Row, b: Row) -> Ordering => if a.count > b.count { Ordering.Less } else if a.count < b.count { Ordering.Greater } else { Ordering.Equal } })
+    hits.truncate(3)
+    [r.word.clone() for r in hits]
+}
+
+test "Vorschlaege" {
+    let h = open()
+    assert add("$h de\nTastatur\nTaste\nÄpfel") && add("$h en\nthe\nthen")
+    assert chat(Chat { lexicon: "$h", rows: [Row { word: "Then", count: 3.0 }] }) == 1
+    assert suggest(Ask { lexicon: "$h", word: "tatse", de: true, en: true, models: [] }) == ["Taste"]
+    assert suggest(Ask { lexicon: "$h", word: "Tehn", de: false, en: true, models: [["Tenn"]] }) == ["then", "Tenn"]
+    close(h)
+    assert !add("$h de\nx") && suggest(Ask { lexicon: "$h", word: "tatse", de: true, en: true, models: [] }).is_empty()
+}

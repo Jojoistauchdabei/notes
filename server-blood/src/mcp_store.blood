@@ -1,0 +1,141 @@
+/// Datenbankzugriffe des MCP; alle seine Schreibzugriffe laufen hier durch.
+///
+/// Regeln wie `server/docs.js`, ohne `expectedUpdatedAt`, das der MCP nie setzt. Schreibende
+/// Aufrufe gehoeren in `federwerk.db.atomic`.
+namespace federwerk.mcp_store
+
+/// Eine Zeile aus `docs`; `folder` leer = ohne Ordner.
+pub struct Doc { pub row: i64, pub id: str, pub title: str, pub folder: str, pub content: str, pub created: i64, pub updated: i64, pub live: bool }
+
+/// Tombstone der App oder Loeschtitel aelterer Clients.
+const LIVE: str = "(deleted_at IS NULL OR deleted_at = 0) AND title <> '(gelöscht)'"
+
+priv fn to_doc(mut r: federwerk.db.Row) -> Doc {
+    Doc { row: r.int(0), id: r.take_text(1), title: r.take_text(2), folder: r.take_text(3), content: r.take_text(4), created: r.int(5), updated: r.int(6), live: r.int(7) != 0 }
+}
+
+priv fn handle(user: str) -> federwerk.db.Handle needs { federwerk.db.Db } fails { federwerk.web.HttpError } {
+    federwerk.db.Db.docs(user) catch { e => fail federwerk.web.sql(e) }
+}
+priv fn all(user: str, sql: str, params: Vec<federwerk.db.Val>) -> Vec<federwerk.db.Row>
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    let d = handle(user)?
+    d.all(sql, params) catch { e => fail federwerk.web.sql(e) }
+}
+priv fn one(user: str, sql: str, params: Vec<federwerk.db.Val>) -> Option<federwerk.db.Row>
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    let d = handle(user)?
+    d.one(sql, params) catch { e => fail federwerk.web.sql(e) }
+}
+priv fn exec(user: str, sql: str, params: Vec<federwerk.db.Val>)
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    let d = handle(user)?
+    let _ = d.exec(sql, params) catch { e => fail federwerk.web.sql(e) }
+}
+
+pub fn get(user: str, id: str) -> Option<Doc> needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let r = one(user, "SELECT rowid, id, title, folder_id, content, created_at, updated_at, $LIVE FROM docs WHERE id = ?", [.Text(id.clone())])?
+    match move r { .Some(x) => .Some(to_doc(mut x)), .None => .None }
+}
+
+/// Das naechste lebende Dokument nach Zeile `after`. So liegt beim Durchsuchen immer nur ein
+/// Inhalt im Speicher; die Reihenfolge ist die von `SELECT ... FROM docs` in Node.
+pub fn next(user: str, after: i64) -> Option<Doc> needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let r = one(user, "SELECT rowid, id, title, folder_id, content, created_at, updated_at, 1 FROM docs WHERE rowid > ? AND $LIVE ORDER BY rowid LIMIT 1", [.Int(after)])?
+    match move r { .Some(x) => .Some(to_doc(mut x)), .None => .None }
+}
+
+/// Alle lebenden Dokumente ohne Inhalt.
+pub fn heads(user: str) -> Vec<Doc> needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let out: Vec<Doc> = []
+    let rows = all(user, "SELECT rowid, id, title, folder_id, '', created_at, updated_at, 1 FROM docs WHERE $LIVE ORDER BY rowid", [])?
+    for r in mut rows { out.push(to_doc(mut r)) }
+    out
+}
+
+priv fn null_if_empty(s: str) -> federwerk.db.Val { if s.is_empty() { .Null } else { .Text(s.clone()) } }
+
+/// Schreibt ein Dokument samt Dateiverweisen. Ein neuerer Stand in der Datenbank bleibt stehen.
+/// Derselbe Ablauf wie `federwerk.docs.upsert`, nur ohne den Umweg ueber Anfrage-JSON.
+pub fn upsert(user: str, id: str, title: [u8], folder: str, content: [u8])
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    federwerk.docs.check_id(id)?
+    if content.len() > 67_108_864 { fail federwerk.web.err(413, "Dokument zu gross (max. 67108864 Bytes).") }
+    if !folder.is_empty() { federwerk.docs.check_id(folder)? }
+    let now = federwerk.web.now_ms()
+    let prev = one(user, "SELECT created_at, updated_at FROM docs WHERE id = ?", [.Text(id.clone())])?
+    let created = now
+    if prev is .Some(p) {
+        if now < p.int(1) { return }
+        created = p.int(0)
+    }
+    let params: Vec<federwerk.db.Val> = [.Text(id.clone()), .Text(federwerk.mcp_js.to_str(federwerk.mcp_js.slice16(title, 0, 500))), null_if_empty(folder), .Int(created), .Int(now)]
+    let refs = federwerk.files.hashes(content)
+    let h = handle(user)?
+    try {
+        h.tx() {
+            h.exec_big("INSERT INTO docs (id, title, folder_id, created_at, updated_at, content) VALUES (?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title = excluded.title, folder_id = excluded.folder_id, content = excluded.content, updated_at = excluded.updated_at, deleted_at = NULL", params, content)?
+            if prev is .Some(_) || !refs.is_empty() { federwerk.files.set_refs(h, id, refs)? }
+        }?
+    } catch { e => fail federwerk.web.sql(e) }
+}
+
+/// Endgueltig loeschen.
+pub fn erase(user: str, id: str) needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    exec(user, "DELETE FROM file_refs WHERE doc_id = ?", [.Text(id.clone())])?
+    exec(user, "DELETE FROM docs WHERE id = ?", [.Text(id.clone())])?
+}
+/// Tombstone wie beim App-Sync.
+pub fn bury(user: str, id: str, now: i64) needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    exec(user, "UPDATE docs SET title = '(gelöscht)', content = '', folder_id = NULL, deleted_at = ?, updated_at = ? WHERE id = ?", [.Int(now), .Int(now), .Text(id.clone())])?
+    exec(user, "DELETE FROM file_refs WHERE doc_id = ?", [.Text(id.clone())])?
+}
+
+// Ordner
+
+pub struct Folder { pub id: str, pub name: str, pub parent: str, pub created: i64, pub updated: i64 }
+
+priv fn to_folder(mut r: federwerk.db.Row) -> Folder {
+    Folder { id: r.take_text(0), name: r.take_text(1), parent: r.take_text(2), created: r.int(3), updated: r.int(4) }
+}
+pub fn folder(user: str, id: str) -> Option<Folder> needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let r = one(user, "SELECT id, name, parent_id, created_at, updated_at FROM folders WHERE id = ? AND (deleted_at IS NULL OR deleted_at = 0)", [.Text(id.clone())])?
+    match move r { .Some(x) => .Some(to_folder(mut x)), .None => .None }
+}
+pub fn folders(user: str) -> Vec<Folder> needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let out: Vec<Folder> = []
+    let rows = all(user, "SELECT id, name, parent_id, created_at, updated_at FROM folders WHERE deleted_at IS NULL OR deleted_at = 0 ORDER BY updated_at ASC, id ASC", [])?
+    for r in mut rows { out.push(to_folder(mut r)) }
+    out
+}
+/// `false`, wenn die Datenbank schon einen neueren Stand hat.
+pub fn upsert_folder(user: str, id: str, name: str, parent: str) -> bool
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    federwerk.docs.check_id(id)?
+    let now = federwerk.web.now_ms()
+    let prev = one(user, "SELECT created_at, updated_at FROM folders WHERE id = ?", [.Text(id.clone())])?
+    let created = now
+    if prev is .Some(p) {
+        if now < p.int(1) { return false }
+        created = p.int(0)
+    }
+    if !parent.is_empty() { federwerk.docs.check_id(parent)? }
+    exec(user, "INSERT INTO folders (id, name, parent_id, created_at, updated_at, deleted_at) VALUES (?,?,?,?,?,NULL) ON CONFLICT(id) DO UPDATE SET name = excluded.name, parent_id = excluded.parent_id, updated_at = excluded.updated_at, deleted_at = excluded.deleted_at",
+        [.Text(id.clone()), .Text(federwerk.web.slice16(name, 300)), null_if_empty(parent), .Int(created), .Int(now)])?
+    true
+}
+/// Loescht den Ordner und haengt hoechstens `max` seiner Dokumente um; liefert deren Zahl.
+pub fn remove_folder(user: str, id: str, target: str, max: i64) -> i64
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let now = federwerk.web.now_ms()
+    let ids = all(user, "SELECT id FROM docs WHERE folder_id = ? AND $LIVE ORDER BY rowid LIMIT ?", [.Text(id.clone()), .Int(max)])?
+    for r in ids { exec(user, "UPDATE docs SET folder_id = ?, updated_at = ? WHERE id = ?", [null_if_empty(target), .Int(now), .Text(r.text(0))])? }
+    exec(user, "DELETE FROM folders WHERE id = ?", [.Text(id.clone())])?
+    ids.len().to_i64()
+}

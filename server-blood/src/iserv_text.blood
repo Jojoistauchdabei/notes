@@ -1,0 +1,736 @@
+/// Text- und HTML-Bausteine des IServ-Moduls. Die Vorlage zerlegt fremdes HTML/XML
+/// mit regulaeren Ausdruecken; hier stehen dieselben Treffer von Hand, in linearer Zeit.
+namespace federwerk.iserv
+
+/// `\s` in JavaScript.
+priv fn is_ws(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a)
+        || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+}
+
+/// Erste Stelle ab `from`, die kein Leerraum ist.
+priv fn skip_ws(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() {
+        let b = s.byte(at)
+        if b < 0x80 {
+            if !is_ws(b.to_u32()) { break }
+            at += 1
+        } else {
+            let d = std.text.decode_char(s, at)
+            if !is_ws(std.text.scalar_at(s, at)) { break }
+            at += std.num.max(1, d.len)
+        }
+    }
+    at
+}
+
+/// `String.prototype.trim`.
+pub fn js_trim(s: str) -> str {
+    let from = skip_ws(s, 0)
+    let end = from
+    let at = from
+    for c in s[from..s.len()].chars() {
+        at += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        if !is_ws(c) { end = at }
+    }
+    s[from..end].clone()
+}
+
+priv fn has_ws(s: str) -> bool {
+    for c in s.chars() { if is_ws(c) { return true } }
+    false
+}
+
+priv fn drop_ws(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() { if !is_ws(c) { out.push(std.text.from_scalar(c)) } }
+    out
+}
+
+priv fn one_of(s: str, options: Vec<str>) -> bool { options.contains(s) }
+
+priv fn is_digits(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    !s.is_empty()
+}
+
+priv fn is_word(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+priv fn is_name(b: u8) -> bool { is_word(b) || b == '-' }
+priv fn is_quote(b: u8) -> bool { b == '"' || b == '\'' }
+
+// Kodierungen
+
+/// `encodeURIComponent`.
+pub fn enc_uri(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_name(b) || b == '.' || b == '!' || b == '~' || b == '*' || b == '\'' || b == '(' || b == ')' { out.push_byte(b) } else { push_pct(mut out, b) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn push_pct(mut out: std.bytes.Bytes, b: u8) {
+    let digits = "0123456789ABCDEF"
+    out.push_byte('%')
+    out.push_byte(digits.byte((b >> 4).to_u64()))
+    out.push_byte(digits.byte((b & 15).to_u64()))
+}
+
+/// `decodeURIComponent`; `.None` statt `URIError`.
+pub fn dec_uri(s: str) -> Option<str> {
+    try { .Some(std.text.from_utf8(std.enc.percent_decode_bytes(s)?)?) } catch { _ => .None }
+}
+
+/// `new URLSearchParams(pairs).toString()`.
+pub fn form(pairs: Vec<(str, str)>) -> str {
+    let out = std.bytes.Bytes.new()
+    for p in pairs {
+        if !out.is_empty() { out.push_byte('&') }
+        push_form(mut out, p.0)
+        out.push_byte('=')
+        push_form(mut out, p.1)
+    }
+    out.to_str() ?? ""
+}
+priv fn push_form(mut out: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_name(b) || b == '.' || b == '*' { out.push_byte(b) } else if b == ' ' { out.push_byte('+') } else { push_pct(mut out, b) }
+    }
+}
+
+/// `URLSearchParams.set`: ersetzt den ersten Wert und entfernt weitere.
+priv fn set_field(mut fields: Vec<(str, str)>, name: str, value: str) {
+    let hit = false
+    let kept: Vec<(str, str)> = []
+    for f in fields {
+        if f.0 != name { kept.push((f.0.clone(), f.1.clone())) } else if !hit {
+            hit = true
+            kept.push((name.clone(), value.clone()))
+        }
+    }
+    if !hit { kept.push((name.clone(), value.clone())) }
+    fields = kept
+}
+
+pub fn b64(data: [u8]) -> str { std.enc.base64_str(data, .Standard) }
+pub fn b64url(data: [u8]) -> str { std.enc.base64_str(data, .UrlNoPad) }
+
+/// `Buffer.from(s, 'base64')`: beide Alphabete, Unbekanntes wird uebersprungen, `=` beendet.
+pub fn unb64(s: str) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(s.len() / 4 * 3 + 3)
+    let acc: u32 = 0
+    let bits: u32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let v: u32 = if b >= 'A' && b <= 'Z' { (b - 'A').to_u32() }
+            else if b >= 'a' && b <= 'z' { (b - 'a').to_u32() + 26 }
+            else if b >= '0' && b <= '9' { (b - '0').to_u32() + 52 }
+            else if b == '+' || b == '-' { 62 }
+            else if b == '/' || b == '_' { 63 }
+            else if b == '=' { break }
+            else { continue }
+        acc = ((acc << 6) | v) & 0xffffff
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push(((acc >> bits) & 255).to_u8())
+        }
+    }
+    out
+}
+
+/// `encodeURIComponent` und Trennzeichen fuer einen Pfad aus Segmenten.
+priv fn enc_path(segments: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for s in segments { out.push(enc_uri(s)) }
+    std.text.join(out, "/")
+}
+
+priv fn parts_of(value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in value.split("/") { if !s.is_empty() { out.push(s.clone()) } }
+    out
+}
+
+// JSON wie JSON.stringify(JSON.parse(x))
+
+pub fn jstr(s: str) -> str { std.json.encode(s) }
+
+/// Zahl in der Schreibweise von JavaScript.
+priv fn js_number(text: str) -> str {
+    let plain = text.len() <= 15 && (is_digits(text) || (text.starts_with("-") && text != "-0" && is_digits(text[1..text.len()])))
+    if plain { return text.clone() }
+    let x = std.num.parse_f64(text) ?? return "null"
+    if !std.f64.is_finite(x) { return "null" }
+    if x == 0.0 { return "0" }
+    // Kuerzeste Ziffernfolge aus std, neu gesetzt nach den Regeln von Number::toString.
+    let raw = std.json.encode(x)
+    let neg = raw.starts_with("-")
+    let digits: str = ""
+    let point: i64 = 0
+    let seen_dot = false
+    let exp: i64 = 0
+    let i: u64 = if neg { 1 } else { 0 }
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if c == 'e' || c == 'E' {
+            let from = if i + 1 < raw.len() && raw.byte(i + 1) == '+' { i + 2 } else { i + 1 }
+            exp = std.num.parse_i64(raw[from..raw.len()]) ?? 0
+            break
+        }
+        if c == '.' { seen_dot = true } else {
+            if digits.is_empty() && c == '0' { if seen_dot { point -= 1 } } else {
+                digits.push_byte(c)
+                if !seen_dot { point += 1 }
+            }
+        }
+        i += 1
+    }
+    let keep = digits.len()
+    while keep > 1 && digits.byte(keep - 1) == '0' { keep -= 1 }
+    digits = digits[0..keep].clone()
+    let n = point + exp
+    let k = digits.len().to_i64()
+    let out: str = if neg { "-" } else { "" }
+    if k <= n && n <= 21 {
+        out.push(digits)
+        out.push(std.text.repeat("0", (n - k).to_u64()))
+    } else if n > 0 && n <= 21 {
+        out.push(digits[0..n.to_u64()])
+        out.push(".")
+        out.push(digits[n.to_u64()..digits.len()])
+    } else if n > 0 - 6 && n <= 0 {
+        out.push("0.")
+        out.push(std.text.repeat("0", (0 - n).to_u64()))
+        out.push(digits)
+    } else {
+        out.push(digits[0..1])
+        if k > 1 {
+            out.push(".")
+            out.push(digits[1..digits.len()])
+        }
+        out.push(if n - 1 >= 0 { "e+" } else { "e-" })
+        out.push_i64(if n - 1 >= 0 { n - 1 } else { 1 - n })
+    }
+    out
+}
+
+/// Feldnamen wie `"17"`: JavaScript zaehlt sie zuerst und aufsteigend auf.
+priv fn index_key(k: str) -> Option<u64> {
+    if k.len() > 10 || !is_digits(k) || (k.len() > 1 && k.byte(0) == '0') { return .None }
+    let n = std.num.parse_u64(k) ?? return .None
+    if n < 4_294_967_295 { .Some(n) } else { .None }
+}
+
+/// Reihenfolge der Felder nach JavaScript: doppelte Namen behalten den ersten Platz
+/// und den letzten Wert. Liefert (Platz, Wertindex).
+priv fn key_order(v: std.json.Value) -> Vec<u64> {
+    let .Object { keys, values: _ } = v else { return [] }
+    let n = keys.len()
+    let sorted = Vec.with_capacity<u64>(n)
+    for i in 0..n { sorted.push(i) }
+    sorted.sort_by { a, b =>
+        let c = std.text.cmp(keys.get(a), keys.get(b))
+        if c is .Equal { a.cmp(b) } else { c }
+    }
+    // An jedem Platz steht der Index des gueltigen Werts; `n` heisst entfaellt.
+    let value_at = Vec.filled<u64>(n, n)
+    let i: u64 = 0
+    while i < n {
+        let j = i
+        while j + 1 < n && keys.get(sorted[j + 1]) == keys.get(sorted[i]) { j += 1 }
+        value_at[sorted[i]] = sorted[j]
+        i = j + 1
+    }
+    let numeric: Vec<(u64, u64)> = []
+    let out = Vec.with_capacity<u64>(n)
+    for p in 0..n {
+        if value_at[p] == n { continue }
+        if index_key(keys.get(p)) is .Some(num) { numeric.push((num, value_at[p])) }
+    }
+    numeric.sort_by { a, b => a.0.cmp(b.0) }
+    for x in numeric { out.push(x.1) }
+    for p in 0..n { if value_at[p] != n && index_key(keys.get(p)) is .None { out.push(value_at[p]) } }
+    out
+}
+
+priv fn push_json(mut out: str, v: std.json.Value) {
+    match v {
+        .Null => out.push("null"),
+        .Bool { value } => out.push(if value { "true" } else { "false" }),
+        .Number { value } => out.push(js_number(value.text)),
+        .Str { value } => out.push(jstr(value)),
+        .List { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                push_json(mut out, items.get(i))
+            }
+            out.push("]")
+        },
+        .Object { .. } => {
+            out.push("{")
+            push_fields(mut out, v, [])
+            out.push("}")
+        },
+    }
+}
+
+/// Felder ohne Klammern, ohne die in `skip` genannten.
+priv fn push_fields(mut out: str, v: std.json.Value, skip: Vec<str>) {
+    let .Object { keys, values } = v else { return }
+    let first = true
+    for i in key_order(v) {
+        if skip.contains(keys.get(i)) { continue }
+        if !first { out.push(",") }
+        first = false
+        out.push(jstr(keys.get(i)))
+        out.push(":")
+        push_json(mut out, values.get(i))
+    }
+}
+
+pub fn js_json(v: std.json.Value) -> str {
+    let out: str = ""
+    push_json(mut out, v)
+    out
+}
+
+/// `JSON.stringify({...v, [name]: value})` mit fertigem JSON als `value`.
+pub fn spread(v: std.json.Value, name: str, value: str) -> str {
+    let out: str = "{"
+    match v {
+        .List { items } => {
+            for i in 0..items.len() {
+                out.push("\"$i\":")
+                push_json(mut out, items.get(i))
+                out.push(",")
+            }
+            out.push("${jstr(name)}:$value}")
+            return out
+        },
+        .Object { keys, values } => {
+            // Ein vorhandenes Feld behaelt seinen Platz.
+            let done = false
+            let first = true
+            for i in key_order(v) {
+                if !first { out.push(",") }
+                first = false
+                out.push(jstr(keys.get(i)))
+                out.push(":")
+                if keys.get(i) == name {
+                    done = true
+                    out.push(value)
+                } else { push_json(mut out, values.get(i)) }
+            }
+            if !done {
+                if !first { out.push(",") }
+                out.push("${jstr(name)}:$value")
+            }
+        },
+        _ => {},
+    }
+    out.push("}")
+    out
+}
+
+/// `v[key]` als JSON, fehlend wird `null` (wie in einem Array-Literal).
+priv fn field_json(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => js_json(x), .None => "null" }
+}
+
+priv fn is_object(v: std.json.Value) -> bool { v is .Object { .. } || v is .List { .. } }
+
+// Suche
+
+/// ASCII ohne Gross-/Kleinschreibung an Stelle `at`.
+priv fn ci_at(s: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > s.len() { return false }
+    for i in 0..needle.len() {
+        if std.text.ascii_lower(s.byte(at + i)) != std.text.ascii_lower(needle.byte(i)) { return false }
+    }
+    true
+}
+priv fn ci_find(s: str, needle: str, from: u64) -> Option<u64> {
+    let first = std.text.ascii_lower(needle.byte(0))
+    let at = from
+    while at + needle.len() <= s.len() {
+        if std.text.ascii_lower(s.byte(at)) == first && ci_at(s, at, needle) { return .Some(at) }
+        at += 1
+    }
+    .None
+}
+priv fn ci_has(s: str, needle: str) -> bool { ci_find(s, needle, 0) is .Some(_) }
+
+/// Byteposition von `needle` in `d`, ab `from`.
+priv fn find_bytes(d: [u8], needle: [u8], from: u64) -> Option<u64> {
+    if needle.len() == 0 { return .None }
+    let at = from
+    while at + needle.len() <= d.len() {
+        if d[at] == needle[0] {
+            let same = true
+            for i in 1..needle.len() { if d[at + i] != needle[i] { same = false; break } }
+            if same { return .Some(at) }
+        }
+        at += 1
+    }
+    .None
+}
+
+/// Ein Treffer: `[from, to)` ist das Element-Innere, `at` der Beginn, `end` das Ende.
+@derive(Copy)
+priv struct Span { at: u64, from: u64, to: u64, end: u64 }
+
+/// Name hinter `<` (oder `</`), wahlweise mit Namensraum; liefert die Stelle danach.
+priv fn name_after(s: str, at: u64, name: str, ns: bool) -> Option<u64> {
+    if ci_at(s, at, name) { return .Some(at + name.len()) }
+    if !ns { return .None }
+    let i = at
+    while i < s.len() && is_name(s.byte(i)) { i += 1 }
+    if i == at || i >= s.len() || s.byte(i) != ':' || !ci_at(s, i + 1, name) { return .None }
+    .Some(i + 1 + name.len())
+}
+
+/// `<name\b[^>]*>` ab `from`: `from..to` reicht vom Namensende bis vor das `>`.
+priv fn tag(s: str, name: str, from: u64, ns: bool = false) -> Option<Span> {
+    let at = from
+    while at < s.len() {
+        at = std.text.find_from(s, "<", at) ?? return .None
+        if name_after(s, at + 1, name, ns) is .Some(after) {
+            if after >= s.len() || !is_word(s.byte(after)) {
+                let gt = std.text.find_from(s, ">", after) ?? return .None
+                return .Some(Span { at, from: after, to: gt, end: gt + 1 })
+            }
+        }
+        at += 1
+    }
+    .None
+}
+
+/// `<name\b[^>]*>([\s\S]*?)</name>`.
+priv fn element(s: str, name: str, from: u64, ns: bool = false) -> Option<Span> {
+    let open = tag(s, name, from, ns) ?? return .None
+    let at = open.end
+    while at < s.len() {
+        at = std.text.find_from(s, "</", at) ?? return .None
+        if name_after(s, at + 2, name, ns) is .Some(after) {
+            if after < s.len() && s.byte(after) == '>' { return .Some(Span { at: open.at, from: open.end, to: at, end: after + 1 }) }
+        }
+        at += 2
+    }
+    .None
+}
+
+priv fn tags(s: str, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while tag(s, name, at) is .Some(t) {
+        out.push(s[t.at..t.end].clone())
+        at = t.end
+    }
+    out
+}
+
+/// Inhalt des ersten Elements oder leer.
+priv fn inner(s: str, name: str) -> str {
+    match element(s, name, 0, true) { .Some(e) => s[e.from..e.to].clone(), .None => "" }
+}
+
+/// Stelle hinter `name\s*=\s*` bei `at`.
+priv fn after_eq(s: str, at: u64, name: str) -> Option<u64> {
+    if !ci_at(s, at, name) { return .None }
+    let i = skip_ws(s, at + name.len())
+    if i >= s.len() || s.byte(i) != '=' { return .None }
+    .Some(skip_ws(s, i + 1))
+}
+
+/// Wert in Anfuehrungszeichen an `at`; `empty` erlaubt den leeren Wert.
+priv fn quoted_at(s: str, at: u64, empty: bool) -> Option<str> {
+    if at >= s.len() || !is_quote(s.byte(at)) { return .None }
+    let i = at + 1
+    while i < s.len() && !is_quote(s.byte(i)) { i += 1 }
+    if i >= s.len() || (i == at + 1 && !empty) { return .None }
+    .Some(s[at + 1..i].clone())
+}
+
+/// `/\bname\s*=\s*["']([^"']+)["']/i`; `word: false` laesst das `\b` weg.
+priv fn attr(s: str, name: str, empty: bool = false, word: bool = true) -> Option<str> {
+    let at: u64 = 0
+    while ci_find(s, name, at) is .Some(p) {
+        if !word || p == 0 || !is_word(s.byte(p - 1)) {
+            if after_eq(s, p, name) is .Some(q) {
+                if quoted_at(s, q, empty) is .Some(v) { return .Some(v.clone()) }
+            }
+        }
+        at = p + 1
+    }
+    .None
+}
+
+/// `/name=["']literal["']/i`.
+priv fn has_name(html: str, literal: str) -> bool {
+    let at: u64 = 0
+    while ci_find(html, "name=", at) is .Some(p) {
+        let q = p + 5
+        if q < html.len() && is_quote(html.byte(q)) && ci_at(html, q + 1, literal) {
+            let e = q + 1 + literal.len()
+            if e < html.len() && is_quote(html.byte(e)) { return true }
+        }
+        at = p + 1
+    }
+    false
+}
+
+/// `/<form\b[^>]*action\s*=\s*["']([^"']+)["']/i`: `[^>]*` ist gierig, das letzte Vorkommen gewinnt.
+priv fn form_action(html: str) -> Option<str> {
+    let at: u64 = 0
+    while at < html.len() {
+        at = ci_find(html, "<form", at) ?? return .None
+        let after = at + 5
+        if after < html.len() && is_word(html.byte(after)) { at += 1; continue }
+        let limit = std.text.find_from(html, ">", after) ?? html.len()
+        let found: Option<str> = .None
+        let p = after
+        while ci_find(html, "action", p) is .Some(q) {
+            if q >= limit { break }
+            if after_eq(html, q, "action") is .Some(v) {
+                if quoted_at(html, v, false) is .Some(x) { found = .Some(x.clone()) }
+            }
+            p = q + 1
+        }
+        if found is .Some(_) { return found }
+        at += 1
+    }
+    .None
+}
+
+/// `/type=["']?file/i` in einem Tag.
+priv fn is_file_tag(t: str) -> bool {
+    let at: u64 = 0
+    while ci_find(t, "type=", at) is .Some(p) {
+        let q = if p + 5 < t.len() && is_quote(t.byte(p + 5)) { p + 6 } else { p + 5 }
+        if ci_at(t, q, "file") { return true }
+        at = p + 1
+    }
+    false
+}
+
+/// `/<input\b[^>]*type=["']?file/i` - braucht kein schliessendes `>`.
+priv fn has_file_input(html: str) -> bool {
+    let at: u64 = 0
+    while ci_find(html, "<input", at) is .Some(p) {
+        let after = p + 6
+        if after >= html.len() || !is_word(html.byte(after)) {
+            let end = std.text.find_from(html, ">", after) ?? html.len()
+            if is_file_tag(html[after..end]) { return true }
+        }
+        at = p + 1
+    }
+    false
+}
+
+/// Alle Formulare als (Attribute, Inhalt).
+priv fn forms(html: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    while element(html, "form", at) is .Some(e) {
+        let open = tag(html, "form", e.at) ?? break
+        out.push((html[open.from..open.to].clone(), html[e.from..e.to].clone()))
+        at = e.end
+    }
+    out
+}
+
+/// `/<input\b[^>]*type=["']?file[^>]*>/i`.
+priv fn file_tag(html: str) -> Option<str> {
+    let at: u64 = 0
+    while tag(html, "input", at) is .Some(t) {
+        if is_file_tag(html[t.from..t.to]) { return .Some(html[t.at..t.end].clone()) }
+        at = t.at + 1
+    }
+    .None
+}
+
+/// Stellen hinter jedem `\bname\s*=\s*`.
+priv fn assignments(t: str, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    while ci_find(t, name, at) is .Some(p) {
+        if p == 0 || !is_word(t.byte(p - 1)) { if after_eq(t, p, name) is .Some(q) { out.push(q) } }
+        at = p + 1
+    }
+    out
+}
+
+/// `/\btype\s*=\s*["']?([^\s"'>]+)/i`.
+priv fn type_of(t: str) -> Option<str> {
+    for q in assignments(t, "type") {
+        let from = if q < t.len() && is_quote(t.byte(q)) { q + 1 } else { q }
+        let end = from
+        while end < t.len() && !is_quote(t.byte(end)) && t.byte(end) != '>' && skip_ws(t, end) == end {
+            end = std.num.min(t.len(), end + std.text.scalar_len(t.byte(end)))
+        }
+        if end > from { return .Some(t[from..end].clone()) }
+    }
+    .None
+}
+
+/// `/\btype\s*=\s*["']?file/i`.
+priv fn is_type_file(t: str) -> bool {
+    for q in assignments(t, "type") {
+        if ci_at(t, if q < t.len() && is_quote(t.byte(q)) { q + 1 } else { q }, "file") { return true }
+    }
+    false
+}
+
+/// Heisst das Feld nach Kommentar, Text oder Nachricht?
+priv fn is_comment_field(t: str) -> bool {
+    for q in assignments(t, "name") {
+        let v = quoted_at(t, q, true) ?? continue
+        if ci_has(v, "comment") || ci_has(v, "text") || ci_has(v, "message") { return true }
+    }
+    false
+}
+
+/// Fehlermarken im Abgabeformular.
+priv fn has_form_error(html: str) -> bool {
+    if ci_has(html, "aria-invalid=\"true") || ci_has(html, "aria-invalid='true") { return true }
+    let at: u64 = 0
+    while ci_find(html, "class=", at) is .Some(p) {
+        at = p + 1
+        let q = p + 6
+        if q >= html.len() || !is_quote(html.byte(q)) { continue }
+        let end = q + 1
+        while end < html.len() && !is_quote(html.byte(end)) { end += 1 }
+        let v = html[q + 1..end].clone()
+        if ci_has(v, "alert-danger") || ci_has(v, "invalid-feedback") || ci_has(v, "has-error") { return true }
+    }
+    false
+}
+
+/// Entities wie die Vorlage aufloesen und stutzen.
+priv fn xml_text(s: str) -> str {
+    if !s.contains("&") { return js_trim(s) }
+    js_trim(s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"))
+}
+
+/// Ziel eines `<meta http-equiv="refresh">`, noch relativ.
+priv fn meta_refresh(html: str) -> Option<str> {
+    let at: u64 = 0
+    while tag(html, "meta", at) is .Some(t) {
+        let seg = html[t.at..t.end].clone()
+        at = t.end
+        let hit = false
+        let p: u64 = 5
+        while ci_find(seg, "http-equiv", p) is .Some(q) {
+            if after_eq(seg, q, "http-equiv") is .Some(v) {
+                let w = if v < seg.len() && is_quote(seg.byte(v)) { v + 1 } else { v }
+                if ci_at(seg, w, "refresh") { hit = true; break }
+            }
+            p = q + 1
+        }
+        if !hit { continue }
+        // Nur das erste passende Tag zaehlt, auch wenn darin kein Ziel steht.
+        let content = attr(seg, "content", false, false) ?? return .None
+        let from: u64 = 0
+        while ci_find(content, "url", from) is .Some(q) {
+            if after_eq(content, q, "url") is .Some(v) {
+                let rest = content[v..content.len()].clone()
+                // `\s*(.+)$` gibt bei leerem Rest ein Leerzeichen zurueck.
+                if rest.is_empty() && v > 0 && content.byte(v - 1) == ' ' { rest = " " }
+                if !rest.is_empty() && !has_newline(rest) {
+                    let a: u64 = if is_quote(rest.byte(0)) { 1 } else { 0 }
+                    let b = if rest.len() > a && is_quote(rest.byte(rest.len() - 1)) { rest.len() - 1 } else { rest.len() }
+                    return .Some(replace_ci(rest[a..b], "&amp;", "&"))
+                }
+            }
+            from = q + 1
+        }
+        return .None
+    }
+    .None
+}
+
+/// Zeilenenden, die `.` nicht trifft.
+priv fn has_newline(s: str) -> bool {
+    s.contains("\n") || s.contains("\r") || s.contains("\u{2028}") || s.contains("\u{2029}")
+}
+
+priv fn replace_ci(s: str, needle: str, to: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while ci_find(s, needle, at) is .Some(p) {
+        out.push(s[at..p])
+        out.push(to)
+        at = p + needle.len()
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+/// Formularfelder aus `<input>`, je Name der letzte Wert.
+priv fn form_fields(html: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for t in tags(html, "input") {
+        let name = attr(t, "name") ?? continue
+        set_field(mut out, name, attr(t, "value", true) ?? "")
+    }
+    out
+}
+
+/// `<script id="php-data">…</script>`.
+priv fn php_data(html: str) -> Option<str> {
+    let at: u64 = 0
+    while tag(html, "script", at) is .Some(t) {
+        let seg = html[t.from..t.to].clone()
+        let hit = false
+        let p: u64 = 0
+        while ci_find(seg, "id=", p) is .Some(q) {
+            let v = q + 3
+            if (q == 0 || !is_word(seg.byte(q - 1))) && v < seg.len() && is_quote(seg.byte(v)) && ci_at(seg, v + 1, "php-data") {
+                let e = v + 9
+                if e < seg.len() && is_quote(seg.byte(e)) { hit = true; break }
+            }
+            p = q + 1
+        }
+        if hit {
+            let close = ci_find(html, "</script>", t.end) ?? return .None
+            return .Some(html[t.end..close].clone())
+        }
+        at = t.at + 1
+    }
+    .None
+}
+
+test "JavaScript-Zahlen und Feldfolge" {
+    let v = std.json.Value.parse(r#"{"b":1.0,"10":1e3,"2":-0,"a":1e21,"b":[1.50,0.000001,1e-7,123456789012345678901,12345678901234567890123],"z":1e400,"t":true}"#)?
+    assert js_json(v) == r#"{"2":0,"10":1000,"b":[1.5,0.000001,1e-7,123456789012345680000,1.2345678901234568e+22],"a":1e+21,"z":null,"t":true}"#
+    assert spread(std.json.Value.parse(r#"{"m":1,"x":2}"#)?, "m", "[]") == r#"{"m":[],"x":2}"#
+    assert spread(std.json.Value.parse("[7]")?, "m", "1") == r#"{"0":7,"m":1}"#
+    assert spread(std.json.Value.parse("{}")?, "m", "1") == r#"{"m":1}"#
+}
+
+test "Kodierungen wie Node" {
+    assert enc_uri("a b/ü!'()*~&") == "a%20b%2F%C3%BC!'()*~%26"
+    assert dec_uri("%C3%BC%2f") == .Some("ü/") && dec_uri("%zz") is .None && dec_uri("%ff") is .None
+    assert form([("a b", "ü~*"), ("mailbox[]", "1&2")]) == "a+b=%C3%BC%7E*&mailbox%5B%5D=1%262"
+    assert unb64("aGVs bG8=") == std.bytes.of_str("hello") && unb64("_-8").len() == 2
+    assert js_trim("\u{feff} a b\u{a0}\n") == "a b" && js_trim("   ") == "" && js_trim("é") == "é"
+}
+
+test "HTML-Treffer" {
+    assert meta_refresh("<META content='0; URL=\"/a?x=1&amp;y=2' http-equiv = refresh>") is .None
+    assert meta_refresh("<meta http-equiv=\"refresh\" content=\"0; url=/a?x=1&amp;y=2\">") == .Some("/a?x=1&y=2")
+    assert form_action("<formx action='/no'><form class=x action='/eins' data-action='/zwei'>") == .Some("/zwei")
+    assert attr("<input data-name='x' name = \"y\">", "name") == .Some("x")
+    assert attr("<input value=''>", "value", true) == .Some("") && attr("<input value=''>", "value") is .None
+    assert has_file_input("<inputs type=file><input a type='FILE'") && !has_file_input("<input><b type=file>")
+    assert php_data("<script>x</script><script a id=\"php-data\">{\"a\":1}</SCRIPT>") == .Some("{\"a\":1}")
+    let xml = "<d:response a><d:propstat/><d:prop><x:displayname>A&amp;B</x:displayname></d:prop></d:response>"
+    let e = element(xml, "response", 0, true) ?? Span { at: 9, from: 9, to: 9, end: 9 }
+    assert e.at == 0 && e.end == xml.len()
+    assert xml_text(inner(inner(xml, "prop"), "displayname")) == "A&B"
+}

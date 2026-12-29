@@ -1,0 +1,255 @@
+/// Oberflaeche von Liveshare: Dialog, Leiste und fremde Cursor. Die Sitzung selbst haelt
+/// `host/liveshare.js`; Knoepfe werden zu Auftraegen `live-*`.
+namespace federapp.live_view
+
+priv fn t(s: str) -> federapp.dom.Node { federapp.dom.text(s) }
+priv fn el(tag: str, move attrs: Vec<(str, str)>, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el(tag, attrs, kids) }
+priv fn button(class: str, label: str, face: str, msg: str) -> federapp.dom.Node {
+    let attrs: Vec<(str, str)> = [("type", "button")]
+    if !class.is_empty() { attrs.push(("class", class.clone())) }
+    attrs.push(("aria-label", label.clone()))
+    el("button", attrs, [t(face)]).on("click", msg)
+}
+priv fn mode_label(mode: str) -> str { if mode == "edit" { "✎ Edit" } else { "👁 Lesen" } }
+
+struct Guest { id: str, text: str }
+
+pub struct Dialog {
+    open: bool = false,
+    join: bool = false,
+    msg: str = "",
+    books: Vec<(str, str)> = [],
+    book: str = "",
+    mode: str = "read",
+    expiry: str = "24",
+    guest: bool = false,
+    link: str = "",
+    meta: str = "",
+    guests: Vec<Guest> = [],
+    code: str = "",
+}
+
+impl federapp.ui.Component for Dialog {
+    fn update(mut s: Dialog, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "open" => { s.open = true; s.join = e.flag("join") },
+            "close" => s.open = false,
+            "backdrop" => if e.flag("self") { s.open = false },
+            "say" => s.msg = e.text("text"),
+            "link" => s.link = e.text("text"),
+            "code" => s.code = e.text("text"),
+            "books" => {
+                s.books = []
+                for b in e.rows("books") { s.books.push((b.text("id"), b.text("title"))) }
+                let first = if s.books.len() > 0 { s.books[0].0.clone() } else { "" }
+                s.book = if e.flag("hasCurrent") { e.text("current") } else { first }
+            },
+            "share" => {
+                s.meta = if !e.flag("active") { "Noch keine aktive Freigabe auf diesem Gerät." }
+                    else { "Aktiv: ${mode_label(e.text("mode"))}${if e.text("until").is_empty() { " · ohne Ablauf" } else { " · läuft ab ${e.text("until")}" }}" }
+            },
+            "guests" => {
+                s.guests = []
+                let now = e.num("now") ?? 0.0
+                for r in e.rows("rows") {
+                    if r.flag("revoked") || !((r.num("expires") ?? 0.0) > now) { continue }
+                    let title = r.text("title")
+                    let name: str = if title.is_empty() { "Notizbuch" } else { title }
+                    let how: str = if r.text("mode") == "edit" { "Bearbeiten" } else { "Lesen" }
+                    s.guests.push(Guest { id: r.text("id"), text: "$name · $how · ${r.text("until")} " })
+                }
+            },
+            "set-book" => s.book = e.text("value"),
+            "set-mode" => { s.mode = e.text("value"); ask(mut fx, "live-mode", s.mode) },
+            "set-expiry" => s.expiry = e.text("value"),
+            "set-guest" => s.guest = e.flag("checked"),
+            "set-code" => s.code = e.text("value"),
+            "tab-host" => ask(mut fx, "live-open", "host"),
+            "tab-join" => ask(mut fx, "live-open", "join"),
+            "select-link" => ask(mut fx, "live-select-link", ""),
+            "copy" => ask(mut fx, "live-copy", ""),
+            "host" => ask(mut fx, "live-host", ""),
+            "revoke" => ask(mut fx, "live-revoke", ""),
+            "leave" => ask(mut fx, "live-leave", ""),
+            "join" => ask(mut fx, "live-join", ""),
+            _ => {
+                if e.msg.starts_with("drop:") { ask(mut fx, "live-drop-guest", e.msg[5..e.msg.len()].clone()) }
+            },
+        }
+    }
+
+    fn view(s: Dialog) -> federapp.dom.Elem {
+        let tab: fn(bool) -> str = { on => if on { "mini-button picked" } else { "mini-button" } }
+        federapp.dom.Elem {
+            tag: "div",
+            attrs: [("class", if s.open { "editor-overlay active" } else { "editor-overlay" })],
+            on: [("click", "backdrop")],
+            kids: [el("div", [("class", "editor-modal"), ("style", "max-width:560px")], [
+                el("div", [("class", "editor-header")], [
+                    el("div", [("class", "editor-header-title")], [t("Zusammenarbeiten")]),
+                    el("button", [("type", "button"), ("class", "mini-button"), ("style", "font-size: 14px; padding: 2px 8px; line-height: 1;"), ("aria-label", "Zusammenarbeit schließen")], [t("✕")]).on("click", "close"),
+                ]),
+                el("div", [("class", "editor-toolbar"), ("role", "group"), ("aria-label", "Art der Zusammenarbeit")], [
+                    el("button", [("type", "button"), ("id", "liveTabHost"), ("class", tab(!s.join)), ("aria-label", "Seite hosten")], [t("🔴 Hosten")]).on("click", "tab-host"),
+                    el("button", [("type", "button"), ("id", "liveTabJoin"), ("class", tab(s.join)), ("aria-label", "Session beitreten")], [t("➕ Beitreten")]).on("click", "tab-join"),
+                ]),
+                host_pane(s),
+                join_pane(s),
+                el("div", [("class", "editor-footer"), ("style", "justify-content:flex-start")], [
+                    el("span", [("id", "liveMsg"), ("aria-live", "polite")], [t(s.msg)]),
+                ]),
+            ])],
+        }
+    }
+}
+priv fn ask(mut fx: Vec<federapp.ui.Fx>, run: str, arg: str) {
+    fx.push(federapp.ui.Fx { run: run.clone(), args: .Str { value: arg.clone() }, reply: "" })
+}
+
+priv fn option(value: str, label: str) -> federapp.dom.Node { el("option", [("value", value.clone())], [t(label)]).key(value) }
+
+priv fn host_pane(s: Dialog) -> federapp.dom.Node {
+    let books: Vec<federapp.dom.Node> = []
+    for b in s.books { books.push(option(b.0, b.1)) }
+    let guests: Vec<federapp.dom.Node> = []
+    if s.guests.len() > 0 {
+        guests.push(el("div", [], [t("Aktive Gastlinks (auch nach Neuladen widerrufbar):")]))
+        for g in s.guests {
+            guests.push(el("div", [], [
+                t(g.text),
+                el("button", [("type", "button"), ("class", "mini-button")], [t("Widerrufen")]).on("click", "drop:${g.id}"),
+            ]).key(g.id))
+        }
+    }
+    el("div", [("id", "liveHostPane"), ("class", "live-pane"), ("style", if s.join { "display:none" } else { "" })], [
+        el("p", [("class", "live-intro")], [t("Teile die aktuelle Notizbuchseite. Gäste können zusehen oder mitschreiben.")]),
+        el("label", [("class", "live-field")], [
+            t("Notizbuch "),
+            el("select", [("id", "liveBookSel"), ("aria-label", "Zu teilendes Buch"), ("value", s.book.clone())], books).on("change", "set-book"),
+        ]),
+        el("div", [("class", "live-settings-grid")], [
+            el("label", [("class", "live-field")], [
+                t("Zugriff "),
+                el("select", [("id", "liveMode"), ("aria-label", "Gastrechte"), ("value", s.mode.clone())], [
+                    option("read", "Nur ansehen"),
+                    option("edit", "Mitschreiben"),
+                ]).on("change", "set-mode"),
+            ]),
+            el("label", [("class", "live-field")], [
+                t("Link gültig für "),
+                el("select", [("id", "liveExpiry"), ("aria-label", "Ablauf der Freigabe"), ("value", s.expiry.clone())], [
+                    option("1", "1 Stunde"),
+                    option("24", "24 Stunden"),
+                    option("168", "7 Tage"),
+                    option("720", "30 Tage"),
+                    option("", "Nie"),
+                ]).on("change", "set-expiry"),
+            ]),
+        ]),
+        el("label", [("class", "live-guest-option")], [
+            el("input", [("type", "checkbox"), ("id", "liveAllowGuest"), ("checked", if s.guest { "true" } else { "false" })], []).on("change", "set-guest"),
+            t(" Gäste ohne Konto zulassen (maximal 7 Tage)"),
+        ]),
+        el("div", [("class", "live-linkrow")], [
+            el("input", [("type", "text"), ("id", "liveLink"), ("readonly", ""), ("placeholder", "Link erscheint nach dem Hosten …"), ("aria-label", "Share-Link"), ("value", s.link.clone())], []).on("click", "select-link"),
+            button("mini-button", "Share-Link kopieren", "Kopieren", "copy"),
+        ]),
+        el("div", [("id", "liveHostMeta"), ("class", "live-hint"), ("aria-live", "polite")], [t(s.meta)]),
+        el("div", [("class", "live-actions")], [
+            button("", "Freigabe starten", "🔴 Freigabe starten", "host"),
+            button("inactive", "Freigabe zurückziehen", "Zurückziehen", "revoke"),
+            button("inactive", "Live verlassen", "Verlassen", "leave"),
+        ]),
+        el("div", [("id", "liveGuestShares"), ("class", "live-hint")], guests),
+    ])
+}
+
+priv fn join_pane(s: Dialog) -> federapp.dom.Node {
+    el("div", [("id", "liveJoinPane"), ("class", "live-pane"), ("style", if s.join { "" } else { "display:none" })], [
+        el("div", [("style", "font-size:13px")], [t("Share-Link oder Code einfügen. Speziell freigegebene Gastlinks benötigen kein Konto.")]),
+        el("label", [], [
+            t("Share-Link oder Code "),
+            el("input", [("type", "text"), ("id", "liveCode"), ("autocomplete", "off"), ("placeholder", "https://…#share=s… oder Code"), ("aria-label", "Share-Code"), ("value", s.code.clone())], []).on("input", "set-code"),
+        ]),
+        el("div", [("style", "display:flex;gap:8px;flex-wrap:wrap")], [
+            button("", "Live-Session beitreten", "➕ Beitreten", "join"),
+        ]),
+    ])
+}
+
+/// Teilnehmer, sortiert von der Huelle (`localeCompare`).
+struct Peer { name: str, color: str, initial: str, x: Option<f64>, y: f64 }
+priv fn peers(e: federapp.ui.Event) -> Vec<Peer> {
+    let out: Vec<Peer> = []
+    for r in e.rows("peers") {
+        out.push(Peer { name: r.text("name"), color: css_color(r.text("color")), initial: r.text("initial"), x: r.num("nx"), y: r.num("ny") ?? 0.0 })
+    }
+    out
+}
+/// Fremde Farben landen im style-Attribut: nur, was eine Farbe sein kann.
+priv fn css_color(s: str) -> str {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '#' || c == '(' || c == ')' || c == ',' || c == '.' || c == '%' || c == ' '
+        if !ok { return "" }
+    }
+    if federapp.text.lower(s).contains("url") { "" } else { s.clone() }
+}
+
+pub struct Bar { joined: bool = false, me: str = "", peers: Vec<Peer> = [] }
+impl federapp.ui.Component for Bar {
+    fn update(mut s: Bar, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "peers" => { s.joined = e.flag("joined"); s.me = e.text("me"); s.peers = peers(e) },
+            "copy" => ask(mut fx, "live-copy", ""),
+            "leave" => ask(mut fx, "live-leave", ""),
+            _ => {},
+        }
+    }
+    fn view(s: Bar) -> federapp.dom.Elem {
+        if !s.joined { return federapp.dom.Elem { tag: "div", attrs: [("style", "display:none")] } }
+        let dots: Vec<federapp.dom.Node> = []
+        for p in s.peers { dots.push(el("span", [("class", "live-avatar"), ("title", p.name.clone()), ("style", "background:${p.color}")], [t(p.initial)])) }
+        dots.push(el("span", [("class", "live-avatar live-me"), ("title", s.me.clone())], [t("ich")]).key("ich"))
+        federapp.dom.Elem {
+            tag: "div",
+            attrs: [("style", "display:flex")],
+            kids: [
+                el("span", [("class", "live-dot")], []),
+                el("span", [], [t("Live · ${s.peers.len() + 1}")]),
+                el("span", [("class", "live-avatars")], dots),
+                el("button", [("class", "mini-button"), ("title", "Share-Link kopieren")], [t("🔗")]).on("click", "copy"),
+                el("button", [("class", "mini-button"), ("title", "Live verlassen")], [t("✕")]).on("click", "leave"),
+            ],
+        }
+    }
+}
+
+/// Nur Teilnehmer mit Cursor auf der gezeigten Seite; die Auswahl trifft die Huelle.
+pub struct Cursors { peers: Vec<Peer> = [] }
+priv fn percent(n: f64) -> str {
+    let c = if n > 1.0 { 1.0 } else if n > 0.0 { n } else { 0.0 }
+    std.json.encode(c * 100.0)
+}
+impl federapp.ui.Component for Cursors {
+    fn update(mut s: Cursors, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        if e.msg == "peers" { s.peers = peers(e) }
+    }
+    fn view(s: Cursors) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        for p in s.peers {
+            let .Some(x) = p.x else { continue }
+            kids.push(el("div", [("class", "live-cursor"), ("style", "left:${percent(x)}%;top:${percent(p.y)}%")], [
+                el("div", [("class", "live-cursor-dot"), ("style", "background:${p.color}")], []),
+                el("div", [("class", "live-cursor-name"), ("style", "background:${p.color}")], [t(p.name)]),
+            ]))
+        }
+        federapp.dom.Elem { tag: "div", attrs: [("class", "live-cursors"), ("aria-hidden", "true")], kids }
+    }
+}
+
+test "fremde Farbe kann kein CSS einschleusen" {
+    assert css_color("#c0392b") == "#c0392b" && css_color("rgb(1, 2, 3)") == "rgb(1, 2, 3)"
+    assert css_color("red;position:fixed").is_empty() && css_color("URL(x)").is_empty()
+    assert percent(2.0) == "100.0" && percent(-1.0) == "0.0"
+}

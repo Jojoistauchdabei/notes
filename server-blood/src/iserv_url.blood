@@ -1,0 +1,242 @@
+/// `new URL(x, base)` fuer http und https nach dem WHATWG-Verfahren. Herkunftspruefungen
+/// vergleichen damit dieselben Zeichenketten wie der Node-Server.
+namespace federwerk.iserv
+
+pub struct BadUrl {}
+
+pub struct Url {
+    pub scheme: str,
+    pub user: str = "",
+    pub pass: str = "",
+    /// Klein geschrieben, IPv6 in eckigen Klammern.
+    pub host: str = "",
+    /// Leer beim Standardport.
+    pub port: str = "",
+    pub path: str = "/",
+    pub query: Option<str> = .None,
+    pub hash: Option<str> = .None,
+}
+
+pub fn Url.origin(u: Url) -> str {
+    if u.scheme != "http" && u.scheme != "https" { return "null" }
+    "${u.scheme}://${u.host}${if u.port.is_empty() { "" } else { ":${u.port}" }}"
+}
+/// Mit fuehrendem `?`, leer ohne Inhalt.
+pub fn Url.search(u: Url) -> str {
+    match u.query { .Some(q) if !q.is_empty() => "?$q", _ => "" }
+}
+/// Ohne Fragment und Zugangsdaten - so geht die Adresse auf die Leitung.
+pub fn Url.wire(u: Url) -> str { "${u.origin()}${u.path}${match u.query { .Some(q) => "?$q", .None => "" }}" }
+
+priv enum Piece { Path, Query, Hash }
+
+priv fn escaped(b: u8, part: Piece) -> bool {
+    if b <= 0x20 || b >= 0x7f || b == '"' || b == '<' || b == '>' { return true }
+    match part {
+        .Path => b == '#' || b == '?' || b == '`' || b == '{' || b == '}' || b == '^',
+        .Query => b == '#' || b == '\'',
+        .Hash => b == '`',
+    }
+}
+priv fn pct(s: str, part: Piece) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if escaped(b, part) { push_pct(mut out, b) } else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn number_part(p: str) -> Option<u64> {
+    let (digits, radix): (str, u64) = if p.len() >= 2 && ci_at(p, 0, "0x") { (p[2..p.len()].clone(), 16) }
+        else if p.len() >= 2 && p.starts_with("0") { (p[1..p.len()].clone(), 8) } else { (p.clone(), 10) }
+    let n: u64 = 0
+    for i in 0..digits.len() {
+        let b = std.text.ascii_lower(digits.byte(i))
+        let d: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u64() + 10 } else { 99 }
+        if d >= radix { return .None }
+        if n < 0x1_0000_0000 { n = n * radix + d }
+    }
+    .Some(n)
+}
+
+/// `2130706433`, `0x7f.1` usw. werden zu vier Zahlen; andere Namen bleiben.
+priv fn ipv4(host: str) -> str fails { BadUrl } {
+    let parts = host.split(".")
+    if parts.len() > 1 && parts[parts.len() - 1].is_empty() { parts.truncate(parts.len() - 1) }
+    let last = parts[parts.len() - 1].clone()
+    let numeric = is_digits(last) || (ci_at(last, 0, "0x") && number_part(last) is .Some(_))
+    if !numeric { return host.clone() }
+    if parts.len() > 4 { fail BadUrl {} }
+    let ip: u64 = 0
+    for i in 0..parts.len() {
+        if parts[i].is_empty() { fail BadUrl {} }
+        let n = number_part(parts[i]) ?? fail BadUrl {}
+        if i + 1 < parts.len() {
+            if n > 255 { fail BadUrl {} }
+            ip += n << (8 * (3 - i))
+        } else {
+            if n >= (1u64 << (8 * (5 - parts.len()))) { fail BadUrl {} }
+            ip += n
+        }
+    }
+    "${ip >> 24}.${(ip >> 16) & 255}.${(ip >> 8) & 255}.${ip & 255}"
+}
+
+priv fn parse_host(raw: str) -> str fails { BadUrl } {
+    if raw.is_empty() { fail BadUrl {} }
+    if raw.starts_with("[") {
+        if !raw.ends_with("]") || raw.len() < 4 { fail BadUrl {} }
+        for i in 1..raw.len() - 1 {
+            let b = raw.byte(i)
+            if !std.text.is_ascii_hexdigit(b) && b != ':' && b != '.' { fail BadUrl {} }
+        }
+        return std.text.ascii_lower_str(raw)
+    }
+    let host: str = ""
+    std.enc.push_percent_decode_lossy(mut host, raw)
+    let ascii = std.text.is_ascii(host) && !ci_has(host, "xn--")
+    host = if ascii { std.text.ascii_lower_str(host) } else {
+        std.url.domain_to_ascii_with(host, std.url.IdnaOptions { verify_dns_length: false, check_hyphens: false }) catch { _ => fail BadUrl {} }
+    }
+    if host.is_empty() { fail BadUrl {} }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if b <= 0x20 || b >= 0x7f || "#/:<>?@[\\]^|%".contains(std.text.from_scalar(b.to_u32())) { fail BadUrl {} }
+    }
+    ipv4(host)?
+}
+
+priv fn is_slash(b: u8) -> bool { b == '/' || b == '\\' }
+
+/// Zerlegt `host[:port]/pfad?query#fragment`.
+priv fn from_authority(scheme: str, rest: str) -> Url fails { BadUrl } {
+    let end: u64 = 0
+    while end < rest.len() && !is_slash(rest.byte(end)) && rest.byte(end) != '?' && rest.byte(end) != '#' { end += 1 }
+    let auth = rest[0..end].clone()
+    let u = Url { scheme: scheme.clone() }
+    let at = std.text.rfind(auth, "@") ?? std.u64.MAX
+    if at != std.u64.MAX {
+        let cred = auth[0..at].clone()
+        let colon = cred.find(":") ?? cred.len()
+        u.user = pct(cred[0..colon], .Path)
+        if colon < cred.len() { u.pass = pct(cred[colon + 1..cred.len()], .Path) }
+        auth = auth[at + 1..auth.len()].clone()
+    }
+    let bracket = std.text.rfind(auth, "]") ?? 0
+    let colon = std.text.find_from(auth, ":", bracket) ?? auth.len()
+    let name = auth[0..colon].clone()
+    u.host = parse_host(name)?
+    if colon + 1 < auth.len() {
+        let digits = auth[colon + 1..auth.len()].clone()
+        if !is_digits(digits) { fail BadUrl {} }
+        let n = std.num.parse_u64(digits) catch { _ => fail BadUrl {} }
+        if n > 65535 { fail BadUrl {} }
+        if n != (if scheme == "https" { 443 } else { 80 }) { u.port = "$n" }
+    }
+    set_tail(mut u, [], rest[end..rest.len()])
+    u
+}
+
+/// Pfad, Query und Fragment; `base` sind die Segmente, an die angehaengt wird.
+priv fn set_tail(mut u: Url, move base: Vec<str>, tail: str) {
+    let hash_at = tail.find("#") ?? tail.len()
+    u.hash = if hash_at < tail.len() { .Some(pct(tail[hash_at + 1..tail.len()], .Hash)) } else { .None }
+    let query_at = tail[0..hash_at].find("?") ?? hash_at
+    u.query = if query_at < hash_at { .Some(pct(tail[query_at + 1..hash_at], .Query)) } else { .None }
+    let out = base
+    let from: u64 = if query_at > 0 && is_slash(tail.byte(0)) { 1 } else { 0 }
+    let start = from
+    let i = from
+    while i <= query_at {
+        if i == query_at || is_slash(tail.byte(i)) {
+            let last = i == query_at
+            let seg = tail[start..i].clone()
+            let plain = std.text.ascii_lower_str(seg).replace("%2e", ".")
+            if plain == ".." {
+                if !out.is_empty() { out.truncate(out.len() - 1) }
+                if last { out.push("") }
+            } else if plain == "." {
+                if last { out.push("") }
+            } else { out.push(pct(seg, .Path)) }
+            start = i + 1
+        }
+        i += 1
+    }
+    u.path = "/${std.text.join(out, "/")}"
+}
+
+priv fn scheme_len(s: str) -> u64 {
+    if s.is_empty() || !std.text.is_ascii_alpha(s.byte(0)) { return 0 }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == ':' { return i }
+        if !std.text.is_ascii_alnum(b) && b != '+' && b != '-' && b != '.' { return 0 }
+    }
+    0
+}
+
+priv fn skip_slashes(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && is_slash(s.byte(i)) { i += 1 }
+    s[i..s.len()].clone()
+}
+
+/// Andere Schemata kommen ohne Host zurueck; ihre Herkunft ist `null`.
+pub fn parse_url(input: str, base: Option<Url> = .None) -> Url fails { BadUrl } {
+    let from: u64 = 0
+    let to = input.len()
+    while from < to && input.byte(from) <= 0x20 { from += 1 }
+    while to > from && input.byte(to - 1) <= 0x20 { to -= 1 }
+    let cut = input[from..to].clone()
+    let s = cut.replace("\t", "").replace("\n", "").replace("\r", "")
+    let n = scheme_len(s)
+    if n > 0 {
+        let head = s[0..n].clone()
+        let scheme = std.text.ascii_lower_str(head)
+        let rest = s[n + 1..s.len()].clone()
+        if scheme != "http" && scheme != "https" { return Url { scheme, path: rest } }
+        let relative = match base { .Some(b) => b.scheme == scheme && !(rest.len() >= 2 && is_slash(rest.byte(0)) && is_slash(rest.byte(1))), .None => false }
+        // Der Sonderfall `https:pfad` verlangt echte Schraegstriche, sonst ist es ein Pfad.
+        if !relative || (rest.len() >= 2 && rest.byte(0) == '/' && rest.byte(1) == '/') { return from_authority(scheme, skip_slashes(rest))? }
+        s = rest
+    }
+    let .Some(b) = base else { fail BadUrl {} }
+    if b.host.is_empty() { fail BadUrl {} }
+    if s.len() >= 2 && is_slash(s.byte(0)) && is_slash(s.byte(1)) { return from_authority(b.scheme, skip_slashes(s))? }
+    let u = b.clone()
+    u.hash = .None
+    if s.is_empty() { return u }
+    let first = s.byte(0)
+    if first == '#' {
+        u.hash = .Some(pct(s[1..s.len()], .Hash))
+        return u
+    }
+    if first == '?' {
+        let path = u.path.clone()
+        set_tail(mut u, [], s)
+        u.path = path
+        return u
+    }
+    let segments: Vec<str> = []
+    if !is_slash(first) {
+        let own = b.path[1..b.path.len()].clone()
+        segments = own.split("/")
+        segments.truncate(segments.len() - 1)
+    }
+    set_tail(mut u, move segments, s)
+    u
+}
+
+test "Adressen wie new URL" {
+    let base = parse_url("https://School.example:443/iserv/a/b?x#y")?
+    assert base.origin() == "https://school.example" && base.path == "/iserv/a/b"
+    assert parse_url("../c?q='1'", .Some(base.clone()))?.wire() == "https://school.example/iserv/c?q=%271%27"
+    assert parse_url("//evil.example/x", .Some(base.clone()))?.origin() == "https://evil.example"
+    assert parse_url("/\\evil.example/x", .Some(base.clone()))?.origin() == "https://evil.example"
+    assert parse_url("/iserv/%2e%2E/./x", .Some(base.clone()))?.path == "/x"
+    assert parse_url("https://2130706433/")?.host == "127.0.0.1" && parse_url("http://0x7f.1")?.host == "127.0.0.1"
+    assert parse_url("javascript:alert(1)", .Some(base.clone()))?.origin() == "null"
+    assert parse_url("https://a:b@h/")?.user == "a" && parse_url("https://b\u{fc}cher.de")?.host == "xn--bcher-kva.de"
+    for bad in ["", "abc", "https://", "https://a b/", "http://1.2.3.256", "http://h:99999", "http://h:x"] { assert (try parse_url(bad)) is .Err(_) }
+}

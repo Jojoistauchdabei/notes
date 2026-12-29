@@ -1,0 +1,576 @@
+/// Volltextsuche, Suchsprache, Wikilinks und Wissensgraph des MCP.
+///
+/// Node laedt dafuer alle Dokumente auf einmal. Hier wandert ein Zeiger durch die Tabelle:
+/// ein Dokument lesen, auswerten, nur Treffer bzw. Verweise behalten. Ergebnis und
+/// Reihenfolge sind dieselben.
+namespace federwerk.mcp_search
+
+/// `max`-Klammer der Vorlage: `Math.min(Math.max(Number(limit) || 100, 1), 100)`.
+pub fn clamp_limit(raw: [u8]) -> f64 {
+    let v = if federwerk.mcp_js.is_missing(raw) { 100.0 } else { federwerk.mcp_js.number(raw) }
+    if std.f64.is_nan(v) || v == 0.0 { return 100.0 }
+    std.f64.min(std.f64.max(v, 1.0), 100.0)
+}
+
+priv fn has_dates(d: federwerk.mcp_store.Doc) -> bool {
+    (d.created == 0 || federwerk.mcp_js.iso(d.created) is .Some(_)) && (d.updated == 0 || federwerk.mcp_js.iso(d.updated) is .Some(_))
+}
+priv fn title_of(d: federwerk.mcp_store.Doc) -> str { if d.title.is_empty() { "Unbenannt" } else { d.title.clone() } }
+
+/// `text.indexOf(needle)` in UTF-16-Einheiten.
+priv fn index16(text: [u8], needle: [u8]) -> Option<u64> {
+    if needle.is_empty() { return .Some(0) }
+    let at = federwerk.mcp_js.find(text, 0, needle)
+    if at < text.len() { .Some(federwerk.mcp_js.len16(text[0..at])) } else { .None }
+}
+
+/// `snippetFor`; `text` hat schon zusammengezogenen Leerraum.
+priv fn snippet(text: [u8], tokens: [std.bytes.Bytes]) -> std.bytes.Bytes {
+    let flat = federwerk.mcp_js.trim(text)
+    if federwerk.mcp_js.len16(flat) <= 160 { return federwerk.mcp_js.of(flat) }
+    let low = federwerk.mcp_js.lower(text)
+    let hit: Option<u64> = .None
+    for t in tokens {
+        if index16(low, t) is .Some(at) { if hit is .Some(h) { hit = .Some(std.num.min(h, at)) } else { hit = .Some(at) } }
+    }
+    let out = std.bytes.Bytes.new()
+    let from: u64 = 0
+    if hit is .Some(at) {
+        from = at.saturating_sub(60)
+        if from > 0 { out.push_str("… ") }
+    }
+    out.push_bytes(federwerk.mcp_js.slice16(flat, from, from + 160))
+    out.push_str(" …")
+    out
+}
+
+/// `stripTagsLite(card[key])` auf der rohen Karte.
+priv fn card_side(raw: [u8], key: str) -> std.bytes.Bytes {
+    let v = federwerk.mcp_js.canonical(federwerk.mcp_content.last_field(raw, key)) ?? std.bytes.Bytes.new()
+    if federwerk.mcp_js.is_nullish(v) { return std.bytes.Bytes.new() }
+    federwerk.mcp_content.strip_tags(federwerk.mcp_js.text(v))
+}
+
+// Einfache Suche
+
+/// Haengt von hoechstens `max` Karten `sep`, Vorderseite, Leerzeichen und Rueckseite an.
+/// `false`, wenn eine Karte `null` war.
+priv fn put_cards(mut out: std.bytes.Bytes, list: [u8], sep: u8, max: u64) -> bool {
+    if list.is_empty() { return true }
+    let c = std.json.Cursor.new(list)
+    let n: u64 = 0
+    let whole = true
+    try {
+        while c.next_elem()? is .Some(e) {
+            if n == max { break }
+            n += 1
+            let raw = e.raw()?
+            if federwerk.mcp_js.is_nullish(raw) { whole = false }
+            out.push_byte(sep)
+            out.push_bytes(card_side(raw, "front"))
+            out.push_byte(' ')
+            out.push_bytes(card_side(raw, "back"))
+        }
+    } catch { std.json.Bad { .. } => () }
+    whole
+}
+
+pub fn search(user: str, query: [u8], limit: [u8]) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    let needle = federwerk.mcp_js.lower(federwerk.mcp_js.trim(query))
+    let hits: Vec<std.bytes.Bytes> = []
+    if needle.is_empty() { return federwerk.mcp_js.list_json(hits) }
+    let max = clamp_limit(limit)
+    let row: i64 = std.i64.MIN
+    while federwerk.mcp_store.next(user, row)? is .Some(d) {
+        row = d.row
+        let e = federwerk.mcp_content.open_content(d.content)
+        let md = e.markdown(std.u64.MAX)
+        let hay = federwerk.mcp_js.of(d.title)
+        hay.push_byte('\n')
+        hay.push_bytes(md)
+        if !put_cards(mut hay, e.cards, '\n', std.u64.MAX) { fail federwerk.mcp_content.bad("Cannot read properties of null (reading 'front')") }
+        if !federwerk.mcp_js.has(federwerk.mcp_js.lower(hay), needle) { continue }
+        let o = federwerk.mcp_js.Obj {}
+        o.set_text("id", d.id)
+        o.set_text("title", title_of(d))
+        let flat = federwerk.mcp_js.squeeze(if md.is_empty() { federwerk.mcp_js.of(d.title) } else { md })
+        o.set_text("snippet", snippet(flat, [needle.clone()]))
+        o.set_raw("updatedAt", federwerk.mcp_content.date_json(d.updated)?)
+        hits.push(o.json())
+        if hits.len().to_f64() >= max { break }
+    }
+    federwerk.mcp_js.list_json(hits)
+}
+
+// Suchsprache
+
+@derive(Copy, Eq)
+priv enum Op { Text, Title, Tag, Task, Todo, Done }
+priv struct Token { text: std.bytes.Bytes, negated: bool, op: Op }
+
+priv fn token_of(raw: [u8], negated: bool) -> Token {
+    let line = true
+    for i in 0..raw.len() { if federwerk.mcp_js.eol_at(raw, i) > 0 { line = false } }
+    if line {
+        for p in [("file:", Op.Title), ("path:", Op.Title), ("tag:", Op.Tag), ("task-todo:", Op.Todo), ("task-done:", Op.Done), ("task:", Op.Task)] {
+            if federwerk.mcp_js.word_at(raw, 0, p.0) { return Token { text: federwerk.mcp_js.lower(raw[p.0.len()..raw.len()]), negated, op: p.1 } }
+        }
+    }
+    Token { text: federwerk.mcp_js.lower(raw), negated, op: .Text }
+}
+
+/// `/(-)?"([^"]+)"|(-)?(\S+)/g`
+priv fn tokens(g: [u8]) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let n = g.len()
+    let i: u64 = 0
+    while i < n {
+        let w = federwerk.mcp_js.space_at(g, i)
+        if w > 0 { i += w; continue }
+        let at = if g[i] == '-' { i + 1 } else { i }
+        if at < n && g[at] == '"' {
+            let end = std.bytes.find_byte(g, at + 1, n, '"')
+            if end < n && end > at + 1 {
+                out.push(token_of(g[at + 1..end], at > i))
+                i = end + 1
+                continue
+            }
+        }
+        let end = i
+        while end < n && federwerk.mcp_js.space_at(g, end) == 0 { end += 1 }
+        if at < end { out.push(token_of(g[at..end], at > i)) } else { out.push(token_of(g[i..end], false)) }
+        i = end
+    }
+    out
+}
+
+/// Gruppen, getrennt durch ein grosses OR.
+priv fn parse_query(q: [u8]) -> Vec<Vec<Token>> {
+    let out: Vec<Vec<Token>> = []
+    let n = q.len()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let gap = i
+        while federwerk.mcp_js.space_at(q, i) > 0 { i += federwerk.mcp_js.space_at(q, i) }
+        if i == gap { i += 1; continue }
+        if federwerk.mcp_js.starts(q[i..n], "OR") && federwerk.mcp_js.space_at(q, i + 2) > 0 {
+            out.push(tokens(q[from..gap]))
+            i += 2
+            while federwerk.mcp_js.space_at(q, i) > 0 { i += federwerk.mcp_js.space_at(q, i) }
+            from = i
+        }
+    }
+    out.push(tokens(q[from..n]))
+    out.retain { g => !g.is_empty() }
+    out
+}
+
+/// `/(^|\s)#([\w/-]+)/g`, klein geschrieben.
+priv fn tags(b: [u8]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        let w = federwerk.mcp_js.space_at(b, i)
+        let at = if i == 0 && b[0] == '#' { 0 } else if w > 0 { i + w } else { n }
+        if at < n && b[at] == '#' {
+            let end = at + 1
+            while end < n && (federwerk.mcp_js.is_word(b[end]) || b[end] == '/' || b[end] == '-') { end += 1 }
+            if end > at + 1 {
+                out.push(federwerk.mcp_js.lower(b[at + 1..end]))
+                i = end
+                continue
+            }
+        }
+        i += std.num.max(w, 1)
+    }
+    out
+}
+
+/// Aufgabentext einer Zeile: `/-\s*\[\s\]\s*(.*)$/` bzw. mit `[xX]`.
+priv fn task_text(line: [u8], done: bool) -> Option<std.bytes.Bytes> {
+    let n = line.len()
+    let i = std.bytes.find_byte(line, 0, n, '-')
+    while i < n {
+        let k = i + 1
+        while federwerk.mcp_js.space_at(line, k) > 0 { k += federwerk.mcp_js.space_at(line, k) }
+        if k + 1 < n && line[k] == '[' {
+            let w = if done { if line[k + 1] == 'x' || line[k + 1] == 'X' { 1 } else { 0 } } else { federwerk.mcp_js.space_at(line, k + 1) }
+            let close = k + 1 + w
+            if w > 0 && close < n && line[close] == ']' {
+                let t = close + 1
+                while federwerk.mcp_js.space_at(line, t) > 0 { t += federwerk.mcp_js.space_at(line, t) }
+                let clean = true
+                for j in t..n { if federwerk.mcp_js.eol_at(line, j) > 0 { clean = false } }
+                if clean { return .Some(federwerk.mcp_js.lower(federwerk.mcp_js.trim(line[t..n]))) }
+            }
+        }
+        i = std.bytes.find_byte(line, i + 1, n, '-')
+    }
+    .None
+}
+
+/// Was die Bewertung von einem Dokument braucht, alles klein geschrieben.
+priv struct Facts { title: std.bytes.Bytes, full: std.bytes.Bytes, tags: Vec<std.bytes.Bytes>, todo: Vec<std.bytes.Bytes>, done: Vec<std.bytes.Bytes> }
+
+priv fn any_has(list: [std.bytes.Bytes], t: [u8]) -> bool {
+    for x in list { if federwerk.mcp_js.has(x, t) { return true } }
+    false
+}
+priv fn any_starts(list: [std.bytes.Bytes], t: [u8]) -> bool {
+    for x in list { if federwerk.mcp_js.starts(x, t) { return true } }
+    false
+}
+
+/// Gewicht des Treffers oder `.None`.
+priv fn weigh(f: Facts, t: Token) -> Option<i64> {
+    let (hit, w): (bool, i64) = match t.op {
+        .Title => (federwerk.mcp_js.has(f.title, t.text), 10),
+        .Tag => (any_starts(f.tags, if federwerk.mcp_js.starts(t.text, "#") { t.text.view_range(1, t.text.len()) } else { t.text.view_of() }), 5),
+        .Todo => (any_has(f.todo, t.text), 3),
+        .Task => (any_has(f.todo, t.text) || any_has(f.done, t.text), 3),
+        .Done => (any_has(f.done, t.text), 3),
+        .Text => {
+            let in_title = federwerk.mcp_js.has(f.title, t.text)
+            if federwerk.mcp_js.starts(t.text, "#") {
+                if in_title { (true, 10) } else { (any_starts(f.tags, t.text.view_range(1, t.text.len())), 5) }
+            } else {
+                let in_text = federwerk.mcp_js.has(f.full, t.text)
+                let tagged = any_starts(f.tags, t.text)
+                (in_title || in_text || tagged, (if in_title { 10 } else { 0 }) + (if in_text { 1 } else { 0 }) + (if tagged { 5 } else { 0 }))
+            }
+        },
+    }
+    if hit { .Some(w) } else { .None }
+}
+
+/// Bestes Ergebnis aller Gruppen, -1 ohne Treffer.
+priv fn score(f: Facts, groups: Vec<Vec<Token>>) -> i64 {
+    let best: i64 = -1
+    for g in groups {
+        let sum: i64 = 0
+        let ok = true
+        for t in g {
+            match weigh(f, t) {
+                .Some(w) => if t.negated { ok = false } else { sum += w },
+                .None => if !t.negated { ok = false },
+            }
+            if !ok { break }
+        }
+        if ok { best = std.num.max(best, sum) }
+    }
+    best
+}
+
+priv struct Hit { title: str, score: i64, json: std.bytes.Bytes }
+
+/// Woerter der Anfrage fuer den Textausschnitt: `/[^a-z0-9äöüß#]+/` trennt.
+priv fn snippet_words(q: [u8]) -> Vec<std.bytes.Bytes> {
+    let low = federwerk.mcp_js.lower(q)
+    let out: Vec<std.bytes.Bytes> = []
+    let word = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i <= low.len() {
+        let c: u32 = if i < low.len() { federwerk.mcp_js.char_at(low, i) } else { 0 }
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '#' || c == 0xe4 || c == 0xf6 || c == 0xfc || c == 0xdf {
+            federwerk.mcp_js.put_char(mut word, c)
+        } else {
+            if federwerk.mcp_js.len16(word) >= 2 { out.push(word.clone()) }
+            word.clear()
+        }
+        i += if i < low.len() { federwerk.mcp_js.width(low.byte(i)) } else { 1 }
+    }
+    out
+}
+
+pub fn advanced(user: str, query: [u8], limit: [u8]) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    let q = federwerk.mcp_js.trim(query)
+    let groups = parse_query(q)
+    let hits: Vec<Hit> = []
+    if groups.is_empty() { return federwerk.mcp_js.of("[]") }
+    let words = snippet_words(q)
+    let row: i64 = std.i64.MIN
+    while federwerk.mcp_store.next(user, row)? is .Some(d) {
+        row = d.row
+        if !has_dates(d) { continue }
+        let e = federwerk.mcp_content.open_content(d.content)
+        let md = shown_md(e)
+        let title = title_of(d)
+        let head = federwerk.mcp_js.of(title)
+        head.push_byte('\n')
+        head.push_bytes(md)
+        let full = federwerk.mcp_js.of(md)
+        if e.kind == .Flashcards { let _ = put_cards(mut full, e.cards, ' ', 200) }
+        let f = Facts { title: federwerk.mcp_js.lower(title), full: federwerk.mcp_js.lower(full), tags: tags(head), todo: [], done: [] }
+        let at: u64 = 0
+        while at < md.len() {
+            let end = std.bytes.find_byte(md, at, md.len(), '\n')
+            let line = md.view_range(at, end)
+            if task_text(line, false) is .Some(t) { f.todo.push(t.clone()) } else if task_text(line, true) is .Some(t) { f.done.push(t.clone()) }
+            at = end + 1
+        }
+        let s = score(f, groups)
+        if s < 0 { continue }
+        let o = federwerk.mcp_js.Obj {}
+        o.set_text("id", d.id)
+        o.set_text("title", title)
+        o.set_num("score", s.to_f64())
+        o.set_text("snippet", snippet(federwerk.mcp_js.squeeze(md), words))
+        hits.push(Hit { title, score: s, json: o.json() })
+    }
+    sort_hits(mut hits)
+    let n = std.f64.max(1.0, std.f64.min(100.0, federwerk.mcp_js.number_or(limit, 20.0))).to_u64()
+    let out: Vec<std.bytes.Bytes> = []
+    for h in hits { if out.len() < n { out.push(h.json.clone()) } }
+    federwerk.mcp_js.list_json(out)
+}
+
+/// Der Ausschnitt, den auch `get_document` zeigt: hoechstens 8500 Zeichen.
+priv fn shown_md(e: federwerk.mcp_content.Envelope) -> std.bytes.Bytes {
+    let md = e.markdown(federwerk.mcp_content.TEXT_MAX)
+    if md.len() <= federwerk.mcp_content.TEXT_MAX { return md }
+    federwerk.mcp_js.slice16(md, 0, federwerk.mcp_content.TEXT_MAX)
+}
+
+priv fn sort_hits(mut hits: Vec<Hit>) {
+    if hits.len() < 2 { return }
+    let order = Collator.new()
+    // Schluessel einmal je Titel, nicht je Vergleich.
+    let keyed: Vec<(SortKey, Hit)> = []
+    for h in hits { keyed.push((order.key(h.title), Hit { title: h.title.clone(), score: h.score, json: h.json.clone() })) }
+    keyed.sort_by { a, b => if a.1.score != b.1.score { b.1.score.cmp(a.1.score) } else { a.0.compare(b.0) } }
+    hits.clear()
+    for k in move keyed {
+        let (_, h) = move k
+        hits.push(move h)
+    }
+}
+
+// Sortierung wie localeCompare
+
+/// Gewichte der drei Vergleichsstufen; 0 zaehlt auf keiner Stufe.
+pub struct SortKey { priv levels: [Vec<u32>; 3] }
+
+pub fn SortKey.compare(a: SortKey, b: SortKey) -> Ordering {
+    for l in 0..3u64 {
+        let n = std.num.min(a.levels[l].len(), b.levels[l].len())
+        for i in 0..n { if a.levels[l][i] != b.levels[l][i] { return a.levels[l][i].cmp(b.levels[l][i]) } }
+        if a.levels[l].len() != b.levels[l].len() { return a.levels[l].len().cmp(b.levels[l].len()) }
+    }
+    .Equal
+}
+
+/// Aufgeschluesselte Tabelle aus `mcp_collate.blood`.
+pub struct Collator {
+    /// Je Bereich das erste Zeichen und die Endpositionen der Eintraege.
+    priv first: Vec<u32>,
+    priv ends: Vec<Vec<u64>>,
+}
+priv fn hex_num(b: [u8]) -> u32 {
+    let v: u32 = 0
+    for c in b { v = v * 16 + (if c <= '9' { c - '0' } else { c - 'a' + 10 }).to_u32() }
+    v
+}
+pub fn Collator.new() -> Collator {
+    let c = Collator { first: [], ends: [] }
+    for r in 0..WEIGHTS.len() {
+        let t: [u8] = WEIGHTS[r]
+        let colon = std.bytes.find_byte(t, 0, t.len(), ':')
+        c.first.push(hex_num(t[0..colon]))
+        let ends: Vec<u64> = [colon]
+        let i = colon + 1
+        while i <= t.len() {
+            i = std.bytes.find_byte(t, i, t.len(), ',')
+            ends.push(i)
+            i += 1
+        }
+        c.ends.push(move ends)
+    }
+    c
+}
+pub fn Collator.key(c: Collator, title: [u8]) -> SortKey {
+    let k = SortKey { levels: [[], [], []] }
+    let i: u64 = 0
+    while i < title.len() {
+        let cp = federwerk.mcp_js.char_at(title, i)
+        i += federwerk.mcp_js.width(title[i])
+        let known = false
+        for r in 0..c.first.len() {
+            if cp < c.first[r] { continue }
+            let at = (cp - c.first[r]).to_u64()
+            if at + 1 >= c.ends[r].len() { continue }
+            known = true
+            let t: [u8] = WEIGHTS[r]
+            let p = c.ends[r][at] + 1
+            while p + 7 <= c.ends[r][at + 1] {
+                for w in [(0u64, hex_num(t[p..p + 3])), (1u64, hex_num(t[p + 3..p + 5])), (2u64, hex_num(t[p + 5..p + 7]))] {
+                    if w.1 != 0 { k.levels[w.0].push(w.1) }
+                }
+                p += 7
+            }
+            break
+        }
+        // Alles ausserhalb der Tabelle (CJK usw.) steht hinter ihr, nach Codepunkt.
+        if !known { k.levels[0].push(0x10000 + cp) }
+    }
+    k
+}
+
+// Wissensgraph
+
+/// Ziele aller `[[…]]` ohne Anzeigenamen und Anker.
+pub fn wikilinks(b: [u8]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    let n = b.len()
+    let i = federwerk.mcp_js.find(b, 0, "[[")
+    while i < n {
+        let close = std.bytes.find_byte(b, i + 2, n, ']')
+        if close == n { break }
+        if close > i + 2 && close + 1 < n && b[close + 1] == ']' {
+            let stop = std.bytes.find_byte2(b, i + 2, close, '|', '#')
+            // Wie in der Vorlage: erst am `|` kappen, dann am `#` davor.
+            let t = federwerk.mcp_js.trim(b[i + 2..stop])
+            if !t.is_empty() { out.push(federwerk.mcp_js.of(t)) }
+            i = federwerk.mcp_js.find(b, close + 2, "[[")
+        } else {
+            i = federwerk.mcp_js.find(b, i + 1, "[[")
+        }
+    }
+    out
+}
+
+priv struct Node { id: str, title: str, kind: str }
+priv struct Edge { from: u64, title: std.bytes.Bytes, key: std.bytes.Bytes, to: Option<u64> }
+
+pub fn graph(user: str, id: str, depth: [u8]) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    let nodes: Vec<Node> = []
+    let edges: Vec<Edge> = []
+    let row: i64 = std.i64.MIN
+    while federwerk.mcp_store.next(user, row)? is .Some(d) {
+        row = d.row
+        if !has_dates(d) { continue }
+        let e = federwerk.mcp_content.open_content(d.content)
+        let seen: Vec<std.bytes.Bytes> = []
+        for t in wikilinks(shown_md(e)) {
+            let key = federwerk.mcp_js.lower(t)
+            // Diese Namen gelten in der Vorlage als schon gesehen (Object.prototype).
+            if federwerk.mcp_js.eq(key, "constructor") || federwerk.mcp_js.eq(key, "__proto__") || has_key(seen, key) { continue }
+            seen.push(key.clone())
+            edges.push(Edge { from: nodes.len(), title: t.clone(), key, to: .None })
+        }
+        nodes.push(Node { id: d.id.clone(), title: title_of(d), kind: e.kind.name() })
+    }
+    resolve(nodes, mut edges)
+    let shown = Vec.filled<bool>(nodes.len(), true)
+    if !id.is_empty() {
+        let start = nodes.find_index { n => n.id == id } ?? fail federwerk.web.err(404, "Document not found")
+        shown = near(nodes.len(), edges, start, if federwerk.mcp_js.is_nullish(depth) { 1.0 } else { std.f64.max(0.0, std.f64.min(3.0, federwerk.mcp_js.number_or(depth, 1.0))) })
+    }
+    graph_json(nodes, edges, shown, !id.is_empty())
+}
+
+priv fn has_key(list: Vec<std.bytes.Bytes>, key: [u8]) -> bool {
+    for x in list { if federwerk.mcp_js.eq(x, key) { return true } }
+    false
+}
+
+/// Verweise auf Titel aufloesen; bei gleichen Titeln gilt das letzte Dokument.
+priv fn resolve(nodes: Vec<Node>, mut edges: Vec<Edge>) {
+    let titles: Vec<(std.bytes.Bytes, u64)> = []
+    for i in 0..nodes.len() { titles.push((federwerk.mcp_js.lower(nodes[i].title), i)) }
+    titles.sort_by { a, b =>
+        let c = std.bytes.cmp(a.0, b.0)
+        if c is .Equal { a.1.cmp(b.1) } else { c }
+    }
+    for e in mut edges {
+        let lo: u64 = 0
+        let hi = titles.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if std.bytes.cmp(titles[mid].0, e.key) is .Greater { hi = mid } else { lo = mid + 1 }
+        }
+        if lo > 0 && federwerk.mcp_js.eq(titles[lo - 1].0, e.key) { e.to = .Some(titles[lo - 1].1) }
+    }
+}
+
+/// Knoten im Umkreis von `depth` Schritten um `start`.
+priv fn near(n: u64, edges: Vec<Edge>, start: u64, depth: f64) -> Vec<bool> {
+    let seen = Vec.filled<bool>(n, false)
+    seen[start] = true
+    let step: f64 = 0.0
+    while step < depth {
+        let next = seen.clone()
+        for e in edges {
+            if e.to is .Some(to) {
+                if seen[e.from] { next[to] = true }
+                if seen[to] { next[e.from] = true }
+            }
+        }
+        seen = move next
+        step += 1.0
+    }
+    seen
+}
+
+priv fn graph_json(nodes: Vec<Node>, edges: Vec<Edge>, shown: Vec<bool>, local: bool) -> std.bytes.Bytes {
+    let ns: Vec<std.bytes.Bytes> = []
+    for i in 0..nodes.len() {
+        if !shown[i] { continue }
+        let o = federwerk.mcp_js.Obj {}
+        o.set_text("id", nodes[i].id)
+        o.set_text("title", nodes[i].title)
+        o.set_text("kind", nodes[i].kind)
+        ns.push(o.json())
+    }
+    let es: Vec<std.bytes.Bytes> = []
+    for e in edges {
+        let target = ""
+        if e.to is .Some(to) {
+            if !shown[e.from] || !shown[to] { continue }
+            target = nodes[to].id.clone()
+        } else if local {
+            continue
+        }
+        let o = federwerk.mcp_js.Obj {}
+        o.set_text("from", nodes[e.from].id)
+        o.set_text("toTitle", e.title)
+        o.set_text_or_null("to", target)
+        es.push(o.json())
+    }
+    let o = federwerk.mcp_js.Obj {}
+    o.set("nodes", federwerk.mcp_js.list_json(ns))
+    o.set("edges", federwerk.mcp_js.list_json(es))
+    o.json()
+}
+
+priv fn shown_order(move titles: Vec<str>) -> str {
+    let c = Collator.new()
+    titles.sort_by { a, b => c.key(a).compare(c.key(b)) }
+    std.text.join(titles, "|")
+}
+
+test "Sortierung wie localeCompare(de)" {
+    assert shown_order(["Zebra", "äpfel", "Apfel", "apfel", "Ärger", "10", "9", "_x", "Straße", "Strasse", "éa", "eb"]) == "_x|10|9|apfel|Apfel|äpfel|Ärger|éa|eb|Strasse|Straße|Zebra"
+}
+
+test "Suchsprache" {
+    let g = parse_query("a -b OR \"zwei Worte\" tag:#Mathe  OR  ")
+    assert g.len() == 2 && g[0].len() == 2 && g[0][1].negated && g[1][0].text.to_str()? == "zwei worte" && g[1][1].op == .Tag
+    let f = Facts { title: federwerk.mcp_js.of("mathe"), full: federwerk.mcp_js.of("text mit bruch"), tags: [federwerk.mcp_js.of("mathe/algebra")], todo: [federwerk.mcp_js.of("üben")], done: [] }
+    assert score(f, parse_query("mathe")) == 15 && score(f, parse_query("bruch -mathe")) == -1 && score(f, parse_query("task:üben")) == 3
+    assert score(f, parse_query("nix OR tag:mathe")) == 5 && score(f, parse_query("task-done:üben")) == -1
+}
+
+test "Wikilinks, Tags, Aufgaben" {
+    let l = wikilinks("[[A|b]] [[ C#x ]] [[]] [[D] ]] [[[E]]")
+    assert l.len() == 3 && l[0].to_str()? == "A" && l[1].to_str()? == "C" && l[2].to_str()? == "[E"
+    assert tags("#a b#c #D/e-f").len() == 2
+    assert (task_text("- [ ]  Üben ", false) ?? std.bytes.Bytes.new()).to_str()? == "üben" && task_text("- [x] a", false) is .None
+}

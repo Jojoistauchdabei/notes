@@ -9,14 +9,123 @@ pub fn dispatch(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
         1 => { out.push_str(federapp.html.strip(text)); true },
         2 => { out.push_str(std.json.encode(federapp.html.tags(text))); true },
         3 => {
-            let q = try { std.json.decode<federapp.index.Query>(text)? } catch { _ => return false }
+            let q = read<federapp.index.Query>(text) ?? return false
             out.push_str(std.json.encode(federapp.index.search(q)))
             true
         },
+        100 => { out.push_str(federapp.markdown.to_html(text)); true },
+        101 => { out.push_str(federapp.markdown.to_md(text)); true },
+        110 => { out.push_str(std.json.encode(federapp.md_render.prepare(text))); true },
+        111 => {
+            let q = read<federapp.md_render.Finish>(text) ?? return false
+            out.push_str(federapp.md_render.finish(q))
+            true
+        },
+        112 => { out.push_str(federapp.md_render.editable(text)); true },
+        113 => { out.push_str(federapp.md_render.harden(text)); true },
+        114 => { out.push_str(federapp.md_serialize.serialize(text)); true },
+        115 => { out.push_str(std.json.encode(federapp.md_text.outline(text))); true },
+        116 => { out.push_str(std.json.encode(federapp.md_text.stats(text))); true },
+        117 => { out.push_str(federapp.md_text.title(text)); true },
+        120 => { out.push_str(federapp.search.strip(text)); true },
+        121 => { out.push_str(std.json.encode(federapp.search.tags(text))); true },
+        122 => {
+            let q = read<federapp.search.TaskInput>(text) ?? return false
+            out.push_str(std.json.encode(federapp.search.tasks(q)))
+            true
+        },
+        123 => { out.push_str(std.json.encode(federapp.search.parse(text))); true },
+        124 => {
+            let q = read<federapp.search.BookInput>(text) ?? return false
+            out.push_u64(federapp.search.open(q))
+            true
+        },
+        125 => {
+            let q = read<federapp.search.Ask>(text) ?? return false
+            out.push_str(std.json.encode(federapp.search.ask(q)))
+            true
+        },
+        126 => { federapp.search.close(std.num.parse_u64(text) ?? 0); true },
+        130 => { out.push_str(federapp.rag.strip(text)); true },
+        131 => { out.push_str(std.json.encode(federapp.rag.terms(text))); true },
+        132 => {
+            let q = read<Vec<federapp.rag.Page>>(text) ?? return false
+            out.push_str(std.json.encode(federapp.rag.page_texts(q)))
+            true
+        },
+        133 => {
+            let q = read<federapp.rag.Cut>(text) ?? return false
+            out.push_str(federapp.rag.excerpt(q))
+            true
+        },
+        134 => {
+            let q = read<federapp.rag.Query>(text) ?? return false
+            out.push_str(std.json.encode(federapp.rag.retrieve(q)))
+            true
+        },
+        140 => { out.push_str(std.json.encode(federapp.graph.links(text))); true },
+        141 => {
+            let q = read<Vec<federapp.graph.Book>>(text) ?? return false
+            out.push_str(std.json.encode(federapp.graph.edges(q)))
+            true
+        },
+        142 => {
+            let q = read<federapp.graph.Around>(text) ?? return false
+            out.push_str(std.json.encode(federapp.graph.around(q)))
+            true
+        },
+        150 => { out.push_str(federapp.format_doc.hint()); true },
+        160 => {
+            let q = read<Vec<federapp.sanitize.Element>>(text) ?? return false
+            out.push_str(std.json.encode(federapp.sanitize.judge_all(q)))
+            true
+        },
+        161 => { out.push_str(federapp.sanitize.fallback(text)); true },
+        162 => { out.push_str(if federapp.sanitize.safe_url(text, false) { "1" } else { "" }); true },
+        163 => { out.push_str(if federapp.sanitize.safe_url(text, true) { "1" } else { "" }); true },
+        164 => { out.push_str(federapp.sanitize.clean_style(text)); true },
+        165 => { out.push_str(if federapp.sanitize.class_ok(text) { "1" } else { "" }); true },
+        166 => { out.push_str(if federapp.sanitize.is_allowed_tag(text) { "1" } else { "" }); true },
+        167 => { out.push_str(if federapp.sanitize.is_drop_tag(text) { "1" } else { "" }); true },
+        168 => {
+            let q = read<federapp.sanitize.Attr>(text) ?? return false
+            out.push_str(if federapp.sanitize.is_allowed_attr(q.v, q.n) { "1" } else { "" })
+            true
+        },
+        170 => { out.push_u64(federapp.autocorrect.open()); true },
+        171 => federapp.autocorrect.add(text),
+        172 => {
+            let q = read<federapp.autocorrect.Chat>(text) ?? return false
+            out.push_u64(federapp.autocorrect.chat(q))
+            true
+        },
+        173 => {
+            let q = read<federapp.autocorrect.Ask>(text) ?? return false
+            out.push_str(std.json.encode(federapp.autocorrect.suggest(q)))
+            true
+        },
+        174 => {
+            let q = read<federapp.autocorrect.Learned>(text) ?? return false
+            out.push_str(std.json.encode(federapp.autocorrect.learned(q)))
+            true
+        },
+        175 => { federapp.autocorrect.close(std.num.parse_u64(text) ?? 0); true },
+        // 198 und 199 brauchen nur tests/fuzz-rag.cjs und tests/fuzz-rx.cjs.
+        198 => { out.push_str(federapp.text.lower_js(text)); true },
+        199 => { out.push_str(federapp.rx.probe(text)); true },
+        n if n >= 400 && n < 500 => federapp.state.dispatch(n, input, mut out),
         500 => federapp.ui.open(text, mut out),
         501 => federapp.ui.step(text, mut out),
         502 => federapp.ui.close(text),
-        n if n >= 400 && n < 500 => federapp.state.dispatch(n, input, mut out),
+        570 => federapp.liveshare.call(text, mut out),
+        571 => federapp.liveshare.merge(input, mut out),
+        572 => federapp.p2p.call(text, mut out),
+        573 => federapp.md_editor.call(text, mut out),
         _ => false,
     }
+}
+
+/// Argumente aus JSON; Unlesbares meldet die Bruecke als fehlgeschlagene Operation.
+priv fn read<T: std.Json>(text: str) -> Option<T> {
+    match try std.json.decode<T>(text) { .Ok(v) => .Some(v), .Err(_) => .None }
 }

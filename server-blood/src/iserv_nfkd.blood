@@ -1,0 +1,130 @@
+/// Zerlegung nach NFKD, alles ausserhalb von ASCII wird `_`: `ü` -> `u_`.
+/// Erzeugt mit `String.normalize` aus Node (1428 Zeichen); aufgefuehrt sind nur Zeichen,
+/// die nicht zu genau einem `_` werden.
+namespace federwerk.iserv
+
+const NFKD: [str; 96] = [
+    "a0\t \na8\t _\naa\ta\naf\t _\nb2\t2\nb3\t3\nb4\t _\nb8\t _\nb9\t1\nba\to\nbc\t1_4\nbd\t1_2\nbe\t3_4\nc0\tA_\nc1\tA_\nc2\tA_\nc3\tA_\nc4\tA_\nc5\tA_\n",
+    "c7\tC_\nc8\tE_\nc9\tE_\nca\tE_\ncb\tE_\ncc\tI_\ncd\tI_\nce\tI_\ncf\tI_\nd1\tN_\nd2\tO_\nd3\tO_\nd4\tO_\nd5\tO_\nd6\tO_\nd9\tU_\nda\tU_\ndb\tU_\n",
+    "dc\tU_\ndd\tY_\ne0\ta_\ne1\ta_\ne2\ta_\ne3\ta_\ne4\ta_\ne5\ta_\ne7\tc_\ne8\te_\ne9\te_\nea\te_\neb\te_\nec\ti_\ned\ti_\nee\ti_\nef\ti_\nf1\tn_\n",
+    "f2\to_\nf3\to_\nf4\to_\nf5\to_\nf6\to_\nf9\tu_\nfa\tu_\nfb\tu_\nfc\tu_\nfd\ty_\nff\ty_\n100\tA_\n101\ta_\n102\tA_\n103\ta_\n104\tA_\n105\ta_\n",
+    "106\tC_\n107\tc_\n108\tC_\n109\tc_\n10a\tC_\n10b\tc_\n10c\tC_\n10d\tc_\n10e\tD_\n10f\td_\n112\tE_\n113\te_\n114\tE_\n115\te_\n116\tE_\n117\te_\n",
+    "118\tE_\n119\te_\n11a\tE_\n11b\te_\n11c\tG_\n11d\tg_\n11e\tG_\n11f\tg_\n120\tG_\n121\tg_\n122\tG_\n123\tg_\n124\tH_\n125\th_\n128\tI_\n129\ti_\n",
+    "12a\tI_\n12b\ti_\n12c\tI_\n12d\ti_\n12e\tI_\n12f\ti_\n130\tI_\n132\tIJ\n133\tij\n134\tJ_\n135\tj_\n136\tK_\n137\tk_\n139\tL_\n13a\tl_\n13b\tL_\n",
+    "13c\tl_\n13d\tL_\n13e\tl_\n13f\tL_\n140\tl_\n143\tN_\n144\tn_\n145\tN_\n146\tn_\n147\tN_\n148\tn_\n149\t_n\n14c\tO_\n14d\to_\n14e\tO_\n14f\to_\n",
+    "150\tO_\n151\to_\n154\tR_\n155\tr_\n156\tR_\n157\tr_\n158\tR_\n159\tr_\n15a\tS_\n15b\ts_\n15c\tS_\n15d\ts_\n15e\tS_\n15f\ts_\n160\tS_\n161\ts_\n",
+    "162\tT_\n163\tt_\n164\tT_\n165\tt_\n168\tU_\n169\tu_\n16a\tU_\n16b\tu_\n16c\tU_\n16d\tu_\n16e\tU_\n16f\tu_\n170\tU_\n171\tu_\n172\tU_\n173\tu_\n",
+    "174\tW_\n175\tw_\n176\tY_\n177\ty_\n178\tY_\n179\tZ_\n17a\tz_\n17b\tZ_\n17c\tz_\n17d\tZ_\n17e\tz_\n17f\ts\n1a0\tO_\n1a1\to_\n1af\tU_\n1b0\tu_\n",
+    "1c4\tDZ_\n1c5\tDz_\n1c6\tdz_\n1c7\tLJ\n1c8\tLj\n1c9\tlj\n1ca\tNJ\n1cb\tNj\n1cc\tnj\n1cd\tA_\n1ce\ta_\n1cf\tI_\n1d0\ti_\n1d1\tO_\n1d2\to_\n1d3\tU_\n",
+    "1d4\tu_\n1d5\tU__\n1d6\tu__\n1d7\tU__\n1d8\tu__\n1d9\tU__\n1da\tu__\n1db\tU__\n1dc\tu__\n1de\tA__\n1df\ta__\n1e0\tA__\n1e1\ta__\n1e2\t__\n1e3\t__\n",
+    "1e6\tG_\n1e7\tg_\n1e8\tK_\n1e9\tk_\n1ea\tO_\n1eb\to_\n1ec\tO__\n1ed\to__\n1ee\t__\n1ef\t__\n1f0\tj_\n1f1\tDZ\n1f2\tDz\n1f3\tdz\n1f4\tG_\n1f5\tg_\n",
+    "1f8\tN_\n1f9\tn_\n1fa\tA__\n1fb\ta__\n1fc\t__\n1fd\t__\n1fe\t__\n1ff\t__\n200\tA_\n201\ta_\n202\tA_\n203\ta_\n204\tE_\n205\te_\n206\tE_\n207\te_\n",
+    "208\tI_\n209\ti_\n20a\tI_\n20b\ti_\n20c\tO_\n20d\to_\n20e\tO_\n20f\to_\n210\tR_\n211\tr_\n212\tR_\n213\tr_\n214\tU_\n215\tu_\n216\tU_\n217\tu_\n",
+    "218\tS_\n219\ts_\n21a\tT_\n21b\tt_\n21e\tH_\n21f\th_\n226\tA_\n227\ta_\n228\tE_\n229\te_\n22a\tO__\n22b\to__\n22c\tO__\n22d\to__\n22e\tO_\n22f\to_\n",
+    "230\tO__\n231\to__\n232\tY_\n233\ty_\n2b0\th\n2b2\tj\n2b3\tr\n2b7\tw\n2b8\ty\n2d8\t _\n2d9\t _\n2da\t _\n2db\t _\n2dc\t _\n2dd\t _\n2e1\tl\n2e2\ts\n",
+    "2e3\tx\n344\t__\n37a\t _\n37e\t;\n384\t _\n385\t __\n386\t__\n388\t__\n389\t__\n38a\t__\n38c\t__\n38e\t__\n38f\t__\n390\t___\n3aa\t__\n3ab\t__\n",
+    "3ac\t__\n3ad\t__\n3ae\t__\n3af\t__\n3b0\t___\n3ca\t__\n3cb\t__\n3cc\t__\n3cd\t__\n3ce\t__\n3d3\t__\n3d4\t__\n400\t__\n401\t__\n403\t__\n407\t__\n",
+    "40c\t__\n40d\t__\n40e\t__\n419\t__\n439\t__\n450\t__\n451\t__\n453\t__\n457\t__\n45c\t__\n45d\t__\n45e\t__\n476\t__\n477\t__\n4c1\t__\n4c2\t__\n",
+    "4d0\t__\n4d1\t__\n4d2\t__\n4d3\t__\n4d6\t__\n4d7\t__\n4da\t__\n4db\t__\n4dc\t__\n4dd\t__\n4de\t__\n4df\t__\n4e2\t__\n4e3\t__\n4e4\t__\n4e5\t__\n",
+    "4e6\t__\n4e7\t__\n4ea\t__\n4eb\t__\n4ec\t__\n4ed\t__\n4ee\t__\n4ef\t__\n4f0\t__\n4f1\t__\n4f2\t__\n4f3\t__\n4f4\t__\n4f5\t__\n4f8\t__\n4f9\t__\n",
+    "587\t__\n622\t__\n623\t__\n624\t__\n625\t__\n626\t__\n675\t__\n676\t__\n677\t__\n678\t__\n6c0\t__\n6c2\t__\n6d3\t__\n929\t__\n931\t__\n934\t__\n",
+    "958\t__\n959\t__\n95a\t__\n95b\t__\n95c\t__\n95d\t__\n95e\t__\n95f\t__\n9cb\t__\n9cc\t__\n9dc\t__\n9dd\t__\n9df\t__\na33\t__\na36\t__\na59\t__\n",
+    "a5a\t__\na5b\t__\na5e\t__\nb48\t__\nb4b\t__\nb4c\t__\nb5c\t__\nb5d\t__\nb94\t__\nbca\t__\nbcb\t__\nbcc\t__\nc48\t__\ncc0\t__\ncc7\t__\ncc8\t__\n",
+    "cca\t__\nccb\t___\nd4a\t__\nd4b\t__\nd4c\t__\ndda\t__\nddc\t__\nddd\t___\ndde\t__\ne33\t__\neb3\t__\nedc\t__\nedd\t__\nf43\t__\nf4d\t__\nf52\t__\n",
+    "f57\t__\nf5c\t__\nf69\t__\nf73\t__\nf75\t__\nf76\t__\nf77\t___\nf78\t__\nf79\t___\nf81\t__\nf93\t__\nf9d\t__\nfa2\t__\nfa7\t__\nfac\t__\nfb9\t__\n",
+    "1026\t__\n1b06\t__\n1b08\t__\n1b0a\t__\n1b0c\t__\n1b0e\t__\n1b12\t__\n1b3b\t__\n1b3d\t__\n1b40\t__\n1b41\t__\n1b43\t__\n1d2c\tA\n1d2e\tB\n1d30\tD\n",
+    "1d31\tE\n1d33\tG\n1d34\tH\n1d35\tI\n1d36\tJ\n1d37\tK\n1d38\tL\n1d39\tM\n1d3a\tN\n1d3c\tO\n1d3e\tP\n1d3f\tR\n1d40\tT\n1d41\tU\n1d42\tW\n1d43\ta\n",
+    "1d47\tb\n1d48\td\n1d49\te\n1d4d\tg\n1d4f\tk\n1d50\tm\n1d52\to\n1d56\tp\n1d57\tt\n1d58\tu\n1d5b\tv\n1d62\ti\n1d63\tr\n1d64\tu\n1d65\tv\n1d9c\tc\n",
+    "1da0\tf\n1dbb\tz\n1e00\tA_\n1e01\ta_\n1e02\tB_\n1e03\tb_\n1e04\tB_\n1e05\tb_\n1e06\tB_\n1e07\tb_\n1e08\tC__\n1e09\tc__\n1e0a\tD_\n1e0b\td_\n1e0c\tD_\n",
+    "1e0d\td_\n1e0e\tD_\n1e0f\td_\n1e10\tD_\n1e11\td_\n1e12\tD_\n1e13\td_\n1e14\tE__\n1e15\te__\n1e16\tE__\n1e17\te__\n1e18\tE_\n1e19\te_\n1e1a\tE_\n",
+    "1e1b\te_\n1e1c\tE__\n1e1d\te__\n1e1e\tF_\n1e1f\tf_\n1e20\tG_\n1e21\tg_\n1e22\tH_\n1e23\th_\n1e24\tH_\n1e25\th_\n1e26\tH_\n1e27\th_\n1e28\tH_\n",
+    "1e29\th_\n1e2a\tH_\n1e2b\th_\n1e2c\tI_\n1e2d\ti_\n1e2e\tI__\n1e2f\ti__\n1e30\tK_\n1e31\tk_\n1e32\tK_\n1e33\tk_\n1e34\tK_\n1e35\tk_\n1e36\tL_\n",
+    "1e37\tl_\n1e38\tL__\n1e39\tl__\n1e3a\tL_\n1e3b\tl_\n1e3c\tL_\n1e3d\tl_\n1e3e\tM_\n1e3f\tm_\n1e40\tM_\n1e41\tm_\n1e42\tM_\n1e43\tm_\n1e44\tN_\n",
+    "1e45\tn_\n1e46\tN_\n1e47\tn_\n1e48\tN_\n1e49\tn_\n1e4a\tN_\n1e4b\tn_\n1e4c\tO__\n1e4d\to__\n1e4e\tO__\n1e4f\to__\n1e50\tO__\n1e51\to__\n1e52\tO__\n",
+    "1e53\to__\n1e54\tP_\n1e55\tp_\n1e56\tP_\n1e57\tp_\n1e58\tR_\n1e59\tr_\n1e5a\tR_\n1e5b\tr_\n1e5c\tR__\n1e5d\tr__\n1e5e\tR_\n1e5f\tr_\n1e60\tS_\n",
+    "1e61\ts_\n1e62\tS_\n1e63\ts_\n1e64\tS__\n1e65\ts__\n1e66\tS__\n1e67\ts__\n1e68\tS__\n1e69\ts__\n1e6a\tT_\n1e6b\tt_\n1e6c\tT_\n1e6d\tt_\n1e6e\tT_\n",
+    "1e6f\tt_\n1e70\tT_\n1e71\tt_\n1e72\tU_\n1e73\tu_\n1e74\tU_\n1e75\tu_\n1e76\tU_\n1e77\tu_\n1e78\tU__\n1e79\tu__\n1e7a\tU__\n1e7b\tu__\n1e7c\tV_\n",
+    "1e7d\tv_\n1e7e\tV_\n1e7f\tv_\n1e80\tW_\n1e81\tw_\n1e82\tW_\n1e83\tw_\n1e84\tW_\n1e85\tw_\n1e86\tW_\n1e87\tw_\n1e88\tW_\n1e89\tw_\n1e8a\tX_\n1e8b\tx_\n",
+    "1e8c\tX_\n1e8d\tx_\n1e8e\tY_\n1e8f\ty_\n1e90\tZ_\n1e91\tz_\n1e92\tZ_\n1e93\tz_\n1e94\tZ_\n1e95\tz_\n1e96\th_\n1e97\tt_\n1e98\tw_\n1e99\ty_\n1e9a\ta_\n",
+    "1e9b\ts_\n1ea0\tA_\n1ea1\ta_\n1ea2\tA_\n1ea3\ta_\n1ea4\tA__\n1ea5\ta__\n1ea6\tA__\n1ea7\ta__\n1ea8\tA__\n1ea9\ta__\n1eaa\tA__\n1eab\ta__\n1eac\tA__\n",
+    "1ead\ta__\n1eae\tA__\n1eaf\ta__\n1eb0\tA__\n1eb1\ta__\n1eb2\tA__\n1eb3\ta__\n1eb4\tA__\n1eb5\ta__\n1eb6\tA__\n1eb7\ta__\n1eb8\tE_\n1eb9\te_\n",
+    "1eba\tE_\n1ebb\te_\n1ebc\tE_\n1ebd\te_\n1ebe\tE__\n1ebf\te__\n1ec0\tE__\n1ec1\te__\n1ec2\tE__\n1ec3\te__\n1ec4\tE__\n1ec5\te__\n1ec6\tE__\n1ec7\te__\n",
+    "1ec8\tI_\n1ec9\ti_\n1eca\tI_\n1ecb\ti_\n1ecc\tO_\n1ecd\to_\n1ece\tO_\n1ecf\to_\n1ed0\tO__\n1ed1\to__\n1ed2\tO__\n1ed3\to__\n1ed4\tO__\n1ed5\to__\n",
+    "1ed6\tO__\n1ed7\to__\n1ed8\tO__\n1ed9\to__\n1eda\tO__\n1edb\to__\n1edc\tO__\n1edd\to__\n1ede\tO__\n1edf\to__\n1ee0\tO__\n1ee1\to__\n1ee2\tO__\n",
+    "1ee3\to__\n1ee4\tU_\n1ee5\tu_\n1ee6\tU_\n1ee7\tu_\n1ee8\tU__\n1ee9\tu__\n1eea\tU__\n1eeb\tu__\n1eec\tU__\n1eed\tu__\n1eee\tU__\n1eef\tu__\n1ef0\tU__\n",
+    "1ef1\tu__\n1ef2\tY_\n1ef3\ty_\n1ef4\tY_\n1ef5\ty_\n1ef6\tY_\n1ef7\ty_\n1ef8\tY_\n1ef9\ty_\n1f00\t__\n1f01\t__\n1f02\t___\n1f03\t___\n1f04\t___\n",
+    "1f05\t___\n1f06\t___\n1f07\t___\n1f08\t__\n1f09\t__\n1f0a\t___\n1f0b\t___\n1f0c\t___\n1f0d\t___\n1f0e\t___\n1f0f\t___\n1f10\t__\n1f11\t__\n1f12\t___\n",
+    "1f13\t___\n1f14\t___\n1f15\t___\n1f18\t__\n1f19\t__\n1f1a\t___\n1f1b\t___\n1f1c\t___\n1f1d\t___\n1f20\t__\n1f21\t__\n1f22\t___\n1f23\t___\n1f24\t___\n",
+    "1f25\t___\n1f26\t___\n1f27\t___\n1f28\t__\n1f29\t__\n1f2a\t___\n1f2b\t___\n1f2c\t___\n1f2d\t___\n1f2e\t___\n1f2f\t___\n1f30\t__\n1f31\t__\n1f32\t___\n",
+    "1f33\t___\n1f34\t___\n1f35\t___\n1f36\t___\n1f37\t___\n1f38\t__\n1f39\t__\n1f3a\t___\n1f3b\t___\n1f3c\t___\n1f3d\t___\n1f3e\t___\n1f3f\t___\n",
+    "1f40\t__\n1f41\t__\n1f42\t___\n1f43\t___\n1f44\t___\n1f45\t___\n1f48\t__\n1f49\t__\n1f4a\t___\n1f4b\t___\n1f4c\t___\n1f4d\t___\n1f50\t__\n1f51\t__\n",
+    "1f52\t___\n1f53\t___\n1f54\t___\n1f55\t___\n1f56\t___\n1f57\t___\n1f59\t__\n1f5b\t___\n1f5d\t___\n1f5f\t___\n1f60\t__\n1f61\t__\n1f62\t___\n",
+    "1f63\t___\n1f64\t___\n1f65\t___\n1f66\t___\n1f67\t___\n1f68\t__\n1f69\t__\n1f6a\t___\n1f6b\t___\n1f6c\t___\n1f6d\t___\n1f6e\t___\n1f6f\t___\n",
+    "1f70\t__\n1f71\t__\n1f72\t__\n1f73\t__\n1f74\t__\n1f75\t__\n1f76\t__\n1f77\t__\n1f78\t__\n1f79\t__\n1f7a\t__\n1f7b\t__\n1f7c\t__\n1f7d\t__\n",
+    "1f80\t___\n1f81\t___\n1f82\t____\n1f83\t____\n1f84\t____\n1f85\t____\n1f86\t____\n1f87\t____\n1f88\t___\n1f89\t___\n1f8a\t____\n1f8b\t____\n",
+    "1f8c\t____\n1f8d\t____\n1f8e\t____\n1f8f\t____\n1f90\t___\n1f91\t___\n1f92\t____\n1f93\t____\n1f94\t____\n1f95\t____\n1f96\t____\n1f97\t____\n",
+    "1f98\t___\n1f99\t___\n1f9a\t____\n1f9b\t____\n1f9c\t____\n1f9d\t____\n1f9e\t____\n1f9f\t____\n1fa0\t___\n1fa1\t___\n1fa2\t____\n1fa3\t____\n",
+    "1fa4\t____\n1fa5\t____\n1fa6\t____\n1fa7\t____\n1fa8\t___\n1fa9\t___\n1faa\t____\n1fab\t____\n1fac\t____\n1fad\t____\n1fae\t____\n1faf\t____\n",
+    "1fb0\t__\n1fb1\t__\n1fb2\t___\n1fb3\t__\n1fb4\t___\n1fb6\t__\n1fb7\t___\n1fb8\t__\n1fb9\t__\n1fba\t__\n1fbb\t__\n1fbc\t__\n1fbd\t _\n1fbf\t _\n",
+    "1fc0\t _\n1fc1\t __\n1fc2\t___\n1fc3\t__\n1fc4\t___\n1fc6\t__\n1fc7\t___\n1fc8\t__\n1fc9\t__\n1fca\t__\n1fcb\t__\n1fcc\t__\n1fcd\t __\n1fce\t __\n",
+    "1fcf\t __\n1fd0\t__\n1fd1\t__\n1fd2\t___\n1fd3\t___\n1fd6\t__\n1fd7\t___\n1fd8\t__\n1fd9\t__\n1fda\t__\n1fdb\t__\n1fdd\t __\n1fde\t __\n1fdf\t __\n",
+    "1fe0\t__\n1fe1\t__\n1fe2\t___\n1fe3\t___\n1fe4\t__\n1fe5\t__\n1fe6\t__\n1fe7\t___\n1fe8\t__\n1fe9\t__\n1fea\t__\n1feb\t__\n1fec\t__\n1fed\t __\n",
+    "1fee\t __\n1fef\t`\n1ff2\t___\n1ff3\t__\n1ff4\t___\n1ff6\t__\n1ff7\t___\n1ff8\t__\n1ff9\t__\n1ffa\t__\n1ffb\t__\n1ffc\t__\n1ffd\t _\n1ffe\t _\n",
+    "2000\t \n2001\t \n2002\t \n2003\t \n2004\t \n2005\t \n2006\t \n2007\t \n2008\t \n2009\t \n200a\t \n2017\t _\n2024\t.\n2025\t..\n2026\t...\n202f\t \n",
+    "2033\t__\n2034\t___\n2036\t__\n2037\t___\n203c\t!!\n203e\t _\n2047\t??\n2048\t?!\n2049\t!?\n2057\t____\n205f\t \n2070\t0\n2071\ti\n2074\t4\n2075\t5\n",
+    "2076\t6\n2077\t7\n2078\t8\n2079\t9\n207a\t+\n207c\t=\n207d\t(\n207e\t)\n207f\tn\n2080\t0\n2081\t1\n2082\t2\n2083\t3\n2084\t4\n2085\t5\n2086\t6\n",
+    "2087\t7\n2088\t8\n2089\t9\n208a\t+\n208c\t=\n208d\t(\n208e\t)\n2090\ta\n2091\te\n2092\to\n2093\tx\n2095\th\n2096\tk\n2097\tl\n2098\tm\n2099\tn\n",
+    "209a\tp\n209b\ts\n209c\tt\n20a8\tRs\n2100\ta_c\n2101\ta_s\n2102\tC\n2103\t_C\n2105\tc_o\n2106\tc_u\n2109\t_F\n210a\tg\n210b\tH\n210c\tH\n210d\tH\n",
+    "210e\th\n2110\tI\n2111\tI\n2112\tL\n2113\tl\n2115\tN\n2116\tNo\n2119\tP\n211a\tQ\n211b\tR\n211c\tR\n211d\tR\n2120\tSM\n2121\tTEL\n2122\tTM\n2124\tZ\n",
+    "2128\tZ\n212a\tK\n212b\tA_\n212c\tB\n212d\tC\n212f\te\n2130\tE\n2131\tF\n2133\tM\n2134\to\n2139\ti\n213b\tFAX\n2145\tD\n2146\td\n2147\te\n2148\ti\n",
+    "2149\tj\n2150\t1_7\n2151\t1_9\n2152\t1_10\n2153\t1_3\n2154\t2_3\n2155\t1_5\n2156\t2_5\n2157\t3_5\n2158\t4_5\n2159\t1_6\n215a\t5_6\n215b\t1_8\n",
+    "215c\t3_8\n215d\t5_8\n215e\t7_8\n215f\t1_\n2160\tI\n2161\tII\n2162\tIII\n2163\tIV\n2164\tV\n2165\tVI\n2166\tVII\n2167\tVIII\n2168\tIX\n2169\tX\n",
+    "216a\tXI\n216b\tXII\n216c\tL\n216d\tC\n216e\tD\n216f\tM\n2170\ti\n2171\tii\n2172\tiii\n2173\tiv\n2174\tv\n2175\tvi\n2176\tvii\n2177\tviii\n2178\tix\n",
+    "2179\tx\n217a\txi\n217b\txii\n217c\tl\n217d\tc\n217e\td\n217f\tm\n2189\t0_3\n219a\t__\n219b\t__\n21ae\t__\n21cd\t__\n21ce\t__\n21cf\t__\n2204\t__\n",
+    "2209\t__\n220c\t__\n2224\t__\n2226\t__\n222c\t__\n222d\t___\n222f\t__\n2230\t___\n2241\t__\n2244\t__\n2247\t__\n2249\t__\n2260\t=_\n2262\t__\n",
+    "226d\t__\n226e\t<_\n226f\t>_\n2270\t__\n2271\t__\n2274\t__\n2275\t__\n2278\t__\n2279\t__\n2280\t__\n2281\t__\n2284\t__\n2285\t__\n2288\t__\n2289\t__\n",
+    "22ac\t__\n22ad\t__\n22ae\t__\n22af\t__\n22e0\t__\n22e1\t__\n22e2\t__\n22e3\t__\n22ea\t__\n22eb\t__\n22ec\t__\n22ed\t__\n2460\t1\n2461\t2\n2462\t3\n",
+    "2463\t4\n2464\t5\n2465\t6\n2466\t7\n2467\t8\n2468\t9\n2469\t10\n246a\t11\n246b\t12\n246c\t13\n246d\t14\n246e\t15\n246f\t16\n2470\t17\n2471\t18\n",
+    "2472\t19\n2473\t20\n2474\t(1)\n2475\t(2)\n2476\t(3)\n2477\t(4)\n2478\t(5)\n2479\t(6)\n247a\t(7)\n247b\t(8)\n247c\t(9)\n247d\t(10)\n247e\t(11)\n",
+    "247f\t(12)\n2480\t(13)\n2481\t(14)\n2482\t(15)\n2483\t(16)\n2484\t(17)\n2485\t(18)\n2486\t(19)\n2487\t(20)\n2488\t1.\n2489\t2.\n248a\t3.\n248b\t4.\n",
+    "248c\t5.\n248d\t6.\n248e\t7.\n248f\t8.\n2490\t9.\n2491\t10.\n2492\t11.\n2493\t12.\n2494\t13.\n2495\t14.\n2496\t15.\n2497\t16.\n2498\t17.\n2499\t18.\n",
+    "249a\t19.\n249b\t20.\n249c\t(a)\n249d\t(b)\n249e\t(c)\n249f\t(d)\n24a0\t(e)\n24a1\t(f)\n24a2\t(g)\n24a3\t(h)\n24a4\t(i)\n24a5\t(j)\n24a6\t(k)\n",
+    "24a7\t(l)\n24a8\t(m)\n24a9\t(n)\n24aa\t(o)\n24ab\t(p)\n24ac\t(q)\n24ad\t(r)\n24ae\t(s)\n24af\t(t)\n24b0\t(u)\n24b1\t(v)\n24b2\t(w)\n24b3\t(x)\n",
+    "24b4\t(y)\n24b5\t(z)\n24b6\tA\n24b7\tB\n24b8\tC\n24b9\tD\n24ba\tE\n24bb\tF\n24bc\tG\n24bd\tH\n24be\tI\n24bf\tJ\n24c0\tK\n24c1\tL\n24c2\tM\n24c3\tN\n",
+    "24c4\tO\n24c5\tP\n24c6\tQ\n24c7\tR\n24c8\tS\n24c9\tT\n24ca\tU\n24cb\tV\n24cc\tW\n24cd\tX\n24ce\tY\n24cf\tZ\n24d0\ta\n24d1\tb\n24d2\tc\n24d3\td\n",
+    "24d4\te\n24d5\tf\n24d6\tg\n24d7\th\n24d8\ti\n24d9\tj\n24da\tk\n24db\tl\n24dc\tm\n24dd\tn\n24de\to\n24df\tp\n24e0\tq\n24e1\tr\n24e2\ts\n24e3\tt\n",
+    "24e4\tu\n24e5\tv\n24e6\tw\n24e7\tx\n24e8\ty\n24e9\tz\n24ea\t0\nfb00\tff\nfb01\tfi\nfb02\tfl\nfb03\tffi\nfb04\tffl\nfb05\tst\nfb06\tst\nff01\t!\n",
+    "ff03\t#\nff04\t$$\nff05\t%\nff06\t&\nff07\t'\nff08\t(\nff09\t)\nff0a\t*\nff0b\t+\nff0c\t,\nff0d\t-\nff0e\t.\nff10\t0\nff11\t1\nff12\t2\nff13\t3\n",
+    "ff14\t4\nff15\t5\nff16\t6\nff17\t7\nff18\t8\nff19\t9\nff1a\t:\nff1b\t;\nff1c\t<\nff1d\t=\nff1e\t>\nff1f\t?\nff20\t@\nff21\tA\nff22\tB\nff23\tC\n",
+    "ff24\tD\nff25\tE\nff26\tF\nff27\tG\nff28\tH\nff29\tI\nff2a\tJ\nff2b\tK\nff2c\tL\nff2d\tM\nff2e\tN\nff2f\tO\nff30\tP\nff31\tQ\nff32\tR\nff33\tS\n",
+    "ff34\tT\nff35\tU\nff36\tV\nff37\tW\nff38\tX\nff39\tY\nff3a\tZ\nff3b\t[\nff3d\t]\nff3e\t^\nff40\t`\nff41\ta\nff42\tb\nff43\tc\nff44\td\nff45\te\n",
+    "ff46\tf\nff47\tg\nff48\th\nff49\ti\nff4a\tj\nff4b\tk\nff4c\tl\nff4d\tm\nff4e\tn\nff4f\to\nff50\tp\nff51\tq\nff52\tr\nff53\ts\nff54\tt\nff55\tu\n",
+    "ff56\tv\nff57\tw\nff58\tx\nff59\ty\nff5a\tz\nff5b\t{\nff5c\t|\nff5d\t}\nff5e\t~\nffe3\t _\n",
+]
+
+/// `name.normalize('NFKD').replace(/[^\x20-\x7E]/g, '_')` ohne `\\`, `/` und `"`.
+priv fn ascii_name(name: str) -> str {
+    let out: str = ""
+    for c in name.chars() {
+        if c == '"' || c == '/' || c == '\\' || c < 32 || c == 127 { out.push("_") } else if c < 127 { out.push(std.text.from_scalar(c)) } else if c >= 0xac00 && c < 0xd7a4 {
+            out.push(if (c - 0xac00) % 28 == 0 { "__" } else { "___" })
+        } else { out.push(ascii_of(c)) }
+    }
+    out
+}
+
+priv fn ascii_of(c: u32) -> str {
+    if c >= 0x10000 { return "__" }
+    let hex = std.text.fmt_hex_u64(c.to_u64(), 1)
+    let key = "\n$hex\t"
+    let first = "$hex\t"
+    for part in NFKD {
+        let at = if part.starts_with(first) { first.len() } else { (part.find(key) ?? continue) + key.len() }
+        return part[at..std.text.find_from(part, "\n", at) ?? part.len()].clone()
+    }
+    "_"
+}
+
+test "Dateinamen werden ASCII" {
+    assert ascii_name("Übung ß 1/2 \u{fb01}x\u{1f600}한") == "U_bung _ 1_2 fix_____"
+}

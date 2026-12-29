@@ -1,0 +1,43 @@
+/// Metadaten des Notizformats, Verhalten wie `js/format-doc.js`.
+namespace federapp.format_doc
+
+pub const VERSION: str = "federwerk-1"
+pub const SCHEMA: str = "./federwerk.schema.json"
+pub const DOC: str = "./FEDERWERK_FORMAT.md"
+
+/// Feld und Erklaerung in Ausgabereihenfolge (Langfassung: FEDERWERK_FORMAT.md).
+priv const FIELDS: [(str, str); 16] = [
+    ("books", "Array aller Notizbücher."),
+    ("folders", "Flache Ordnerliste {id,name}; Buch.folderId verweist darauf (null = Unsortiert)."),
+    ("openBookId", "Zuletzt geöffnetes Buch (UI-Hinweis, optional)."),
+    ("openPageId", "Zuletzt geöffnete Seite (UI-Hinweis, optional)."),
+    ("book", "Ein Buch: {id,title,kind?,papers?,updatedAt,folderId,lang,pages[],cards?,deckOptions?,reviewLog?}. paper = Papiervorlagen-ID, Buch-weit (Katalog js/paper-templates.js; Legacy \"\"|lined|grid = blank-a4|lined-a4|grid-a4). kind = notebook (Default, Feld darf fehlen) oder flashcards (Karteikarten-Deck, js/flashcards.js)."),
+    ("page", "Eine Seite: {id,strokes[],texts[],images[],bg,size?}. Canvas-Default 1000x1414 px (A4); size={w,h} bei abweichendem Format (Vorlage/Bild/PDF), fehlt = A4."),
+    ("strokes", "Handschrift-Pfade: {tool:pen|marker,color,size,points[{x,y,p}]}. x/y in Canvas-px (0..1000, 0..1414), p = Stift-Druck 0..1 (optional, Default 0.5). tool=marker ist halbtransparenter Highlighter. Optional rec (=page.audio.id) + recT (Offset in ms) bei aufgenommenen Seiten."),
+    ("texts", "Getippte Textboxen: {id,x,y,html}. x/y normiert 0..1 relativ zur Seite, html ist Rich-Text (h1/h2/b/i/u/listen, inline style)."),
+    ("images", "Eingebettete Bilder: {id,x,y,w,src}. x/y/w normiert 0..1 (h aus Seitenverhältnis), src ist dataURL (data:image/...) oder blob:-Ref (nur App-intern auflösbar)."),
+    ("bg", "Seiten-Hintergrund: dataURL-Bild oder null."),
+    ("audio", "Optional (SPEC-39): Sprachaufnahme der Seite {v,id,src,mime,dur,startedAt,stt,lang,segments[],peak[]}. src = dataURL (data:audio/...) oder App-interner blob:-Ref, Zeiten in ms seit Aufnahmebeginn. Zugehoerige Strokes tragen rec (=audio.id) und recT (Offset in ms)."),
+    ("folderId", "Ordner-ID des Buchs oder null (= Unsortiert)."),
+    ("kind", "Dokumenttyp: notebook (Notizbuch, Default) oder flashcards (Karteikarten-Deck)."),
+    ("cards", "Karteikarten (nur bei kind=flashcards): [{id,front,back,frontImg?,backImg?,ease,interval,reps,lapses,due,lastReview,suspended,totalReviews,correctReviews}]. front/back = Text (HTML light ok), Bilder als dataURL/blob:-Ref. SM-2: ease 1.3..2.8 (Start 2.5), interval in Tagen (0 = ~10 Min), due/lastReview als ms-Epoch."),
+    ("deckOptions", "Tages-Limits des Decks: {newPerDay (Default 20), maxReviewsPerDay (Default 100)}."),
+    ("reviewLog", "Bewertungs-Verlauf des Decks: [{t,g,id}] (t = ms-Epoch, g = again|hard|good|easy), max. 1000 Einträge. Basis für Aktivität, Streak, Tagesquote."),
+]
+
+priv const PROMPT: str = "Dieses JSON ist ein Federwerk-Notizbuch (Handschrift-App, Canvas 1000x1414). Strokes sind Handschrift-Pfade (points mit x,y in Canvas-px, p = Druck 0..1). Hat eine Seite audio (Sprachaufnahme), tragen ihre Strokes rec (=audio.id) und recT (Offset in ms). Texts enthalten getippten Rich-Text als html. Images verweisen per src auf dataURLs (data:image/...) oder App-interne blob:-URLs. bg ist der Seiten-Hintergrund (Bild-dataURL oder null). folderId ordnet Bücher Ordnern zu (null = Unsortiert). Details: FEDERWERK_FORMAT.md, Typen: federwerk.schema.json."
+
+/// Der `_ai`-Hinweis als JSON.
+pub fn hint() -> str {
+    let out = "{\"format\":\"federwerk-notebook\",\"version\":${std.json.encode(VERSION)},\"schema\":${std.json.encode(SCHEMA)},\"doc\":${std.json.encode(DOC)},\"fields\":{"
+    for i in 0..FIELDS.len() {
+        if i > 0 { out.push(",") }
+        out.push("${std.json.encode(FIELDS[i].0)}:${std.json.encode(FIELDS[i].1)}")
+    }
+    out.push("},\"promptHint\":${std.json.encode(PROMPT)}}")
+    out
+}
+
+test "Hinweis ist JSON" {
+    assert std.json.Cursor.new(hint()).field("version")?.as_str()? == VERSION
+}

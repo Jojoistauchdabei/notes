@@ -6,6 +6,8 @@ pub shareable extern service Sys {
     fn lock() = "fw_lock"
     fn unlock() = "fw_unlock"
     fn enter() = "fw_enter"
+    fn outside_enter(kind: u32, limit: i32) -> i32 = "fw_outside_enter"
+    fn outside_leave(kind: u32) = "fw_outside_leave"
     fn leave() = "fw_leave"
     fn try_alone() -> i32 = "fw_try_alone"
 
@@ -76,6 +78,8 @@ pub shareable extern service Sys {
     fn stream_count() -> i64 = "fw_stream_count"
     fn stream_stop() = "fw_stream_stop"
 
+    fn net_stop() = "fw_net_stop"
+    fn disk_free(path: [u8]) -> i64 = "fw_disk_free"
     fn chmod(path: [u8], mode: u32) -> i32 = "fw_chmod"
 
     // Werkzeuge (gc, backup, restore): < 0 ist -errno.

@@ -1,0 +1,240 @@
+/// Liveshare: Codes, Rechte, Ereignisweiche und Zusammenfuehren, Verhalten wie `js/liveshare.js`.
+/// Striche und Texte bleiben Objekte der Huelle; herueber kommen nur Kennungen und Zeitstempel.
+namespace federapp.liveshare
+
+const KINDS: [str; 11] = ["hello", "heartbeat", "bye", "stroke-add", "stroke-del", "text-upsert", "text-del", "cursor", "sync-request", "sync-state", "sync-chunk"]
+const PALETTE: [str; 8] = ["#c0392b", "#8e44ad", "#2471a3", "#16a085", "#af601a", "#2e86c1", "#ca6f1e", "#7d3c98"]
+/// Wie `MAX_PAYLOAD` in server/shares.js.
+const MAX_PAYLOAD: u64 = 262144
+
+priv fn code_char(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') }
+
+/// `/^s[a-z0-9]{11}/` ab Byte `at`.
+priv fn code_at(s: str, at: u64) -> bool {
+    if at + 12 > s.len() || s.byte(at) != 's' { return false }
+    for i in at + 1..at + 12 { if !code_char(s.byte(i)) { return false } }
+    true
+}
+/// Getrimmter gueltiger Code oder leer.
+pub fn normalize(s: str) -> str {
+    let t = federapp.text.trim(s)
+    if t.len() == 12 && code_at(t, 0) { t } else { "" }
+}
+/// Erster Code irgendwo im Text.
+pub fn find_code(s: str) -> str {
+    for i in 0..s.len() { if code_at(s, i) { return s[i..i + 12].clone() } }
+    ""
+}
+/// `#guest=<43 Zeichen>` am Ende, davor nichts oder `#`; niemals aus der Query.
+pub fn guest_token(s: str) -> str {
+    let t = federapp.text.trim(s)
+    if t.len() < 49 { return "" }
+    let at = t.len() - 49
+    if !std.text.matches_at(t, at, "guest=") { return "" }
+    if at > 0 && t.byte(at - 1) != '#' { return "" }
+    for i in at + 6..t.len() {
+        let c = t.byte(i)
+        if !(code_char(c) || (c >= 'A' && c <= 'Z') || c == '_' || c == '-') { return "" }
+    }
+    t[at + 6..t.len()].clone()
+}
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+/// `decodeURIComponent`; `.None` = URIError.
+pub fn percent_decode(s: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c != '%' { out.push_byte(c); i += 1; continue }
+        if i + 2 >= s.len() { return .None }
+        let hi = hex(s.byte(i + 1)) ?? return .None
+        let lo = hex(s.byte(i + 2)) ?? return .None
+        out.push_byte(hi * 16 + lo)
+        i += 3
+    }
+    let text = out.to_str() ?? return .None
+    .Some(text)
+}
+
+/// Code aus dem Location-Hash; `.None` = kaputte Prozentkodierung.
+pub fn from_hash(hash: str) -> Option<str> {
+    let s: str = if hash.starts_with("#") { hash[1..hash.len()].clone() } else { hash.clone() }
+    for i in 0..s.len() {
+        if !std.text.matches_at(s, i, "share=") { continue }
+        if i > 0 && s.byte(i - 1) != '&' && s.byte(i - 1) != '#' && s.byte(i - 1) != '?' { continue }
+        let end = i + 6
+        while end < s.len() && s.byte(end) != '&' && s.byte(end) != '#' { end += 1 }
+        let raw = percent_decode(s[i + 6..end].clone()) ?? return .None
+        let c = normalize(raw)
+        if !c.is_empty() { return .Some(c) }
+        break
+    }
+    .Some(find_code(s))
+}
+
+/// Farbe je Nutzer: 31er-Hash ueber die UTF-16-Einheiten.
+pub fn color(id: str) -> str {
+    let h: u64 = 0
+    for c in id.chars() {
+        let u = c.to_u64()
+        if u < 0x10000 { h = (h * 31 + u) & 0xffffffff; continue }
+        h = (h * 31 + 0xd800 + ((u - 0x10000) >> 10)) & 0xffffffff
+        h = (h * 31 + 0xdc00 + ((u - 0x10000) & 0x3ff)) & 0xffffffff
+    }
+    PALETTE[h % 8].clone()
+}
+
+priv fn known(kind: str) -> bool {
+    for k in KINDS { if k == kind { return true } }
+    false
+}
+pub fn mutating(kind: str) -> bool {
+    match kind { "stroke-add" | "stroke-del" | "text-upsert" | "text-del" | "sync-state" | "sync-chunk" => true, _ => false }
+}
+/// Darf dieser Absender diese Art senden? Verbindlich prueft server/shares.js.
+pub fn can_send(kind: str, owner: bool, edit: bool) -> bool {
+    if !known(kind) { return false }
+    if !mutating(kind) { return true }
+    if kind == "sync-state" || kind == "sync-chunk" { return owner }
+    owner || edit
+}
+/// Grund, warum eine Freigabe nicht nutzbar ist; leer = nutzbar.
+/// `expires` in ms, 0 = kein (lesbarer) Ablauf.
+pub fn unusable(has_id: bool, revoked: bool, expires: f64, now: f64) -> str {
+    if !has_id { return "unbekannt" }
+    if revoked { return "zurückgezogen" }
+    if expires != 0.0 && now >= expires { return "abgelaufen" }
+    ""
+}
+
+/// Einwand gegen ein ausgehendes Ereignis; leer = in Ordnung.
+priv fn event_fault(e: federapp.ui.Event) -> str {
+    if normalize(e.text("share")).is_empty() { return "shareId ungültig" }
+    if !known(e.text("kind")) { return "kind ungültig" }
+    if e.text("user").is_empty() { return "userId fehlt" }
+    let size = (e.num("size") ?? 0.0).to_u64()
+    if size > MAX_PAYLOAD { return "Payload zu groß ($size Bytes)" }
+    ""
+}
+
+/// Was die Huelle mit einem fremden Ereignis tun soll; leer = nichts.
+priv fn route(e: federapp.ui.Event) -> str {
+    let kind = e.text("kind")
+    let owner = e.flag("owner")
+    if mutating(kind) {
+        if !unusable(e.flag("hasId"), e.flag("revoked"), e.num("expires") ?? 0.0, e.num("now") ?? 0.0).is_empty() { return "" }
+        if !can_send(kind, e.flag("senderOwner"), e.flag("edit")) { return "" }
+    }
+    match kind {
+        "hello" | "sync-request" => if owner { "snapshot" } else { "" },
+        "heartbeat" => if owner && e.flag("wantSync") { "snapshot" } else { "" },
+        "bye" => "bye",
+        "stroke-add" | "stroke-del" | "text-upsert" | "text-del" => if e.flag("page") { kind.clone() } else { "" },
+        "sync-state" => if !owner && e.flag("page") { kind.clone() } else { "" },
+        // Teile auch ohne Seite sammeln, sonst fehlt spaeter der Anfang.
+        "sync-chunk" => if owner { "" } else { kind.clone() },
+        _ => "",
+    }
+}
+
+/// Einwand gegen den Start einer Freigabe, in der Reihenfolge des Originals.
+priv fn host_fault(e: federapp.ui.Event) -> str {
+    if e.text("book").is_empty() { return "Kein Buch gewählt." }
+    if !e.flag("notebook") { return "Bitte ein Notizbuch wählen." }
+    if e.flag("joined") { return "Bitte zuerst die aktuelle Live-Sitzung verlassen oder freigeben." }
+    if e.flag("guest") {
+        let ttl = e.num("ttl") ?? 0.0
+        if !(ttl > 0.0) || ttl > 168.0 { return "Gastfreigaben benötigen eine Ablaufzeit bis 7 Tage." }
+    }
+    if !e.flag("page") { return "Seite fehlt." }
+    ""
+}
+
+/// `{"f":…}` -> Text. `!` am Anfang = URIError (kommt in keinem Ergebnis sonst vor).
+pub fn call(input: str, mut out: std.bytes.Bytes) -> bool {
+    let v = try { std.json.Value.parse(input)? } catch { std.json.Bad { .. } => return false }
+    let e = federapp.ui.Event { msg: "", data: v }
+    let s = e.text("s")
+    let yes: fn(bool) -> str = { b => if b { "1" } else { "" } }
+    let r: str = match e.text("f") {
+        "code" => normalize(s),
+        "find" => find_code(s),
+        "guest" => guest_token(s),
+        "hash" => from_hash(s) ?? "!",
+        "color" => color(s),
+        "usable" => unusable(e.flag("hasId"), e.flag("revoked"), e.num("expires") ?? 0.0, e.num("now") ?? 0.0),
+        "send" => yes(can_send(e.text("kind"), e.flag("owner"), e.flag("edit"))),
+        "event" => event_fault(e),
+        "route" => route(e),
+        "host" => host_fault(e),
+        _ => return false,
+    }
+    out.push_str(r)
+    true
+}
+
+/// Zusammenfuehren nach Zeitstempel (Last-Writer-Wins je Kennung).
+///
+/// Eingabe: u32 mode, u32 nl, u32 nr, u32 0, f64[nl+nr] Zeitstempel (lokal, fremd), dann ein
+/// JSON-Array der nl+nr Kennungen. mode 0 = Strich (nur neuer ersetzt), 1 = Text (gleich
+/// alt ersetzt auch).
+/// Ausgabe: i32 je Fremdem: Zielstelle, `nl` und mehr = anhaengen, -1 = veraltet.
+pub fn merge(b: [u8], mut out: std.bytes.Bytes) -> bool {
+    if b.len() < 16 { return false }
+    let mode = std.bytes.load_u32_le(b, 0)
+    let nl = std.bytes.load_u32_le(b, 4).to_u64()
+    let nr = std.bytes.load_u32_le(b, 8).to_u64()
+    let ids_at = 16 + (nl + nr) * 8
+    if mode > 1 || ids_at > b.len() { return false }
+    let ids = try { std.json.decode<Vec<str>>(std.text.from_utf8_lossy(b[ids_at..b.len()]))? } catch { std.json.Bad { .. } => return false }
+    if ids.len() != nl + nr { return false }
+    let at: Map<str, u64> = Map.new()
+    let times: Vec<f64> = []
+    for i in 0..nl {
+        times.push(time_at(b, i))
+        // Bei doppelten Kennungen gilt wie im Original die erste.
+        if !at.contains(ids[i]) { at.insert(ids[i].clone(), i) }
+    }
+    for i in nl..nl + nr {
+        let t = time_at(b, i)
+        match at.lookup(ids[i]) {
+            .None => {
+                at.insert(ids[i].clone(), times.len())
+                out.push_u32_le(times.len().to_u32())
+                times.push(t)
+            },
+            .Some(j) => {
+                if t > times[j] || (mode == 1 && t == times[j]) {
+                    times[j] = t
+                    out.push_u32_le(j.to_u32())
+                } else { out.push_u32_le(0xffffffff) }
+            },
+        }
+    }
+    true
+}
+priv fn time_at(b: [u8], i: u64) -> f64 {
+    let lo = std.bytes.load_u32_le(b, 16 + i * 8).to_u64()
+    let hi = std.bytes.load_u32_le(b, 20 + i * 8).to_u64()
+    std.f64.from_bits(lo | (hi << 32))
+}
+
+test "Codes, Links und Gasttoken" {
+    assert normalize(" sabcdefghij1\n") == "sabcdefghij1" && normalize("sABCDEFGHIJK").is_empty()
+    assert find_code("ä ssabcdefghij1") == "ssabcdefghij"
+    assert (from_hash("#a&share=sabcdefghij%31") ?? "!") == "sabcdefghij1"
+    assert from_hash("share=%E4").is_none()
+    assert guest_token("?guest=${std.text.repeat("A", 43)}").is_empty()
+    assert guest_token("x#guest=${std.text.repeat("A", 43)}").len() == 43
+}
+test "Rechte" {
+    assert can_send("cursor", false, false) && !can_send("stroke-add", false, false)
+    assert !can_send("sync-state", false, true) && can_send("text-del", false, true) && !can_send("x", true, true)
+    assert unusable(true, false, 5.0, 5.0) == "abgelaufen" && unusable(true, false, 0.0, 5.0).is_empty()
+}

@@ -1,0 +1,161 @@
+/// Lexikalische Relevanzsuche fuer den KI-Chat, Verhalten wie `js/rag.js`.
+namespace federapp.rag
+
+priv const STOP: str = " der die das und oder ein eine einen einem einer eines ist sind war waren mit von zu im in am an auf fuer für aus bei nach sich nicht auch noch wie was wer wo wann warum the and or of to in is are was were with for from at on by this that these those it its as be ich du er sie es wir ihr mein meine dein deine "
+
+priv const SCRIPT: federapp.rx.Re = federapp.rx.compile("<script[\\s\\S]*?<\\/script>", "gi")
+priv const STYLE: federapp.rx.Re = federapp.rx.compile("<style[\\s\\S]*?<\\/style>", "gi")
+priv const BR: federapp.rx.Re = federapp.rx.compile("<br\\s*\\/?>", "gi")
+priv const CLOSE: federapp.rx.Re = federapp.rx.compile("<\\/(p|div|li|h[1-6]|tr)>", "gi")
+priv const NBSP: federapp.rx.Re = federapp.rx.compile("&nbsp;", "gi")
+priv const LT: federapp.rx.Re = federapp.rx.compile("&lt;", "gi")
+priv const GT: federapp.rx.Re = federapp.rx.compile("&gt;", "gi")
+priv const QUOT: federapp.rx.Re = federapp.rx.compile("&quot;", "gi")
+priv const AMP: federapp.rx.Re = federapp.rx.compile("&amp;", "gi")
+priv const GAPS: federapp.rx.Re = federapp.rx.compile("\\n{3,}", "g")
+priv const SPACE: federapp.rx.Re = federapp.rx.compile("\\s+", "g")
+
+pub fn strip(h: str) -> str {
+    let t = h.clone()
+    if t.contains("<") {
+        t = STYLE.replace(SCRIPT.replace(t, " "), " ")
+        t = federapp.text.drop_tags(CLOSE.replace(BR.replace(t, "\n"), "\n"), " ")
+    }
+    if t.contains("&") {
+        t = LT.replace(NBSP.replace(t, " "), "<")
+        t = QUOT.replace(GT.replace(t, ">"), "\"")
+        t = AMP.replace(t.replace("&#39;", "'"), "&")
+    }
+    federapp.text.trim(GAPS.replace(federapp.text.squeeze(t, false), "\n\n"))
+}
+
+/// Suchwoerter: mindestens zwei Buchstaben oder Ziffern, ohne Fuellwoerter und Doppelte.
+pub fn terms(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: str = ""
+    let n: u64 = 0
+    // Das Leerzeichen am Ende schliesst das letzte Wort ab.
+    for c in "${federapp.text.lower_js(query)} ".chars() {
+        if federapp.letters.is_letter_or_number(c) { std.text.push_scalar(mut cur, c); n += 1; continue }
+        if n >= 2 && !STOP.contains(" $cur ") && !out.contains(cur) { out.push(cur.clone()) }
+        cur = ""
+        n = 0
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct Page { pub ocr: str, pub htmls: Vec<str> }
+
+pub fn page_text(p: Page) -> str {
+    let parts: Vec<str> = []
+    let ocr = federapp.text.trim(p.ocr)
+    if !ocr.is_empty() { parts.push(ocr) }
+    for h in p.htmls {
+        let t = strip(h)
+        if !t.is_empty() { parts.push(t) }
+    }
+    federapp.text.trim(std.text.join(parts, "\n"))
+}
+
+pub fn page_texts(pages: Vec<Page>) -> Vec<str> { [page_text(p) for p in pages] }
+
+@derive(std.Json)
+pub struct Cut { pub text: str, pub terms: Vec<str>, pub limit: u64 }
+
+/// Ausschnitt um den ersten Treffer; `limit` in UTF-16-Einheiten.
+pub fn excerpt(q: Cut) -> str {
+    let flat = federapp.text.trim(SPACE.replace(q.text, " "))
+    let len = federapp.text.units16(flat, flat.len())
+    if len <= q.limit { return flat }
+    let low = federapp.text.lower_js(flat)
+    let at = low.len() + 1
+    for t in q.terms {
+        let i = low.find(t) ?? continue
+        if i < at { at = i }
+    }
+    if at > low.len() { return "${federapp.text.trim(federapp.text.slice16(flat, 0, q.limit - 1))}…" }
+    let hit = federapp.text.units16(low, at)
+    let start = if hit > q.limit / 3 { hit - q.limit / 3 } else { 0 }
+    let end = std.num.min(len, start + q.limit)
+    let body = federapp.text.trim(federapp.text.slice16(flat, start, end))
+    "${if start > 0 { "…" } else { "" }}$body${if end < len { "…" } else { "" }}"
+}
+
+@derive(std.Json)
+pub struct Book { pub title: str, pub pages: Vec<Page> }
+@derive(std.Json)
+pub struct Query { pub query: str, pub limit: u64, pub max_chars: u64, pub per_chunk: u64, pub books: Vec<Book> }
+/// `book`/`page`: Stelle in der Eingabe.
+@derive(std.Json)
+pub struct Source { pub book: u64, pub page: u64, pub excerpt: str, pub score: f64 }
+@derive(std.Json)
+pub struct Found { pub sources: Vec<Source>, pub context: str }
+
+priv struct Row { book: u64, page: u64, text: str, score: f64 }
+
+priv fn score(text: str, title: str, list: Vec<str>, query: str) -> f64 {
+    let low = federapp.text.lower_js(text)
+    let head = federapp.text.lower_js(title)
+    let n: u64 = 0
+    let covered: u64 = 0
+    for t in list {
+        let count: u64 = 0
+        let pos: u64 = 0
+        while count < 8 {
+            let i = low.find_from(t, pos) ?? break
+            count += 1
+            pos = i + t.len()
+        }
+        if count == 0 { continue }
+        n += 2 + std.num.min(count, 4)
+        if head.contains(t) { n += 2 }
+        covered += 1
+    }
+    if covered == 0 { return 0.0 }
+    if list.len() > 1 && federapp.text.units16(query, query.len()) >= 4 && low.contains(query) { n += 3 }
+    n.to_f64() + (covered.to_f64() / list.len().to_f64()) * 4.0
+}
+
+pub fn retrieve(q: Query) -> Found {
+    let list = terms(q.query)
+    let low = federapp.text.lower_js(federapp.text.trim(q.query))
+    let rows: Vec<Row> = []
+    if !list.is_empty() {
+        for b in 0..q.books.len() {
+            for p in 0..q.books[b].pages.len() {
+                let text = page_text(q.books[b].pages[p])
+                if text.is_empty() { continue }
+                let s = score(text, q.books[b].title, list, low)
+                if s > 0.0 { rows.push(Row { book: b, page: p, text, score: s }) }
+            }
+        }
+    }
+    // Stabil: bei Gleichstand bleibt die Reihenfolge der Seiten.
+    rows.sort_by({ (a: Row, b: Row) -> Ordering => if a.score > b.score { Ordering.Less } else if a.score < b.score { Ordering.Greater } else { Ordering.Equal } })
+    let sources: Vec<Source> = []
+    let parts: Vec<str> = []
+    let used: u64 = 0
+    for r in rows {
+        if sources.len() >= q.limit { break }
+        let ex = excerpt(Cut { text: r.text.clone(), terms: list.clone(), limit: q.per_chunk })
+        let block = "[Quelle ${sources.len() + 1} | Buch: ${q.books[r.book].title} | Seite ${r.page + 1}]\n$ex"
+        let len = federapp.text.units16(block, block.len())
+        if !parts.is_empty() && used + len + 2 > q.max_chars { break }
+        if used + len > q.max_chars {
+            block = federapp.text.slice16(block, 0, if q.max_chars > used { q.max_chars - used } else { 0 })
+            len = federapp.text.units16(block, block.len())
+        }
+        parts.push(block)
+        used += len + 2
+        sources.push(Source { book: r.book, page: r.page, excerpt: ex, score: r.score })
+    }
+    Found { sources, context: std.text.join(parts, "\n\n") }
+}
+
+test "Suche mit Quellen" {
+    assert terms("Wie ist die Zellteilung der Zellteilung a B2?") == ["zellteilung", "b2"]
+    let books: Vec<Book> = [Book { title: "Bio", pages: [Page { ocr: "", htmls: ["<p>nichts</p>"] }, Page { ocr: " Mitose ", htmls: ["Die&nbsp;Zelle"] }] }]
+    let f = retrieve(Query { query: "mitose zelle", limit: 5, max_chars: 9000, per_chunk: 1400, books })
+    assert f.sources.len() == 1 && f.context == "[Quelle 1 | Buch: Bio | Seite 2]\nMitose Die Zelle"
+}

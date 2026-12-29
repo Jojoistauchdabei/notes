@@ -160,11 +160,25 @@ priv fn diff_node(old: Node, new: Node, mut path: Vec<u64>, mut p: Patch) {
             }
         },
         (.Elem(a), .Elem(b)) => {
-            diff_pairs(a.attrs, b.attrs, "set", "del", path, mut p)
-            diff_pairs(a.on, b.on, "on", "off", path, mut p)
-            diff_kids(a.kids, b.kids, mut path, mut p)
+            diff_elem(a, b, mut path, mut p)
         },
         _ => {},
+    }
+}
+priv fn diff_elem(a: Elem, b: Elem, mut path: Vec<u64>, mut p: Patch) {
+    diff_pairs(a.attrs, b.attrs, "set", "del", path, mut p)
+    diff_pairs(a.on, b.on, "on", "off", path, mut p)
+    let before = p.out.len()
+    diff_kids(a.kids, b.kids, mut path, mut p)
+    // Ein <select> kennt nur Werte vorhandener Optionen und waehlt bei neuen selbst um:
+    // nach geaenderten Kindern den Wert noch einmal setzen.
+    if b.tag == "select" && p.out.len() != before {
+        if value_of(b.attrs, "value") is .Some(v) {
+            p.open("set", path)
+            p.arg("value")
+            p.arg(v)
+            p.end()
+        }
     }
 }
 
@@ -172,9 +186,7 @@ priv fn diff_node(old: Node, new: Node, mut path: Vec<u64>, mut p: Patch) {
 pub fn diff(old: Elem, new: Elem) -> str {
     let p = Patch {}
     let path: Vec<u64> = []
-    diff_pairs(old.attrs, new.attrs, "set", "del", path, mut p)
-    diff_pairs(old.on, new.on, "on", "off", path, mut p)
-    diff_kids(old.kids, new.kids, mut path, mut p)
+    diff_elem(old, new, mut path, mut p)
     p.finish()
 }
 
@@ -186,4 +198,10 @@ test "nur Aenderungen gehen hinueber" {
     assert diff(a, a) == "[]"
     assert diff(a, b) == r#"[["set",[],"class","x"],["mov",[],2,0],["txt",[1,0],"<b>"],["rem",[],2]]"#
     assert diff(Elem { tag: "p" }, Elem { tag: "p", kids: [text("ä\"")] }) == r#"[["ins",[],0,"ä\""]]"#
+}
+test "select: Wert folgt geaenderten Optionen" {
+    let a = Elem { tag: "select", attrs: [("value", "a")], kids: [li("a", "a")] }
+    let b = Elem { tag: "select", attrs: [("value", "b")], kids: [li("a", "a"), li("b", "b")] }
+    assert diff(a, b).ends_with(r#"["set",[],"value","b"]]"#)
+    assert diff(b, b) == "[]"
 }

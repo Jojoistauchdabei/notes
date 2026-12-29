@@ -1,0 +1,481 @@
+/// P2P-Abgleich: Verbindungscodes, Fingerabdruck, Paarung und Nachrichtenfolge, Verhalten
+/// wie `js/p2p-sync.js`. WebRTC, fetch und die Buecher selbst bleiben in `host/p2p-sync.js`.
+///
+/// Der Automat laeuft als Bauteil ohne Ansicht. Die Huelle fuehrt seine Auftraege streng
+/// nacheinander aus; scheitert einer, trennt sie die Verbindung.
+namespace federapp.p2p
+
+const PREFIX: str = "FWP2P1."
+const MAX_SIGNAL: u64 = 200000
+const MAX_BOOK: u64 = 50331648
+const MAX_CHUNK: u64 = 24000
+const MAX_CHUNKS: u64 = 2000
+const MAX_INCOMING: u64 = 2
+
+// ---------- Verbindungscode ----------
+
+const ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+pub fn encode64(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity((b.len() + 2) / 3 * 4)
+    let i: u64 = 0
+    while i < b.len() {
+        let left = b.len() - i
+        let n = (b[i].to_u64() << 16) | (if left > 1 { b[i + 1].to_u64() << 8 } else { 0 }) | (if left > 2 { b[i + 2].to_u64() } else { 0 })
+        out.push_byte(ALPHABET.byte(n >> 18))
+        out.push_byte(ALPHABET.byte((n >> 12) & 63))
+        out.push_byte(if left > 1 { ALPHABET.byte((n >> 6) & 63) } else { '=' })
+        out.push_byte(if left > 2 { ALPHABET.byte(n & 63) } else { '=' })
+        i += 3
+    }
+    out.to_str() ?? ""
+}
+priv fn value64(c: u8) -> Option<u64> {
+    if c >= 'A' && c <= 'Z' { return .Some((c - 'A').to_u64()) }
+    if c >= 'a' && c <= 'z' { return .Some((c - 'a').to_u64() + 26) }
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u64() + 52) }
+    if c == '+' { return .Some(62) }
+    if c == '/' { return .Some(63) }
+    .None
+}
+/// Wie `atob`: Fuellzeichen nur bei durch vier teilbarer Laenge, Restbits verfallen.
+priv fn decode64(s: str) -> Option<std.bytes.Bytes> {
+    let end = s.len()
+    if end % 4 == 0 {
+        if end > 0 && s.byte(end - 1) == '=' { end -= 1 }
+        if end > 0 && s.byte(end - 1) == '=' { end -= 1 }
+    }
+    if end % 4 == 1 { return .None }
+    let out = std.bytes.Bytes.with_capacity(end / 4 * 3 + 3)
+    let acc: u64 = 0
+    let bits: u64 = 0
+    for i in 0..end {
+        acc = ((acc << 6) | (value64(s.byte(i)) ?? return .None)) & 0xffffff
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push_byte(((acc >> bits) & 255).to_u8())
+        }
+    }
+    .Some(out)
+}
+
+pub struct Signal { kind: str = "", sdp: str = "", fault: str = "" }
+priv fn bad(why: str) -> Signal { Signal { fault: why.clone() } }
+
+pub fn decode_signal(code: str) -> Signal {
+    let raw = federapp.text.trim(code)
+    if raw.is_empty() { return bad("Kein Verbindungscode eingefügt.") }
+    if raw.len() > MAX_SIGNAL && federapp.text.forward16(raw, 0, MAX_SIGNAL) < raw.len() { return bad("Verbindungscode ist zu lang.") }
+    if !raw.starts_with(PREFIX) { return bad("Ungültiger Verbindungscode (Präfix fehlt).") }
+    let body = std.bytes.Bytes.with_capacity(raw.len())
+    let i = PREFIX.len()
+    while i < raw.len() {
+        let w = federapp.text.space(raw, i)
+        if w > 0 { i += w; continue }
+        body.push_byte(raw.byte(i))
+        i += 1
+    }
+    let text = body.to_str() ?? ""
+    let digits = text.len()
+    if digits > 0 && text.byte(digits - 1) == '=' { digits -= 1 }
+    if digits > 0 && text.byte(digits - 1) == '=' { digits -= 1 }
+    if digits == 0 { return bad("Ungültiger Verbindungscode (Base64).") }
+    for k in 0..digits { if value64(text.byte(k)).is_none() { return bad("Ungültiger Verbindungscode (Base64).") } }
+    let bytes = decode64(text) ?? return bad("Ungültiger Verbindungscode (Inhalt).")
+    let json = std.text.from_utf8_lossy(bytes)
+    let from: u64 = if json.starts_with("\u{feff}") { 3 } else { 0 }
+    let v = try { std.json.Value.parse(json[from..json.len()])? } catch { std.json.Bad { .. } => return bad("Ungültiger Verbindungscode (Inhalt).") }
+    let e = federapp.ui.Event { msg: "", data: v }
+    let kind = e.text("type")
+    let sdp = e.text("sdp")
+    if (kind != "offer" && kind != "answer") || federapp.text.trim(sdp).is_empty() { return bad("Ungültiger Verbindungscode (SDP).") }
+    Signal { kind, sdp }
+}
+
+/// SHA-256-Fingerabdruck des DTLS-Zertifikats: genau eine Zeile, genau 32 Bytes.
+/// Mehr als eine Zeile gilt als Faelschungsversuch.
+pub fn certificate(sdp: str) -> Option<str> {
+    let head = "a=fingerprint:"
+    let line: str = ""
+    let count: u64 = 0
+    let parts = sdp.split("\n")
+    for i in 0..parts.len() {
+        // Getrennt wird an \r?\n; am Textende gehoert ein \r zur Zeile.
+        let end = if i + 1 < parts.len() && parts[i].ends_with("\r") { parts[i].len() - 1 } else { parts[i].len() }
+        if end < head.len() || !parts[i].is_char_boundary(head.len()) { continue }
+        if federapp.text.lower(parts[i][0..head.len()].clone()) != head { continue }
+        count += 1
+        line = parts[i][0..end].clone()
+    }
+    if count != 1 { return .None }
+    let start: u64 = head.len() + 8
+    if line.len() != start + 95 { return .None }
+    if !line.is_char_boundary(start) || federapp.text.lower(line[head.len()..start].clone()) != "sha-256 " { return .None }
+    let out: str = ""
+    for i in 0..95 {
+        let c = line.byte(start + i)
+        if i % 3 == 2 {
+            if c != ':' { return .None }
+            continue
+        }
+        let digit = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')
+        if !digit && !(c >= 'a' && c <= 'f') { return .None }
+        std.text.push_scalar(mut out, (if digit { c } else { c - 32 }).to_u32())
+    }
+    .Some(out)
+}
+
+/// `/^[\w-]{43}$/`
+pub fn challenge_ok(s: str) -> bool {
+    if s.len() != 43 { return false }
+    for i in 0..43 {
+        let c = s.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+// ---------- Abgleich ----------
+
+/// Kennungen, die fehlen oder beim Gegenueber neuer sind, in dessen Reihenfolge.
+priv fn plan(e: federapp.ui.Event) -> Vec<str> {
+    let mine: Map<str, f64> = Map.new()
+    for r in e.rows("local") { mine.insert(r.text("id"), r.num("at") ?? 0.0) }
+    let asked: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for r in e.rows("remote") {
+        let id = r.text("id")
+        let have = mine.lookup(id) ?? -1.0
+        if mine.contains(id) && !((r.num("at") ?? 0.0) > have) { continue }
+        if asked.insert(id.clone()) { out.push(id) }
+    }
+    out
+}
+
+/// Ordnerpfade: je Ordner die Namen von der Wurzel; Kreise und mehr als 32 Ebenen enden.
+priv fn folder_paths(e: federapp.ui.Event) -> Vec<Vec<str>> {
+    let ids: Vec<str> = []
+    let names: Vec<str> = []
+    let parents: Vec<str> = []
+    let by_id: Map<str, u64> = Map.new()
+    for f in e.rows("folders") {
+        by_id.insert(f.text("id"), ids.len())
+        ids.push(f.text("id"))
+        names.push(federapp.text.trim(f.text("name")))
+        parents.push(f.text("parentId"))
+    }
+    let out: Vec<Vec<str>> = []
+    for i in 0..ids.len() {
+        let segs: Vec<str> = []
+        let seen: Set<str> = Set.new()
+        let cur = i
+        while segs.len() < 32 {
+            if !seen.insert(ids[cur].clone()) { break }
+            segs.push(names[cur].clone())
+            if parents[cur].is_empty() { break }
+            cur = by_id.lookup(parents[cur]) ?? break
+        }
+        segs.reverse()
+        out.push(segs)
+    }
+    out
+}
+
+/// Was mit einem empfangenen Buch geschieht: `skip`, `replace` oder `copy` (vorher die
+/// lokale Fassung als Konfliktkopie sichern). Ersatzlos weicht der lokale Stand nur, wenn
+/// er unveraendert von einem Peer stammt, der Peer auf ihm aufbaut oder beide ihn vom
+/// Server kennen.
+priv fn book_action(e: federapp.ui.Event) -> str {
+    let mine = e.num("mine") ?? 0.0
+    if mine > (e.num("theirs") ?? 0.0) { return "skip" }
+    if e.num("mineBase") is .Some(b) && b == mine { return "replace" }
+    if e.num("theirBase") is .Some(b) && b == mine { return "replace" }
+    if e.num("syncedAt") is .Some(at) && at == mine {
+        if (e.num("serverRev") ?? -1.0) >= (e.num("knownRev") ?? 0.0) && e.num("serverRev").is_some() && e.num("knownRev").is_some() { return "replace" }
+    }
+    "copy"
+}
+
+/// Hat der Server die Sitzung fuer dieses Konto bestaetigt?
+priv fn account_ok(e: federapp.ui.Event) -> bool {
+    if !e.flag("ok") || !e.flag("user") { return false }
+    let owner = e.text("owner")
+    owner.is_empty() || owner == e.text("claim")
+}
+
+/// `{"f":…}` -> Text oder JSON.
+pub fn call(input: str, mut out: std.bytes.Bytes) -> bool {
+    let v = try { std.json.Value.parse(input)? } catch { std.json.Bad { .. } => return false }
+    let e = federapp.ui.Event { msg: "", data: v }
+    match e.text("f") {
+        "encode" => { out.push_str(PREFIX); out.push_str(encode64(std.bytes.of_str(e.text("s")))) },
+        "decode" => {
+            let s = decode_signal(e.text("s"))
+            out.push_str("[${std.json.encode(s.fault)},${std.json.encode(s.kind)},${std.json.encode(s.sdp)}]")
+        },
+        "certificate" => out.push_str(certificate(e.text("s")) ?? ""),
+        "plan" => out.push_str(std.json.encode(plan(e))),
+        "folders" => out.push_str(std.json.encode(folder_paths(e))),
+        "book" => out.push_str(book_action(e)),
+        _ => return false,
+    }
+    true
+}
+
+// ---------- Paarung und Nachrichten ----------
+
+@derive(Copy, Eq)
+pub enum Phase { Opening, Issuing, Challenge, Confirming, Ready, Checking, Paired, Done }
+
+struct Incoming { id: str, total: u64, seen: Vec<bool>, got: u64, chars: u64 }
+
+pub struct Session {
+    phase: Phase = .Opening,
+    /// Nur wer das Angebot gemacht hat, schliesst am Ende.
+    offerer: bool = false,
+    mine: str = "",
+    peer: str = "",
+    /// Bis wann die letzte Bestaetigung des Servers gilt.
+    deadline: f64 = 0.0,
+    finished: bool = false,
+    hello: bool = false,
+    reply_sent: bool = false,
+    reply_received: bool = false,
+    requests: Vec<str> = [],
+    incoming: Vec<Incoming> = [],
+    /// Nachricht, die auf die Serverpruefung wartet.
+    held: Option<federapp.ui.Event> = .None,
+    added: u64 = 0,
+    updated: u64 = 0,
+    skipped: u64 = 0,
+    sent: u64 = 0,
+    folders: u64 = 0,
+    errors: u64 = 0,
+}
+
+priv fn go(mut fx: Vec<federapp.ui.Fx>, run: str, pairs: Vec<(str, str)>, reply: str) {
+    let args = std.json.object()
+    for p in pairs { args.push(p.0, .Str { value: p.1.clone() }) }
+    fx.push(federapp.ui.Fx { run: run.clone(), args: args.finish(), reply: reply.clone() })
+}
+priv fn status(mut fx: Vec<federapp.ui.Fx>, text: str) { go(mut fx, "status", [("text", text.clone())], "") }
+priv fn reject(mut fx: Vec<federapp.ui.Fx>) { go(mut fx, "reject", [], "") }
+priv fn check(s: Session, mut fx: Vec<federapp.ui.Fx>, action: str, reply: str) {
+    go(mut fx, "authorize", [("action", action.clone()), ("mine", s.mine.clone()), ("peer", s.peer.clone())], reply)
+}
+/// Bestaetigung uebernehmen; sonst trennen.
+priv fn confirmed(mut s: Session, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>, extend: bool) -> bool {
+    if !account_ok(e) { reject(mut fx); return false }
+    if extend { s.deadline = (e.num("now") ?? 0.0) + 10000.0 }
+    true
+}
+priv fn expired(s: Session, e: federapp.ui.Event) -> bool {
+    match e.num("now") { .Some(now) => now >= s.deadline, .None => true }
+}
+
+impl federapp.ui.Component for Session {
+    fn update(mut s: Session, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "open" => {
+                if s.phase != .Opening { reject(mut fx); return }
+                s.offerer = e.text("role") == "offer"
+                status(mut fx, "Prüfe beide Anmeldungen …")
+                go(mut fx, "timer", [("kind", "pairing")], "")
+                let .Some(local) = certificate(e.text("local")) else { reject(mut fx); return }
+                let .Some(remote) = certificate(e.text("remote")) else { reject(mut fx); return }
+                s.phase = .Issuing
+                go(mut fx, "authorize", [("action", "issue"), ("role", e.text("role")), ("local", local), ("remote", remote)], "issued")
+            },
+            "issued" => {
+                let mine = e.text("challenge")
+                if s.phase != .Issuing || !challenge_ok(mine) { reject(mut fx); return }
+                s.mine = mine
+                s.phase = .Challenge
+                go(mut fx, "transmit", [("t", "challenge"), ("value", s.mine.clone())], "")
+            },
+            "message" => message(mut s, e, mut fx),
+            "confirmed" => {
+                if s.phase != .Confirming { reject(mut fx); return }
+                if !confirmed(mut s, e, mut fx, false) { return }
+                s.phase = .Ready
+                go(mut fx, "transmit", [("t", "ready")], "")
+            },
+            "paired" => {
+                if s.phase != .Checking { reject(mut fx); return }
+                if !confirmed(mut s, e, mut fx, true) { return }
+                s.phase = .Paired
+                go(mut fx, "timer", [("kind", "beat")], "")
+                go(mut fx, "begin", [], "")
+            },
+            // Zwischen zwei Nachrichten: laufende Bestaetigung alle vier Sekunden.
+            "beat" => {
+                if s.phase != .Paired { return }
+                if expired(s, e) { reject(mut fx) } else { check(s, mut fx, "check", "beat-ok") }
+            },
+            "beat-ok" => { let _ = confirmed(mut s, e, mut fx, true) },
+            // Darf die Huelle eine Nachricht der Art `t` senden?
+            "send" => {
+                if s.phase != .Paired || s.finished { go(mut fx, "deny", [], ""); return }
+                if e.text("t") != "chunk" || expired(s, e) { check(s, mut fx, "check", "send-ok") }
+            },
+            "send-ok" => { let _ = confirmed(mut s, e, mut fx, true) },
+            "checked" => {
+                if !confirmed(mut s, e, mut fx, true) { return }
+                let taken = std.mem.replace<Option<federapp.ui.Event>>(mut s.held, .None)
+                let .Some(held) = move taken else { reject(mut fx); return }
+                handle(mut s, held, mut fx)
+            },
+            // ---- Ergebnisse der Huelle zur gerade bearbeiteten Nachricht
+            "planned" => {
+                if !e.flag("state") { return }
+                if e.flag("failed") { s.errors += 1 }
+                s.folders = (e.num("folders") ?? 0.0).to_u64()
+                s.requests = []
+                let ids: Vec<std.json.Value> = []
+                for r in e.rows("ids") {
+                    let id = r.data.as_str() ?? continue
+                    s.requests.push(id.clone())
+                    ids.push(.Str { value: id })
+                }
+                federapp.ui.tell(mut fx, "send", federapp.ui.object([("t", federapp.ui.string("req")), ("ids", federapp.ui.list(ids))]))
+                status(mut fx, "Vergleiche abgeschlossen – ${s.requests.len()} Buch/Bücher werden angefordert …")
+            },
+            "book-sent" => s.sent += 1,
+            "failed" => s.errors += 1,
+            "books-sent" => {
+                s.reply_sent = true
+                go(mut fx, "send", [("t", "replyDone")], "replied")
+            },
+            "replied" => {
+                status(mut fx, "Sende Bücher (${s.sent}) … warte auf Gegenrichtung …")
+                finalize(mut s, mut fx)
+            },
+            "parsed" => {
+                let id = e.text("id")
+                if !e.flag("ok") { book_failed(mut s, mut fx, "Beschädigtes Buch empfangen."); return }
+                if !e.flag("state") { book_failed(mut s, mut fx, "Lokale Bibliothek nicht verfügbar."); return }
+                if !e.flag("same") || !s.requests.contains(id) || e.flag("guest") { book_failed(mut s, mut fx, "Unerwartetes Buch."); return }
+                go(mut fx, "take", [("id", id)], "taken")
+            },
+            "taken" => match e.text("action") {
+                "added" => s.added += 1,
+                "updated" => s.updated += 1,
+                "skipped" => s.skipped += 1,
+                _ => book_failed(mut s, mut fx, e.text("fault")),
+            },
+            "closed" => if !s.finished { status(mut fx, "Verbindung geschlossen.") },
+            _ => {},
+        }
+    }
+    fn view(s: Session) -> federapp.dom.Elem { federapp.dom.Elem { tag: "" } }
+}
+
+priv fn book_failed(mut s: Session, mut fx: Vec<federapp.ui.Fx>, why: str) {
+    s.errors += 1
+    status(mut fx, "Buch konnte nicht übernommen werden: $why")
+}
+
+/// Eine Nachricht des Gegenuebers. Was nicht genau in die Phase passt, trennt.
+priv fn message(mut s: Session, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    let t = e.text("t")
+    if s.phase == .Challenge && t == "challenge" && challenge_ok(e.text("value")) {
+        s.peer = e.text("value")
+        s.phase = .Confirming
+        check(s, mut fx, "confirm", "confirmed")
+        return
+    }
+    if s.phase == .Ready && t == "ready" {
+        s.phase = .Checking
+        check(s, mut fx, "check", "paired")
+        return
+    }
+    if s.phase == .Done && t == "ack" {
+        // Nur wer angeboten hat, schliesst, wenn das Gegenueber fertig ist.
+        if s.offerer { go(mut fx, "close", [], "") }
+        return
+    }
+    if s.phase != .Paired || s.finished { reject(mut fx); return }
+    if !s.hello {
+        if t != "hello" || !e.flag("v1") || e.flag("account") || !e.flag("lists") { reject(mut fx); return }
+        s.hello = true
+    } else if !(t is "req" | "bookStart" | "chunk" | "bookEnd" | "replyDone") { reject(mut fx); return }
+    if t != "chunk" || expired(s, e) {
+        s.held = .Some(e.clone())
+        check(s, mut fx, "check", "checked")
+    } else { handle(mut s, e, mut fx) }
+}
+
+priv fn slot(s: Session, id: str) -> Option<u64> {
+    for i in 0..s.incoming.len() { if s.incoming[i].id == id { return .Some(i) } }
+    .None
+}
+priv fn forget(mut s: Session, at: u64) { let _ = try { s.incoming.remove(at)?; true } catch { NotFound { .. } => false } }
+
+/// Geprueft und erlaubt: jetzt ausfuehren.
+priv fn handle(mut s: Session, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    let id = e.text("id")
+    match e.text("t") {
+        "hello" => go(mut fx, "plan", [], "planned"),
+        "req" => go(mut fx, "books", [], "books-sent"),
+        "replyDone" => { s.reply_received = true; finalize(mut s, mut fx) },
+        "bookStart" => {
+            let n = e.num("chunks") ?? 0.0
+            if id.is_empty() || n < 1.0 || n > MAX_CHUNKS.to_f64() { s.errors += 1; return }
+            let total = n.to_u64()
+            if total.to_f64() != n { reject(mut fx); return }
+            match slot(s, id) {
+                .Some(at) => forget(mut s, at),
+                .None => if s.incoming.len() >= MAX_INCOMING { s.errors += 1; return },
+            }
+            s.incoming.push(Incoming { id: id.clone(), total, seen: Vec.filled<bool>(total, false), got: 0, chars: 0 })
+            go(mut fx, "expect", [("id", id)], "")
+        },
+        "chunk" => {
+            let at = slot(s, id) ?? return
+            let n = e.num("i") ?? -1.0
+            let len = (e.num("len") ?? 0.0).to_u64()
+            let i = n.to_u64()
+            if n < 0.0 || i.to_f64() != n || i >= s.incoming[at].total || s.incoming[at].seen[i] || !e.flag("text") || len > MAX_CHUNK { s.errors += 1; return }
+            s.incoming[at].chars += len
+            if s.incoming[at].chars > MAX_BOOK {
+                s.errors += 1
+                forget(mut s, at)
+                go(mut fx, "forget", [("id", id)], "")
+                return
+            }
+            s.incoming[at].seen[i] = true
+            s.incoming[at].got += 1
+            go(mut fx, "store", [("id", id)], "")
+        },
+        "bookEnd" => {
+            let at = slot(s, id) ?? return
+            let whole = s.incoming[at].got == s.incoming[at].total
+            forget(mut s, at)
+            if whole { go(mut fx, "parse", [("id", id)], "parsed"); return }
+            s.errors += 1
+            go(mut fx, "forget", [("id", id)], "")
+        },
+        _ => {},
+    }
+}
+
+/// Fertig, sobald beide Seiten alles beantwortet haben.
+priv fn finalize(mut s: Session, mut fx: Vec<federapp.ui.Fx>) {
+    if s.finished || !s.reply_sent || !s.reply_received { return }
+    s.finished = true
+    s.phase = .Done
+    let faults: str = if s.errors > 0 { ", ${s.errors} Fehler" } else { "" }
+    status(mut fx, "Abgleich abgeschlossen: ${s.added} neu, ${s.updated} aktualisiert, ${s.skipped} unverändert, ${s.sent} gesendet, ${s.folders} Ordner neu$faults.")
+    go(mut fx, "timer", [("kind", "done")], "")
+    go(mut fx, "transmit", [("t", "ack")], "")
+}
+
+test "Base64 und Fingerabdruck" {
+    assert encode64(b"") == "" && encode64(b"a") == "YQ==" && encode64(b"abc") == "YWJj"
+    let hex = std.text.repeat("aB:", 31)
+    assert certificate("v=0\r\na=Fingerprint:SHA-256 ${hex}0f\r\nx") == .Some("${std.text.repeat("AB", 31)}0F")
+    assert certificate("a=fingerprint:sha-256 ${hex}0f\r").is_none()
+    assert certificate("a=fingerprint:sha-256 ${hex}0f\na=fingerprint:sha-1 00").is_none()
+    assert certificate("a=fingerprint:sha-256 ${hex}0g").is_none() && certificate("").is_none()
+}

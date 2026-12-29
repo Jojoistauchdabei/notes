@@ -1,0 +1,159 @@
+/// Routen unter `/api/iserv/`, Verhalten wie `server/iserv.js` und `server/index.js`.
+namespace federwerk.iserv
+
+const POST_LIMIT: u64 = 8_388_608
+
+/// Letzter Wert von `name`, wie `Object.fromEntries(searchParams)`; fehlt er, `.None`.
+priv fn last_query(req: http.Request, name: str) -> Option<str> {
+    let out: Option<str> = .None
+    for part in std.text.from_utf8_lossy(req.query()).split("&") {
+        let eq = part.find("=") ?? part.len()
+        let key: str = ""
+        std.enc.push_percent_decode_form_lossy(mut key, part[0..eq])
+        if key != name { continue }
+        let val: str = ""
+        if eq < part.len() { std.enc.push_percent_decode_form_lossy(mut val, part[eq + 1..part.len()]) }
+        out = .Some(val)
+    }
+    out
+}
+
+priv struct Query { folder: str, start: str, end: str, mailbox: str, room: str, uid: str, path: str, limit: Option<str>, offset: Option<str> }
+
+priv fn last(req: http.Request, name: str) -> str { last_query(req, name) ?? "" }
+priv fn arg(req: http.Request, name: str) -> str { federwerk.web.query(req, name) ?? "" }
+
+priv fn query_of(req: http.Request) -> Query {
+    Query { folder: last(req, "folder"), start: last(req, "start"), end: last(req, "end"), mailbox: last(req, "mailbox"), room: last(req, "room"), uid: last(req, "uid"), path: last(req, "path"), limit: last_query(req, "limit"), offset: last_query(req, "offset") }
+}
+
+/// Ganzzahl aus der Anfrage in `[min, max]`, sonst `fallback`.
+priv fn safe_int(v: Option<str>, fallback: i64, min: i64, max: i64) -> i64 {
+    let .Some(t) = v else { return fallback }
+    let n = federwerk.web.parse_number(js_trim(t)) ?? return fallback
+    if !std.f64.is_finite(n) || std.f64.floor(n) != n { return fallback }
+    std.num.max(min, std.num.min(max, n.to_i64()))
+}
+
+/// Liest einen Bereich; Ergebnis ist die fertige JSON-Antwort.
+priv fn request(user: str, area: str, q: Query) -> str needs { Scope } fails { federwerk.web.HttpError } {
+    let c = read_conf(user) ?? fail err(409, "IServ ist noch nicht verbunden.")
+    if area == "email" || area == "email-folders" { resolve_mail(mut c) }
+    if area == "messages" && c.matrix_token.is_empty() { fail err(409, "Der IServ-Messenger ist für dieses Konto nicht verfügbar. Dateien, E-Mail, Wolke, Aufgaben und Kalender bleiben verbunden.") }
+    if area == "folders" || area == "files" || area == "wolke" { return list_files(user, c, q.folder, area)?.json() }
+    if area == "email-folders" { return mail_folders(user, c)?.json() }
+    // Postfach und Aufgabenpfad prueft die Vorlage fuer jeden weiteren Bereich.
+    let mailbox = if q.mailbox.is_empty() { "INBOX" } else { q.mailbox.clone() }
+    if !is_mailbox_path(mailbox) { fail err(400, "Ungültiges IServ-Postfach.") }
+    let task = if q.path.is_empty() { "/iserv/exercise" } else { q.path.clone() }
+    if !is_task_path(task) || task.contains("..") || task.contains("\\") { fail err(400, "Ungültiger Aufgabenpfad.") }
+    if area == "calendar" {
+        return calendar(user, c, if is_date(q.start) { q.start.clone() } else { utc_date(0) }, if is_date(q.end) { q.end.clone() } else { utc_date(31) })?.json()
+    }
+    let (path, params) = target(c, area, q, mailbox, task)
+    let search = form(params)
+    let extra = if !q.path.is_empty() { q.path.clone() } else if !q.room.is_empty() { q.room.clone() } else { q.uid.clone() }
+    let key = "$user|$area|$path|$search|$extra"
+    if recall(key) is .Some(l) { return l.json() }
+    let epoch = State.epoch(user)
+    let r = if area == "tasks" { fetch_task(c, path)?.res } else {
+        let headers: Vec<(str, str)> = [("Cookie", c.cookie.clone()), ("Accept", "application/json, text/html;q=0.8")]
+        headers.push(if area == "messages" { ("Authorization", "Bearer ${c.matrix_token}") } else { ("X-ISERV-CSRF-PROTECTION", "yes pls") })
+        fetch(Call { url: "${c.server}$path${if search.is_empty() { "" } else { "?$search" }}", headers })
+    }
+    dns_check(r)?
+    if r.status == 0 { fail outage("IServ hat auf die Anfrage nicht geantwortet.", r) }
+    if is_redirect(r.status) || r.status == 401 || r.status == 403 { fail expired_session(r.status) }
+    if r.status >= 400 { fail outage("IServ-Daten nicht erreichbar (HTTP ${r.status}).", r) }
+    if r.over { fail err(502, "IServ-Antwort ist zu groß.") }
+    let kind = r.header("Content-Type")
+    let content = if kind.contains("json") {
+        let v = r.json() ?? fail err(500, "IServ hat ungültiges JSON geliefert.")
+        if !is_object(v) { js_json(v) }
+        else if area == "messages" && q.room.is_empty() { project_rooms(v, c.matrix_user) }
+        else if area == "messages" { spread(v, "roomEncryption", jstr(room_encryption(c, q.room))) }
+        else if area == "email" && q.uid.is_empty() { spread(v, "mailboxes", mailboxes_of(mail_folders(user, c)?)) }
+        else { js_json(v) }
+    } else { jstr(federwerk.web.slice16(r.text(), 2_000_000)) }
+    remember(user, key, epoch, listing_text(area, kind, content)).json()
+}
+
+/// Pfad und Parameter eines Bereichs beim Schulserver.
+priv fn target(c: Conf, area: str, q: Query, mailbox: str, task: str) -> (str, Vec<(str, str)>) {
+    let account = "/iserv/mail/api/v2/account/${enc_uri(mail_account(c))}"
+    if area == "tasks" { return (task.clone(), []) }
+    if area == "email" && !q.uid.is_empty() { return ("$account/mailbox/${b64url(mailbox)}/message/${enc_uri(q.uid)}", []) }
+    if area == "email" {
+        return ("$account/message", [("mailbox[]", b64url(mailbox)), ("limit", "${safe_int(q.limit, 30, 1, 100)}"), ("offset", "${safe_int(q.offset, 0, 0, 100_000)}"), ("sort", "date"), ("order", "desc")])
+    }
+    if !q.room.is_empty() {
+        return ("/_matrix/client/v3/rooms/${enc_uri(federwerk.web.slice16(q.room, 200))}/messages", [("dir", "b"), ("limit", "${safe_int(q.limit, 40, 1, 100)}"), ("filter", "{\"lazy_load_members\":true}")])
+    }
+    ("/_matrix/client/v3/sync", [("timeout", "0"), ("filter", "{\"room\":{\"timeline\":{\"limit\":1}}}")])
+}
+
+/// Kopfzeilen vertragen nur Latin-1: der volle Name steht nach RFC 6266 in `filename*`.
+priv fn content_disposition(kind: str, name: str) -> str {
+    let ascii: str = ""
+    for c in name.chars() {
+        if c < 0x20 || c > 0x7e || c == '"' || c == '\\' || c == '%' { ascii.push(if c >= 0x10000 { "__" } else { "_" }) } else { ascii.push(std.text.from_scalar(c)) }
+    }
+    let encoded = enc_uri(name).replace("'", "%27").replace("(", "%28").replace(")", "%29").replace("*", "%2A")
+    "$kind; filename=\"$ascii\"; filename*=UTF-8''$encoded"
+}
+
+priv const PRIVATE: str = "private, max-age=60"
+
+priv fn json_reply(move text: str) -> federwerk.router.Answer { .Reply(federwerk.web.json_text(200, move text)) }
+priv fn binary(move e: Entry, cache: str) -> federwerk.web.Reply {
+    let Entry { body, mime, name: _ } = move e
+    federwerk.web.Reply { content_type: mime, body: std.bytes.Bytes.from_vec(move body), headers: [("Cache-Control", cache.clone())] }
+}
+
+pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { Scope } fails { federwerk.web.HttpError }
+{
+    if !path.starts_with("/api/iserv/") { return .None }
+    let expected = federwerk.web.query(req, "fwAccount")
+    if expected is .Some(id) && id != user.id { fail err(409, "Konto gewechselt.") }
+    let action = path[11..path.len()].clone()
+    if method == "GET" {
+        if action == "matrix-session" { return .Some(.Reply(federwerk.web.json_text(200, matrix_session(user.id)?).with("Vary", "Cookie"))) }
+        if action == "content" {
+            let e = file_content(user.id, arg(req, "path"))?
+            let shown = content_disposition("inline", e.name)
+            return .Some(.Reply(binary(e, PRIVATE).with("Vary", "Cookie").with("Content-Disposition", shown)))
+        }
+        if action == "email/attachment" {
+            let e = email_attachment(user.id, arg(req, "mailbox"), arg(req, "uid"), arg(req, "part"))?
+            let shown = content_disposition("attachment", e.name)
+            return .Some(.Reply(binary(e, "private, no-store").with("Content-Disposition", shown)))
+        }
+        if action == "thumbnail" { return .Some(.Reply(binary(thumbnail(user.id, arg(req, "ref"))?, PRIVATE).with("Vary", "Cookie"))) }
+        if action == "messages/media" { return .Some(.Reply(binary(message_media(user.id, arg(req, "mxc"), false)?, PRIVATE).with("Vary", "Cookie"))) }
+        if action == "messages/encrypted-media" { return .Some(.Reply(binary(message_media(user.id, arg(req, "mxc"), true)?, PRIVATE).with("Vary", "Cookie"))) }
+        if action == "preview" { return .Some(.Reply(federwerk.web.json_text(200, preview(user.id, arg(req, "path"))?).with("Cache-Control", PRIVATE).with("Vary", "Cookie"))) }
+        if action == "config" { return .Some(json_reply("{\"config\":${conf_json(user.id, arg(req, "checkAddress") == "1")}}")) }
+        if one_of(action, ["folders", "files", "wolke", "messages", "email", "email-folders", "tasks", "calendar"]) {
+            let text = request(user.id, action, query_of(req))?
+            if one_of(action, ["folders", "files", "wolke"]) { Docs.schedule(user.id) }
+            return .Some(json_reply(text))
+        }
+        return .None
+    }
+    if method != "POST" { return .None }
+    if action == "tasks/submit" || action == "email/send" || action == "messages/send" {
+        federwerk.web.require_json_type(req)?
+        let body = federwerk.web.body_json(req, POST_LIMIT)?
+        return .Some(json_reply(if action == "tasks/submit" { submit_exercise(user.id, body)? } else if action == "email/send" { send_email(user.id, body)? } else { send_message(user.id, body)? }))
+    }
+    if one_of(action, ["config", "connect", "disconnect", "folders", "files", "wolke", "messages", "email", "email-folders", "tasks", "calendar"]) { federwerk.web.require_json_type(req)? }
+    if action == "connect" { return .Some(json_reply("{\"config\":${connect(user.id, federwerk.web.body_json(req, 16_384)?)?}}")) }
+    if action == "disconnect" { return .Some(json_reply(disconnect(user.id))) }
+    .None
+}
+
+test "Kopfzeile und Zahlen" {
+    assert content_disposition("inline", "Ü 'a'.pdf") == "inline; filename=\"_ 'a'.pdf\"; filename*=UTF-8''%C3%9C%20%27a%27.pdf"
+    assert safe_int(.None, 30, 1, 100) == 30 && safe_int(.Some(""), 30, 1, 100) == 1 && safe_int(.Some("1.5"), 30, 1, 100) == 30 && safe_int(.Some("999"), 30, 1, 100) == 100 && safe_int(.Some("x"), 30, 1, 100) == 30
+}

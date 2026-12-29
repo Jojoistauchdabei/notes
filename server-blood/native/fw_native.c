@@ -22,6 +22,7 @@
 #include <openssl/param_build.h>
 #include <openssl/rand.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <sqlite3.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -32,6 +33,7 @@
 #include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/statvfs.h>
 
 /* ---- Globale Reihenfolge ----
  * Node fuehrt synchronen Code am Stueck aus; viele Pruef-dann-Schreib-Folgen
@@ -58,6 +60,15 @@ static pthread_rwlock_t g_active = PTHREAD_RWLOCK_INITIALIZER;
 void fw_enter(void) { pthread_rwlock_rdlock(&g_active); }
 void fw_leave(void) { pthread_rwlock_unlock(&g_active); }
 int32_t fw_try_alone(void) { return pthread_rwlock_trywrlock(&g_active) == 0; }
+/* Zaehlt Worker, die gerade auf Fremdes warten: 0 = Netz, 1 = Render-Prozess. */
+static int g_outside[2];
+int32_t fw_outside_enter(uint32_t kind, int32_t limit) {
+  if (kind > 1) return 0;
+  if (__atomic_add_fetch(&g_outside[kind], 1, __ATOMIC_ACQ_REL) <= limit) return 1;
+  __atomic_sub_fetch(&g_outside[kind], 1, __ATOMIC_ACQ_REL);
+  return 0;
+}
+void fw_outside_leave(uint32_t kind) { if (kind <= 1) __atomic_sub_fetch(&g_outside[kind], 1, __ATOMIC_ACQ_REL); }
 void fw_unlock(void) { pthread_mutex_unlock(&g_lock); }
 
 /* ---- SQLite ---- */
@@ -224,8 +235,18 @@ static int grow(uint8_t **p, size_t *cap, size_t need) {
   *p = q; *cap = c;
   return 1;
 }
+static atomic_int g_net_stop;
+/* Beim Herunterfahren: laufende Abrufe brechen binnen etwa einer Sekunde ab. */
+void fw_net_stop(void) { atomic_store(&g_net_stop, 1); }
+static int on_progress(void *u, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) {
+  (void)u; (void)a; (void)b; (void)c; (void)d;
+  return atomic_load(&g_net_stop);
+}
 static size_t on_body(char *d, size_t s, size_t m, void *u) {
   req_t *r = u; size_t n = s * m;
+  curl_off_t declared = -1;
+  if (!r->bn && curl_easy_getinfo(r->c, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &declared) == CURLE_OK &&
+      declared > 0 && (uint64_t)declared > r->limit) { r->over = 1; return 0; }
   if (n > r->limit - r->bn) { r->over = 1; return 0; }
   if (!grow(&r->body, &r->bcap, r->bn + n)) return 0;
   memcpy(r->body + r->bn, d, n); r->bn += n;
@@ -265,6 +286,8 @@ uint64_t fw_req_new(const uint8_t *url, size_t n, int64_t timeout_ms, uint64_t l
   curl_easy_setopt(r->c, CURLOPT_WRITEDATA, r);
   curl_easy_setopt(r->c, CURLOPT_HEADERFUNCTION, on_head);
   curl_easy_setopt(r->c, CURLOPT_HEADERDATA, r);
+  curl_easy_setopt(r->c, CURLOPT_XFERINFOFUNCTION, on_progress);
+  curl_easy_setopt(r->c, CURLOPT_NOPROGRESS, 0L);
   return (uint64_t)(uintptr_t)r;
 }
 static int add(struct curl_slist **l, const uint8_t *p, size_t n) {
@@ -337,6 +360,15 @@ int32_t fw_chmod(const uint8_t *path, size_t n, uint32_t mode) {
   int rc = p ? chmod(p, mode) : -1;
   free(p);
   return rc;
+}
+
+/* Fuer normale Nutzer freie Bytes, -1 bei Fehler. */
+int64_t fw_disk_free(const uint8_t *path, size_t n) {
+  char *p = dupz(path, n);
+  struct statvfs v;
+  int rc = p ? statvfs(p, &v) : -1;
+  free(p);
+  return rc ? -1 : (int64_t)((uint64_t)v.f_bavail * v.f_frsize);
 }
 
 /* Alle Adressen von host, durch Zeilenumbruch getrennt. >=0 Laenge, -1 nicht

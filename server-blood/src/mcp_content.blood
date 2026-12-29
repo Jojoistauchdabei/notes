@@ -1,0 +1,1193 @@
+/// Inhalt eines Dokuments fuer den MCP: Markdown <-> Seiten-HTML, Envelope und Karteikarten
+/// (SM-2). Entspricht `mcpserver/content.js`; Suche und Graph stehen in `mcp_search.blood`.
+///
+/// Die regulaeren Ausdruecke der Vorlage sind hier von Hand geschrieben, mit derselben
+/// Trefferregel, aber ohne Ruecksetzen: jeder Durchgang ist linear in der Textlaenge.
+namespace federwerk.mcp_content
+
+pub const TEXT_MAX: u64 = 8500
+const CONTENT_MAX_BYTES: u64 = 200_000
+const TITLE_MAX: u64 = 200
+const BULK_CARDS_MAX: u64 = 100
+const CARDS_SHOWN: u64 = 200
+const DAY_MS: f64 = 86_400_000.0
+
+pub fn new_id(prefix: str) -> str needs { federwerk.native.Sys } { "$prefix${federwerk.crypto.random_hex(6)}" }
+
+/// Fachlicher Fehler; der MCP meldet nur den Text.
+pub fn bad(message: str) -> federwerk.web.HttpError { federwerk.web.err(400, message) }
+
+// HTML -> Markdown
+
+/// Die Tag-Durchgaenge der Vorlage, in ihrer Reihenfolge.
+@derive(Copy, Eq)
+priv enum Tag { Input, Item, Break, BlockEnd, Heading, Any }
+
+/// Ende des Tagnamens, wenn bei `i` (einem `<`) ein passendes Tag beginnt, sonst 0.
+priv fn tag_name(b: [u8], i: u64, tag: Tag) -> u64 {
+    match tag {
+        .Any => i + 1,
+        .Input => if federwerk.mcp_js.word_at(b, i + 1, "input") { i + 6 } else { 0 },
+        .Item => if federwerk.mcp_js.word_at(b, i + 1, "li") { i + 3 } else { 0 },
+        .Break => if federwerk.mcp_js.word_at(b, i + 1, "br") || federwerk.mcp_js.word_at(b, i + 1, "hr") { i + 3 } else { 0 },
+        .Heading => if federwerk.mcp_js.word_at(b, i + 1, "h") && i + 2 < b.len() && b[i + 2] >= '1' && b[i + 2] <= '6' { i + 3 } else { 0 },
+        .BlockEnd => {
+            if i + 2 >= b.len() || b[i + 1] != '/' { return 0 }
+            if federwerk.mcp_js.word_at(b, i + 2, "h") && i + 3 < b.len() && b[i + 3] >= '1' && b[i + 3] <= '6' { return i + 4 }
+            for name in ["p", "div", "li", "ul", "ol", "blockquote", "section", "article", "header", "footer", "tr"] {
+                if federwerk.mcp_js.word_at(b, i + 2, name) { return i + 2 + name.len() }
+            }
+            0
+        },
+    }
+}
+
+/// Ist das `<input>` in `t` ein erledigtes Kaestchen?
+priv fn is_checked(t: [u8]) -> bool {
+    let key: [u8] = "data-marker=\""
+    let at = federwerk.mcp_js.find(t, 0, key)
+    while at < t.len() {
+        let v = at + key.len()
+        if v + 1 < t.len() && t[v + 1] == '"' && (t[v] == ' ' || t[v] == 'x' || t[v] == 'X' || t[v] == '/') { return t[v] == 'x' || t[v] == 'X' }
+        at = federwerk.mcp_js.find(t, at + 1, key)
+    }
+    for i in 0..t.len() { if federwerk.mcp_js.word_at(t, i, "checked") { return true } }
+    false
+}
+
+/// Ersetzt alle Tags einer Art; ohne Treffer kommt `b` unveraendert zurueck.
+priv fn replace_tags(move b: std.bytes.Bytes, tag: Tag) -> std.bytes.Bytes {
+    let n = b.len()
+    let out = std.bytes.Bytes.new()
+    let from: u64 = 0
+    let i = std.bytes.find_byte(b, 0, n, '<')
+    while i < n {
+        let name = tag_name(b, i, tag)
+        if name == 0 {
+            i = std.bytes.find_byte(b, i + 1, n, '<')
+            continue
+        }
+        let end = std.bytes.find_byte(b, std.num.min(name, n), n, '>')
+        if end == n { break }
+        out.push_bytes(b.view_range(from, i))
+        match tag {
+            .Input => out.push_str(if is_checked(b.view_range(i, end)) { "- [x] " } else { "- [ ] " }),
+            .Item => out.push_str("- "),
+            .Break | .BlockEnd => out.push_byte('\n'),
+            .Heading => {
+                for _ in 0..(b.byte(i + 2) - '0').to_u64() { out.push_byte('#') }
+                out.push_byte(' ')
+            },
+            .Any => {},
+        }
+        from = end + 1
+        i = std.bytes.find_byte(b, from, n, '<')
+    }
+    if from == 0 { return b }
+    out.push_bytes(b.view_range(from, n))
+    out
+}
+
+/// Anfang und Ende des naechsten `</a>` bzw. `</b>` ab `from`; `(n, n)` ohne Treffer.
+priv fn next_close(b: [u8], from: u64, a: str, alt: str) -> (u64, u64) {
+    let n = b.len()
+    let i = std.bytes.find_byte(b, std.num.min(from, n), n, '<')
+    while i < n {
+        if i + 2 < n && b[i + 1] == '/' {
+            for name in [a.clone(), alt.clone()] {
+                let e = i + 2 + name.len()
+                if !name.is_empty() && e < n && b[e] == '>' && federwerk.mcp_js.word_at(b, i + 2, name) { return (i, e + 1) }
+            }
+        }
+        i = std.bytes.find_byte(b, i + 1, n, '<')
+    }
+    (n, n)
+}
+
+/// `<a…>…</a>` wird zu `mark…mark`; `alt` ist ein zweiter Tagname oder leer.
+priv fn replace_pairs(move b: std.bytes.Bytes, a: str, alt: str, mark: str) -> std.bytes.Bytes {
+    let n = b.len()
+    let out = std.bytes.Bytes.new()
+    let from: u64 = 0
+    let close: (u64, u64) = (0, 0)
+    let i = std.bytes.find_byte(b, 0, n, '<')
+    while i < n {
+        let hit = federwerk.mcp_js.word_at(b, i + 1, a) || (!alt.is_empty() && federwerk.mcp_js.word_at(b, i + 1, alt))
+        if !hit {
+            i = std.bytes.find_byte(b, i + 1, n, '<')
+            continue
+        }
+        let open_end = std.bytes.find_byte(b, i + 1, n, '>')
+        if open_end == n { break }
+        if close.0 <= open_end { close = next_close(b, open_end + 1, a, alt) }
+        if close.0 == n { break }
+        out.push_bytes(b.view_range(from, i))
+        out.push_str(mark)
+        out.push_bytes(b.view_range(open_end + 1, close.0))
+        out.push_str(mark)
+        from = close.1
+        i = std.bytes.find_byte(b, from, n, '<')
+    }
+    if from == 0 { return b }
+    out.push_bytes(b.view_range(from, n))
+    out
+}
+
+/// Links: `attr` ist `data-wikilink="` (wird `[[Ziel]]`) oder `href="` (wird `[Text](Ziel)`).
+priv fn replace_links(move b: std.bytes.Bytes, attr: str, wiki: bool) -> std.bytes.Bytes {
+    let n = b.len()
+    let out = std.bytes.Bytes.new()
+    let from: u64 = 0
+    // Letztes `</a>`: dahinter lohnt keine Suche mehr.
+    let last: u64 = 0
+    if n >= 4 {
+        let k = n - 3
+        while k > 0 {
+            k -= 1
+            if b.byte(k) == '<' && federwerk.mcp_js.word_at(b, k, "</a>") { last = k; break }
+        }
+    }
+    let i = std.bytes.find_byte(b, 0, n, '<')
+    while i < n && i < last {
+        let next = std.bytes.find_byte(b, i + 1, n, '<')
+        if !federwerk.mcp_js.word_at(b, i + 1, "a") { i = next; continue }
+        let limit = std.bytes.find_byte(b, i + 1, n, '>')
+        if limit == n { break }
+        // Wie der gierige Ausdruck: das letzte passende Attribut im Tag gewinnt.
+        let s = limit
+        while s > i + 2 {
+            s -= 1
+            if !federwerk.mcp_js.word_at(b, s, attr) { continue }
+            let v = s + attr.len()
+            let quote = std.bytes.find_byte(b, v, n, '"')
+            if quote == n || quote == v { continue }
+            let end = std.bytes.find_byte(b, quote + 1, n, '>')
+            if end >= last { continue }
+            let (c, after) = next_close(b, end + 1, "a", "")
+            if c == n { continue }
+            out.push_bytes(b.view_range(from, i))
+            if wiki {
+                out.push_str("[[")
+                out.push_bytes(b.view_range(v, quote))
+                out.push_str("]]")
+            } else {
+                out.push_byte('[')
+                out.push_bytes(b.view_range(end + 1, c))
+                out.push_str("](")
+                out.push_bytes(b.view_range(v, quote))
+                out.push_byte(')')
+            }
+            from = after
+            next = std.bytes.find_byte(b, from, n, '<')
+            break
+        }
+        i = next
+    }
+    if from == 0 { return b }
+    out.push_bytes(b.view_range(from, n))
+    out
+}
+
+/// Entities aufloesen, Leerraum zusammenziehen, Raender kappen.
+priv fn finish(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let n = b.len()
+    let i: u64 = 0
+    let gap = false
+    let lines: u64 = 0
+    while i < n {
+        let c = b[i]
+        let w: u64 = 1
+        if c == '&' {
+            let t = b[i..std.num.min(i + 6, n)]
+            if federwerk.mcp_js.starts(t, "&lt;") { c = '<'; w = 4 }
+            else if federwerk.mcp_js.starts(t, "&gt;") { c = '>'; w = 4 }
+            else if federwerk.mcp_js.starts(t, "&amp;") { w = 5 }
+            else if federwerk.mcp_js.starts(t, "&quot;") { c = '"'; w = 6 }
+            else if federwerk.mcp_js.starts(t, "&#39;") { c = '\''; w = 5 }
+            else if federwerk.mcp_js.word_at(t, 0, "&nbsp;") { c = ' '; w = 6 }
+        }
+        i += w
+        if c == ' ' || c == '\t' {
+            if !gap { out.push_byte(' ') }
+            gap = true
+            lines = 0
+        } else if c == '\n' {
+            if lines < 2 { out.push_byte('\n') }
+            lines += 1
+            gap = false
+        } else {
+            out.push_byte(c)
+            gap = false
+            lines = 0
+        }
+    }
+    out = federwerk.mcp_js.join_halves(move out)
+    let t = federwerk.mcp_js.trim(out)
+    if t.len() == out.len() { return out }
+    federwerk.mcp_js.of(t)
+}
+
+pub fn html_to_md(move html: std.bytes.Bytes) -> std.bytes.Bytes {
+    let s = move html
+    if std.bytes.find_byte(s, 0, s.len(), '<') < s.len() {
+        s = replace_tags(move s, .Input)
+        s = replace_tags(move s, .Item)
+        s = replace_tags(move s, .Break)
+        s = replace_tags(move s, .BlockEnd)
+        s = replace_tags(move s, .Heading)
+        s = replace_pairs(move s, "b", "strong", "**")
+        s = replace_pairs(move s, "i", "em", "*")
+        s = replace_pairs(move s, "code", "", "`")
+        s = replace_links(move s, "data-wikilink=\"", true)
+        s = replace_links(move s, "href=\"", false)
+        s = replace_tags(move s, .Any)
+    }
+    finish(s)
+}
+
+/// `stripTagsLite`
+pub fn strip_tags(b: [u8]) -> std.bytes.Bytes {
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let lt = std.bytes.find_byte(b, i, n, '<')
+        let gt = if lt < n { std.bytes.find_byte(b, lt, n, '>') } else { n }
+        if gt == n { break }
+        out.push_bytes(b[i..lt])
+        out.push_byte(' ')
+        i = gt + 1
+    }
+    out.push_bytes(b[i..n])
+    let flat = federwerk.mcp_js.squeeze(out)
+    federwerk.mcp_js.of(federwerk.mcp_js.trim(flat))
+}
+
+// Markdown -> HTML
+
+priv fn escape_html(src: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    for i in 0..src.len() {
+        let c = src[i]
+        // `\r\n?` wird vorab `\n`.
+        if c == '\n' && i > 0 && src[i - 1] == '\r' { continue }
+        match c {
+            '\r' => out.push_byte('\n'),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push_byte(c),
+        }
+    }
+    out
+}
+
+priv fn code_blocks(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        let open = federwerk.mcp_js.find(b, i, "```")
+        out.push_bytes(b[i..open])
+        if open == n { break }
+        let from = open + 3
+        while from < n && federwerk.mcp_js.is_word(b[from]) { from += 1 }
+        if from < n && b[from] == '\n' { from += 1 }
+        let to = federwerk.mcp_js.find(b, from, "```")
+        i = if to == n { n } else { to + 3 }
+        if to > from && b[to - 1] == '\n' { to -= 1 }
+        out.push_str("<pre><code>")
+        out.push_bytes(b[from..to])
+        out.push_str("</code></pre>")
+    }
+    out
+}
+
+/// `mark` + Zeichen ausser `mark[0]` (und ggf. Zeilenumbruch) + `mark` wird `<tag>…</tag>`.
+priv fn inline_marks(b: [u8], mark: str, tag: str, multiline: bool) -> std.bytes.Bytes {
+    let m: [u8] = mark
+    let out = std.bytes.Bytes.new()
+    let n = b.len()
+    let i: u64 = 0
+    let from: u64 = 0
+    loop {
+        let open = federwerk.mcp_js.find(b, i, m)
+        if open == n { break }
+        let body = open + m.len()
+        let end = std.bytes.find_byte(b, body, n, m[0])
+        if !multiline { end = std.bytes.find_byte(b, body, end, '\n') }
+        if end > body && federwerk.mcp_js.starts(b[end..n], m) {
+            out.push_bytes(b[from..open])
+            out.push_str("<$tag>")
+            out.push_bytes(b[body..end])
+            out.push_str("</$tag>")
+            i = end + m.len()
+            from = i
+        } else {
+            i = open + 1
+        }
+    }
+    out.push_bytes(b[from..n])
+    out
+}
+
+/// `(^|\W)_([^_\n]+)_(\W|$)`: ein Treffer verbraucht das Zeichen dahinter mit.
+priv fn underscore_marks(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n = b.len()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let under = if i == 0 && b[0] == '_' { 0 } else if !federwerk.mcp_js.is_word(b[i]) { i + federwerk.mcp_js.width(b[i]) } else { n }
+        if under < n && b[under] == '_' {
+            let end = std.bytes.find_byte2(b, under + 1, n, '_', '\n')
+            if end > under + 1 && end < n && b[end] == '_' && (end + 1 == n || !federwerk.mcp_js.is_word(b[end + 1])) {
+                out.push_bytes(b[from..under])
+                out.push_str("<i>")
+                out.push_bytes(b[under + 1..end])
+                out.push_str("</i>")
+                from = end + 1
+                // Ein Emoji zaehlt doppelt: die zweite Haelfte darf den naechsten Treffer einleiten.
+                i = if from < n && federwerk.mcp_js.width(b[from]) < 4 { from + federwerk.mcp_js.width(b[from]) } else { from }
+                if i == 0 || from == n { break }
+                continue
+            }
+        }
+        i += federwerk.mcp_js.width(b[i])
+    }
+    out.push_bytes(b[from..n])
+    out
+}
+
+/// Ueberschriften und Aufgaben, die nur am Zeilenanfang gelten.
+priv fn line_marks(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        let end = i
+        while end < n && federwerk.mcp_js.eol_at(b, end) == 0 { end += 1 }
+        let line = b[i..end]
+        let h: u64 = 0
+        while h < line.len() && line[h] == '#' { h += 1 }
+        let k: u64 = 0
+        while k < line.len() && federwerk.mcp_js.space_at(line, k) > 0 { k += federwerk.mcp_js.space_at(line, k) }
+        let task = line[k..line.len()]
+        let is_task = task.len() >= 6 && (task[0] == '-' || task[0] == '*') && task[1] == ' ' && task[2] == '[' && task[4] == ']' && task[5] == ' '
+            && (task[3] == ' ' || task[3] == 'x' || task[3] == 'X')
+        if h >= 1 && h <= 6 && h < line.len() && line[h] == ' ' {
+            out.push_str("<h$h>")
+            out.push_bytes(line[h + 1..line.len()])
+            out.push_str("</h$h>")
+        } else if is_task {
+            out.push_bytes(line[0..k])
+            out.push_str(if task[3] == ' ' { "<ul><li><input type=\"checkbox\" data-marker=\" \"> " } else { "<ul><li><input type=\"checkbox\" data-marker=\"x\" checked> " })
+            out.push_bytes(task[6..task.len()])
+            out.push_str("</li></ul>")
+        } else {
+            out.push_bytes(line)
+        }
+        let w = federwerk.mcp_js.eol_at(b, end)
+        out.push_bytes(b[end..end + w])
+        i = end + w
+    }
+    out
+}
+
+priv fn md_links(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n = b.len()
+    let from: u64 = 0
+    let i = std.bytes.find_byte(b, 0, n, '[')
+    while i < n {
+        let close = std.bytes.find_byte(b, i + 1, n, ']')
+        if close == n { break }
+        if close > i + 1 && close + 1 < n && b[close + 1] == '(' {
+            let end = std.bytes.find_byte(b, close + 2, n, ')')
+            if end < n && end > close + 2 {
+                out.push_bytes(b[from..i])
+                out.push_str("<a href=\"")
+                out.push_bytes(b[close + 2..end])
+                out.push_str("\">")
+                out.push_bytes(b[i + 1..close])
+                out.push_str("</a>")
+                from = end + 1
+                i = std.bytes.find_byte(b, from, n, '[')
+                continue
+            }
+        }
+        i = std.bytes.find_byte(b, i + 1, n, '[')
+    }
+    out.push_bytes(b[from..n])
+    out
+}
+
+priv fn md_wikilinks(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n = b.len()
+    let from: u64 = 0
+    let i = federwerk.mcp_js.find(b, 0, "[[")
+    while i < n {
+        let close = std.bytes.find_byte(b, i + 2, n, ']')
+        if close == n { break }
+        let stop = std.bytes.find_byte2(b, i + 2, close, '|', '#')
+        let alias_ok = stop == close || (b[stop] == '|' && close > stop + 1)
+        if stop > i + 2 && alias_ok && close + 1 < n && b[close + 1] == ']' {
+            out.push_bytes(b[from..i])
+            out.push_str("<a data-wikilink=\"")
+            out.push_bytes(b[i + 2..stop])
+            out.push_str("\">")
+            if stop < close { out.push_bytes(b[stop + 1..close]) }
+            out.push_str("</a>")
+            from = close + 2
+            i = federwerk.mcp_js.find(b, from, "[[")
+        } else {
+            i = federwerk.mcp_js.find(b, i + 1, "[[")
+        }
+    }
+    out.push_bytes(b[from..n])
+    out
+}
+
+/// Anker ohne Text bekommen ihr Ziel als Text.
+priv fn fill_wikilinks(b: [u8]) -> std.bytes.Bytes {
+    let key: [u8] = "<a data-wikilink=\""
+    let out = std.bytes.Bytes.new()
+    let n = b.len()
+    let from: u64 = 0
+    let i = federwerk.mcp_js.find(b, 0, key)
+    while i < n {
+        let v = i + key.len()
+        let quote = std.bytes.find_byte(b, v, n, '"')
+        if quote > v && quote < n && federwerk.mcp_js.starts(b[quote..n], "\"></a>") {
+            out.push_bytes(b[from..quote + 2])
+            out.push_bytes(b[v..quote])
+            from = quote + 2
+        }
+        i = federwerk.mcp_js.find(b, i + 1, key)
+    }
+    out.push_bytes(b[from..n])
+    out
+}
+
+priv fn is_block(t: [u8]) -> bool {
+    if t.is_empty() || t[0] != '<' { return false }
+    if t.len() > 2 && federwerk.mcp_js.word_at(t, 1, "h") && t[2] >= '1' && t[2] <= '6' { return true }
+    for name in ["ul", "ol", "pre", "blockquote", "hr"] { if federwerk.mcp_js.word_at(t, 1, name) { return true } }
+    false
+}
+
+pub fn md_to_html(src: [u8]) -> std.bytes.Bytes {
+    if federwerk.mcp_js.trim(src).is_empty() { return std.bytes.Bytes.new() }
+    let s = escape_html(src)
+    s = code_blocks(s)
+    s = inline_marks(s, "`", "code", false)
+    s = line_marks(s)
+    s = inline_marks(s, "**", "b", true)
+    s = inline_marks(s, "__", "b", true)
+    s = inline_marks(s, "*", "i", false)
+    s = underscore_marks(s)
+    s = md_links(s)
+    s = md_wikilinks(s)
+    let out = std.bytes.Bytes.new()
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let end = federwerk.mcp_js.find(s, i, "\n\n")
+        let t = federwerk.mcp_js.trim(s.view_range(i, end))
+        i = end
+        while i < n && s.byte(i) == '\n' { i += 1 }
+        if t.is_empty() { continue }
+        if !out.is_empty() { out.push_byte('\n') }
+        if is_block(t) { out.push_bytes(t); continue }
+        out.push_str("<p>")
+        for c in t { if c == '\n' { out.push_str("<br>") } else { out.push_byte(c) } }
+        out.push_str("</p>")
+    }
+    fill_wikilinks(out)
+}
+
+// Envelope lesen
+
+@derive(Copy, Eq)
+pub enum Kind { Notebook, Flashcards, Pdf }
+
+pub fn Kind.name(k: Kind) -> str { match k { .Notebook => "notebook", .Flashcards => "flashcards", .Pdf => "pdf" } }
+
+/// Ausschnitte des Inhalts; leer = fehlt oder hat den falschen Typ.
+pub struct Envelope {
+    pub kind: Kind = .Notebook,
+    pub pages: [u8] = "",
+    pub cards: [u8] = "",
+    pub options: [u8] = "",
+    pub log: [u8] = "",
+    pub page_count: u64 = 0,
+    /// Stellen der Textbox-HTMLs in `src`, noch in JSON-Schreibweise ohne Anfuehrungszeichen.
+    priv texts: Vec<Span> = [],
+    priv src: [u8] = "",
+}
+@derive(Copy)
+priv struct Span { from: u64, to: u64 }
+priv const NOWHERE: Span = Span { from: 0, to: 0 }
+
+/// Liest eine Zeichenkette und liefert ihre Stelle.
+priv fn text_span(mut p: std.json.Pull) -> Span fails { std.json.Bad } {
+    let len = p.read_str_raw()?.len()
+    let end = p.offset() - 1
+    Span { from: end - len, to: end }
+}
+/// Ueberliest einen Wert; seine Stelle zaehlt nur, wenn er von der Art `want` ist.
+priv fn section(mut p: std.json.Pull, want: std.json.Kind) -> Span fails { std.json.Bad } {
+    let hit = p.peek_kind()? == want
+    let len = p.read_raw()?.len()
+    let end = p.offset()
+    if hit { Span { from: end - len, to: end } } else { NOWHERE }
+}
+
+/// Eine Textbox: ein Text oder ein Objekt mit `html`.
+priv fn read_box(mut p: std.json.Pull, kind: std.json.Kind, mut out: Vec<Span>) fails { std.json.Bad } {
+    if kind is .Str { out.push(text_span(mut p)?); return }
+    if !(kind is .Object) { p.skip_value()?; return }
+    let base = out.len()
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if !std.json.key_eq(k, "html") { p.skip_value()?; continue }
+        // Doppelte Felder: das letzte gilt.
+        out.truncate(base)
+        if p.peek_kind()? is .Str { out.push(text_span(mut p)?) } else { p.skip_value()? }
+    }
+}
+priv fn read_page(mut p: std.json.Pull, kind: std.json.Kind, mut out: Vec<Span>) fails { std.json.Bad } {
+    if !(kind is .Object) { p.skip_value()?; return }
+    let base = out.len()
+    p.enter_object()?
+    while p.next_field_key()? is .Some(k) {
+        if !std.json.key_eq(k, "texts") { p.skip_value()?; continue }
+        out.truncate(base)
+        if !(p.peek_kind()? is .Array) { p.skip_value()?; continue }
+        p.enter_array()?
+        while p.next_elem_kind()? is .Some(b) { read_box(mut p, b, mut out)? }
+    }
+}
+/// `pages`: Stelle und Zahl der Seiten; ihre Texte landen in `out`.
+priv fn read_pages(src: [u8], mut p: std.json.Pull, mut out: Vec<Span>) -> (Span, u64) fails { std.json.Bad } {
+    out.clear()
+    if !(p.peek_kind()? is .Array) { p.skip_value()?; return (NOWHERE, 0) }
+    // Vor dem Wert stehen hoechstens Leerraum und Doppelpunkt.
+    let from = std.bytes.find_byte(src, p.offset(), src.len(), '[')
+    let n: u64 = 0
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(k) {
+        n += 1
+        read_page(mut p, k, mut out)?
+    }
+    (Span { from, to: p.offset() }, n)
+}
+
+@derive(Copy)
+priv enum Part { Pages, Cards, Log, Options, Kind, Other }
+priv fn part_of(key: [u8]) -> Part {
+    if std.json.key_eq(key, "pages") { .Pages }
+    else if std.json.key_eq(key, "cards") { .Cards }
+    else if std.json.key_eq(key, "reviewLog") { .Log }
+    else if std.json.key_eq(key, "deckOptions") { .Options }
+    else if std.json.key_eq(key, "kind") { .Kind }
+    else { .Other }
+}
+priv fn read_kind(mut p: std.json.Pull) -> Kind fails { std.json.Bad } {
+    if !(p.peek_kind()? is .Str) { p.skip_value()?; return .Notebook }
+    match p.read_str()? { "flashcards" | "deck" => .Flashcards, "pdf" => .Pdf, _ => .Notebook }
+}
+
+/// Ein einziger Durchgang: prueft das ganze Dokument und merkt sich, was gebraucht wird.
+priv fn read_envelope(src: [u8]) -> Envelope from { src } fails { std.json.Bad } {
+    let p = std.json.Pull.new(src)
+    let texts: Vec<Span> = []
+    let pages: (Span, u64) = (NOWHERE, 0)
+    let (cards, log, options) = (NOWHERE, NOWHERE, NOWHERE)
+    let deck: Kind = .Notebook
+    let kind = p.peek_kind()?
+    if kind is .Array {
+        pages = read_pages(src, mut p, mut texts)?
+    } else if kind is .Object {
+        p.enter_object()?
+        while p.next_field_key()? is .Some(k) {
+            match part_of(k) {
+                .Pages => { pages = read_pages(src, mut p, mut texts)? },
+                .Cards => { cards = section(mut p, .Array)? },
+                .Log => { log = section(mut p, .Array)? },
+                .Options => { options = section(mut p, .Object)? },
+                .Kind => { deck = read_kind(mut p)? },
+                .Other => p.skip_value()?,
+            }
+        }
+    } else { return Envelope {} }
+    if !p.at_end() { return Envelope {} }
+    let at = pages.0
+    Envelope {
+        kind: deck, src, texts, page_count: pages.1, pages: src[at.from..at.to], cards: src[cards.from..cards.to],
+        options: src[options.from..options.to], log: src[log.from..log.to],
+    }
+}
+/// Steht in `src` genau ein JSON-Wert?
+priv fn only_value(src: [u8]) -> bool fails { std.json.Bad } {
+    let c = std.json.Cursor.new(src)
+    c.skip_value()?
+    c.at_end()
+}
+
+/// `decodeContent`: Unlesbares ergibt ein leeres Notizbuch.
+pub fn open_content(src: [u8]) -> Envelope {
+    try { read_envelope(src)? } catch { std.json.Bad { .. } => Envelope {} }
+}
+
+/// `JSON.parse(src)` liefert ein Objekt oder Array.
+pub fn is_readable(src: [u8]) -> bool {
+    try {
+        let k = std.json.Cursor.new(src).kind()?
+        (k is .Object | .Array) && only_value(src)?
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// Wert des letzten Feldes `key` in einem Objekt; leer, wenn es fehlt oder `raw` kein Objekt ist.
+pub fn last_field(raw: [u8], key: str) -> [u8] {
+    let from: u64 = 0
+    let to: u64 = 0
+    if raw.is_empty() || raw[0] != '{' { return raw[0..0] }
+    let c = std.json.Cursor.new(raw)
+    try {
+        while c.next_field()? is .Some(f) {
+            if f.key_eq(key) {
+                to = c.offset()
+                from = to - f.value.raw()?.len()
+            }
+        }
+    } catch { std.json.Bad { .. } => () }
+    raw[from..to]
+}
+
+pub fn count(list: [u8]) -> u64 {
+    if list.is_empty() { return 0 }
+    let n: u64 = 0
+    let c = std.json.Cursor.new(list)
+    try { while c.next_elem()? is .Some(_) { n += 1 } } catch { std.json.Bad { .. } => () }
+    n
+}
+
+/// `pagesToMarkdown`; hoert auf, sobald mehr als `max16` Zeichen beisammen sind.
+pub fn Envelope.markdown(e: Envelope, max16: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for t in e.texts {
+        let html = std.bytes.Bytes.with_capacity(t.to - t.from)
+        federwerk.mcp_js.put_unescaped(mut html, e.src[t.from..t.to])
+        let md = html_to_md(move html)
+        if md.is_empty() { continue }
+        if !out.is_empty() { out.push_str("\n\n") }
+        out.push_bytes(md)
+        if out.len() > max16 && federwerk.mcp_js.len16(out) > max16 { break }
+    }
+    out
+}
+
+// Karteikarten (SM-2)
+
+pub struct Options { pub new_per_day: f64, pub max_reviews: f64 }
+pub struct Review { pub t: f64, pub grade: str, pub id: std.bytes.Bytes }
+
+priv fn between(x: f64, lo: f64, hi: f64) -> f64 { std.f64.max(lo, std.f64.min(hi, x)) }
+
+pub fn read_options(raw: [u8]) -> Options {
+    let o = federwerk.mcp_js.Obj.parse(canon(raw))
+    Options {
+        new_per_day: between(federwerk.mcp_js.round(federwerk.mcp_js.number_or(o.get("newPerDay"), 20.0)), 1.0, 500.0),
+        max_reviews: between(federwerk.mcp_js.round(federwerk.mcp_js.number_or(o.get("maxReviewsPerDay"), 100.0)), 1.0, 2000.0),
+    }
+}
+pub fn Options.json(o: Options) -> std.bytes.Bytes {
+    let j = federwerk.mcp_js.Obj {}
+    j.set_num("newPerDay", o.new_per_day)
+    j.set_num("maxReviewsPerDay", o.max_reviews)
+    j.json()
+}
+priv fn canon(raw: [u8]) -> std.bytes.Bytes { federwerk.mcp_js.canonical(raw) ?? std.bytes.Bytes.new() }
+
+/// `normalizeGrade` auf einem JSON-Wert; leer = ungueltig.
+pub fn grade_of(raw: [u8]) -> str {
+    match std.text.from_utf8_lossy(raw) {
+        "\"again\"" | "0" | "\"0\"" | "\"forgot\"" => "again",
+        "\"hard\"" | "3" | "\"3\"" => "hard",
+        "\"good\"" | "4" | "\"4\"" => "good",
+        "\"easy\"" | "5" | "\"5\"" => "easy",
+        _ => "",
+    }
+}
+
+pub fn read_log(raw: [u8]) -> Vec<Review> {
+    let out: Vec<Review> = []
+    if raw.is_empty() { return out }
+    let c = std.json.Cursor.new(raw)
+    try {
+        while c.next_elem()? is .Some(e) {
+            let o = federwerk.mcp_js.Obj.parse(canon(e.raw()?))
+            let t = federwerk.mcp_js.number(o.get("t"))
+            let grade = grade_of(o.get("g"))
+            if !std.f64.is_finite(t) || grade.is_empty() { continue }
+            let id = o.get("id")
+            out.push(Review { t: federwerk.mcp_js.round(t), grade, id: if federwerk.mcp_js.is_text(id) { federwerk.mcp_js.text(id) } else { std.bytes.Bytes.new() } })
+        }
+    } catch { std.json.Bad { .. } => () }
+    keep_last(mut out)
+    out
+}
+priv fn keep_last(mut log: Vec<Review>) {
+    if log.len() <= 1000 { return }
+    log.reverse()
+    log.truncate(1000)
+    log.reverse()
+}
+pub fn add_review(mut log: Vec<Review>, t: f64, grade: str, id: [u8]) {
+    log.push(Review { t, grade: grade.clone(), id: federwerk.mcp_js.of(id) })
+    keep_last(mut log)
+}
+
+pub fn new_card(front: [u8], back: [u8], t: f64) -> federwerk.mcp_js.Obj needs { federwerk.native.Sys } {
+    let c = federwerk.mcp_js.Obj {}
+    c.set_text("id", new_id("c"))
+    c.set_text("front", front)
+    c.set_text("back", back)
+    c.set_raw("frontImg", "null")
+    c.set_raw("backImg", "null")
+    c.set_num("createdAt", t)
+    c.set_num("updatedAt", t)
+    c.set_raw("ease", "2.5")
+    for k in ["interval", "reps", "lapses"] { c.set_raw(k, "0") }
+    c.set_num("due", t)
+    c.set_raw("lastReview", "null")
+    c.set_raw("suspended", "false")
+    for k in ["totalReviews", "correctReviews"] { c.set_raw(k, "0") }
+    c
+}
+
+priv fn clamp_ease(e: f64) -> f64 {
+    if e < 1.3 { 1.3 } else if e > 2.8 { 2.8 } else { federwerk.mcp_js.round(e * 100.0) / 100.0 }
+}
+priv fn whole(c: federwerk.mcp_js.Obj, key: str) -> f64 {
+    std.f64.max(0.0, federwerk.mcp_js.round(federwerk.mcp_js.number_or(c.get(key), 0.0)))
+}
+priv fn finite(raw: [u8]) -> bool { std.f64.is_finite(federwerk.mcp_js.number(raw)) }
+
+/// `normalizeCard`: ergaenzt und begrenzt die Felder, fremde bleiben unveraendert.
+pub fn normalize_card(mut c: federwerk.mcp_js.Obj, t: f64) needs { federwerk.native.Sys } {
+    if !federwerk.mcp_js.is_text(c.get("id")) || federwerk.mcp_js.eq(c.get("id"), "\"\"") { c.set_text("id", new_id("c")) }
+    for k in ["front", "back"] {
+        let raw = federwerk.mcp_js.of(c.get(k))
+        if !federwerk.mcp_js.is_text(raw) { c.set_text(k, if federwerk.mcp_js.is_nullish(raw) { std.bytes.Bytes.new() } else { federwerk.mcp_js.text(raw) }) }
+    }
+    for k in ["frontImg", "backImg"] { if !federwerk.mcp_js.truthy(c.get(k)) { c.set_raw(k, "null") } }
+    for k in ["createdAt", "updatedAt"] { if !finite(c.get(k)) { c.set_num(k, t) } }
+    c.set_num("ease", clamp_ease(federwerk.mcp_js.number_or(c.get("ease"), 2.5)))
+    for k in ["interval", "reps", "lapses"] { c.set_num(k, whole(c, k)) }
+    if !finite(c.get("due")) { c.set_num("due", t) }
+    if !federwerk.mcp_js.is_nullish(c.get("lastReview")) && !finite(c.get("lastReview")) { c.set_raw("lastReview", "null") }
+    c.set_bool("suspended", federwerk.mcp_js.truthy(c.get("suspended")))
+    let total = whole(c, "totalReviews")
+    c.set_num("totalReviews", total)
+    c.set_num("correctReviews", std.f64.min(total, whole(c, "correctReviews")))
+}
+
+/// Karte aus rohem JSON, normalisiert.
+pub fn read_card(raw: [u8], t: f64) -> federwerk.mcp_js.Obj needs { federwerk.native.Sys } {
+    let v = canon(raw)
+    if !federwerk.mcp_js.is_object(v) { return new_card("", "", t) }
+    let c = federwerk.mcp_js.Obj.parse(v)
+    normalize_card(mut c, t)
+    c
+}
+
+/// Die ersten `max` Karten einer Liste, normalisiert.
+pub fn read_cards(list: [u8], max: u64, t: f64) -> Vec<federwerk.mcp_js.Obj> needs { federwerk.native.Sys } {
+    let out: Vec<federwerk.mcp_js.Obj> = []
+    if list.is_empty() { return out }
+    let c = std.json.Cursor.new(list)
+    while out.len() < max {
+        let e = try { c.next_elem()? } catch { std.json.Bad { .. } => .None }
+        let .Some(x) = e else { break }
+        let raw = x.raw() catch { std.json.Bad { .. } => break }
+        out.push(read_card(raw, t))
+    }
+    out
+}
+
+pub fn cards_json(cards: [federwerk.mcp_js.Obj]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for i in 0..cards.len() {
+        if i > 0 { out.push_byte(',') }
+        cards[i].put(mut out)
+    }
+    out.push_byte(']')
+    out
+}
+
+priv fn interval_after(c: federwerk.mcp_js.Obj, grade: str) -> f64 {
+    let prev = whole(c, "interval")
+    let reps = whole(c, "reps")
+    let ease = clamp_ease(federwerk.mcp_js.number_or(c.get("ease"), 2.5))
+    if grade == "again" { return 0.0 }
+    if reps <= 0.0 { return if grade == "easy" { 4.0 } else { 1.0 } }
+    if grade == "hard" { return std.f64.max(1.0, federwerk.mcp_js.round(prev * 1.2)) }
+    if reps == 1.0 { return 6.0 }
+    std.f64.max(1.0, federwerk.mcp_js.round(if grade == "easy" { prev * ease * 1.3 } else { prev * ease }))
+}
+
+/// `previewIntervals`
+pub fn preview(c: federwerk.mcp_js.Obj) -> std.bytes.Bytes {
+    let o = federwerk.mcp_js.Obj {}
+    for g in ["again", "hard", "good", "easy"] { o.set_num(g, interval_after(c, g)) }
+    o.json()
+}
+
+/// `gradeCardInPlace` auf einer schon normalisierten Karte.
+pub fn grade_card(mut c: federwerk.mcp_js.Obj, grade: str, t: f64) {
+    if grade == "again" {
+        c.set_raw("reps", "0")
+        c.set_num("lapses", whole(c, "lapses") + 1.0)
+        c.set_raw("interval", "0")
+        c.set_num("due", t + 600_000.0)
+    } else {
+        let days = interval_after(c, grade)
+        let q: f64 = match grade { "hard" => 3.0, "good" => 4.0, _ => 5.0 }
+        c.set_num("interval", days)
+        c.set_num("ease", clamp_ease(federwerk.mcp_js.number_or(c.get("ease"), 2.5) + (0.1 - (5.0 - q) * (0.08 + (5.0 - q) * 0.02))))
+        c.set_num("reps", whole(c, "reps") + 1.0)
+        c.set_num("due", t + days * DAY_MS)
+    }
+    c.set_num("lastReview", t)
+    c.set_num("updatedAt", t)
+    c.set_num("totalReviews", whole(c, "totalReviews") + 1.0)
+    if grade != "again" { c.set_num("correctReviews", whole(c, "correctReviews") + 1.0) }
+}
+
+pub fn is_suspended(c: federwerk.mcp_js.Obj) -> bool { federwerk.mcp_js.truthy(c.get("suspended")) }
+pub fn is_due(c: federwerk.mcp_js.Obj, t: f64) -> bool { !is_suspended(c) && federwerk.mcp_js.number_or(c.get("due"), 0.0) <= t }
+
+/// Mitternacht (Ortszeit des Servers) des Tages von `ms`, wie `setHours(0, 0, 0, 0)`.
+priv fn midnight(ms: i64) -> i64 needs { std.sys.Clock } {
+    let local = ms + zone_ms(ms)
+    let day = local - ((local % 86_400_000) + 86_400_000) % 86_400_000
+    day - zone_ms(day - zone_ms(ms))
+}
+priv fn zone_ms(ms: i64) -> i64 needs { std.sys.Clock } {
+    (std.sys.Clock.zone_offset(std.time.Timestamp { ns: ms * 1_000_000 }) ?? 0) * 1000
+}
+
+/// `deckStats`, mit `deckId` als erstem Feld.
+pub fn deck_stats(id: [u8], cards: [federwerk.mcp_js.Obj], log: [Review], now: i64) -> std.bytes.Bytes needs { std.sys.Clock } {
+    let t = now.to_f64()
+    let active: u64 = 0
+    let suspended: u64 = 0
+    let fresh: u64 = 0
+    let due: u64 = 0
+    let leeches: u64 = 0
+    let all: f64 = 0.0
+    let good: f64 = 0.0
+    let days: [u64; 7] = [0; 7]
+    for c in cards {
+        if is_suspended(c) { suspended += 1; continue }
+        active += 1
+        if !federwerk.mcp_js.truthy(c.get("lastReview")) { fresh += 1 }
+        if is_due(c, t) { due += 1 }
+        if whole(c, "lapses") >= 3.0 { leeches += 1 }
+        all += whole(c, "totalReviews")
+        good += whole(c, "correctReviews")
+        let at = federwerk.mcp_js.number_or(c.get("due"), 0.0)
+        for d in 0..7u64 {
+            let to = t + d.to_f64() * DAY_MS + DAY_MS
+            if at <= to { days[d] += 1; break }
+        }
+    }
+    let o = federwerk.mcp_js.Obj {}
+    o.set_text("deckId", id)
+    for kv in [("total", cards.len()), ("active", active), ("suspended", suspended), ("fresh", fresh), ("due", due), ("learned", active - fresh), ("leeches", leeches)] {
+        o.set_num(kv.0, kv.1.to_f64())
+    }
+    if all > 0.0 { o.set_num("accuracy", federwerk.mcp_js.round(good / all * 1000.0) / 10.0) } else { o.set_raw("accuracy", "null") }
+    let forecast = std.bytes.Bytes.new()
+    for d in 0..7u64 { forecast.push_str("${if d == 0 { "[" } else { "," }}{\"dayOffset\":$d,\"due\":${days[d]}}") }
+    forecast.push_byte(']')
+    o.set("forecast", move forecast)
+    let seen: Vec<i64> = []
+    for r in log {
+        // Weit entfernte Zeiten koennen keinen Tag bis heute belegen.
+        if std.f64.abs(r.t) > 9e12 { continue }
+        let m = midnight(r.t.to_i64())
+        if !seen.contains(m) { seen.push(m) }
+    }
+    let cur = midnight(now)
+    if !seen.contains(cur) { cur -= 86_400_000 }
+    let streak: u64 = 0
+    while seen.contains(cur) { streak += 1; cur -= 86_400_000 }
+    o.set_num("streak", streak.to_f64())
+    o.json()
+}
+
+// Dokument als Antwort
+
+/// `new Date(ms).toISOString()` mit demselben Fehlertext wie in Node; 0 wird `null`.
+pub fn date_json(ms: i64) -> str fails { federwerk.web.HttpError } {
+    if ms == 0 { return "null" }
+    match federwerk.mcp_js.iso(ms) { .Some(t) => "\"$t\"", .None => fail bad("Invalid time value") }
+}
+
+/// `docFromRow`
+pub fn doc_json(d: federwerk.mcp_store.Doc, with_text: bool) -> federwerk.mcp_js.Obj
+    needs { federwerk.native.Sys, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let _ = date_json(d.created)?
+    let updated = date_json(d.updated)?
+    let e = open_content(d.content)
+    let o = federwerk.mcp_js.Obj {}
+    o.set_text("id", d.id)
+    o.set_text("title", if d.title.is_empty() { "Unbenannt" } else { d.title.clone() })
+    o.set_text_or_null("folderId", d.folder)
+    o.set_text("kind", e.kind.name())
+    o.set_raw("updatedAt", updated)
+    o.set_num("pages", e.page_count.to_f64())
+    if with_text {
+        let md = e.markdown(TEXT_MAX)
+        let long = federwerk.mcp_js.len16(md) > TEXT_MAX
+        if long { md = federwerk.mcp_js.slice16(md, 0, TEXT_MAX) }
+        o.set_text("markdown", md)
+        o.set_bool("truncated", long)
+    }
+    if e.kind == .Flashcards {
+        let total = count(e.cards)
+        let cards = read_cards(e.cards, CARDS_SHOWN, federwerk.web.now_ms().to_f64())
+        o.set("cards", cards_json(cards))
+        o.set_bool("cardsTruncated", total > CARDS_SHOWN)
+        o.set_num("cardsTotal", total.to_f64())
+        o.set("deckOptions", read_options(e.options).json())
+    }
+    o
+}
+
+// Dokument bearbeiten
+
+/// Arbeitskopie. Seiten bleiben kanonischer Text, damit auch grosse Buecher keinen Baum brauchen.
+pub struct Parts {
+    pub title: std.bytes.Bytes,
+    pub folder: str,
+    pub pages: std.bytes.Bytes,
+    pub kind: Kind = .Notebook,
+    pub cards: Vec<federwerk.mcp_js.Obj> = [],
+    pub options: Options = Options { new_per_day: 20.0, max_reviews: 100.0 },
+    pub log: Vec<Review> = [],
+    /// Felder, die der MCP nicht kennt (Office, Zeichnung, ...).
+    pub extra: federwerk.mcp_js.Obj = federwerk.mcp_js.Obj {},
+}
+
+pub fn read_parts(d: federwerk.mcp_store.Doc) -> Parts needs { federwerk.native.Sys, std.sys.Clock } {
+    let e = open_content(d.content)
+    let p = Parts { title: federwerk.mcp_js.of(d.title), folder: d.folder.clone(), pages: canon(e.pages), kind: e.kind }
+    if p.pages.is_empty() { p.pages.push_str("[]") }
+    p.cards = read_cards(e.cards, std.u64.MAX, federwerk.web.now_ms().to_f64())
+    p.options = read_options(e.options)
+    p.log = read_log(e.log)
+    p.extra = read_extra(d.content)
+    p
+}
+
+priv fn read_extra(src: [u8]) -> federwerk.mcp_js.Obj {
+    let slim = std.bytes.Bytes.new()
+    let c = std.json.Cursor.new(src)
+    try {
+        if !(c.kind()? is .Object) { return federwerk.mcp_js.Obj {} }
+        slim.push_byte('{')
+        while c.next_field()? is .Some(f) {
+            let own = f.key_eq("pages") || f.key_eq("cards") || f.key_eq("deckOptions") || f.key_eq("reviewLog") || f.key_eq("__proto__")
+            if own { continue }
+            if slim.len() > 1 { slim.push_byte(',') }
+            slim.push_byte('"')
+            slim.push_bytes(f.key_raw)
+            slim.push_str("\":")
+            slim.push_bytes(f.value.raw()?)
+        }
+        slim.push_byte('}')
+        if !c.at_end() { return federwerk.mcp_js.Obj {} }
+    } catch { std.json.Bad { .. } => return federwerk.mcp_js.Obj {} }
+    let o = federwerk.mcp_js.Obj.parse(canon(slim))
+    let known = false
+    for k in ["\"notebook\"", "\"flashcards\"", "\"deck\"", "\"pdf\""] { if federwerk.mcp_js.eq(o.get("kind"), k) { known = true } }
+    if !known { return o }
+    let rest = federwerk.mcp_js.Obj {}
+    for i in 0..o.keys.len() {
+        if federwerk.mcp_js.eq(o.keys[i], "kind") { continue }
+        rest.keys.push(o.keys[i].clone())
+        rest.vals.push(o.vals[i].clone())
+    }
+    rest
+}
+
+/// `encodeContent`
+pub fn encode(p: Parts) -> std.bytes.Bytes needs { federwerk.native.Sys } {
+    let has_deck = p.kind == .Flashcards || !p.cards.is_empty() || !p.log.is_empty()
+    let base: f64 = if federwerk.mcp_js.truthy(p.extra.get("office")) || federwerk.mcp_js.truthy(p.extra.get("drawing")) { 3.0 } else if has_deck { 2.0 } else { 1.0 }
+    let o = federwerk.mcp_js.Obj {}
+    o.set_num("v", std.f64.max(base, federwerk.mcp_js.number_or(p.extra.get("v"), 0.0)))
+    o.set("pages", p.pages.clone())
+    for i in 0..p.extra.keys.len() {
+        if federwerk.mcp_js.eq(p.extra.keys[i], "v") { continue }
+        o.keys.push(p.extra.keys[i].clone())
+        o.vals.push(p.extra.vals[i].clone())
+    }
+    if !has_deck {
+        if p.kind == .Pdf { o.set_text("kind", "pdf") }
+        return o.json()
+    }
+    o.set_text("kind", "flashcards")
+    o.set("cards", cards_json(p.cards))
+    o.set("deckOptions", p.options.json())
+    let log = std.bytes.Bytes.new()
+    log.push_byte('[')
+    for i in 0..p.log.len() {
+        if i > 0 { log.push_byte(',') }
+        let r = federwerk.mcp_js.Obj {}
+        r.set_num("t", p.log[i].t)
+        r.set_text("g", p.log[i].grade)
+        r.set_text("id", p.log[i].id)
+        r.put(mut log)
+    }
+    log.push_byte(']')
+    o.set("reviewLog", move log)
+    o.json()
+}
+
+priv fn page_json(texts: [u8]) -> std.bytes.Bytes needs { federwerk.native.Sys } {
+    let o = federwerk.mcp_js.Obj {}
+    o.set_text("id", new_id("p"))
+    o.set_raw("strokes", "[]")
+    o.set("texts", federwerk.mcp_js.of(texts))
+    o.set_raw("images", "[]")
+    o.set_raw("bg", "null")
+    o.json()
+}
+pub fn blank_pages() -> std.bytes.Bytes needs { federwerk.native.Sys } { federwerk.mcp_js.list_json([page_json("[]")]) }
+
+priv fn text_box(html: [u8]) -> std.bytes.Bytes needs { federwerk.native.Sys } {
+    let o = federwerk.mcp_js.Obj {}
+    o.set_text("id", new_id("t"))
+    o.set_raw("x", "0.08")
+    o.set_raw("y", "0.05")
+    o.set_text("html", html)
+    o.json()
+}
+
+/// HTML einer neuen Textbox aus `content`; `.None` bei leerem Inhalt.
+pub fn content_html(content: [u8], format: [u8]) -> Option<std.bytes.Bytes> {
+    let t = federwerk.mcp_js.text_or_empty(content)
+    if federwerk.mcp_js.trim(t).is_empty() { return .None }
+    let f = federwerk.mcp_js.lower(federwerk.mcp_js.text_or_empty(format))
+    .Some(if federwerk.mcp_js.eq(f, "html") { t } else { md_to_html(t) })
+}
+/// `contentToPages`
+pub fn content_pages(html: Option<std.bytes.Bytes>) -> std.bytes.Bytes needs { federwerk.native.Sys } {
+    match html {
+        .None => blank_pages(),
+        .Some(h) => federwerk.mcp_js.list_json([page_json(federwerk.mcp_js.list_json([text_box(h)]))]),
+    }
+}
+
+/// Neues Textfeld auf der letzten Seite, damit der bisherige Inhalt sichtbar bleibt.
+pub fn append_text(mut p: Parts, html: Option<std.bytes.Bytes>) needs { federwerk.native.Sys } fails { federwerk.web.HttpError } {
+    let pages = federwerk.mcp_js.elements(p.pages)
+    if pages.is_empty() { pages = federwerk.mcp_js.elements(blank_pages()) }
+    let at = pages.len() - 1
+    if federwerk.mcp_js.is_nullish(pages[at]) { fail bad("Cannot read properties of null (reading 'texts')") }
+    if federwerk.mcp_js.is_object(pages[at]) {
+        let page = federwerk.mcp_js.Obj.parse(pages[at])
+        let texts = federwerk.mcp_js.elements(page.get("texts"))
+        let h = html ?? std.bytes.Bytes.new()
+        if h.is_empty() { h.push_str("<p></p>") }
+        texts.push(text_box(h))
+        page.set("texts", federwerk.mcp_js.list_json(texts))
+        pages[at] = page.json()
+    }
+    p.pages = federwerk.mcp_js.list_json(pages)
+}
+
+// Pruefungen
+
+pub fn check_title(raw: [u8]) fails { federwerk.web.HttpError } {
+    if !raw.is_empty() && federwerk.mcp_js.len16(federwerk.mcp_js.text(raw)) > TITLE_MAX { fail bad("title zu lang (max 200 Zeichen)") }
+}
+pub fn norm_title(raw: [u8]) -> std.bytes.Bytes {
+    let t = if federwerk.mcp_js.is_nullish(raw) { std.bytes.Bytes.new() } else { federwerk.mcp_js.text(raw) }
+    let cut = federwerk.mcp_js.slice16(federwerk.mcp_js.trim(t), 0, TITLE_MAX)
+    if cut.is_empty() { federwerk.mcp_js.of("Unbenannt") } else { cut }
+}
+pub fn check_size(content: [u8]) fails { federwerk.web.HttpError } {
+    if content.len() > CONTENT_MAX_BYTES { fail bad("Inhalt zu groß (max 195 KB pro Schreibvorgang)") }
+}
+/// `checkCards`: neue Karten aus `[{front, back}]`.
+pub fn check_cards(raw: [u8], required: bool, t: f64) -> Vec<federwerk.mcp_js.Obj> needs { federwerk.native.Sys } fails { federwerk.web.HttpError } {
+    if !federwerk.mcp_js.is_list(raw) { fail bad("cards muss ein Array sein") }
+    let items = federwerk.mcp_js.elements(raw)
+    if items.is_empty() && required { fail bad("cards ist leer") }
+    if items.len() > BULK_CARDS_MAX { fail bad("max 100 Karten pro Aufruf") }
+    let out: Vec<federwerk.mcp_js.Obj> = []
+    for i in 0..items.len() {
+        if !federwerk.mcp_js.is_object(items[i]) { fail bad("cards[$i] ist kein Objekt") }
+        let c = federwerk.mcp_js.Obj.parse(items[i])
+        let front = c.get("front")
+        let back = c.get("back")
+        out.push(new_card(
+            if federwerk.mcp_js.is_nullish(front) { std.bytes.Bytes.new() } else { federwerk.mcp_js.text(front) },
+            if federwerk.mcp_js.is_nullish(back) { std.bytes.Bytes.new() } else { federwerk.mcp_js.text(back) },
+            t,
+        ))
+    }
+    out
+}
+
+priv fn md(html: str) -> str { html_to_md(federwerk.mcp_js.of(html)).to_str() ?? "?" }
+priv fn page(src: str) -> str { md_to_html(src).to_str() ?? "?" }
+
+test "HTML wird Markdown" {
+    assert md("<h2>Titel</h2><p>a <b>fett</b> &amp; <em>schief</em></p>") == "## Titel\na **fett** & *schief*"
+    assert md("<ul><li><input type=\"checkbox\" data-marker=\"x\" checked> fertig</li><li><input> offen</li></ul>") == "- - [x] fertig\n- - [ ] offen"
+    assert md("<a data-wikilink=\"Ziel\">Text</a> und <a class=x href=\"http://x/\">da</a>") == "[[Ziel]] und [da](http://x/)"
+    assert md("a<br>\n\n\nb &amp;lt; &nbsp; c") == "a\n\nb &lt; c"
+    assert md("<b>offen") == "offen" && md("<<b>x</b>") == "<**x**" && md("a < b") == "a < b"
+    let halves = std.bytes.Bytes.new()
+    federwerk.mcp_js.put_unescaped(mut halves, "\\ud83d<b>\\ude00")
+    assert html_to_md(move halves).to_str()? == "😀"
+    assert strip_tags("<p>a</p>\n<p>b</p>").to_str()? == "a b"
+}
+
+test "Markdown wird HTML" {
+    assert page("# T\n\n- [x] eins\n\n**f** _k_ `c`") == "<h1>T</h1>\n<ul><li><input type=\"checkbox\" data-marker=\"x\" checked> eins</li></ul>\n<p><b>f</b> <i>k</i> <code>c</code></p>"
+    assert page("[a](b) [[Ziel]] [[Ziel|Name]]") == "<p><a href=\"b\">a</a> <a data-wikilink=\"Ziel\">Ziel</a> <a data-wikilink=\"Ziel\">Name</a></p>"
+    assert page("x\r\ny\n\n\n```js\nlet a\n```") == "<p>x<br>y</p>\n<pre><code>let a</code></pre>"
+    assert page("  ") == ""
+}
+
+test "Envelope: Unbekanntes bleibt, Kaputtes ist leer" {
+    let e = open_content("{\"kind\":\"deck\",\"pages\":[1],\"pages\":[{\"texts\":[\"<b>x</b>\",{\"html\":\"y\"}]}],\"cards\":[{}]}")
+    assert e.kind == .Flashcards && e.page_count == 1 && count(e.cards) == 1
+    assert e.markdown(TEXT_MAX).to_str()? == "**x**\n\ny"
+    assert open_content("{\"pages\":[1,2]} x").page_count == 0 && open_content("[1,2,3]").page_count == 3
+    assert is_readable("[]") && !is_readable("{kaputt") && !is_readable("5")
+}
+
+test "SM-2 rechnet wie die App" {
+    provide { federwerk.native.Sys } {
+        let c = new_card("a", "b", 0.0)
+        for g in ["good", "good", "hard", "easy"] { grade_card(mut c, g, 0.0) }
+        assert federwerk.mcp_js.number(c.get("interval")) == 21.0 && federwerk.mcp_js.number(c.get("ease")) == 2.46
+        grade_card(mut c, "again", 0.0)
+        assert federwerk.mcp_js.number(c.get("due")) == 600_000.0 && federwerk.mcp_js.number(c.get("correctReviews")) == 4.0
+    }
+}

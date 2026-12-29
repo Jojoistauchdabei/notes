@@ -1,0 +1,631 @@
+/// MCP-Endpunkt `POST /api/mcp`: JSON-RPC 2.0 mit allen Werkzeugen, wie `mcpserver/index.js`
+/// und `server/mcp.js`. Fachfehler werden wie dort JSON-RPC-Fehler mit HTTP 200.
+namespace federwerk.mcp
+
+const MAX_FOLDER_MOVE: i64 = 100
+/// Seiten je Sammelbild; haelt Tokens und Renderzeit unabhaengig von der Dokumentlaenge.
+const MAX_VIEW_PAGES: f64 = 40.0
+
+pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Process }
+    fails { federwerk.web.HttpError }
+{
+    if method != "POST" || (path != "/api/mcp" && path != "/api/mcp/") { return .None }
+    let raw = req.body_bytes()
+    let body = if raw.len() == 0 { federwerk.mcp_js.of("{}") } else {
+        federwerk.mcp_js.canonical(std.text.from_utf8_lossy(raw)) ?? fail federwerk.web.err(400, "Ungültiges JSON.")
+    }
+    // Wie in Node: nach dem Einlesen des Rumpfes muss die Sitzung noch gelten.
+    federwerk.shares.confirm(req, user.id)?
+    .Some(.Reply(federwerk.web.Reply { status: 200, body: handle(user, body) }))
+}
+
+priv fn rpc_error(id: [u8], code: str, message: [u8]) -> std.bytes.Bytes {
+    let out = federwerk.mcp_js.of("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_bytes(if federwerk.mcp_js.is_missing(id) { "null" } else { id })
+    out.push_str(",\"error\":{\"code\":$code,\"message\":")
+    federwerk.mcp_js.put_text(mut out, message)
+    out.push_str("}}")
+    out
+}
+/// `id` fehlt in der Antwort, wenn die Anfrage keine hatte.
+priv fn rpc_result(id: [u8], result: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(result.len() + id.len() + 48)
+    out.push_str("{\"jsonrpc\":\"2.0\"")
+    if !federwerk.mcp_js.is_missing(id) {
+        out.push_str(",\"id\":")
+        out.push_bytes(id)
+    }
+    out.push_str(",\"result\":")
+    out.push_bytes(result)
+    out.push_byte('}')
+    out
+}
+
+priv fn handle(user: federwerk.auth.User, body: [u8]) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Process }
+{
+    let q = federwerk.mcp_js.Obj.parse(body)
+    // Wie `request && request.id`: ein leerer Wert ist selbst die Kennung.
+    let id = if federwerk.mcp_js.truthy(body) { q.get("id") } else { body }
+    if !federwerk.mcp_js.eq(q.get("jsonrpc"), "\"2.0\"") || !federwerk.mcp_js.is_text(q.get("method")) {
+        return rpc_error(id, "-32600", "Invalid JSON-RPC request")
+    }
+    let method = federwerk.mcp_js.text(q.get("method"))
+    let params = federwerk.mcp_js.Obj.parse(q.get("params"))
+    match federwerk.mcp_js.to_str(method) {
+        "initialize" => {
+            let v = params.get("protocolVersion")
+            let out = federwerk.mcp_js.of("{\"protocolVersion\":")
+            out.push_bytes(if federwerk.mcp_js.truthy(v) { v } else { "\"2024-11-05\"" })
+            out.push_str(",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"federwerk-appwrite\",\"version\":\"1.1.0\"}}")
+            rpc_result(id, out)
+        },
+        "notifications/initialized" | "ping" => if federwerk.mcp_js.is_missing(id) { federwerk.mcp_js.of("null") } else { rpc_result(id, "{}") },
+        "tools/list" => {
+            let out = std.bytes.Bytes.with_capacity(TOOLS.len() + 10)
+            out.push_str("{\"tools\":")
+            out.push_str(TOOLS)
+            out.push_byte('}')
+            rpc_result(id, out)
+        },
+        "tools/call" => {
+            if required(params.get("name")) is .None {
+                let m = federwerk.mcp_js.of("Unknown tool: ")
+                m.push_bytes(federwerk.mcp_js.text(params.get("name")))
+                return rpc_error(id, "-32000", m)
+            }
+            let r = try { call(user, params.get("name"), params.get("arguments"))? } catch {
+                e => {
+                    let m = if e.message.is_empty() { "MCP request failed" } else { e.message.clone() }
+                    return rpc_error(id, "-32000", m)
+                },
+            }
+            rpc_result(id, r)
+        },
+        _ => {
+            let m = federwerk.mcp_js.of("Method not found: ")
+            m.push_bytes(method)
+            rpc_error(id, "-32601", m)
+        },
+    }
+}
+
+/// Pflichtfelder des Werkzeugs aus der Werkzeugliste; `.None`, wenn es das Werkzeug nicht gibt.
+priv fn required(name: [u8]) -> Option<Vec<str>> {
+    let c = std.json.Cursor.new(TOOLS)
+    try {
+        while c.next_elem()? is .Some(t) {
+            if !federwerk.mcp_js.eq(t.field("name")?.raw()?, name) { continue }
+            let out: Vec<str> = []
+            if t.field("inputSchema")?.opt_field("required")? is .Some(r) {
+                let list = r
+                while list.next_elem()? is .Some(k) { out.push(k.as_str()?) }
+            }
+            return .Some(out)
+        }
+    } catch { std.json.Bad { .. } => () }
+    .None
+}
+
+priv fn call(user: federwerk.auth.User, name: [u8], args: [u8]) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Process }
+    fails { federwerk.web.HttpError }
+{
+    let input = federwerk.mcp_js.Obj.parse(args)
+    let tool = federwerk.mcp_js.to_str(federwerk.mcp_js.text(name))
+    for k in required(name) ?? [] { if !federwerk.mcp_js.truthy(input.get(k)) { fail bad("$k is required") } }
+    if tool == "view_pages" { return view_pages(user.id, input)? }
+    let json = run(user, tool, input)?
+    tool_result(json, "")
+}
+
+/// Ergebnis als Text und als Struktur; `more` haengt weitere Inhalte an.
+priv fn tool_result(json: [u8], more: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(json.len() * 2 + json.len() / 4 + more.len() + 80)
+    out.push_str("{\"content\":[{\"type\":\"text\",\"text\":")
+    federwerk.mcp_js.put_text(mut out, json)
+    out.push_byte('}')
+    out.push_bytes(more)
+    out.push_str("],\"structuredContent\":")
+    out.push_bytes(json)
+    out.push_byte('}')
+    out
+}
+
+priv fn bad(message: str) -> federwerk.web.HttpError { federwerk.mcp_content.bad(message) }
+priv fn missing(message: str) -> federwerk.web.HttpError { federwerk.web.err(404, message) }
+/// `String(input[key])`, `''` wenn unwahr - fuer IDs.
+priv fn id_of(input: federwerk.mcp_js.Obj, key: str) -> str { federwerk.mcp_js.to_str(federwerk.mcp_js.text_or_empty(input.get(key))) }
+priv fn trimmed(s: str) -> str { federwerk.mcp_js.to_str(federwerk.mcp_js.trim(s)) }
+
+priv fn run(user: federwerk.auth.User, tool: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock }
+    fails { federwerk.web.HttpError }
+{
+    let u = user.id
+    match tool {
+        "session_info" => session(user, "", "Die Identitaet kommt aus der HTTP-Session des Servers, nicht aus einer Appwrite-Session."),
+        "login" => session(user, "loggedIn", "Keine Zugangsdaten hinterlegt. Im Serverbetrieb wird die Session vom Client mitgeschickt; createMcpDeps({userId}) genuegt."),
+        "logout" => session(user, "loggedOut", "Keine Session aktiv"),
+        "list_documents" => list_documents(u, input)?,
+        "get_document" => federwerk.mcp_content.doc_json(load(u, id_of(input, "id"))?, true)?.json(),
+        "list_folders" => list_folders(u)?,
+        "search_documents" => federwerk.mcp_search.search(u, federwerk.mcp_js.text(input.get("query")), input.get("limit"))?,
+        "advanced_search" => federwerk.mcp_search.advanced(u, federwerk.mcp_js.text(input.get("query")), input.get("limit"))?,
+        "get_graph" => federwerk.mcp_search.graph(u, id_of(input, "id"), input.get("depth"))?,
+        "create_document" => federwerk.db.atomic() { create_document(u, input)? }?,
+        "update_document" => federwerk.db.atomic() { update_document(u, input)? }?,
+        "delete_document" => federwerk.db.atomic() { delete_document(u, input)? }?,
+        "duplicate_document" => federwerk.db.atomic() { duplicate_document(u, input)? }?,
+        "move_document" => federwerk.db.atomic() { move_document(u, input)? }?,
+        "create_folder" => federwerk.db.atomic() { create_folder(u, input)? }?,
+        "rename_folder" => federwerk.db.atomic() { rename_folder(u, input)? }?,
+        "delete_folder" => federwerk.db.atomic() { delete_folder(u, input)? }?,
+        "create_deck" => {
+            let cards = input.get("cards")
+            create_deck(u, input, if federwerk.mcp_js.truthy(cards) { cards } else { "[]" })?.json()
+        },
+        "list_cards" => list_cards(u, input)?,
+        "add_cards" => add_cards(u, id_of(input, "deckId"), input.get("cards"))?,
+        "update_card" => federwerk.db.atomic() { update_card(u, input)? }?,
+        "delete_card" => federwerk.db.atomic() { delete_card(u, input)? }?,
+        "review_card" => federwerk.db.atomic() { review_card(u, input)? }?,
+        "deck_stats" => {
+            let id = id_of(input, "deckId")
+            let p = load_deck(u, id)?
+            federwerk.mcp_content.deck_stats(id, p.cards, p.log, federwerk.web.now_ms())
+        },
+        "ask_tutor" => ask_tutor(u, input)?,
+        "generate_cards" => generate_cards(u, input)?,
+        _ => fail bad("Unknown tool: $tool"),
+    }
+}
+
+/// Die Identitaet gehoert dem Aufrufer: der MCP meldet weder an noch ab.
+priv fn session(user: federwerk.auth.User, flag: str, note: str) -> std.bytes.Bytes {
+    let o = federwerk.mcp_js.Obj {}
+    o.set_bool("authenticated", true)
+    o.set_bool("ownedByMcp", false)
+    o.set_text("userId", user.id)
+    o.set_text("email", user.email)
+    o.set_raw("expiresAt", "null")
+    o.set_text("backend", "sqlite")
+    o.set_text("note", note)
+    if !flag.is_empty() { o.set_bool(flag, false) }
+    o.json()
+}
+
+// Lesen
+
+priv fn load(user: str, id: str) -> federwerk.mcp_store.Doc needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let d = federwerk.mcp_store.get(user, id)? ?? fail missing("Document not found")
+    if !d.live { fail missing("Document has been deleted") }
+    d
+}
+priv fn load_deck(user: str, id: str) -> federwerk.mcp_content.Parts
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let d = load(user, id)?
+    if federwerk.mcp_content.open_content(d.content).kind != .Flashcards { fail bad("Document is not a deck") }
+    federwerk.mcp_content.read_parts(d)
+}
+
+priv fn list_documents(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let max = federwerk.mcp_search.clamp_limit(input.get("limit")).to_u64()
+    let folder = id_of(input, "folderId")
+    let kind = federwerk.mcp_js.of(input.get("kind"))
+    let by_kind = federwerk.mcp_js.eq(kind, "\"notebook\"") || federwerk.mcp_js.eq(kind, "\"flashcards\"")
+    let heads = federwerk.mcp_store.heads(user)?
+    if !folder.is_empty() { heads.retain { d => d.folder == folder } }
+    let order = federwerk.mcp_search.Collator.new()
+    heads.sort_by { a, b => if a.updated != b.updated { a.updated.cmp(b.updated) } else { order.key(a.id).compare(order.key(b.id)) } }
+    let out: Vec<std.bytes.Bytes> = []
+    // Inhalte erst jetzt und einzeln: mehr als `max` werden nie gebraucht.
+    for h in heads {
+        if out.len() >= max { break }
+        let d = federwerk.mcp_store.get(user, h.id)? ?? continue
+        if !d.live { continue }
+        if by_kind {
+            let want: federwerk.mcp_content.Kind = if federwerk.mcp_js.eq(kind, "\"notebook\"") { .Notebook } else { .Flashcards }
+            if federwerk.mcp_content.open_content(d.content).kind != want { continue }
+        }
+        out.push(federwerk.mcp_content.doc_json(d, false)?.json())
+    }
+    federwerk.mcp_js.list_json(out)
+}
+
+priv fn list_folders(user: str) -> std.bytes.Bytes needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let out: Vec<std.bytes.Bytes> = []
+    for f in federwerk.mcp_store.folders(user)? {
+        let o = federwerk.mcp_js.Obj {}
+        o.set_text("id", f.id)
+        o.set_text("name", f.name)
+        o.set_text_or_null("parentId", f.parent)
+        o.set_raw("createdAt", "${f.created}")
+        o.set_raw("updatedAt", "${f.updated}")
+        o.set_raw("deletedAt", "null")
+        out.push(o.json())
+    }
+    federwerk.mcp_js.list_json(out)
+}
+
+priv fn view_pages(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Process } fails { federwerk.web.HttpError }
+{
+    let from = federwerk.mcp_js.number(input.get("fromPage"))
+    let to = federwerk.mcp_js.number(input.get("toPage"))
+    let whole = std.f64.is_finite(from) && std.f64.is_finite(to) && std.f64.floor(from) == from && std.f64.floor(to) == to
+    if !whole || from < 1.0 || to < from { fail bad("fromPage and toPage must be whole numbers (1-based, fromPage <= toPage)") }
+    let d = load(user, id_of(input, "id"))?
+    let e = federwerk.mcp_content.open_content(d.content)
+    let total = e.page_count.to_f64()
+    if total == 0.0 { fail bad("Dokument hat keine Seiten") }
+    if from > total {
+        let m = federwerk.mcp_js.of("fromPage ")
+        federwerk.mcp_js.put_num(mut m, from)
+        m.push_str(" liegt hinter der letzten Seite (${total.to_u64()})")
+        fail bad(federwerk.mcp_js.to_str(m))
+    }
+    let end = std.f64.min(to, total)
+    let last = std.f64.min(end, from + MAX_VIEW_PAGES - 1.0)
+    let pages = page_range(e.pages, from.to_u64(), last.to_u64())
+    let paper = federwerk.mcp_js.canonical(federwerk.mcp_content.last_field(d.content, "paper")) ?? std.bytes.Bytes.new()
+    if !federwerk.mcp_js.truthy(paper) { paper = federwerk.mcp_js.of("\"\"") }
+    let sheet = federwerk.mcp_view.render(user, pages, from.to_u64(), paper)?
+    let o = federwerk.mcp_js.Obj {}
+    o.set_text("id", d.id)
+    o.set_text("title", d.title)
+    o.set_num("fromPage", from)
+    o.set_num("toPage", last)
+    o.set_num("totalPages", total)
+    if last < end { o.set_num("nextFromPage", last + 1.0) } else { o.set_raw("nextFromPage", "null") }
+    o.set("pageWidthPx", sheet.page_width.clone())
+    if sheet.missing.len() > 2 { o.set("pagesWithMissingImages", sheet.missing.clone()) }
+    // Bilddaten nur als Bild-Inhalt: als Text wuerden sie Tokens verbrennen.
+    let image = federwerk.mcp_js.of(",{\"type\":\"image\",\"data\":\"")
+    image.push_str(std.enc.base64_str(sheet.jpeg, .Standard))
+    image.push_str("\",\"mimeType\":\"image/jpeg\"}")
+    tool_result(o.json(), image)
+}
+/// Seiten `from` bis `to` (ab 1, einschliesslich) als JSON-Liste.
+priv fn page_range(pages: [u8], from: u64, to: u64) -> std.bytes.Bytes {
+    let out: Vec<std.bytes.Bytes> = []
+    let c = std.json.Cursor.new(pages)
+    let n: u64 = 0
+    try {
+        while n < to {
+            let .Some(p) = c.next_elem()? else { break }
+            n += 1
+            if n >= from { out.push(federwerk.mcp_js.of(p.raw()?)) }
+        }
+    } catch { std.json.Bad { .. } => () }
+    federwerk.mcp_js.list_json(out)
+}
+
+// Notizen schreiben
+
+/// Schreibt `content` unveraendert und liefert den Stand aus der Datenbank.
+priv fn store(user: str, id: str, title: [u8], folder: str, content: [u8]) -> federwerk.mcp_js.Obj
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    federwerk.mcp_store.upsert(user, id, title, folder, content)?
+    let d = federwerk.mcp_store.get(user, id)? ?? fail missing("Document not found")
+    federwerk.mcp_content.doc_json(d, true)?
+}
+priv fn save(user: str, id: str, p: federwerk.mcp_content.Parts) -> federwerk.mcp_js.Obj
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let content = federwerk.mcp_content.encode(p)
+    federwerk.mcp_content.check_size(content)?
+    store(user, id, p.title, p.folder, content)?
+}
+
+/// Prueft, dass es den Ordner gibt; leer ist erlaubt.
+priv fn ensure_folder(user: str, id: str) needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let fid = trimmed(id)
+    if !fid.is_empty() && federwerk.mcp_store.folder(user, fid)? is .None { fail missing("Folder not found") }
+}
+
+priv fn create_document(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    federwerk.mcp_content.check_title(input.get("title"))?
+    let folder = id_of(input, "folderId")
+    ensure_folder(user, folder)?
+    save(user, federwerk.mcp_content.new_id("n"), federwerk.mcp_content.Parts {
+        title: federwerk.mcp_content.norm_title(input.get("title")),
+        folder,
+        pages: federwerk.mcp_content.content_pages(federwerk.mcp_content.content_html(input.get("content"), input.get("contentFormat"))),
+        kind: if federwerk.mcp_js.eq(input.get("kind"), "\"flashcards\"") { .Flashcards } else { .Notebook },
+    })?.json()
+}
+
+priv fn update_document(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let id = id_of(input, "id")
+    let d = load(user, id)?
+    let title = federwerk.mcp_js.of(d.title)
+    let folder = d.folder.clone()
+    if !federwerk.mcp_js.is_missing(input.get("title")) {
+        federwerk.mcp_content.check_title(input.get("title"))?
+        title = federwerk.mcp_content.norm_title(input.get("title"))
+    }
+    if !federwerk.mcp_js.is_missing(input.get("folderId")) {
+        folder = trimmed(id_of(input, "folderId"))
+        ensure_folder(user, folder)?
+    }
+    if federwerk.mcp_js.is_missing(input.get("content")) {
+        return store(user, id, title, folder, d.content)?.json()
+    }
+    let html = federwerk.mcp_content.content_html(input.get("content"), input.get("contentFormat"))
+    let append = federwerk.mcp_js.truthy(input.get("append"))
+    // Unlesbarer Inhalt zaehlt als "keine Seiten"; Anhaengen wuerde ihn ersetzen.
+    if append && !d.content.is_empty() && !federwerk.mcp_content.is_readable(d.content) {
+        fail bad("Dokumentinhalt ist nicht lesbar, Anhaengen abgebrochen.")
+    }
+    let p = federwerk.mcp_content.read_parts(d)
+    p.title = move title
+    p.folder = move folder
+    if append { federwerk.mcp_content.append_text(mut p, html)? } else { p.pages = federwerk.mcp_content.content_pages(html) }
+    save(user, id, p)?.json()
+}
+
+priv fn delete_document(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let id = id_of(input, "id")
+    let _ = load(user, id)?
+    let permanent = federwerk.mcp_js.truthy(input.get("permanent"))
+    let o = federwerk.mcp_js.Obj {}
+    o.set_text("id", id)
+    o.set_bool("deleted", true)
+    o.set_bool("permanent", permanent)
+    if permanent { federwerk.mcp_store.erase(user, id)?; return o.json() }
+    let now = federwerk.web.now_ms()
+    federwerk.mcp_store.bury(user, id, now)?
+    o.set_raw("deletedAt", federwerk.mcp_content.date_json(now)?)
+    o.json()
+}
+
+priv fn duplicate_document(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let d = load(user, id_of(input, "id"))?
+    federwerk.mcp_content.check_title(input.get("title"))?
+    let title = if federwerk.mcp_js.truthy(input.get("title")) { federwerk.mcp_content.norm_title(input.get("title")) } else { federwerk.mcp_js.of("${d.title} (Kopie)") }
+    let id = federwerk.mcp_content.new_id("n")
+    if federwerk.mcp_content.count(federwerk.mcp_content.open_content(d.content).cards) == 0 {
+        return store(user, id, title, d.folder.clone(), d.content)?.json()
+    }
+    let p = federwerk.mcp_content.read_parts(d)
+    p.title = move title
+    // Neue Karten-IDs, sonst teilen sich Original und Kopie den Lernstand.
+    for c in mut p.cards {
+        c.spread_list()
+        c.set_text("id", federwerk.mcp_content.new_id("c"))
+    }
+    save(user, id, p)?.json()
+}
+
+priv fn move_document(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let id = id_of(input, "id")
+    let d = load(user, id)?
+    let folder = trimmed(id_of(input, "folderId"))
+    ensure_folder(user, folder)?
+    store(user, id, d.title.clone(), folder, d.content)?.json()
+}
+
+// Ordner
+
+priv fn folder_name(input: federwerk.mcp_js.Obj) -> str fails { federwerk.web.HttpError } {
+    let t = federwerk.mcp_js.text_or_empty(input.get("name"))
+    let name = federwerk.mcp_js.slice16(federwerk.mcp_js.trim(t), 0, 60)
+    if name.is_empty() { fail bad("name ist erforderlich") }
+    federwerk.mcp_js.to_str(name)
+}
+priv fn folder_json(id: str, name: str, parent: str) -> std.bytes.Bytes {
+    let o = federwerk.mcp_js.Obj {}
+    if !id.is_empty() { o.set_text("id", id) }
+    o.set_text("name", name)
+    o.set_text_or_null("parentId", parent)
+    o.json()
+}
+priv fn create_folder(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let name = folder_name(input)?
+    let parent = id_of(input, "parentId")
+    ensure_folder(user, parent)?
+    let id = federwerk.mcp_content.new_id("f")
+    let _ = federwerk.mcp_store.upsert_folder(user, id, name, parent)?
+    folder_json(id, name, parent)
+}
+priv fn rename_folder(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let name = folder_name(input)?
+    let f = federwerk.mcp_store.folder(user, id_of(input, "id"))? ?? fail missing("Folder not found")
+    // Hat ein anderes Geraet eine neuere Fassung, antwortet Node ohne ID und Namen.
+    if !federwerk.mcp_store.upsert_folder(user, f.id, name, f.parent)? { return folder_json("", "", "") }
+    folder_json(f.id, name, f.parent)
+}
+priv fn delete_folder(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let id = id_of(input, "id")
+    if federwerk.mcp_store.folder(user, id)? is .None { fail missing("Folder not found") }
+    let target = id_of(input, "moveDocumentsTo")
+    ensure_folder(user, target)?
+    let moved = federwerk.mcp_store.remove_folder(user, id, target, MAX_FOLDER_MOVE)?
+    let o = federwerk.mcp_js.Obj {}
+    o.set_text("id", id)
+    o.set_bool("deleted", true)
+    o.set_raw("documentsMoved", "$moved")
+    o.set_text_or_null("moveDocumentsTo", target)
+    o.json()
+}
+
+// Karteikarten
+
+priv fn create_deck(user: str, input: federwerk.mcp_js.Obj, cards: [u8]) -> federwerk.mcp_js.Obj
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    federwerk.db.atomic() {
+        federwerk.mcp_content.check_title(input.get("title"))?
+        let folder = id_of(input, "folderId")
+        ensure_folder(user, folder)?
+        let fresh = federwerk.mcp_content.check_cards(cards, false, federwerk.web.now_ms().to_f64())?
+        save(user, federwerk.mcp_content.new_id("n"), federwerk.mcp_content.Parts {
+            title: federwerk.mcp_content.norm_title(input.get("title")), folder,
+            pages: federwerk.mcp_content.blank_pages(), kind: .Flashcards, cards: fresh,
+        })?
+    }?
+}
+
+priv fn list_cards(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let p = load_deck(user, id_of(input, "deckId"))?
+    let t = federwerk.web.now_ms().to_f64()
+    let max = federwerk.mcp_search.clamp_limit(input.get("limit")).to_u64()
+    if federwerk.mcp_js.eq(input.get("filter"), "\"due\"") {
+        p.cards.retain { c => federwerk.mcp_content.is_due(c, t) }
+    } else if federwerk.mcp_js.eq(input.get("filter"), "\"new\"") {
+        p.cards.retain { c => !federwerk.mcp_js.truthy(c.get("lastReview")) && !federwerk.mcp_content.is_suspended(c) }
+    }
+    p.cards.truncate(max)
+    federwerk.mcp_content.cards_json(p.cards)
+}
+
+priv fn add_cards(user: str, deck: str, cards: [u8]) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    federwerk.db.atomic() {
+        let fresh = federwerk.mcp_content.check_cards(cards, true, federwerk.web.now_ms().to_f64())?
+        let p = load_deck(user, deck)?
+        let json = federwerk.mcp_content.cards_json(fresh)
+        p.cards.append_move(move fresh)
+        let _ = save(user, deck, p)?
+        json
+    }?
+}
+
+/// Stelle der Karte `cardId` im Deck.
+priv fn card_at(p: federwerk.mcp_content.Parts, input: federwerk.mcp_js.Obj) -> u64 fails { federwerk.web.HttpError } {
+    let id = federwerk.mcp_js.text(input.get("cardId"))
+    for i in 0..p.cards.len() { if federwerk.mcp_js.eq(federwerk.mcp_js.text(p.cards[i].get("id")), id) { return i } }
+    fail missing("Card not found")
+}
+
+priv fn update_card(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let deck = id_of(input, "deckId")
+    let p = load_deck(user, deck)?
+    let i = card_at(p, input)?
+    for k in ["front", "back"] {
+        if !federwerk.mcp_js.is_missing(input.get(k)) { p.cards[i].set_text(k, federwerk.mcp_js.text(input.get(k))) }
+    }
+    if !federwerk.mcp_js.is_missing(input.get("suspended")) { p.cards[i].set_bool("suspended", federwerk.mcp_js.truthy(input.get("suspended"))) }
+    p.cards[i].set_num("updatedAt", federwerk.web.now_ms().to_f64())
+    let _ = save(user, deck, p)?
+    p.cards[i].json()
+}
+
+priv fn delete_card(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let deck = id_of(input, "deckId")
+    let p = load_deck(user, deck)?
+    let i = card_at(p, input)?
+    let _ = p.cards.remove(i) catch { std.NotFound { .. } => fail missing("Card not found") }
+    let _ = save(user, deck, p)?
+    let o = federwerk.mcp_js.Obj {}
+    o.set_text("deckId", deck)
+    o.set_text("cardId", federwerk.mcp_js.text(input.get("cardId")))
+    o.set_bool("deleted", true)
+    o.json()
+}
+
+priv fn review_card(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let deck = id_of(input, "deckId")
+    let p = load_deck(user, deck)?
+    let i = card_at(p, input)?
+    let raw = std.bytes.Bytes.new()
+    federwerk.mcp_js.put_text(mut raw, federwerk.mcp_js.text(input.get("grade")))
+    let grade = federwerk.mcp_content.grade_of(raw)
+    if grade.is_empty() { fail bad("grade muss again|hard|good|easy sein") }
+    let t = federwerk.web.now_ms().to_f64()
+    federwerk.mcp_content.grade_card(mut p.cards[i], grade, t)
+    federwerk.mcp_content.add_review(mut p.log, t, grade, federwerk.mcp_js.text(input.get("cardId")))
+    let _ = save(user, deck, p)?
+    let o = federwerk.mcp_js.Obj {}
+    o.set("card", p.cards[i].json())
+    o.set("preview", federwerk.mcp_content.preview(p.cards[i]))
+    o.json()
+}
+
+// Lernen ueber LLM
+
+priv fn ask_tutor(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let deck = id_of(input, "deckId")
+    let mode = id_of(input, "mode")
+    if mode != "socratic" && mode != "solve" && mode != "quiz" { mode = "explain" }
+    let context = federwerk.mcp_llm.context(user, deck)?
+    let a = federwerk.mcp_llm.ask(federwerk.mcp_llm.tutor_system(mode), federwerk.mcp_llm.tutor_prompt(mode, federwerk.mcp_js.text(input.get("prompt")), context))?
+    let o = federwerk.mcp_js.Obj {}
+    o.set_text("answer", a.content)
+    o.set_text("deckId", deck)
+    o.set_text("mode", mode)
+    o.set_text("model", a.model)
+    o.json()
+}
+
+priv fn generate_cards(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let prompt = federwerk.mcp_js.text(input.get("prompt"))
+    let raw = input.get("count")
+    let count = federwerk.mcp_js.round(if federwerk.mcp_js.truthy(raw) { federwerk.mcp_js.number(raw) } else { 10.0 })
+    if std.f64.is_nan(count) || count == 0.0 { count = 10.0 }
+    count = std.f64.max(1.0, std.f64.min(100.0, count))
+    let context = federwerk.mcp_llm.context(user, id_of(input, "sourceDeckId"))?
+    let a = federwerk.mcp_llm.ask(federwerk.mcp_llm.CARDS_SYSTEM, federwerk.mcp_llm.cards_prompt(prompt, count, context))?
+    let cards = federwerk.mcp_llm.parse_cards(a.content, count.to_u64())
+    if cards.is_empty() { fail bad("LLM hat keine Karten zurueckgegeben") }
+    let deck = id_of(input, "deckId")
+    let o = federwerk.mcp_js.Obj {}
+    o.set_bool("created", deck.is_empty())
+    let added = std.bytes.Bytes.new()
+    if deck.is_empty() {
+        let title = federwerk.mcp_js.of("KI-Karten: ")
+        title.push_bytes(federwerk.mcp_js.slice16(prompt, 0, 40))
+        let spec = federwerk.mcp_js.Obj {}
+        spec.set_text("title", title)
+        let made = create_deck(user, spec, cards)?
+        o.set("deckId", federwerk.mcp_js.of(made.get("id")))
+        added = federwerk.mcp_js.of(made.get("cards"))
+    } else {
+        o.set_text("deckId", deck)
+        added = add_cards(user, deck, cards)?
+    }
+    o.set_num("added", federwerk.mcp_content.count(added).to_f64())
+    o.set("cards", move added)
+    o.json()
+}
+
+test "Werkzeugliste und Pflichtfelder" {
+    assert federwerk.mcp_js.eq(federwerk.mcp_js.canonical(TOOLS) ?? std.bytes.Bytes.new(), TOOLS)
+    assert (required("\"view_pages\"") ?? []) == ["id", "fromPage", "toPage"]
+    assert (required("\"login\"") ?? ["x"]).is_empty() && required("\"nix\"") is .None && required("") is .None
+}

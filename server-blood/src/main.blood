@@ -2,7 +2,7 @@ namespace federwerk
 
 /// Ausgehende Aufrufe (Schulserver, KI) blockieren ihren Worker; genug Reserve, damit
 /// ein haengender Fremdserver nicht den ganzen Dienst aufhaelt.
-const WORKERS: u64 = 16
+const WORKERS: u64 = 32
 
 struct Stop { message: str }
 
@@ -15,7 +15,7 @@ priv fn parse_addr(host: str) -> u32 fails { Stop } {
 priv fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[federwerk] $line") }
 
 priv fn serve(move srv: http.BoundServer, pool: http.WorkerPool, signals: std.sys.SignalWatcher)
-    needs { http.WorkerHandler, http.Exchange, http.SseHub, federwerk.aichat.Jobs, federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, federwerk.chatgpt.Flow, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks }
+    needs { http.WorkerHandler, http.Exchange, http.SseHub, federwerk.aichat.Jobs, federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, federwerk.chatgpt.Flow, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, federwerk.iserv.Scope, std.sys.Random }
     fails { Stop }
 {
     let fault: str = scope {
@@ -23,17 +23,24 @@ priv fn serve(move srv: http.BoundServer, pool: http.WorkerPool, signals: std.sy
         defer pool.close()
         let helper = fork { federwerk.aichat.run() }
         defer federwerk.aichat.Jobs.close()
+        // Genau ein Hintergrund-Thread: Offline-Kopien der IServ-Dateien.
+        let copies = fork { federwerk.iserv.work() }
+        defer federwerk.iserv.Docs.stop()
         let ended: str = provide { http.WorkerLane.FromPool(pool), http.Ticker.None, federwerk.aichat.Lane } {
             try { srv.run_on_signals(signals)?; "" } catch {
                 std.sys.IoError { kind, .. } => "$kind",
                 _ => "Routen widersprechen sich",
             }
         }
+        // Laufende Abrufe beim Schulserver duerfen das Beenden nicht aufhalten.
+        federwerk.iserv.Docs.stop()
+        federwerk.net.stop()
         pool.close()
         workers.join_ok()
         federwerk.aichat.Jobs.close()
         helper.join_ok()
         federwerk.native.Sys.stream_stop()
+        copies.join_ok()
         ended
     }
     if !fault.is_empty() { fail Stop { message: fault } }
@@ -51,7 +58,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run() needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+priv fn run() needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
     fails { Stop, std.sys.IoError }
 {
     let addr = parse_addr(federwerk.web.env_or("FW_HOST", "0.0.0.0"))?
@@ -66,6 +73,8 @@ priv fn run() needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, s
     let config = http.ServerConfig {
         addr, port: port.to_u16(),
         max_conns: 1024,
+        // Node wartet beim Beenden hoechstens drei Sekunden auf laufende Anfragen.
+        drain_ms: 2000,
         // Grosse Sync-Pakete duerfen beliebig lange brauchen, solange Daten fliessen.
         config: http.Config { max_body: 68_157_440, max_head: 32_768, max_headers: 100, idle_ms: 3_600_000, read_progress_ms: 120_000, write_ms: 120_000 },
     }
@@ -85,6 +94,8 @@ priv fn run() needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, s
         federwerk.aichat.Jobs.Queue,
         federwerk.chatgpt.Flow.Memory,
         federwerk.workos.Logins.Memory,
+        federwerk.iserv.State.Memory,
+        federwerk.iserv.Docs.Memory,
         federwerk.server.Worker(root, federwerk.web.now_ms()),
         federwerk.server.Edge,
     } {

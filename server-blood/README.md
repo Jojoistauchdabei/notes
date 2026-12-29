@@ -1,6 +1,6 @@
 # Federwerk-Server in Blood
 
-Nativer Port von `../server` (Node). **Noch nicht produktiv:** IServ und MCP fehlen, ausgeliefert wird
+Nativer Port von `../server` (Node). **Vollständig portiert, aber noch nicht produktiv eingesetzt.** Ausgeliefert wird
 weiter der Node-Server. Beide benutzen dieselben Datenbanken und Dateien, aber nie gleichzeitig.
 
 Braucht Blood 0.0.26, Clang 16+, `libsqlite3`, `libcrypto` (OpenSSL 3+) und `libcurl`.
@@ -16,5 +16,7 @@ Node-Vorlage unter `.ref/` (nicht eingecheckt):
 
 ```sh
 mkdir .ref && cp -r ../server ../mcpserver ../js .ref/ && ln -s ../../node_modules .ref/node_modules
-node tests/compare-docs.mjs ./fwserver        # ebenso -shares, -webuntis; tests/ai/run.sh
+node tests/compare-docs.mjs ./fwserver        # ebenso -shares, -webuntis, hang, bomb, echo
+node tests/iserv/compare.mjs ./fwserver routes  # und data; tests/iserv/smtp.sh, tests/ai/run.sh
+node tests/mcp/compare.mjs ./fwserver
 ```

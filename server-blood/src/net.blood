@@ -55,34 +55,77 @@ priv fn parse_head(raw: str) -> Vec<(str, str)> {
     out
 }
 
-/// Blockiert den aufrufenden Worker. Nie innerhalb von `federwerk.db.atomic`.
-pub fn send(r: Request) -> Response needs { federwerk.native.Sys } fails { NetError } {
+priv struct Done { rc: i32, response: Response }
+
+/// So viele Abrufe warten hoechstens gleichzeitig. Weniger als `federwerk.WORKERS`, damit
+/// ein haengender Fremdserver nie alle Worker belegt; darueber gilt sofort "Zeitlimit".
+pub const MAX_WAITING: i32 = 24
+
+priv fn perform(r: Request) -> Done needs { federwerk.native.Sys } {
+    let none = Response { status: 0, headers: [], body: [] }
+    if federwerk.native.Sys.outside_enter(0, MAX_WAITING) != 1 { return Done { rc: 0 - 28, response: none } }
+    defer federwerk.native.Sys.outside_leave(0)
     let h = federwerk.native.Sys.req_new(r.url, r.timeout_ms, r.limit)
-    if h == 0 { fail .Failed(0) }
+    if h == 0 { return Done { rc: 0 - 2, response: none } }
     defer federwerk.native.Sys.req_free(h)
-    for x in r.headers { if federwerk.native.Sys.req_header(h, "${x.0}: ${x.1}") != 0 { fail .Failed(-1) } }
-    if !r.pin.is_empty() { let _ = federwerk.native.Sys.req_resolve(h, r.pin) }
+    for x in r.headers { if federwerk.native.Sys.req_header(h, "${x.0}: ${x.1}") != 0 { return Done { rc: 0 - 2, response: none } } }
+    if !r.pin.is_empty() && federwerk.native.Sys.req_resolve(h, r.pin) != 0 { return Done { rc: 0 - 2, response: none } }
     let rc = federwerk.native.Sys.req_run(h, r.method, r.body)
-    if rc != 0 { fail to_error(rc) }
-    let n = federwerk.native.Sys.req_body_len(h).to_u64()
+    if rc != 0 && rc != 0 - 1000 { return Done { rc, response: none } }
+    let n: u64 = if rc == 0 { federwerk.native.Sys.req_body_len(h).to_u64() } else { 0 }
     let body = Vec.filled<u8>(n, 0)
-    let _ = federwerk.native.Sys.req_body(h, mut body.items.slice_mut(0, n))
+    if n > 0 { let _ = federwerk.native.Sys.req_body(h, mut body.items.slice_mut(0, n)) }
     let hn = federwerk.native.Sys.req_head_len(h).to_u64()
     let head = Vec.filled<u8>(hn, 0)
     let _ = federwerk.native.Sys.req_head(h, mut head.items.slice_mut(0, hn))
-    Response { status: federwerk.native.Sys.req_status(h).to_u16(), headers: parse_head(std.text.from_utf8_lossy(head.view_of())), body }
+    Done { rc, response: Response { status: federwerk.native.Sys.req_status(h).to_u16(), headers: parse_head(head_text(head)), body } }
 }
 
-pub struct Mail { pub url: str, pub user: str, pub password: str, pub from: str, pub to: Vec<str>, pub message: Vec<u8>, pub pin: str = "" }
+/// Kopfzeilen sind UTF-8 oder, bei aelteren Servern, Latin-1.
+priv fn head_text(head: Vec<u8>) -> str { std.text.from_utf8_slice(head) ?? std.text.from_windows_1252(head) }
+
+/// Blockiert den aufrufenden Worker. Nie innerhalb von `federwerk.db.atomic`.
+pub fn send(r: Request) -> Response needs { federwerk.native.Sys } fails { NetError } {
+    let d = perform(r)
+    if d.rc != 0 { fail to_error(d.rc) }
+    d.response
+}
+
+/// Wie `send`, aber ein zu grosser Koerper ist kein Fehler: dann ist `.1` wahr, Status
+/// und Kopfzeilen stimmen, der Koerper ist leer. So geht ein 404 dem Groessenlimit vor.
+pub fn send_capped(r: Request) -> (Response, bool) needs { federwerk.native.Sys } fails { NetError } {
+    let d = perform(r)
+    if d.rc != 0 && d.rc != 0 - 1000 { fail to_error(d.rc) }
+    let over = d.rc != 0
+    (d.response, over)
+}
+
+/// Bricht alle laufenden und kuenftigen Abrufe ab; nur beim Herunterfahren.
+pub fn stop() needs { federwerk.native.Sys } { federwerk.native.Sys.net_stop() }
+
+/// Kurzname der Ursache fuers Protokoll.
+pub fn NetError.cause(e: NetError) -> str {
+    match e {
+        .Dns => "ENOTFOUND",
+        .Timeout => "TIMEOUT",
+        .TooLarge => "TOO_LARGE",
+        .Tls => "TLS",
+        .Failed(code) => if code == 7 { "ECONNREFUSED" } else { "CURL $code" },
+    }
+}
+
+pub struct Mail { pub url: str, pub user: str, pub password: str, pub from: str, pub to: Vec<str>, pub message: Vec<u8>, pub pin: str = "", pub timeout_ms: i64 = 20_000 }
 
 /// Versendet eine fertige MIME-Nachricht; `url` ist `smtps://host:465` oder `smtp://host:587` (STARTTLS erzwungen).
 pub fn send_mail(m: Mail) needs { federwerk.native.Sys } fails { NetError } {
-    let h = federwerk.native.Sys.req_new(m.url, 20_000, 65_536)
+    if federwerk.native.Sys.outside_enter(0, MAX_WAITING) != 1 { fail .Timeout }
+    defer federwerk.native.Sys.outside_leave(0)
+    let h = federwerk.native.Sys.req_new(m.url, m.timeout_ms, 65_536)
     if h == 0 { fail .Failed(0) }
     defer federwerk.native.Sys.req_free(h)
     if federwerk.native.Sys.req_smtp(h, m.from, m.user, m.password) != 0 { fail .Failed(-1) }
     for t in m.to { if federwerk.native.Sys.req_rcpt(h, t) != 0 { fail .Failed(-1) } }
-    if !m.pin.is_empty() { let _ = federwerk.native.Sys.req_resolve(h, m.pin) }
+    if !m.pin.is_empty() && federwerk.native.Sys.req_resolve(h, m.pin) != 0 { fail .Failed(-1) }
     let rc = federwerk.native.Sys.req_run(h, "SEND", m.message)
     if rc != 0 { fail to_error(rc) }
 }

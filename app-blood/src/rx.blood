@@ -1,0 +1,731 @@
+/// Regulaere Ausdruecke mit JavaScript-Semantik: geordnetes Zuruecksetzen, faule Quantoren,
+/// Rueckverweise, Vorausschau, `\s`/`.`/`i` wie in ECMAScript ohne `u`. Kein Budget, damit
+/// grosse Dokumente dasselbe Ergebnis liefern wie die Vorlage.
+///
+/// Muster gehoeren in ein `const`: `compile` laeuft dann beim Uebersetzen. Nicht unterstuetzt
+/// (und in `compile` ein Trap, also ein Baufehler): Rueckschau, benannte Gruppen, Gruppen in
+/// Vorausschauen, `{m,n}` an Gruppen.
+namespace federapp.rx
+
+@derive(Copy, Eq)
+priv enum Kind { Byte, ByteFold, Set, Greedy, Lazy, Split, Jump, Save, Mark, Check, Look, NotLook, Back, Start, LineStart, End, LineEnd, Word, NotWord, Done }
+
+/// Ein Befehl; Spruenge sind relativ. `hint`: Byte, das direkt folgen muss (-1 = unbekannt);
+/// `hint2`: das Byte danach. `solid`: das Folgende kann nicht aus der Menge stammen, Zuruecksetzen lohnt nicht.
+@derive(Copy)
+priv struct Op { kind: Kind, solid: bool = false, hint: i16 = -1, hint2: i16 = -1, a: i32 = 0, b: i32 = 0, c: i32 = 0 }
+
+/// Zeichenmenge: Bits fuer ASCII, darueber Bereichspaare, `rest` kehrt diese um.
+priv struct Set { lo: u64, hi: u64, wide: Vec<u32>, rest: bool, full: bool = false }
+
+pub struct Re {
+    priv ops: Vec<Op>
+    priv sets: Vec<Set>
+    priv groups: u64
+    priv slots: u64
+    /// Moegliche erste Bytes; `any` = auch leer oder beliebig.
+    priv lo: u64
+    priv hi: u64
+    priv wide: bool
+    priv any: bool
+    /// Moegliche zweite Bytes, wenn das Muster mit einem festen Byte beginnt (sonst alle).
+    priv lo2: u64
+    priv hi2: u64
+    priv wide2: bool
+    priv global: bool
+}
+
+priv const NONE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+priv const SPACES: [u32; 18] = [0xa0, 0xa0, 0x1680, 0x1680, 0x2000, 0x200a, 0x2028, 0x2029, 0x202f, 0x202f, 0x205f, 0x205f, 0x3000, 0x3000, 0xfeff, 0xfeff, 0xfeff, 0xfeff]
+
+priv fn Set.empty() -> Set { Set { lo: 0, hi: 0, wide: [], rest: false } }
+priv fn Set.add(mut s: Set, from: u32, to: u32) {
+    let c = from
+    while c <= to && c < 128 {
+        if c < 64 { s.lo |= 1u64 << c.to_u64() } else { s.hi |= 1u64 << (c.to_u64() - 64) }
+        c += 1
+    }
+    if to >= 128 {
+        s.wide.push(if from < 128 { 128 } else { from })
+        s.wide.push(to)
+    }
+}
+@inline
+priv fn Set.ascii(s: Set, c: u8) -> bool {
+    if c < 64 { (s.lo >> c.to_u64()) & 1 == 1 } else { (s.hi >> (c.to_u64() - 64)) & 1 == 1 }
+}
+priv fn Set.has_wide(s: Set, c: u32) -> bool {
+    let i: u64 = 0
+    while i + 1 < s.wide.len() {
+        if c >= s.wide[i] && c <= s.wide[i + 1] { return !s.rest }
+        i += 2
+    }
+    s.rest
+}
+
+// ---------- Uebersetzen ----------
+
+priv struct Parser { src: str, at: u64, fold: bool, multi: bool, groups: u64, marks: u64, sets: Vec<Set> }
+
+priv fn unsupported(ok: bool) requires ok {}
+
+priv fn peek(p: Parser) -> u8 { if p.at < p.src.len() { p.src.byte(p.at) } else { 0 } }
+priv fn more(p: Parser) -> bool { p.at < p.src.len() }
+
+priv fn scalar(mut p: Parser) -> u32 {
+    let (c, w) = decode(p.src, p.at)
+    p.at += w
+    c
+}
+
+priv fn hex(mut p: Parser, n: u64) -> u32 {
+    let v: u32 = 0
+    for _ in 0..n {
+        let c = std.text.ascii_lower(peek(p))
+        unsupported(std.text.is_ascii_hexdigit(c))
+        v = v * 16 + (if c <= '9' { c - '0' } else { c - 'a' + 10 }).to_u32()
+        p.at += 1
+    }
+    v
+}
+
+/// `\d \w \s` und ihre Umkehrung in die Menge; false = kein Mengenzeichen.
+priv fn class_escape(mut s: Set, c: u8) -> bool {
+    match c {
+        'd' => s.add('0', '9'),
+        'w' => { s.add('0', '9'); s.add('a', 'z'); s.add('A', 'Z'); s.add('_', '_') },
+        's' => {
+            s.add(9, 13)
+            s.add(' ', ' ')
+            for i in 0..9 { s.add(SPACES[i * 2], SPACES[i * 2 + 1]) }
+        },
+        'D' => { s.add(0, '0' - 1); s.add('9' + 1, 0x10FFFF) },
+        'W' => { s.add(0, '0' - 1); s.add('9' + 1, 'A' - 1); s.add('Z' + 1, '_' - 1); s.add('`', '`'); s.add('z' + 1, 0x10FFFF) },
+        'S' => {
+            s.add(0, 8)
+            s.add(14, 31)
+            s.add(33, 0x9f)
+            for i in 0..8 { if SPACES[i * 2 + 2] > SPACES[i * 2 + 1] + 1 { s.add(SPACES[i * 2 + 1] + 1, SPACES[i * 2 + 2] - 1) } }
+            s.add(0xff00, 0x10FFFF)
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// Zeichen hinter einem Backslash.
+priv fn literal_escape(mut p: Parser) -> u32 {
+    let c = scalar(mut p)
+    if c == 'n' { 10 } else if c == 't' { 9 } else if c == 'r' { 13 } else if c == 'f' { 12 } else if c == 'v' { 11 } else if c == 'u' { hex(mut p, 4) } else if c == 'x' { hex(mut p, 2) } else { c }
+}
+
+/// `[\s\S]` und Verwandte: jedes Zeichen gehoert dazu.
+priv fn covers_all(s: Set) -> bool {
+    if s.lo != ~0u64 || s.hi != ~0u64 { return false }
+    if s.rest { return s.wide.is_empty() }
+    let c: u32 = 128
+    while c <= 0x10FFFF {
+        let next = c
+        let i: u64 = 0
+        while i + 1 < s.wide.len() {
+            if c >= s.wide[i] && c <= s.wide[i + 1] { next = s.wide[i + 1] + 1 }
+            i += 2
+        }
+        if next == c { return false }
+        c = next
+    }
+    true
+}
+
+priv fn set_op(mut p: Parser, move s: Set) -> Vec<Op> {
+    s.full = covers_all(s)
+    p.sets.push(move s)
+    [Op { kind: .Set, a: (p.sets.len() - 1).to_i32() }]
+}
+
+priv fn parse_class(mut p: Parser) -> Vec<Op> {
+    let s = Set.empty()
+    let negate = peek(p) == '^'
+    if negate { p.at += 1 }
+    while peek(p) != ']' {
+        unsupported(more(p))
+        let from: u32 = 0
+        if peek(p) == '\\' {
+            p.at += 1
+            if class_escape(mut s, peek(p)) { p.at += 1; continue }
+            from = literal_escape(mut p)
+        } else { from = scalar(mut p) }
+        let to = from
+        if peek(p) == '-' && p.at + 1 < p.src.len() && p.src.byte(p.at + 1) != ']' {
+            p.at += 1
+            if peek(p) == '\\' { p.at += 1; to = literal_escape(mut p) } else { to = scalar(mut p) }
+        }
+        unsupported(from <= to)
+        s.add(from, to)
+    }
+    p.at += 1
+    if p.fold {
+        // Buchstaben liegen in `hi`: A-Z ab Bit 1, a-z ab Bit 33.
+        let letters: u64 = 0x07FF_FFFE
+        s.hi |= ((s.hi & letters) << 32) | ((s.hi >> 32) & letters)
+    }
+    if negate { s.lo = ~s.lo; s.hi = ~s.hi; s.rest = true }
+    set_op(mut p, move s)
+}
+
+priv fn push_scalar_ops(p: Parser, c: u32, mut out: Vec<Op>) {
+    let t: str = ""
+    std.text.push_scalar(mut t, c)
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if p.fold && std.text.is_ascii_alpha(b) { out.push(Op { kind: .ByteFold, a: std.text.ascii_lower(b).to_i32() }) } else { out.push(Op { kind: .Byte, a: b.to_i32() }) }
+    }
+}
+
+priv fn group(mut p: Parser) -> Vec<Op> {
+    let out: Vec<Op> = []
+    if peek(p) == '?' {
+        p.at += 1
+        let k = peek(p)
+        p.at += 1
+        let body = alternatives(mut p)
+        if k == ':' { out = move body } else {
+            unsupported(k == '=' || k == '!')
+            out.push(Op { kind: if k == '=' { Kind.Look } else { Kind.NotLook }, a: body.len().to_i32() + 2 })
+            out.append_copy(body)
+            out.push(Op { kind: .Done })
+        }
+    } else {
+        p.groups += 1
+        let slot = (p.groups * 2).to_i32()
+        let body = alternatives(mut p)
+        out.push(Op { kind: .Save, a: slot })
+        out.append_copy(body)
+        out.push(Op { kind: .Save, a: slot + 1 })
+    }
+    unsupported(peek(p) == ')')
+    p.at += 1
+    out
+}
+
+priv fn atom(mut p: Parser) -> Vec<Op> {
+    let out: Vec<Op> = []
+    let c = peek(p)
+    if c == '(' { p.at += 1; return group(mut p) }
+    if c == '[' { p.at += 1; return parse_class(mut p) }
+    if c == '.' {
+        p.at += 1
+        let s = Set.empty()
+        s.lo = ~((1u64 << 10) | (1u64 << 13))
+        s.hi = ~0u64
+        s.wide = [0x2028, 0x2029]
+        s.rest = true
+        return set_op(mut p, move s)
+    }
+    if c == '^' { p.at += 1; return [Op { kind: if p.multi { Kind.LineStart } else { Kind.Start } }] }
+    if c == '$' { p.at += 1; return [Op { kind: if p.multi { Kind.LineEnd } else { Kind.End } }] }
+    if c == '\\' {
+        p.at += 1
+        let e = peek(p)
+        if e == 'b' { p.at += 1; return [Op { kind: .Word }] }
+        if e == 'B' { p.at += 1; return [Op { kind: .NotWord }] }
+        if e >= '1' && e <= '9' { p.at += 1; return [Op { kind: .Back, a: (e - '0').to_i32(), b: if p.fold { 1 } else { 0 } }] }
+        let s = Set.empty()
+        if class_escape(mut s, e) { p.at += 1; return set_op(mut p, move s) }
+        let l = literal_escape(mut p)
+        push_scalar_ops(p, l, mut out)
+        return out
+    }
+    let l = scalar(mut p)
+    push_scalar_ops(p, l, mut out)
+    out
+}
+
+priv fn number(mut p: Parser) -> i32 {
+    let v: i32 = 0
+    while std.text.is_ascii_digit(peek(p)) { v = v * 10 + (peek(p) - '0').to_i32(); p.at += 1 }
+    v
+}
+
+priv const MANY: i32 = 0x7FFF_FFFF
+
+/// Ein einzelnes Zeichen als Menge, damit `a*` denselben schnellen Weg nimmt wie `[a]*`.
+priv fn as_set(mut p: Parser, op: Op) -> i32 {
+    if op.kind == .Set { return op.a }
+    let s = Set.empty()
+    let c = op.a.to_u32()
+    s.add(c, c)
+    if op.kind == .ByteFold { s.add(c - 32, c - 32) }
+    p.sets.push(move s)
+    (p.sets.len() - 1).to_i32()
+}
+
+priv fn quantified(mut p: Parser) -> Vec<Op> {
+    let body = atom(mut p)
+    let c = peek(p)
+    let min: i32 = 0
+    let max: i32 = MANY
+    if c == '*' { p.at += 1 } else if c == '+' { p.at += 1; min = 1 } else if c == '?' { p.at += 1; max = 1 } else if c == '{' {
+        p.at += 1
+        min = number(mut p)
+        max = min
+        if peek(p) == ',' { p.at += 1; max = if peek(p) == '}' { MANY } else { number(mut p) } }
+        unsupported(peek(p) == '}')
+        p.at += 1
+    } else { return body }
+    let lazy = peek(p) == '?'
+    if lazy { p.at += 1 }
+    if body.len() == 1 && (body[0].kind is .Set | .Byte | .ByteFold) {
+        let set = as_set(mut p, body[0])
+        return [Op { kind: if lazy { Kind.Lazy } else { Kind.Greedy }, a: set, b: min, c: max }]
+    }
+    unsupported(min <= 1 && (max == 1 || max == MANY))
+    let out: Vec<Op> = []
+    let n = body.len().to_i32()
+    if min == 1 { out.append_copy(body) }
+    if max == MANY {
+        let slot = p.marks.to_i32()
+        p.marks += 1
+        // Split / Mark / Rumpf / Check / Jump: leere Durchlaeufe zaehlen in JS nicht.
+        out.push(if lazy { Op { kind: .Split, a: n + 4, b: 1 } } else { Op { kind: .Split, a: 1, b: n + 4 } })
+        out.push(Op { kind: .Mark, a: slot })
+        out.append_copy(body)
+        out.push(Op { kind: .Check, a: slot })
+        out.push(Op { kind: .Jump, a: 0 - (n + 3) })
+    } else if min == 0 {
+        out.push(if lazy { Op { kind: .Split, a: n + 1, b: 1 } } else { Op { kind: .Split, a: 1, b: n + 1 } })
+        out.append_copy(body)
+    }
+    out
+}
+
+priv fn alternatives(mut p: Parser) -> Vec<Op> {
+    let left: Vec<Op> = []
+    while more(p) && peek(p) != '|' && peek(p) != ')' {
+        let q = quantified(mut p)
+        left.append_copy(q)
+    }
+    if peek(p) != '|' { return left }
+    p.at += 1
+    let right = alternatives(mut p)
+    let out: Vec<Op> = [Op { kind: .Split, a: 1, b: left.len().to_i32() + 2 }]
+    out.append_copy(left)
+    out.push(Op { kind: .Jump, a: right.len().to_i32() + 1 })
+    out.append_copy(right)
+    out
+}
+
+/// Muster in JS-Schreibweise, `flags` aus `gim`.
+pub fn compile(src: str, flags: str) -> Re {
+    let p = Parser { src: src.clone(), at: 0, fold: flags.contains("i"), multi: flags.contains("m"), groups: 0, marks: 0, sets: [] }
+    let ops = alternatives(mut p)
+    unsupported(!more(p))
+    ops.push(Op { kind: .Done })
+    let slots = (p.groups + 1) * 2
+    // Schleifenmarken liegen hinter den Gruppen.
+    for i in 0..ops.len() { if ops[i].kind is .Mark | .Check { ops[i].a += slots.to_i32() } }
+    for i in 0..ops.len() { if ops[i].kind is .Greedy | .Lazy { tune(mut ops, p.sets, i) } }
+    let re = Re { ops, sets: p.sets.clone(), groups: p.groups, slots: slots + p.marks, lo: 0, hi: 0, wide: false, any: false, lo2: ~0u64, hi2: ~0u64, wide2: true, global: flags.contains("g") }
+    let seen: Vec<bool> = Vec.filled<bool>(re.ops.len(), false)
+    if re.ops[0].kind == .Byte {
+        first(mut re, 1, mut seen)
+        if !re.any { re.lo2 = re.lo; re.hi2 = re.hi; re.wide2 = re.wide }
+        re.lo = 0
+        re.hi = 0
+        re.wide = false
+        re.any = false
+        seen = Vec.filled<bool>(re.ops.len(), false)
+    }
+    first(mut re, 0, mut seen)
+    re
+}
+
+/// Was hinter einer Zeichenschleife kommt, entscheidet, wie viel Zuruecksetzen noetig ist.
+priv fn tune(mut ops: Vec<Op>, sets: Vec<Set>, i: u64) {
+    let at = i + 1
+    while ops[at].kind == .Save { at += 1 }
+    let next = ops[at]
+    let set: view Set = sets[ops[i].a.to_u64()]
+    let solid = false
+    if next.kind == .Byte {
+        ops[i].hint = next.a.to_i16()
+        solid = next.a < 128 && !set.ascii(next.a.to_u8())
+    }
+    if next.kind == .Byte && ops[at + 1].kind == .Byte { ops[i].hint2 = ops[at + 1].a.to_i16() }
+    if next.kind == .Done { solid = true }
+    if next.kind == .Set || (next.kind == .Greedy && next.b > 0) {
+        let o: view Set = sets[next.a.to_u64()]
+        // Nur ASCII vergleichen; ueberlappen koennten sonst nur breite Bereiche.
+        solid = set.lo & o.lo == 0 && set.hi & o.hi == 0 && ((!set.rest && set.wide.is_empty()) || (!o.rest && o.wide.is_empty()))
+    }
+    ops[i].solid = solid
+}
+
+priv fn first(mut re: Re, pc: u64, mut seen: Vec<bool>) {
+    if seen[pc] { return }
+    seen[pc] = true
+    let op = re.ops[pc]
+    match op.kind {
+        .Byte => { if op.a >= 128 { re.wide = true } else if op.a < 64 { re.lo |= 1u64 << op.a.to_u64() } else { re.hi |= 1u64 << (op.a.to_u64() - 64) } },
+        .ByteFold => re.hi |= (1u64 << (op.a.to_u64() - 64)) | (1u64 << (op.a.to_u64() - 96)),
+        .Set | .Greedy | .Lazy => {
+            let i = op.a.to_u64()
+            re.lo |= re.sets[i].lo
+            re.hi |= re.sets[i].hi
+            if re.sets[i].rest || !re.sets[i].wide.is_empty() { re.wide = true }
+            if op.kind != .Set && op.b == 0 { first(mut re, pc + 1, mut seen) }
+        },
+        .Split => { first(mut re, (pc.to_i32() + op.a).to_u64(), mut seen); first(mut re, (pc.to_i32() + op.b).to_u64(), mut seen) },
+        .Jump | .Look | .NotLook => first(mut re, (pc.to_i32() + op.a).to_u64(), mut seen),
+        .Back | .Done => re.any = true,
+        _ => first(mut re, pc + 1, mut seen),
+    }
+}
+
+// ---------- Ausfuehren ----------
+
+@derive(Copy, Eq)
+priv enum Undo { Try, Restore, Shrink, Grow }
+@derive(Copy)
+priv struct Frame { kind: Undo, pc: u64, pos: u64, lim: u64 }
+
+/// Fundstelle: Bytegrenzen je Gruppe, 0 = alles.
+pub struct Match { priv at: Vec<u64>, priv stack: Vec<Frame> }
+
+pub fn Match.start(m: Match) -> u64 { m.at[0] }
+pub fn Match.end(m: Match) -> u64 { m.at[1] }
+pub fn Match.has(m: Match, g: u64) -> bool { m.at[g * 2] != NONE && m.at[g * 2 + 1] != NONE }
+pub fn Match.from(m: Match, g: u64) -> u64 { m.at[g * 2] }
+pub fn Match.to(m: Match, g: u64) -> u64 { m.at[g * 2 + 1] }
+/// Text der Gruppe, leer wenn sie nicht beteiligt war.
+pub fn Match.text(m: Match, s: str, g: u64) -> str { if m.has(g) { s[m.at[g * 2]..m.at[g * 2 + 1]].clone() } else { "" } }
+
+@inline
+priv fn decode(b: [u8], i: u64) -> (u32, u64) {
+    let c = b[i].to_u32()
+    if c < 0x80 { return (c, 1) }
+    if c < 0xe0 { return (((c & 0x1f) << 6) | (b[i + 1].to_u32() & 0x3f), 2) }
+    if c < 0xf0 { return (((c & 0x0f) << 12) | ((b[i + 1].to_u32() & 0x3f) << 6) | (b[i + 2].to_u32() & 0x3f), 3) }
+    (((c & 0x07) << 18) | ((b[i + 1].to_u32() & 0x3f) << 12) | ((b[i + 2].to_u32() & 0x3f) << 6) | (b[i + 3].to_u32() & 0x3f), 4)
+}
+
+/// Breite des Zeichens bei `i`, wenn es zur Menge gehoert, sonst 0.
+@inline
+priv fn step(s: Set, b: [u8], i: u64) -> u64 {
+    if i >= b.len() { return 0 }
+    if b[i] < 128 { return if s.ascii(b[i]) { 1 } else { 0 } }
+    let (c, w) = decode(b, i)
+    if s.has_wide(c) { w } else { 0 }
+}
+
+priv fn word_at(b: [u8], i: u64) -> bool { i < b.len() && (std.text.is_ascii_alnum(b[i]) || b[i] == '_') }
+priv fn at_word_edge(b: [u8], i: u64) -> bool { (i > 0 && word_at(b, i - 1)) != word_at(b, i) }
+
+/// Zeilenenden sind in JS auch U+2028/U+2029.
+priv fn break_at(b: [u8], i: u64) -> bool {
+    if b[i] == 10 || b[i] == 13 { return true }
+    b[i] == 0xe2 && i + 2 < b.len() && b[i + 1] == 0x80 && (b[i + 2] == 0xa8 || b[i + 2] == 0xa9)
+}
+priv fn break_before(b: [u8], i: u64) -> bool { b[i - 1] == 10 || b[i - 1] == 13 || (i >= 3 && b[i - 3] == 0xe2 && break_at(b, i - 3)) }
+
+/// Laeuft ab `pc`/`pos` bis `Done` und liefert das Ende, NONE = kein Treffer.
+priv fn run(re: Re, b: [u8], from_pc: u64, from: u64, mut m: Match) -> u64 {
+    let base = m.stack.len()
+    let pc = from_pc
+    let pos = from
+    loop {
+        let op = re.ops[pc]
+        let ok = true
+        match op.kind {
+            .Byte => { if pos < b.len() && b[pos].to_i32() == op.a { pos += 1; pc += 1 } else { ok = false } },
+            .ByteFold => { if pos < b.len() && std.text.ascii_lower(b[pos]).to_i32() == op.a { pos += 1; pc += 1 } else { ok = false } },
+            .Set => {
+                let w = step(re.sets[op.a.to_u64()], b, pos)
+                if w > 0 { pos += w; pc += 1 } else { ok = false }
+            },
+            .Greedy => {
+                let set: view Set = re.sets[op.a.to_u64()]
+                let n: i32 = 0
+                let least = pos
+                while n < op.c {
+                    let w = step(set, b, pos)
+                    if w == 0 { break }
+                    pos += w
+                    n += 1
+                    if n == op.b { least = pos }
+                }
+                if n < op.b { ok = false } else {
+                    pc += 1
+                    if !op.solid && pos > least { m.stack.push(Frame { kind: .Shrink, pc: pc - 1, pos, lim: least }) }
+                    if op.hint >= 0 && (pos >= b.len() || b[pos].to_i16() != op.hint) { ok = false }
+                }
+            },
+            .Lazy => {
+                let set: view Set = re.sets[op.a.to_u64()]
+                let n: i32 = 0
+                while n < op.b {
+                    let w = step(set, b, pos)
+                    if w == 0 { break }
+                    pos += w
+                    n += 1
+                }
+                if n < op.b { ok = false } else {
+                    m.stack.push(Frame { kind: .Grow, pc, pos, lim: (op.c - n).to_u64() })
+                    pc += 1
+                    if op.hint >= 0 && (pos >= b.len() || b[pos].to_i16() != op.hint) { ok = false }
+                }
+            },
+            .Split => {
+                m.stack.push(Frame { kind: .Try, pc: (pc.to_i32() + op.b).to_u64(), pos, lim: 0 })
+                pc = (pc.to_i32() + op.a).to_u64()
+            },
+            .Jump => pc = (pc.to_i32() + op.a).to_u64(),
+            .Save | .Mark => {
+                let i = op.a.to_u64()
+                m.stack.push(Frame { kind: .Restore, pc: i, pos: m.at[i], lim: 0 })
+                m.at[i] = pos
+                pc += 1
+            },
+            .Check => { if m.at[op.a.to_u64()] == pos { ok = false } else { pc += 1 } },
+            .Look | .NotLook => {
+                let hit = run(re, b, pc + 1, pos, mut m) != NONE
+                if hit == (op.kind == .Look) { pc = (pc.to_i32() + op.a).to_u64() } else { ok = false }
+            },
+            .Back => {
+                let i = (op.a * 2).to_u64()
+                let n: u64 = if m.at[i] == NONE || m.at[i + 1] == NONE { 0 } else { m.at[i + 1] - m.at[i] }
+                if pos + n > b.len() { ok = false } else {
+                    for k in 0..n {
+                        let x = b[m.at[i] + k]
+                        let y = b[pos + k]
+                        if x != y && !(op.b == 1 && std.text.ascii_lower(x) == std.text.ascii_lower(y)) { ok = false; break }
+                    }
+                    if ok { pos += n; pc += 1 }
+                }
+            },
+            .Start => { if pos == 0 { pc += 1 } else { ok = false } },
+            .LineStart => { if pos == 0 || break_before(b, pos) { pc += 1 } else { ok = false } },
+            .End => { if pos == b.len() { pc += 1 } else { ok = false } },
+            .LineEnd => { if pos == b.len() || break_at(b, pos) { pc += 1 } else { ok = false } },
+            .Word => { if at_word_edge(b, pos) { pc += 1 } else { ok = false } },
+            .NotWord => { if at_word_edge(b, pos) { ok = false } else { pc += 1 } },
+            .Done => {
+                if from_pc == 0 { m.stack.truncate(base) } else { while m.stack.len() > base { undo(mut m) } }
+                return pos
+            },
+        }
+        if ok { continue }
+        // Zuruecksetzen bis zur letzten offenen Entscheidung.
+        loop {
+            if m.stack.len() == base { return NONE }
+            let top = m.stack.len() - 1
+            let f = m.stack[top]
+            match f.kind {
+                .Try => { m.stack.truncate(top); pc = f.pc; pos = f.pos; break },
+                .Restore => { m.stack.truncate(top); m.at[f.pc] = f.pos },
+                .Shrink => {
+                    let hint = re.ops[f.pc].hint
+                    let q = f.pos
+                    let found = false
+                    while q > f.lim {
+                        q -= 1
+                        while q > f.lim && b[q] >= 0x80 && b[q] < 0xc0 { q -= 1 }
+                        if hint < 0 || b[q].to_i16() == hint { found = true; break }
+                    }
+                    if found && q > f.lim { m.stack[top].pos = q } else { m.stack.truncate(top) }
+                    if found { pc = f.pc + 1; pos = q; break }
+                },
+                .Grow => {
+                    let o = re.ops[f.pc]
+                    let set: view Set = re.sets[o.a.to_u64()]
+                    let q = f.pos
+                    let left = f.lim
+                    let found = false
+                    if set.full && o.hint >= 0 && o.c == MANY {
+                        // Haeufigster Fall `[\s\S]*?</`: direkt zum naechsten passenden Bytepaar springen.
+                        q = next_pair(b, q + 1, o.hint.to_u8(), o.hint2)
+                        found = q < b.len()
+                        left = if found { left } else { 0 }
+                    }
+                    while !found && left > 0 {
+                        let w = step(set, b, q)
+                        if w == 0 { break }
+                        q += w
+                        left -= 1
+                        if o.hint < 0 || (q < b.len() && b[q].to_i16() == o.hint) { found = true; break }
+                    }
+                    if found { m.stack[top].pos = q; m.stack[top].lim = left; pc = f.pc + 1; pos = q; break }
+                    m.stack.truncate(top)
+                },
+            }
+        }
+    }
+}
+
+/// Erste Stelle ab `from` mit `x` und dahinter `y` (-1 = beliebig), sonst die Laenge.
+priv fn next_pair(b: [u8], from: u64, x: u8, y: i16) -> u64 {
+    let i = from
+    while i < b.len() {
+        i = std.bytes.find_byte(b, i, b.len(), x)
+        if i >= b.len() { break }
+        if y < 0 || (i + 1 < b.len() && b[i + 1].to_i16() == y) { return i }
+        i += 1
+    }
+    b.len()
+}
+
+priv fn undo(mut m: Match) {
+    let top = m.stack.len() - 1
+    let f = m.stack[top]
+    if f.kind == .Restore { m.at[f.pc] = f.pos }
+    m.stack.truncate(top)
+}
+
+priv fn Re.work(re: Re) -> Match { Match { at: Vec.filled<u64>(re.slots, NONE), stack: [] } }
+
+@inline
+priv fn second_fits(re: Re, b: [u8], i: u64) -> bool {
+    if i >= b.len() || b[i] >= 128 { return re.wide2 }
+    if b[i] < 64 { (re.lo2 >> b[i].to_u64()) & 1 == 1 } else { (re.hi2 >> (b[i].to_u64() - 64)) & 1 == 1 }
+}
+
+/// Naechster Treffer ab Byte `from`.
+priv fn search(re: Re, b: [u8], from: u64, mut m: Match) -> bool {
+    let i = from
+    let head = re.ops[0].kind
+    while i <= b.len() {
+        if head == .Start && i > 0 { return false }
+        if head == .LineStart && i > 0 {
+            while i <= b.len() && !break_before(b, i) { i += 1 }
+            if i > b.len() { return false }
+        }
+        if head == .Byte { i = std.bytes.find_byte(b, i, b.len(), re.ops[0].a.to_u8()) }
+        if !re.any {
+            while i < b.len() {
+                let c = b[i]
+                if c < 64 { if (re.lo >> c.to_u64()) & 1 == 1 { break } } else if c < 128 { if (re.hi >> (c.to_u64() - 64)) & 1 == 1 { break } } else if re.wide && c >= 0xc0 { break }
+                i += 1
+            }
+            if i >= b.len() { return false }
+            if head == .Byte && !second_fits(re, b, i + 1) { i += 1; continue }
+            if head == .LineStart && i > 0 && !break_before(b, i) { continue }
+        }
+        for k in 0..m.at.len() { m.at[k] = NONE }
+        let end = run(re, b, 0, i, mut m)
+        if end != NONE { m.at[0] = i; m.at[1] = end; return true }
+        i += 1
+        while i < b.len() && b[i] >= 0x80 && b[i] < 0xc0 { i += 1 }
+    }
+    false
+}
+
+/// `re.exec(s)`: erster Treffer ab `from`.
+pub fn Re.find(re: Re, s: str, from: u64) -> Option<Match> {
+    let m = re.work()
+    if search(re, s, from, mut m) { .Some(m) } else { .None }
+}
+/// Treffer genau ab Byte `at` (Muster ohne `^`).
+pub fn Re.at(re: Re, s: str, at: u64) -> Option<Match> {
+    let m = re.work()
+    let end = run(re, s, 0, at, mut m)
+    if end == NONE { return .None }
+    m.at[0] = at
+    m.at[1] = end
+    .Some(m)
+}
+pub fn Re.test(re: Re, s: str) -> bool {
+    let m = re.work()
+    search(re, s, 0, mut m)
+}
+
+/// Naechster Suchanfang nach einem Treffer (`lastIndex`, leere Treffer ruecken vor).
+priv fn after(b: [u8], m: Match) -> u64 {
+    let i = m.at[1]
+    if m.at[1] > m.at[0] { return i }
+    i += 1
+    while i < b.len() && b[i] >= 0x80 && b[i] < 0xc0 { i += 1 }
+    i
+}
+
+/// Nur zum Testen: alle Treffer mit Gruppen als `anfang,ende;` in UTF-8-Bytes.
+pub fn probe(line: str) -> str {
+    let a = line.find("\u{1}") ?? return ""
+    let b = line.find_from("\u{1}", a + 1) ?? return ""
+    let re = compile(line[a + 1..b].clone(), line[0..a].clone())
+    let out: str = ""
+    let s = line[b + 1..line.len()].clone()
+    re.each(s) { m =>
+        for g in 0..re.groups + 1 { if m.has(g) { out.push("${m.from(g)},${m.to(g)};") } else { out.push("-;") } }
+        out.push("|")
+    }
+    out
+}
+
+/// Ruft `f` fuer jeden Treffer.
+pub fn Re.each(re: Re, s: str, f: Match -> ()) {
+    let m = re.work()
+    let i: u64 = 0
+    while i <= s.len() && search(re, s, i, mut m) {
+        f(m)
+        i = after(s, m)
+    }
+}
+
+/// `s.replace(re, m => ...)`; ohne `g` nur der erste Treffer.
+pub fn Re.replace_with(re: Re, s: str, f: Match -> str) -> str {
+    let m = re.work()
+    if !search(re, s, 0, mut m) { return s.clone() }
+    let out = std.text.with_capacity(s.len())
+    let done: u64 = 0
+    loop {
+        out.push(s[done..m.at[0]])
+        out.push(f(m))
+        done = m.at[1]
+        let i = after(s, m)
+        if !re.global || i > s.len() || !search(re, s, i, mut m) { break }
+    }
+    out.push(s[done..s.len()])
+    out
+}
+
+/// `s.replace(re, "...$1...")`; `$1` bis `$9`.
+pub fn Re.replace(re: Re, s: str, with: str) -> str {
+    let m = re.work()
+    if !search(re, s, 0, mut m) { return s.clone() }
+    let out = std.text.with_capacity(s.len())
+    let done: u64 = 0
+    loop {
+        out.push(s[done..m.at[0]])
+        let k: u64 = 0
+        let lit: u64 = 0
+        while k + 1 < with.len() {
+            if with.byte(k) != '$' || !std.text.is_ascii_digit(with.byte(k + 1)) { k += 1; continue }
+            out.push(with[lit..k])
+            let g = (with.byte(k + 1) - '0').to_u64()
+            if m.has(g) { out.push(s[m.at[g * 2]..m.at[g * 2 + 1]]) }
+            k += 2
+            lit = k
+        }
+        out.push(with[lit..with.len()])
+        done = m.at[1]
+        let i = after(s, m)
+        if !re.global || i > s.len() || !search(re, s, i, mut m) { break }
+    }
+    out.push(s[done..s.len()])
+    out
+}
+
+priv const T_TAG: Re = compile("<(strong|b)[^>]*>([\\s\\S]*?)<\\/\\1>", "gi")
+priv const T_TICKS: Re = compile("\\\\.|(`+)(?!`)([^`]|[^`].*?[^`])\\1(?!`)|`+", "g")
+priv const T_TRIM: Re = compile("[ \\t]+$", "gm")
+priv const T_LIST: Re = compile("<(ul|ol)[^>]*>((?:(?!<(?:ul|ol)[\\s>])[\\s\\S])*?)<\\/\\1>", "gi")
+priv const T_CONT: Re = compile("^((?:[ \\t]*(?:>|(?:[-*+]|\\d{1,9}[.)])(?=[ \\t])))*[ \\t]*)x", "")
+
+test "JS-Regeln" {
+    assert T_TAG.replace("a<B x>fett</b> <strong>ü</strong><b>z", "**$2**") == "a**fett** **ü**<b>z"
+    assert T_TICKS.replace_with("\\` ``a`b`` `c", { m => if m.has(1) { "[${m.text("\\` ``a`b`` `c", 2)}]" } else { "-" } }) == "- [a`b] -c"
+    assert T_TRIM.replace("a \t\nb  c \r\n ", "") == "a\nb  c\r\n"
+    assert T_LIST.replace("<ul>a<ol>b</ol>c</ul>", "($2)") == "<ul>a(b)c</ul>"
+    let m = T_CONT.find("> - 1. x", 0)
+    assert m.is_some() && !T_CONT.test("> -x")
+}

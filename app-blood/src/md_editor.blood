@@ -1,0 +1,230 @@
+/// Markdown-Editor (md.html): Ansichtswechsel, Tasten, Werkzeuge, Aenderungsstand,
+/// Dokumentliste und Gliederung wie `js/md-editor.js`. Die contenteditable-Flaeche, der
+/// Cursor und das gerenderte HTML (md-render.js, sanitize.js) gehoeren der Huelle.
+namespace federapp.md_editor
+
+priv fn s(v: str) -> std.json.Value { federapp.ui.string(v) }
+priv fn ask(mut fx: Vec<federapp.ui.Fx>, run: str) { federapp.ui.tell(mut fx, run, .Null) }
+
+pub struct Page { mode: str = "live", dirty: bool = false }
+
+priv fn mirror(p: Page, mut fx: Vec<federapp.ui.Fx>) {
+    federapp.ui.tell(mut fx, "state", federapp.ui.object([("mode", s(p.mode)), ("dirty", .Bool { value: p.dirty })]))
+}
+/// Quelle aus der Flaeche lesen und mit gehaltenem Cursor neu darstellen.
+priv fn refresh(mut fx: Vec<federapp.ui.Fx>) { ask(mut fx, "capture"); ask(mut fx, "rerender") }
+
+priv fn set_mode(mut p: Page, want: str, mut fx: Vec<federapp.ui.Fx>) {
+    let mode: str = if want is "source" | "preview" { want.clone() } else { "live" }
+    if mode == p.mode { return }
+    ask(mut fx, if p.mode == "live" { "capture" } else if p.mode == "source" { "take-source" } else { "nothing" })
+    // Erst einlesen, dann umschalten: `capture` arbeitet nur in der Live-Ansicht.
+    federapp.ui.tell(mut fx, "switch", s(mode))
+}
+
+priv fn tool(name: str, mut fx: Vec<federapp.ui.Fx>) {
+    match name {
+        "bold" => federapp.ui.tell(mut fx, "wrap", s("b")),
+        "italic" => federapp.ui.tell(mut fx, "wrap", s("i")),
+        "strike" => federapp.ui.tell(mut fx, "wrap", s("del")),
+        "code" => federapp.ui.tell(mut fx, "wrap", s("code")),
+        "highlight" => federapp.ui.tell(mut fx, "wrap", s("mark")),
+        "h1" | "h2" | "h3" => federapp.ui.tell(mut fx, "block", s(name)),
+        "quote" => federapp.ui.tell(mut fx, "block", s("blockquote")),
+        "ul" => federapp.ui.tell(mut fx, "exec", s("insertUnorderedList")),
+        "ol" => federapp.ui.tell(mut fx, "exec", s("insertOrderedList")),
+        "task" => {
+            federapp.ui.tell(mut fx, "insert", s("<input type=\"checkbox\" class=\"md-check\" contenteditable=\"false\"> "))
+            federapp.ui.tell(mut fx, "say", s("Aufgabe eingefügt."))
+        },
+        "table" => {
+            federapp.ui.tell(mut fx, "insert", s("<table><thead><tr><th>Spalte</th><th>Spalte</th></tr></thead><tbody><tr><td></td><td></td></tr></tbody></table><p></p>"))
+            federapp.ui.tell(mut fx, "say", s("Tabelle eingefügt."))
+        },
+        "hr" => federapp.ui.tell(mut fx, "insert", s("<hr><p></p>")),
+        "link" => federapp.ui.tell(mut fx, "link", s("link")),
+        "wikilink" => federapp.ui.tell(mut fx, "link", s("wiki")),
+        "rerender" => refresh(mut fx),
+        _ => {},
+    }
+}
+
+priv fn key(mut p: Page, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    let live = p.mode == "live"
+    let raw = e.text("key")
+    if raw == "Escape" {
+        // Esc blendet die Marker dort wieder ein, wo man gerade schreibt.
+        if live { refresh(mut fx); ask(mut fx, "prevent") }
+        return
+    }
+    if !e.flag("mod") {
+        if raw == "Tab" && live && e.flag("selected") { ask(mut fx, "prevent"); ask(mut fx, "indent") }
+        return
+    }
+    let k = federapp.text.lower(raw)
+    if k == "s" { ask(mut fx, "prevent"); ask(mut fx, "save"); return }
+    if k == "e" { ask(mut fx, "prevent"); set_mode(mut p, if live { "source" } else { "live" }, mut fx); return }
+    if !live { return }
+    let name: str = match k { "b" => "bold", "i" => "italic", "k" => "link", "1" => "h1", "2" => "h2", "3" => "h3", _ => return }
+    ask(mut fx, "prevent")
+    tool(name, mut fx)
+}
+
+/// `/(\n\s*\n)|(^#{1,6}\s)|(\*\*)|(\[\[)|(^\s*[-*+]\s)/m`: eingefuegtes Markdown soll
+/// Markdown bleiben, Fliesstext Fliesstext.
+pub fn looks_like_markdown(t: str) -> bool {
+    if t.contains("**") || t.contains("[[") { return true }
+    let line_start = true
+    let i: u64 = 0
+    while i < t.len() {
+        if t.byte(i) == '\n' {
+            // Leerzeile: vom Umbruch nur Leerraum bis zu einem weiteren \n
+            let j = i + 1
+            while j < t.len() {
+                if t.byte(j) == '\n' { return true }
+                let w = federapp.text.space(t, j)
+                if w == 0 { break }
+                j += w
+            }
+        }
+        if line_start {
+            let h = i
+            while h < t.len() && t.byte(h) == '#' { h += 1 }
+            if h > i && h - i <= 6 && h < t.len() && federapp.text.space(t, h) > 0 { return true }
+            let j = i
+            while j < t.len() {
+                let w = federapp.text.space(t, j)
+                if w == 0 { break }
+                j += w
+            }
+            if j + 1 < t.len() && (t.byte(j) == '-' || t.byte(j) == '*' || t.byte(j) == '+') && federapp.text.space(t, j + 1) > 0 { return true }
+        }
+        line_start = t.byte(i) == '\n' || t.byte(i) == '\r' || std.text.matches_at(t, i, "\u{2028}") || std.text.matches_at(t, i, "\u{2029}")
+        i += federapp.text.width(t.byte(i))
+    }
+    false
+}
+
+impl federapp.ui.Component for Page {
+    fn update(mut p: Page, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "key" => key(mut p, e, mut fx),
+            "tool" => tool(e.text("name"), mut fx),
+            "mode" => set_mode(mut p, e.text("name"), mut fx),
+            "switched" => { p.mode = e.text("name"); mirror(p, mut fx); ask(mut fx, "show") },
+            "dirty" => { p.dirty = true; mirror(p, mut fx); ask(mut fx, "stats") },
+            "clean" => { p.dirty = false; mirror(p, mut fx) },
+            "paste" => {
+                if e.text("text").is_empty() { return }
+                ask(mut fx, if looks_like_markdown(e.text("text")) { "paste-markdown" } else { "paste-text" })
+            },
+            // Kaestchen: offen -> erledigt -> halb -> offen
+            "task" => federapp.ui.tell(mut fx, "mark", s(if e.flag("half") { "" } else if e.flag("checked") { "half" } else { "done" })),
+            _ => {},
+        }
+    }
+    fn view(p: Page) -> federapp.dom.Elem { federapp.dom.Elem { tag: "" } }
+}
+
+/// "vor …"; leer, wenn die Huelle ein Datum schreiben soll. `sec` ist gerundet.
+priv fn ago(sec: u64) -> str {
+    if sec < 45 { return "gerade eben" }
+    if sec < 90 { return "vor 1 Min." }
+    if sec < 3600 { return "vor ${(sec + 30) / 60} Min." }
+    if sec < 7200 { return "vor 1 Std." }
+    if sec < 86400 { return "vor ${(sec + 1800) / 3600} Std." }
+    ""
+}
+/// Dateiname fuer den Export: je Folge anderer Zeichen ein `_`.
+priv fn export_name(title: str) -> str {
+    let out: str = ""
+    let gap = false
+    for c in title.chars() {
+        let ascii = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == ' '
+        if ascii || c == 0xe4 || c == 0xf6 || c == 0xfc || c == 0xc4 || c == 0xd6 || c == 0xdc || c == 0xdf {
+            std.text.push_scalar(mut out, c)
+            gap = false
+        } else if !gap { out.push("_"); gap = true }
+    }
+    federapp.text.head16(out, 60)
+}
+/// Titel aus einem Dateinamen: ohne Markdown-Endung und ohne Pfadzeichen.
+priv fn import_name(file: str) -> str {
+    let base = file.clone()
+    let low = federapp.text.lower(file)
+    for ext in [".md", ".markdown", ".txt", ".mdx"] {
+        if low.ends_with(ext) { base = file[0..file.len() - ext.len()].clone(); break }
+    }
+    let out: str = ""
+    let gap = false
+    for c in base.chars() {
+        if c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
+            if !gap { out.push("-") }
+            gap = true
+        } else { std.text.push_scalar(mut out, c); gap = false }
+    }
+    federapp.text.head16(out, 80)
+}
+
+pub fn call(input: str, mut out: std.bytes.Bytes) -> bool {
+    let v = try { std.json.Value.parse(input)? } catch { std.json.Bad { .. } => return false }
+    let e = federapp.ui.Event { msg: "", data: v }
+    match e.text("f") {
+        "ago" => out.push_str(ago((e.num("sec") ?? 0.0).to_u64())),
+        "export" => out.push_str(export_name(e.text("s"))),
+        "import" => out.push_str(import_name(e.text("s"))),
+        _ => return false,
+    }
+    true
+}
+
+struct Doc { id: str, title: str, when: str }
+pub struct Docs { docs: Vec<Doc> = [], active: str = "", any: bool = false }
+impl federapp.ui.Component for Docs {
+    fn update(mut d: Docs, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        if e.msg != "docs" { return }
+        d.docs = []
+        for r in e.rows("docs") { d.docs.push(Doc { id: r.text("id"), title: r.text("title"), when: r.text("when") }) }
+        d.active = e.text("active")
+        d.any = e.flag("any")
+    }
+    fn view(d: Docs) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        for x in d.docs {
+            kids.push(federapp.dom.el("li", [("class", if x.id == d.active { "md-doc active" } else { "md-doc" }), ("data-id", x.id.clone()), ("role", "button"), ("tabindex", "0")], [
+                federapp.dom.el("span", [("class", "md-doc-title")], [federapp.dom.text(if x.title.is_empty() { "Ohne Titel" } else { x.title })]),
+                federapp.dom.el("span", [("class", "md-doc-meta")], [federapp.dom.text(x.when)]),
+            ]).key(x.id))
+        }
+        if kids.len() == 0 {
+            kids.push(federapp.dom.el("li", [("class", "md-doc-empty")], [federapp.dom.text(if d.any { "Keine Treffer." } else { "Noch keine Dokumente." })]))
+        }
+        federapp.dom.Elem { tag: "ul", kids }
+    }
+}
+
+struct Head { id: str, level: str, text: str }
+pub struct Outline { heads: Vec<Head> = [] }
+impl federapp.ui.Component for Outline {
+    fn update(mut o: Outline, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        if e.msg != "heads" { return }
+        o.heads = []
+        for r in e.rows("heads") { o.heads.push(Head { id: r.text("id"), level: r.text("level"), text: r.text("text") }) }
+    }
+    fn view(o: Outline) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        for h in o.heads {
+            kids.push(federapp.dom.el("button", [("type", "button"), ("class", "md-outline-item"), ("data-lvl", h.level.clone()), ("data-id", h.id.clone())], [
+                federapp.dom.text(if h.text.is_empty() { "—" } else { h.text }),
+            ]))
+        }
+        if kids.len() == 0 { kids.push(federapp.dom.el("div", [("class", "md-outline-empty")], [federapp.dom.text("Keine Überschriften.")])) }
+        federapp.dom.Elem { tag: "nav", kids }
+    }
+}
+
+test "Markdown oder Fliesstext" {
+    assert looks_like_markdown("a\n \nb") && looks_like_markdown("x\n## y") && looks_like_markdown("  - z") && !looks_like_markdown("a - b\nc #d")
+    assert !looks_like_markdown("####### x") && !looks_like_markdown("") && !looks_like_markdown("-")
+    assert export_name("Ä/ö: 1.md") == "Ä_ö_ 1.md" && import_name("a/b??.MD") == "a-b-"
+}

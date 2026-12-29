@@ -1,0 +1,786 @@
+/// JavaScript-Semantik fuer den MCP-Teil: Zeichenketten in UTF-16-Zaehlung, `Number()`,
+/// `String()` und JSON so, wie `JSON.stringify(JSON.parse(x))` es schreibt.
+///
+/// Texte sind hier rohe Bytes in WTF-8: wie UTF-8, nur dass ein halbes Ersatzzeichenpaar
+/// (entsteht in Node durch `slice` mitten im Emoji) als eigene Drei-Byte-Folge ueberlebt.
+/// JSON-Werte liegen als kanonischer Text vor; ein leerer Text bedeutet `undefined`.
+namespace federwerk.mcp_js
+
+// Zeichen
+
+/// Laenge des Leerraumzeichens (`\s`) bei `i`, sonst 0.
+pub fn space_at(b: [u8], i: u64) -> u64 {
+    let n = b.len()
+    if i >= n { return 0 }
+    let c = b[i]
+    if c == ' ' || (c >= 9 && c <= 13) { return 1 }
+    if c < 0xc2 { return 0 }
+    if c == 0xc2 { return if i + 1 < n && b[i + 1] == 0xa0 { 2 } else { 0 } }
+    if i + 2 >= n { return 0 }
+    let d = b[i + 1]
+    let e = b[i + 2]
+    let hit = (c == 0xe2 && d == 0x80 && ((e >= 0x80 && e <= 0x8a) || e == 0xa8 || e == 0xa9 || e == 0xaf))
+        || (c == 0xe2 && d == 0x81 && e == 0x9f)
+        || (c == 0xe1 && d == 0x9a && e == 0x80)
+        || (c == 0xe3 && d == 0x80 && e == 0x80)
+        || (c == 0xef && d == 0xbb && e == 0xbf)
+    if hit { 3 } else { 0 }
+}
+
+/// Laenge des Zeilenendes (was `.` nicht trifft) bei `i`, sonst 0.
+pub fn eol_at(b: [u8], i: u64) -> u64 {
+    if i >= b.len() { return 0 }
+    let c = b[i]
+    if c == '\n' || c == '\r' { return 1 }
+    if c == 0xe2 && i + 2 < b.len() && b[i + 1] == 0x80 && (b[i + 2] == 0xa8 || b[i + 2] == 0xa9) { 3 } else { 0 }
+}
+
+/// Bytes des Zeichens mit dem Startbyte `c`.
+pub fn width(c: u8) -> u64 { if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 } }
+
+/// `[A-Za-z0-9_]`
+pub fn is_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
+
+pub fn trim(b: [u8]) -> [u8] {
+    let from: u64 = 0
+    let to = b.len()
+    while from < to {
+        let w = space_at(b, from)
+        if w == 0 { break }
+        from += w
+    }
+    while to > from {
+        if space_at(b, to - 1) == 1 {
+            to -= 1
+        } else if to - from >= 2 && space_at(b, to - 2) == 2 {
+            to -= 2
+        } else if to - from >= 3 && space_at(b, to - 3) == 3 {
+            to -= 3
+        } else {
+            break
+        }
+    }
+    b[from..to]
+}
+
+/// Erste Fundstelle von `needle` ab `from`, sonst `b.len()`.
+pub fn find(b: [u8], from: u64, needle: [u8]) -> u64 {
+    let n = b.len()
+    if from >= n { return n }
+    if needle.len() == 1 { return std.bytes.find_byte(b, from, n, needle[0]) }
+    std.bytes.find(b, from, n, needle)
+}
+/// `b.includes(needle)`
+pub fn has(b: [u8], needle: [u8]) -> bool { needle.is_empty() || find(b, 0, needle) < b.len() }
+
+pub fn eq(a: [u8], b: [u8]) -> bool { std.bytes.eq(a, b) }
+pub fn starts(b: [u8], prefix: [u8]) -> bool { std.bytes.starts_with(b, prefix) }
+
+/// Steht `word` (klein geschrieben) ohne Ruecksicht auf ASCII-Grossschreibung bei `i`?
+pub fn word_at(b: [u8], i: u64, word: str) -> bool {
+    let w: [u8] = word
+    if b.len() < w.len() || i > b.len() - w.len() { return false }
+    for k in 0..w.len() { if std.text.ascii_lower(b[i + k]) != w[k] { return false } }
+    true
+}
+
+/// `s.length`
+pub fn len16(b: [u8]) -> u64 {
+    let n: u64 = 0
+    for c in b { if c < 0x80 || c >= 0xc0 { n += if c >= 0xf0 { 2 } else { 1 } } }
+    n
+}
+
+priv fn put_unit(mut out: std.bytes.Bytes, u: u32) {
+    out.push_byte((0xe0 | (u >> 12)).to_u8())
+    out.push_byte((0x80 | ((u >> 6) & 63)).to_u8())
+    out.push_byte((0x80 | (u & 63)).to_u8())
+}
+/// Haengt ein Zeichen an; halbe Paare als Drei-Byte-Folge.
+pub fn put_char(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xc0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    } else if c < 0x10000 {
+        put_unit(mut out, c)
+    } else {
+        out.push_byte((0xf0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 63)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    }
+}
+/// Zeichen bei `i`; `b` ist gueltiges WTF-8.
+pub fn char_at(b: [u8], i: u64) -> u32 {
+    let c = b[i].to_u32()
+    let w = width(b[i])
+    if w == 1 || i + w > b.len() { return c }
+    let v = if w == 2 { c & 31 } else if w == 3 { c & 15 } else { c & 7 }
+    for k in 1..w { v = (v << 6) | (b[i + k] & 63).to_u32() }
+    v
+}
+
+/// `s.slice(from, to)` in UTF-16-Einheiten, auch mitten im Paar.
+pub fn slice16(b: [u8], from: u64, to: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if to <= from { return out }
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < b.len() && at < to {
+        let w = width(b[i])
+        let u: u64 = if w == 4 { 2 } else { 1 }
+        if i + w > b.len() { break }
+        if at >= from && at + u <= to {
+            out.push_bytes(b[i..i + w])
+        } else if u == 2 && at + 1 >= from {
+            let c = char_at(b, i) - 0x10000
+            if at >= from { put_unit(mut out, 0xd800 + (c >> 10)) } else { put_unit(mut out, 0xdc00 + (c & 1023)) }
+        }
+        at += u
+        i += w
+    }
+    out
+}
+
+/// Beginnt bei `i` ein Paar aus zwei einzeln entstandenen Haelften? Dann das ganze Zeichen.
+priv fn pair_at(b: [u8], i: u64) -> Option<u32> {
+    if i + 6 > b.len() || b[i] != 0xed || b[i + 3] != 0xed { return .None }
+    let a = char_at(b, i)
+    let c = char_at(b, i + 3)
+    if a >= 0xd800 && a < 0xdc00 && c >= 0xdc00 && c < 0xe000 { .Some(0x10000 + ((a - 0xd800) << 10) + (c - 0xdc00)) } else { .None }
+}
+/// Rueckt zwischen zwei Haelften etwas heraus, sind sie wieder ein Zeichen.
+pub fn join_halves(move b: std.bytes.Bytes) -> std.bytes.Bytes {
+    if find(b, 0, [0xed]) == b.len() { return b }
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        if pair_at(b, i) is .Some(c) {
+            put_char(mut out, c)
+            i += 6
+        } else {
+            out.push_byte(b.byte(i))
+            i += 1
+        }
+    }
+    out
+}
+
+/// Fuer Datenbank und Fehlermeldung: halbe Paare werden wie in Node zu U+FFFD.
+pub fn to_str(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        let w = width(b[i])
+        if w == 3 && b[i] == 0xed && i + 1 < b.len() && b[i + 1] >= 0xa0 {
+            out.push_str("\u{fffd}")
+        } else {
+            out.push_bytes(b[i..std.num.min(i + w, b.len())])
+        }
+        i += w
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn of(s: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    out.push_bytes(s)
+    out
+}
+
+priv fn letter(c: u32) -> bool {
+    std.text.Char.check(c) is .Some(x) && (std.text.lower_char(x) != c || std.text.upper_char(x) != c)
+}
+/// Beim Schluss-Sigma uebergangene Zeichen: Satzzeichen im Wort und Akzente.
+priv fn ignorable(c: u32) -> bool {
+    c == 0x27 || c == 0x2e || c == 0x3a || c == 0x5e || c == 0x60 || c == 0xa8 || c == 0xad || c == 0xaf
+        || c == 0xb4 || c == 0xb7 || c == 0xb8 || (c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f)
+        || c == 0x2018 || c == 0x2019 || c == 0x2024 || c == 0x2027
+}
+priv fn final_sigma(b: [u8], i: u64) -> bool {
+    let before = false
+    let k = i
+    while k > 0 {
+        k -= 1
+        while k > 0 && b[k] >= 0x80 && b[k] < 0xc0 { k -= 1 }
+        let c = char_at(b, k)
+        if ignorable(c) { continue }
+        before = letter(c)
+        break
+    }
+    if !before { return false }
+    let j = i + 2
+    while j < b.len() {
+        let c = char_at(b, j)
+        if !ignorable(c) { return !letter(c) }
+        j += width(b[j])
+    }
+    true
+}
+
+/// `s.toLowerCase()`
+pub fn lower(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c < 0x80 {
+            out.push_byte(std.text.ascii_lower(c))
+            i += 1
+            continue
+        }
+        let cp = char_at(b, i)
+        if cp == 0x130 {
+            out.push_str("i\u{307}")
+        } else if cp == 0x3a3 {
+            put_char(mut out, if final_sigma(b, i) { 0x3c2 } else { 0x3c3 })
+        } else {
+            match std.text.Char.check(cp) {
+                .Some(x) => put_char(mut out, std.text.lower_char(x)),
+                .None => put_char(mut out, cp),
+            }
+        }
+        i += width(c)
+    }
+    out
+}
+
+/// `s.replace(/\s+/g, ' ')`
+pub fn squeeze(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    let gap = false
+    while i < b.len() {
+        let w = space_at(b, i)
+        if w > 0 {
+            if !gap { out.push_byte(' ') }
+            gap = true
+            i += w
+        } else {
+            gap = false
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    out
+}
+
+// Zahlen
+
+/// `String(x)` fuer eine Zahl.
+pub fn put_num(mut out: std.bytes.Bytes, x: f64) {
+    if std.f64.is_nan(x) { out.push_str("NaN") }
+    else if !std.f64.is_finite(x) { out.push_str(if x < 0.0 { "-Infinity" } else { "Infinity" }) }
+    else { out.push_str(federwerk.js.number_text(std.json.encode<f64>(x))) }
+}
+
+/// `Math.round(x)`
+pub fn round(x: f64) -> f64 {
+    let f = std.f64.floor(x)
+    if x - f >= 0.5 { f + 1.0 } else { f }
+}
+
+/// `Number(text)`
+pub fn parse_num(text: [u8]) -> f64 {
+    let t = trim(text)
+    let n = t.len()
+    if n == 0 { return 0.0 }
+    if n > 2 && t[0] == '0' {
+        let base: u64 = match std.text.ascii_lower(t[1]) { 'x' => 16, 'o' => 8, 'b' => 2, _ => 0 }
+        if base > 0 {
+            let v: f64 = 0.0
+            for i in 2..n {
+                let c = std.text.ascii_lower(t[i])
+                let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else { 99 }
+                if d >= base { return std.f64.NAN }
+                v = v * base.to_f64() + d.to_f64()
+            }
+            return v
+        }
+    }
+    let i: u64 = 0
+    let neg = t[0] == '-'
+    if neg || t[0] == '+' { i = 1 }
+    if eq(t[i..n], "Infinity") { return if neg { std.f64.NEG_INFINITY } else { std.f64.INFINITY } }
+    let clean = std.bytes.Bytes.new()
+    let digits: u64 = 0
+    while i < n && std.text.is_ascii_digit(t[i]) { clean.push_byte(t[i]); digits += 1; i += 1 }
+    if digits == 0 { clean.push_byte('0') }
+    if i < n && t[i] == '.' {
+        i += 1
+        if i < n && std.text.is_ascii_digit(t[i]) { clean.push_byte('.') }
+        while i < n && std.text.is_ascii_digit(t[i]) { clean.push_byte(t[i]); digits += 1; i += 1 }
+    }
+    if digits == 0 { return std.f64.NAN }
+    if i < n && (t[i] == 'e' || t[i] == 'E') {
+        i += 1
+        clean.push_byte('e')
+        if i < n && (t[i] == '+' || t[i] == '-') { clean.push_byte(t[i]); i += 1 }
+        if i >= n { return std.f64.NAN }
+        while i < n && std.text.is_ascii_digit(t[i]) { clean.push_byte(t[i]); i += 1 }
+    }
+    if i < n || !std.text.is_ascii_digit(clean.byte(clean.len() - 1)) { return std.f64.NAN }
+    let v = std.num.parse_f64(clean.to_str() ?? "") catch { std.Malformed { .. } => return std.f64.NAN }
+    if neg { -v } else { v }
+}
+
+/// `new Date(ms).toISOString()`; `.None` ausserhalb des erlaubten Bereichs.
+pub fn iso(ms: i64) -> Option<str> {
+    if ms > 8_640_000_000_000_000 || ms < -8_640_000_000_000_000 { return .None }
+    let day = ms / 86_400_000
+    let rest = ms % 86_400_000
+    if rest < 0 { rest += 86_400_000; day -= 1 }
+    let d = std.time.civil_from_days(day)
+    let out = ""
+    let y = d.year.to_i64()
+    if y < 0 { out.push("-"); y = -y; pad(mut out, y, 6) } else if y > 9999 { out.push("+"); pad(mut out, y, 6) } else { pad(mut out, y, 4) }
+    out.push("-")
+    pad(mut out, d.month.to_i64(), 2)
+    out.push("-")
+    pad(mut out, d.day.to_i64(), 2)
+    out.push("T")
+    pad(mut out, rest / 3_600_000, 2)
+    out.push(":")
+    pad(mut out, rest / 60_000 % 60, 2)
+    out.push(":")
+    pad(mut out, rest / 1000 % 60, 2)
+    out.push(".")
+    pad(mut out, rest % 1000, 3)
+    out.push("Z")
+    .Some(out)
+}
+priv fn pad(mut out: str, v: i64, n: u64) {
+    let t = "$v"
+    for _ in t.len()..std.num.max(n, t.len()) { out.push("0") }
+    out.push(t)
+}
+
+// JSON lesen
+
+/// Wert der vier Hexziffern bei `i` (vom Parser geprueft).
+priv fn hex4(b: [u8], i: u64) -> u32 {
+    let v: u32 = 0
+    for k in i..std.num.min(i + 4, b.len()) {
+        let c = std.text.ascii_lower(b[k])
+        v = v * 16 + (if c <= '9' { c - '0' } else { c - 'a' + 10 }).to_u32()
+    }
+    v
+}
+
+/// Inhalt einer JSON-Zeichenkette (ohne Anfuehrungszeichen) als WTF-8.
+pub fn put_unescaped(mut out: std.bytes.Bytes, raw: [u8]) {
+    let i: u64 = 0
+    let n = raw.len()
+    while i < n {
+        let stop = std.bytes.find_byte(raw, i, n, '\\')
+        out.push_bytes(raw[i..stop])
+        if stop + 1 >= n { return }
+        let c = raw[stop + 1]
+        i = stop + 2
+        if c != 'u' {
+            out.push_byte(match c { 'n' => 10, 't' => 9, 'r' => 13, 'b' => 8, 'f' => 12, _ => c })
+            continue
+        }
+        let u = hex4(raw, i)
+        i += 4
+        if u >= 0xd800 && u < 0xdc00 && i + 6 <= n && raw[i] == '\\' && raw[i + 1] == 'u' {
+            let v = hex4(raw, i + 2)
+            if v >= 0xdc00 && v < 0xe000 {
+                u = 0x10000 + ((u - 0xd800) << 10) + (v - 0xdc00)
+                i += 6
+            }
+        }
+        put_char(mut out, u)
+    }
+}
+
+/// Schreibt `s` als JSON-Zeichenkette ohne die aeusseren Anfuehrungszeichen.
+pub fn put_escaped(mut out: std.bytes.Bytes, s: [u8]) {
+    let digits: [u8] = "0123456789abcdef"
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        let half = c == 0xed && i + 2 < s.len() && s[i + 1] >= 0xa0
+        if c >= 0x20 && c != '"' && c != '\\' && !half { i += 1; continue }
+        out.push_bytes(s[from..i])
+        if c == '"' || c == '\\' {
+            out.push_byte('\\')
+            out.push_byte(c)
+        } else if c == 10 || c == 13 || c == 9 || c == 8 || c == 12 {
+            out.push_byte('\\')
+            out.push_byte(match c { 10 => 'n', 13 => 'r', 9 => 't', 8 => 'b', _ => 'f' })
+        } else {
+            let u = if half { char_at(s, i) } else { c.to_u32() }
+            out.push_str("\\u")
+            for k in 0..4u32 { out.push_byte(digits[((u >> (12 - 4 * k)) & 15).to_u64()]) }
+        }
+        i += if half { 3 } else { 1 }
+        from = i
+    }
+    out.push_bytes(s[from..s.len()])
+}
+pub fn put_text(mut out: std.bytes.Bytes, s: [u8]) {
+    out.push_byte('"')
+    put_escaped(mut out, s)
+    out.push_byte('"')
+}
+
+/// Schon in der Form, die ECMAScript fuer denselben Wert schreibt? Trifft fast alle
+/// Strichkoordinaten und erspart das Umrechnen.
+priv fn plain_num(t: [u8]) -> bool {
+    let i: u64 = if t[0] == '-' { 1 } else { 0 }
+    let n = t.len()
+    if n - i > 16 || i >= n { return false }
+    let dot = std.bytes.find_byte(t, i, n, '.')
+    for k in i..n { if k != dot && !std.text.is_ascii_digit(t[k]) { return false } }
+    if dot == n { return n - i <= 15 && t[i] != '0' || n == 1 }
+    if t[n - 1] == '0' { return false }
+    if t[i] != '0' { return true }
+    let k = dot + 1
+    while k < n && t[k] == '0' { k += 1 }
+    k - dot <= 6
+}
+priv fn put_canon_num(mut out: std.bytes.Bytes, t: [u8]) {
+    if plain_num(t) { out.push_bytes(t); return }
+    let v = parse_num(t)
+    if std.f64.is_finite(v) { put_num(mut out, v) } else { out.push_str("null") }
+}
+
+/// Feldnamen wie "12" stehen in JavaScript-Objekten aufsteigend vor allen anderen.
+priv fn index_key(k: [u8]) -> Option<u64> {
+    if k.is_empty() || k.len() > 10 || (k[0] == '0' && k.len() > 1) { return .None }
+    let v: u64 = 0
+    for c in k {
+        if !std.text.is_ascii_digit(c) { return .None }
+        v = v * 10 + (c - '0').to_u64()
+    }
+    if v < 4_294_967_295 { .Some(v) } else { .None }
+}
+
+/// Ein geschriebenes Feld: Name ohne Anfuehrungszeichen in `[key, key_end)`, Feld endet bei `end`.
+@derive(Copy)
+priv struct Mark { key: u64, key_end: u64, end: u64 }
+
+/// Reihenfolge der Felder nach JavaScript-Regeln; `.None`, wenn sie schon stimmt.
+priv fn reorder(out: std.bytes.Bytes, marks: [Mark]) -> Option<Vec<u64>> {
+    let indexed = false
+    let twice = false
+    if marks.len() <= 12 {
+        for i in 0..marks.len() {
+            let a = out.view_range(marks[i].key, marks[i].key_end)
+            if index_key(a) is .Some(_) { indexed = true }
+            for j in 0..i { if eq(a, out.view_range(marks[j].key, marks[j].key_end)) { twice = true } }
+        }
+        if !indexed && !twice { return .None }
+    }
+    // Der letzte Wert gewinnt, steht aber am Platz des ersten. Sortieren statt Hashen:
+    // die Namen kommen von aussen.
+    let by_key: Vec<u64> = []
+    for i in 0..marks.len() { by_key.push(i) }
+    by_key.sort_by { a, b =>
+        let c = std.bytes.cmp(out.view_range(marks[a].key, marks[a].key_end), out.view_range(marks[b].key, marks[b].key_end))
+        if c is .Equal { a.cmp(b) } else { c }
+    }
+    // Platz des ersten Vorkommens -> Feld mit dem gueltigen Wert.
+    let winner = Vec.filled<u64>(marks.len(), std.u64.MAX)
+    let first: u64 = 0
+    for n in 0..by_key.len() {
+        let i = by_key[n]
+        if n == 0 || !eq(out.view_range(marks[i].key, marks[i].key_end), out.view_range(marks[first].key, marks[first].key_end)) { first = i }
+        winner[first] = i
+    }
+    let order: Vec<u64> = []
+    let nums: Vec<(u64, u64)> = []
+    for i in 0..marks.len() {
+        if winner[i] == std.u64.MAX { continue }
+        if index_key(out.view_range(marks[i].key, marks[i].key_end)) is .Some(v) { nums.push((v, winner[i])) } else { order.push(winner[i]) }
+    }
+    nums.sort_by { a, b => a.0.cmp(b.0) }
+    let all: Vec<u64> = []
+    for x in nums { all.push(x.1) }
+    all.append_copy(order)
+    .Some(all)
+}
+
+priv fn put_canon(mut p: std.json.Pull, mut out: std.bytes.Bytes, mut marks: Vec<Mark>) fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Null => { p.read_null()?; out.push_str("null") },
+        .Bool => { out.push_str(if p.read_bool()? { "true" } else { "false" }) },
+        .Number => { put_canon_num(mut out, p.read_raw()?) },
+        .Str => { put_canon_str(mut out, p.read_str_raw()?) },
+        .Array => {
+            p.enter_array()?
+            out.push_byte('[')
+            let first = true
+            while p.next_elem_kind()? is .Some(_) {
+                if !first { out.push_byte(',') }
+                first = false
+                put_canon(mut p, mut out, mut marks)?
+            }
+            out.push_byte(']')
+        },
+        .Object => {
+            p.enter_object()?
+            out.push_byte('{')
+            let start = out.len()
+            let base = marks.len()
+            while p.next_field_key()? is .Some(k) {
+                if marks.len() > base { out.push_byte(',') }
+                let key = out.len() + 1
+                put_canon_str(mut out, k)
+                let key_end = out.len() - 1
+                out.push_byte(':')
+                put_canon(mut p, mut out, mut marks)?
+                marks.push(Mark { key, key_end, end: out.len() })
+            }
+            if reorder(out, marks.view_of()[base..marks.len()]) is .Some(order) {
+                let sorted = std.bytes.Bytes.with_capacity(out.len() - start)
+                for i in order {
+                    let m = marks[base + i]
+                    if !sorted.is_empty() { sorted.push_byte(',') }
+                    sorted.push_bytes(out.view_range(m.key - 1, m.end))
+                }
+                out.truncate(start)
+                out.push_bytes(sorted)
+            }
+            marks.truncate(base)
+            out.push_byte('}')
+        },
+    }
+}
+priv fn put_canon_str(mut out: std.bytes.Bytes, raw: [u8]) {
+    out.push_byte('"')
+    if std.bytes.find_byte(raw, 0, raw.len(), '\\') == raw.len() {
+        out.push_bytes(raw)
+    } else {
+        let plain = std.bytes.Bytes.new()
+        put_unescaped(mut plain, raw)
+        put_escaped(mut out, plain)
+    }
+    out.push_byte('"')
+}
+
+/// Haengt `JSON.stringify(JSON.parse(src))` an; `false` bei ungueltigem JSON.
+pub fn put_canonical(mut out: std.bytes.Bytes, src: [u8]) -> bool {
+    let p = std.json.Pull.new(src)
+    let marks: Vec<Mark> = []
+    try {
+        put_canon(mut p, mut out, mut marks)?
+        p.at_end()
+    } catch { std.json.Bad { .. } => false }
+}
+pub fn canonical(src: [u8]) -> Option<std.bytes.Bytes> {
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    if put_canonical(mut out, src) { .Some(out) } else { .None }
+}
+
+// Kanonische Werte deuten
+
+pub fn is_missing(raw: [u8]) -> bool { raw.is_empty() }
+pub fn is_nullish(raw: [u8]) -> bool { raw.is_empty() || eq(raw, "null") }
+pub fn is_text(raw: [u8]) -> bool { !raw.is_empty() && raw[0] == '"' }
+pub fn is_list(raw: [u8]) -> bool { !raw.is_empty() && raw[0] == '[' }
+/// `typeof x === 'object' && x`
+pub fn is_object(raw: [u8]) -> bool { !raw.is_empty() && (raw[0] == '{' || raw[0] == '[') }
+
+/// `Boolean(x)`
+pub fn truthy(raw: [u8]) -> bool {
+    !(is_nullish(raw) || eq(raw, "false") || eq(raw, "0") || eq(raw, "\"\""))
+}
+
+pub fn elements(raw: [u8]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    if !is_list(raw) { return out }
+    let c = std.json.Cursor.new(raw)
+    try { while c.next_elem()? is .Some(e) { out.push(of(e.raw()?)) } } catch { std.json.Bad { .. } => () }
+    out
+}
+
+/// `String(x)`
+pub fn text(raw: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if raw.is_empty() {
+        out.push_str("undefined")
+    } else if is_text(raw) {
+        put_unescaped(mut out, raw[1..raw.len() - 1])
+    } else if raw[0] == '{' {
+        out.push_str("[object Object]")
+    } else if raw[0] == '[' {
+        let first = true
+        for e in elements(raw) {
+            if !first { out.push_byte(',') }
+            first = false
+            if !is_nullish(e) { out.push_bytes(text(e)) }
+        }
+    } else {
+        out.push_bytes(raw)
+    }
+    out
+}
+/// `String(x || '')`
+pub fn text_or_empty(raw: [u8]) -> std.bytes.Bytes { if truthy(raw) { text(raw) } else { std.bytes.Bytes.new() } }
+
+/// `Number(x)`
+pub fn number(raw: [u8]) -> f64 {
+    if raw.is_empty() || raw[0] == '{' { return std.f64.NAN }
+    match raw[0] {
+        'n' | 'f' => 0.0,
+        't' => 1.0,
+        '"' | '[' => parse_num(text(raw)),
+        _ => parse_num(raw),
+    }
+}
+/// `num(x, fallback)`: alles nicht Endliche wird `fallback`.
+pub fn number_or(raw: [u8], fallback: f64) -> f64 {
+    let v = number(raw)
+    if std.f64.is_finite(v) { v } else { fallback }
+}
+
+/// Objekt mit geordneten Feldern; Werte bleiben kanonischer JSON-Text.
+pub struct Obj {
+    /// Namen in JSON-Schreibweise ohne Anfuehrungszeichen.
+    pub keys: Vec<std.bytes.Bytes> = [],
+    pub vals: Vec<std.bytes.Bytes> = [],
+    /// War der Wert eine Liste, bleibt sie beim Schreiben unveraendert (wie Eigenschaften an einem Array).
+    pub list: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+/// Liest kanonischen Text; alles ausser Objekten ergibt ein leeres `Obj`.
+pub fn Obj.parse(raw: [u8]) -> Obj {
+    let o = Obj {}
+    if is_list(raw) { o.list = of(raw) }
+    if raw.is_empty() || raw[0] != '{' { return o }
+    let c = std.json.Cursor.new(raw)
+    try {
+        while c.next_field()? is .Some(f) {
+            o.keys.push(of(f.key_raw))
+            o.vals.push(of(f.value.raw()?))
+        }
+    } catch { std.json.Bad { .. } => () }
+    o
+}
+priv fn Obj.slot(o: Obj, key: str) -> u64 {
+    for i in 0..o.keys.len() { if eq(o.keys[i], key) { return i } }
+    o.keys.len()
+}
+/// Kanonischer Wert von `key`, leer wenn es ihn nicht gibt.
+pub fn Obj.get(o: Obj, key: str) -> [u8] {
+    let i = o.slot(key)
+    if i < o.vals.len() { o.vals[i].view_of() } else { "" }
+}
+pub fn Obj.set(mut o: Obj, key: str, move value: std.bytes.Bytes) {
+    let i = o.slot(key)
+    if i < o.vals.len() { o.vals[i] = move value } else {
+        o.keys.push(of(key))
+        o.vals.push(move value)
+    }
+}
+pub fn Obj.set_raw(mut o: Obj, key: str, value: str) { o.set(key, of(value)) }
+pub fn Obj.set_num(mut o: Obj, key: str, v: f64) {
+    let t = std.bytes.Bytes.new()
+    if std.f64.is_finite(v) { put_num(mut t, v) } else { t.push_str("null") }
+    o.set(key, move t)
+}
+pub fn Obj.set_bool(mut o: Obj, key: str, v: bool) { o.set_raw(key, if v { "true" } else { "false" }) }
+pub fn Obj.set_text(mut o: Obj, key: str, v: [u8]) {
+    let t = std.bytes.Bytes.with_capacity(v.len() + 2)
+    put_text(mut t, v)
+    o.set(key, move t)
+}
+/// Leerer Text wird `null`.
+pub fn Obj.set_text_or_null(mut o: Obj, key: str, v: [u8]) {
+    if v.is_empty() { o.set_raw(key, "null") } else { o.set_text(key, v) }
+}
+
+/// `{ ...liste }`: aus den Elementen werden Felder "0", "1", ...
+pub fn Obj.spread_list(mut o: Obj) {
+    let items = elements(o.list)
+    o.list = std.bytes.Bytes.new()
+    for i in 0..items.len() { o.set("$i", items[i].clone()) }
+}
+
+pub fn Obj.put(o: Obj, mut out: std.bytes.Bytes) {
+    if !o.list.is_empty() { out.push_bytes(o.list); return }
+    let nums: Vec<(u64, u64)> = []
+    let rest: Vec<u64> = []
+    for i in 0..o.keys.len() { if index_key(o.keys[i]) is .Some(v) { nums.push((v, i)) } else { rest.push(i) } }
+    nums.sort_by { a, b => a.0.cmp(b.0) }
+    let order: Vec<u64> = []
+    for x in nums { order.push(x.1) }
+    order.append_copy(rest)
+    out.push_byte('{')
+    let first = true
+    for i in order {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_byte('"')
+        out.push_bytes(o.keys[i])
+        out.push_str("\":")
+        out.push_bytes(o.vals[i])
+    }
+    out.push_byte('}')
+}
+pub fn Obj.json(o: Obj) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    o.put(mut out)
+    out
+}
+pub fn list_json(items: Vec<std.bytes.Bytes>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for i in 0..items.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_bytes(items[i])
+    }
+    out.push_byte(']')
+    out
+}
+
+priv fn num_text(x: f64) -> str {
+    let b = std.bytes.Bytes.new()
+    put_num(mut b, x)
+    b.to_str() ?? ""
+}
+priv fn canon_text(s: str) -> str {
+    match canonical(s) { .Some(b) => b.to_str() ?? "?", .None => "!" }
+}
+
+test "Zahlen wie in JavaScript" {
+    assert num_text(0.1) == "0.1" && num_text(100.0) == "100" && num_text(-0.0) == "0"
+    assert num_text(1e21) == "1e+21" && num_text(1e20) == "100000000000000000000"
+    assert num_text(0.000001) == "0.000001" && num_text(1.5e-7) == "1.5e-7" && num_text(-123.456) == "-123.456"
+    assert num_text(5e-324) == "5e-324" && num_text(1.7976931348623157e308) == "1.7976931348623157e+308"
+    assert parse_num(" 12 ") == 12.0 && parse_num("0x1F") == 31.0 && parse_num(".5") == 0.5 && parse_num("5.") == 5.0
+    assert std.f64.is_nan(parse_num("1a")) && std.f64.is_nan(parse_num("1e")) && std.f64.is_nan(parse_num(".")) && parse_num("") == 0.0
+    assert round(2.5) == 3.0 && round(-2.5) == -2.0 && round(0.49999999999999994) == 0.0
+}
+
+test "JSON wie JSON.stringify(JSON.parse(x))" {
+    assert canon_text(r#" { "b" : 1.0 , "a" : [ 1e3, -0, 0.10, 1E400 ], "b" : 2 } "#) == r#"{"b":2,"a":[1000,0,0.1,null]}"#
+    assert canon_text(r#"{"x":1,"10":2,"9":3,"01":4}"#) == r#"{"9":3,"10":2,"x":1,"01":4}"#
+    assert canon_text(r#""\/\u00e4\ud83d\ude00\ud83d\u001f\u000a\u2028""#) == "\"/ä😀\\ud83d\\u001f\\n\u{2028}\""
+    assert canon_text("[1,]") == "!" && canon_text("1 2") == "!" && canon_text("") == "!"
+    assert canon_text(r#"{"a":1,"b":1,"c":1,"d":1,"e":1,"f":1,"g":1,"h":1,"i":1,"j":1,"k":1,"l":1,"m":1,"b":2,"3":0}"#) == r#"{"3":0,"a":1,"b":2,"c":1,"d":1,"e":1,"f":1,"g":1,"h":1,"i":1,"j":1,"k":1,"l":1,"m":1}"#
+}
+
+test "Texte in UTF-16-Zaehlung" {
+    assert len16("a😀ä") == 4
+    let half = slice16("a😀b", 0, 2)
+    assert half.len() == 4 && to_str(half) == "a\u{fffd}"
+    let j = std.bytes.Bytes.new()
+    put_text(mut j, slice16("a😀b", 2, 9))
+    assert j.to_str()? == "\"\\ude00b\""
+    assert lower("ÄSS İ ΟΔΟΣ Σ").to_str()? == "äss i\u{307} οδος σ"
+    assert trim("\u{a0} x \u{feff}\n").len() == 1 && squeeze("a \n\u{2003}b").to_str()? == "a b"
+    assert (iso(0) ?? "") == "1970-01-01T00:00:00.000Z" && (iso(-1) ?? "") == "1969-12-31T23:59:59.999Z"
+    assert (iso(253_402_300_800_000) ?? "") == "+010000-01-01T00:00:00.000Z" && iso(8_640_000_000_000_001) is .None
+}
+
+test "String() und Number() auf JSON-Werten" {
+    assert text("[1,[2,null],{\"a\":1}]").to_str()? == "1,2,,[object Object]"
+    assert number("[5]") == 5.0 && number("null") == 0.0 && std.f64.is_nan(number("")) && std.f64.is_nan(number("{}"))
+    assert !truthy("0") && !truthy("\"\"") && truthy("[]") && truthy("\"0\"")
+}

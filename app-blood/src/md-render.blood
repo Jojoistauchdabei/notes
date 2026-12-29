@@ -1,0 +1,315 @@
+/// Markdown-Editor: alles vor und nach dem CommonMark-Parser, Verhalten wie `js/md-render.js`.
+/// Parser (markdown-wasm) und Sanitizer (DOM) ruft die Huelle dazwischen auf.
+namespace federapp.md_render
+
+/// Gesicherter Code; im Text steht dafuer U+E000 Nummer U+E001.
+@derive(std.Json)
+pub struct Code { pub block: bool, pub lang: str, pub code: str }
+@derive(std.Json)
+pub struct Prepared { pub text: str, pub blocks: Vec<Code> }
+
+priv fn esc(s: str) -> str { federapp.markdown.escape(s) }
+
+// ---------- Stufe 1: Quelle -> Parser-Eingabe ----------
+
+priv fn hold(mut blocks: Vec<Code>, move c: Code) -> str {
+    blocks.push(move c)
+    "\u{E000}${blocks.len()}\u{E001}"
+}
+
+/// Zitat-Pfeile und Listenzeichen vor dem Inhalt einer Zeile stehen am Anfang der drei Muster.
+priv const FENCE_OPEN: federapp.rx.Re = federapp.rx.compile("^((?:[ \\t]*(?:>|(?:[-*+]|\\d{1,9}[.)])(?=[ \\t])))*[ \\t]*)(`{3,}(?=[^`]*$)|~{3,})(.*)$", "")
+priv const TABLE_ROW: federapp.rx.Re = federapp.rx.compile("^(?:[ \\t]*(?:>|(?:[-*+]|\\d{1,9}[.)])(?=[ \\t])))*[ \\t]*\\|", "")
+priv const HALF_TASK: federapp.rx.Re = federapp.rx.compile("^((?:[ \\t]*(?:>|(?:[-*+]|\\d{1,9}[.)])(?=[ \\t])))*[ \\t]*(?:[-*+]|\\d{1,9}[.)])[ \\t]+)\\[/\\][ \\t]*", "gm")
+
+/// Rahmen einer Codezeile abziehen; `.None` = die Zeile gehoert nicht mehr zum Block.
+priv fn strip_container(line: str, cont: str, strict: bool) -> Option<str> {
+    let at: u64 = 0
+    let last = cont.len()
+    for i in 0..cont.len() { if cont.byte(i) == '>' { last = i } }
+    for i in 0..cont.len() {
+        if cont.byte(i) == '>' {
+            let k = at
+            while k < line.len() && (line.byte(k) == ' ' || line.byte(k) == 9) { k += 1 }
+            if k >= line.len() || line.byte(k) != '>' { return .None }
+            at = k + 1
+        } else if at < line.len() && (line.byte(at) == ' ' || line.byte(at) == 9) { at += 1 } else if strict && (last == cont.len() || last < i) && !(i > 0 && cont.byte(i - 1) == '>') && !federapp.text.trim(line[at..line.len()].clone()).is_empty() { return .None }
+    }
+    .Some(line[at..line.len()].clone())
+}
+
+/// Escapes und unpaarige Backticks liest das Muster mit, damit sie keinen Code eroeffnen.
+priv const TICKS: federapp.rx.Re = federapp.rx.compile("\\\\.|(`+)(?!`)([^`]|[^`].*?[^`])\\1(?!`)|`+", "g")
+priv const PADDED: federapp.rx.Re = federapp.rx.compile("^ (?:`.*|.*`) $", "")
+
+priv fn protect_inline(line: str, mut blocks: Vec<Code>) -> str {
+    if !line.contains("`") { return line.clone() }
+    let row = TABLE_ROW.test(line)
+    TICKS.replace_with(line, { m =>
+        if !m.has(1) { return m.text(line, 0) }
+        let code = m.text(line, 2)
+        if PADDED.test(code) { code = code[1..code.len() - 1].clone() }
+        if row { code = code.replace("\\|", "|") }
+        hold(mut blocks, Code { block: false, lang: "", code })
+    })
+}
+
+/// Bis zu drei Leerzeichen, mindestens `n` Zaunzeichen, sonst nur Leerraum.
+priv fn closes(line: str, sign: u8, n: u64) -> bool {
+    let i: u64 = 0
+    while i < line.len() && i < 3 && line.byte(i) == ' ' { i += 1 }
+    let from = i
+    while i < line.len() && line.byte(i) == sign { i += 1 }
+    if i - from < n { return false }
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == 9) { i += 1 }
+    i == line.len()
+}
+
+priv fn blank_marks(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() { out.push(if s.byte(i) == '>' { ">" } else if s.byte(i) == 9 { "\t" } else { " " }) }
+    out
+}
+
+/// Der Zaun bleibt stehen, damit der Parser den Block der richtigen Liste zuordnet.
+priv fn protect_code(text: str, mut blocks: Vec<Code>) -> str {
+    let lines = text.split("\n")
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        i += 1
+        let found = if line.contains("```") || line.contains("~~~") { FENCE_OPEN.find(line, 0) } else { Option<federapp.rx.Match>.None }
+        let .Some(m) = found else { out.push(protect_inline(line, mut blocks)); continue }
+        let lead = m.text(line, 1)
+        let cont = blank_marks(lead)
+        let fence = m.text(line, 2)
+        let body: Vec<str> = []
+        while i < lines.len() {
+            let .Some(l) = strip_container(lines[i], cont, cont != lead) else { break }
+            i += 1
+            if closes(l, fence.byte(0), fence.len()) { break }
+            body.push(l)
+        }
+        let info = federapp.text.trim(m.text(line, 3))
+        let end: u64 = 0
+        while end < info.len() && federapp.text.space(info, end) == 0 { end += federapp.text.width(info.byte(end)) }
+        let held = hold(mut blocks, Code { block: true, lang: info[0..end].clone(), code: std.text.join(body, "\n") })
+        out.push(line)
+        out.push("$cont$held")
+        out.push("$cont$fence")
+    }
+    std.text.join(out, "\n")
+}
+
+priv const EMBED: federapp.rx.Re = federapp.rx.compile("!\\[\\[([^\\[\\]\\n]+?)\\]\\]", "g")
+priv const WIKI: federapp.rx.Re = federapp.rx.compile("\\[\\[([^\\[\\]\\n]+?)\\]\\]", "g")
+priv const MARK: federapp.rx.Re = federapp.rx.compile("==(?=\\S)([^\\n]*?\\S)==", "g")
+priv const COMMENT: federapp.rx.Re = federapp.rx.compile("%%([^\\n]*?)%%", "g")
+priv const IMAGE_FILE: federapp.rx.Re = federapp.rx.compile("\\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)$", "i")
+
+/// `Ziel|Rest`; in Tabellen steht der Strich als `\|`.
+priv fn target(inner: str) -> (str, str) {
+    let t = inner.replace("\\|", "|")
+    let p = t.find("|") ?? return (federapp.text.trim(t), "")
+    (federapp.text.trim(t[0..p].clone()), federapp.text.trim(t[p + 1..t.len()].clone()))
+}
+
+pub fn small_number(s: str) -> bool {
+    if s.is_empty() || s.len() > 4 { return false }
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    true
+}
+
+pub fn prepare(src: str) -> Prepared {
+    let blocks: Vec<Code> = []
+    let t = protect_code(federapp.markdown.newlines(src), mut blocks)
+    if t.contains("[[") {
+        // Einbettungen zuerst, sonst nimmt der Wikilink ihre Klammern mit.
+        t = EMBED.replace_with(t, { m =>
+            let (to, size) = target(m.text(t, 1))
+            if to.is_empty() { return m.text(t, 0) }
+            let e = esc(to)
+            if !IMAGE_FILE.test(to) { return "<a class=\"md-embed\" href=\"#wl:$e\">$e</a>" }
+            let w = if small_number(size) { " width=\"$size\"" } else { "" }
+            "<img class=\"md-embed\" src=\"$e\" alt=\"$e\"$w>"
+        })
+        t = WIKI.replace_with(t, { m =>
+            let (to, alias) = target(m.text(t, 1))
+            if to.is_empty() { return m.text(t, 0) }
+            "<a class=\"wikilink\" href=\"#wl:${esc(to)}\">${esc(if alias.is_empty() { to } else { alias })}</a>"
+        })
+    }
+    if t.contains("==") { t = MARK.replace_with(t, { m => "<mark>${esc(m.text(t, 1))}</mark>" }) }
+    if t.contains("%%") { t = COMMENT.replace_with(t, { m => "<span class=\"md-comment\">${esc(m.text(t, 1))}</span>" }) }
+    if t.contains("[/]") { t = HALF_TASK.replace(t, "$1[ ] <span class=\"md-half\"></span>") }
+    Prepared { text: t, blocks }
+}
+
+// ---------- Stufe 3: Nachbearbeitung ----------
+
+priv const ALT_ANCHOR: federapp.rx.Re = federapp.rx.compile("alt=\"<a id=\"[^\"]*\" class=\"anchor\"[^>]*><\\/a>", "g")
+priv const LINK_TAG: federapp.rx.Re = federapp.rx.compile("<a\\b[^>]*>|<\\/(?:a|p|li|h[1-6]|t[dh])>", "g")
+
+/// Verschachtelte Links kennt HTML nicht: nur der aeussere bleibt.
+priv fn flatten_links(html: str) -> str {
+    let open: Vec<bool> = []
+    LINK_TAG.replace_with(html, { m =>
+        let tag = m.text(html, 0)
+        if tag == "</a>" { return if (open.pop() ?? false) { "" } else { tag } }
+        if tag.byte(1) == '/' { open.clear(); return tag }
+        let nested = !open.is_empty()
+        open.push(nested)
+        if nested { "" } else { tag }
+    })
+}
+
+priv fn marker(t: str) -> str { "<span class=\"md-marker\">$t</span>" }
+
+priv const HELD_PRE: federapp.rx.Re = federapp.rx.compile("<pre><code[^>]*>\\uE000(\\d+)\\uE001\\s*<\\/code><\\/pre>", "g")
+priv const HELD: federapp.rx.Re = federapp.rx.compile("\\uE000(\\d+)\\uE001", "g")
+
+/// Stelle in `blocks`; Fremdes liegt dahinter.
+priv fn held(digits: str, n: u64) -> u64 {
+    let k = std.num.parse_u64(digits) ?? 0
+    if k == 0 || k > n { n } else { k - 1 }
+}
+
+priv fn restore_code(html: str, blocks: Vec<Code>, markers: bool) -> str {
+    if !html.contains("\u{E000}") { return html.clone() }
+    let t = HELD_PRE.replace_with(html, { m =>
+        let k = held(m.text(html, 1), blocks.len())
+        if k == blocks.len() { return "" }
+        let lang = esc(blocks[k].lang)
+        let open = if markers { marker("```$lang") } else { "```$lang" }
+        let end = if markers { marker("```") } else { "```" }
+        let kind = if lang.is_empty() { "" } else { " class=\"language-$lang\"" }
+        "<pre>$open\n<code$kind>${esc(blocks[k].code)}\n</code>$end</pre>"
+    })
+    HELD.replace_with(t, { m =>
+        let k = held(m.text(t, 1), blocks.len())
+        if k == blocks.len() { "" } else if blocks[k].block { esc(blocks[k].code) } else { "<code>${esc(blocks[k].code)}</code>" }
+    })
+}
+
+priv const CALLOUT: federapp.rx.Re = federapp.rx.compile("^\\s*<p>\\s*\\[!([a-zA-Z][\\w-]*)\\]([-+]?)[ \\t]*([^\\n]*?)(\\n|<\\/p>)", "")
+priv const SINGLE: federapp.rx.Re = federapp.rx.compile("^<p>((?:(?!<\\/?p>)[\\s\\S])*)<\\/p>$", "")
+
+pub fn callout_type(name: str) -> str {
+    let low = std.text.ascii_lower_str(name)
+    match low { "note" | "tip" | "warning" | "caution" | "danger" | "info" | "example" | "quote" => low, _ => "note" }
+}
+
+/// Tiefer verschachtelte Zitate bleiben, wie sie sind: der WASM-Stapel ist endlich, und ein
+/// Ueberlauf wuerde die ganze Instanz beenden.
+priv const DEEPEST: u64 = 200
+
+/// `> [!note] Titel` ist im HTML nur ein Blockquote.
+priv fn callouts(html: str, depth: u64) -> str {
+    if depth > DEEPEST { return html.clone() }
+    let out: str = ""
+    let pos: u64 = 0
+    loop {
+        let start = html.find_from("<blockquote>", pos) ?? break
+        let from = start + 12
+        let .Some((end, next)) = federapp.md_serialize.find_closing(html, from, "blockquote") else { break }
+        let inner = html[from..end].clone()
+        out.push(html[pos..start])
+        pos = next
+        let .Some(m) = CALLOUT.find(inner, 0) else {
+            out.push("<blockquote>${callouts(inner, depth + 1)}</blockquote>")
+            continue
+        }
+        let kind = callout_type(m.text(inner, 1))
+        let sign = m.text(inner, 2)
+        let fold = if sign == "-" { "closed" } else if sign == "+" { "open" } else { "" }
+        let rest = "${if m.text(inner, 4) == "\n" { "<p>" } else { "" }}${inner[m.end()..inner.len()]}"
+        let body = federapp.text.trim(callouts(rest, depth + 1))
+        if SINGLE.find(body, 0) is .Some(s) { body = s.text(body, 1) }
+        let title = m.text(inner, 3)
+        out.push("<div class=\"md-callout md-callout-$kind\" data-fold=\"$fold\"><div class=\"md-callout-title\">${if title.is_empty() { kind } else { title }}</div>")
+        if !body.is_empty() { out.push("<div class=\"md-callout-body\">$body</div>") }
+        out.push("</div>")
+    }
+    out.push(html[pos..html.len()])
+    out
+}
+
+/// `parsed` = false: der Parser war nicht bereit, dann gilt `source`.
+@derive(std.Json)
+pub struct Finish { pub parsed: bool, pub html: str, pub source: str, pub blocks: Vec<Code>, pub markers: bool }
+
+pub fn finish(q: Finish) -> str {
+    let html = if q.parsed { flatten_links(ALT_ANCHOR.replace(q.html, "alt=\"")) } else { "<p>${esc(federapp.markdown.newlines(q.source))}</p>" }
+    callouts(restore_code(html, q.blocks, q.markers), 0)
+}
+
+priv const LOOSE_AMP: federapp.rx.Re = federapp.rx.compile("&(?!(?:[a-zA-Z][a-zA-Z0-9]*|#\\d+|#x[0-9a-fA-F]+);)", "g")
+/// Ohne Sanitizer: lieber Quelltext zeigen als rohes HTML ausliefern.
+pub fn harden(html: str) -> str { LOOSE_AMP.replace(html, "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+// ---------- Marker fuer die Live-Ansicht ----------
+
+priv const ANCHOR: federapp.rx.Re = federapp.rx.compile("<a\\b[^>]*class=\"[^\"]*\\banchor\\b[^\"]*\"[^>]*>\\s*<\\/a>", "g")
+priv const PRE: federapp.rx.Re = federapp.rx.compile("<pre>[\\s\\S]*?<\\/pre>", "g")
+priv const H_OPEN: federapp.rx.Re = federapp.rx.compile("<h([1-6])>", "g")
+priv const HEADING: federapp.rx.Re = federapp.rx.compile("<h([1-6])([^>]*)>([\\s\\S]*?)<\\/h\\1>", "g")
+priv const HAS_ID: federapp.rx.Re = federapp.rx.compile("\\sid=\"", "")
+priv const SIGN_TAG: federapp.rx.Re = federapp.rx.compile("<(\\/?)(?:(b|strong)|(em|i)|(del|s|strike)|(mark)|(code)|(blockquote)|(hr))>", "g")
+priv const INPUT: federapp.rx.Re = federapp.rx.compile("<input\\b([^>]*)>", "g")
+priv const DISABLED: federapp.rx.Re = federapp.rx.compile("\\s*disabled(=\"[^\"]*\")?", "g")
+priv const WIKI_OPEN: federapp.rx.Re = federapp.rx.compile("<a class=\"wikilink\"([^>]*)>", "g")
+priv const WIKI_ALL: federapp.rx.Re = federapp.rx.compile("<a class=\"wikilink\"[^>]*>[\\s\\S]*?<\\/a>", "g")
+
+priv fn mark_segment(seg: str) -> str {
+    if !seg.contains("<") { return seg.clone() }
+    let t = H_OPEN.replace_with(seg, { m => "${m.text(seg, 0)}${marker("${"######"[0..std.num.parse_u64(m.text(seg, 1)) ?? 1]} ")}" })
+    t = HEADING.replace_with(t, { m =>
+        let level = m.text(t, 1)
+        let attrs = m.text(t, 2)
+        if HAS_ID.test(attrs) { return m.text(t, 0) }
+        let inner = m.text(t, 3)
+        let id = federapp.md_text.slug(federapp.md_text.plain(federapp.text.drop_tags(inner, "")))
+        "<h$level id=\"h-$id\"$attrs>$inner</h$level>"
+    })
+    t = SIGN_TAG.replace_with(t, { m =>
+        let tag = m.text(t, 0)
+        let close = m.to(1) > m.from(1)
+        // Zitat und Trennlinie tragen ihr Zeichen hinter dem oeffnenden Tag.
+        if m.has(7) || m.has(8) { return if close { tag } else { "$tag${marker(if m.has(7) { "&gt; " } else { "---" })}" } }
+        let sign = marker(if m.has(2) { "**" } else if m.has(3) { "*" } else if m.has(4) { "~~" } else if m.has(5) { "==" } else { "`" })
+        if close { "$tag$sign" } else { "$sign$tag" }
+    })
+    // Kaestchen sperrt der Sanitizer, im Editor sollen sie klickbar sein.
+    t = INPUT.replace_with(t, { m =>
+        let attrs = m.text(t, 1)
+        if !attrs.contains("type=\"checkbox\"") { return m.text(t, 0) }
+        "<input${DISABLED.replace(attrs, "")} class=\"md-check\" contenteditable=\"false\">"
+    })
+    if !t.contains("<a class=\"wikilink\"") { return t }
+    t = WIKI_OPEN.replace_with(t, { m => "${marker("[[")}${m.text(t, 0)}" })
+    WIKI_ALL.replace_with(t, { m => "${m.text(t, 0)}${marker("]]")}" })
+}
+
+/// Marker einhaengen und fuer Eingaben sperren; laeuft nach dem Sanitizer, der
+/// `contenteditable` entfernen wuerde.
+pub fn editable(html: str) -> str {
+    let t = ANCHOR.replace(html, "")
+    let out: str = ""
+    let pos: u64 = 0
+    PRE.each(t) { m =>
+        out.push(mark_segment(t[pos..m.start()].clone()))
+        out.push(t[m.start()..m.end()])
+        pos = m.end()
+    }
+    out.push(mark_segment(t[pos..t.len()].clone()))
+    out.replace("<span class=\"md-marker\">", "<span class=\"md-marker\" contenteditable=\"false\">").replace("<span class=\"md-comment\">", "<span class=\"md-comment\" contenteditable=\"false\">")
+}
+
+test "Vorbereiten und Marker" {
+    let p = prepare("- [/] halb\n> ```js\n> a `b`\n> ```\n==x== [[A\\|B]] `c`")
+    assert p.blocks.len() == 2 && p.blocks[0].code == "a `b`" && p.blocks[0].lang == "js"
+    assert p.text.starts_with("- [ ] <span class=\"md-half\"></span>halb\n> ```js\n> \u{E000}1\u{E001}")
+    assert callouts("<blockquote>\n<p>[!tip]- T\nx</p>\n</blockquote>", 0) == "<div class=\"md-callout md-callout-tip\" data-fold=\"closed\"><div class=\"md-callout-title\">T</div><div class=\"md-callout-body\">x</div></div>"
+    assert editable("<h2>ä</h2>").starts_with("<h2 id=\"h-ä\">")
+}

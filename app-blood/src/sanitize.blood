@@ -1,0 +1,189 @@
+/// Sicherheitsfilter fuer HTML aus Notizen: alle Entscheidungen von `js/sanitize.js`.
+/// Den DOM-Baum liest und veraendert die Huelle; erlaubt ist nur, was hier steht.
+namespace federapp.sanitize
+
+/// Die Vorlage schlaegt in JS-Objekten nach und findet dort auch geerbte Namen. Fuer gleiche
+/// Entscheidungen stehen sie hier ausdruecklich.
+priv fn inherited(n: str) -> bool { n == "constructor" || n == "__proto__" }
+
+priv fn allowed(n: str) -> bool {
+    match n {
+        "a" | "b" | "big" | "blockquote" | "br" | "code" | "del" | "details" | "div" | "em" | "font" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr" | "i" | "img" | "input" | "ins" | "li" | "mark" | "ol" | "p" | "pre" | "s" | "small" | "span" | "strike" | "strong" | "sub" | "summary" | "sup" | "table" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" | "u" | "ul" => true,
+        _ => inherited(n),
+    }
+}
+
+priv fn dropped(n: str) -> bool {
+    match n {
+        "script" | "style" | "iframe" | "frame" | "frameset" | "object" | "embed" | "applet" | "link" | "meta" | "base" | "form" | "svg" | "math" | "template" | "noscript" | "title" | "head" | "html" | "body" | "portal" | "audio" | "video" | "source" | "track" | "canvas" | "marquee" | "dialog" | "slot" => true,
+        _ => inherited(n),
+    }
+}
+
+priv fn allowed_attr(tag: str, n: str) -> bool {
+    if n.starts_with("on") { return false }
+    match n {
+        "class" | "title" | "style" | "dir" | "lang" | "data-fold" | "data-marker" | "data-lang" => return true,
+        _ => {},
+    }
+    if n.starts_with("data-") { return false }
+    if inherited(n) { return true }
+    match tag {
+        "a" => n == "href" || n == "target" || n == "rel",
+        "img" => n == "src" || n == "alt" || n == "width" || n == "height" || n == "loading",
+        "input" => n == "type" || n == "checked" || n == "disabled",
+        "font" => n == "color" || n == "face" || n == "size",
+        "td" | "th" => n == "colspan" || n == "rowspan",
+        "ol" => n == "start" || n == "type",
+        "li" => n == "value",
+        _ => false,
+    }
+}
+
+pub fn is_allowed_tag(name: str) -> bool { allowed(federapp.text.lower_js(name)) }
+pub fn is_drop_tag(name: str) -> bool { dropped(federapp.text.lower_js(name)) }
+pub fn is_allowed_attr(tag: str, name: str) -> bool { allowed_attr(tag, federapp.text.lower_js(name)) }
+
+priv const NOISE: federapp.rx.Re = federapp.rx.compile("[\\u0000-\\u0020\\u007f\\u00a0\\u2028\\u2029\\ufeff]", "g")
+priv const SCHEME: federapp.rx.Re = federapp.rx.compile("^([a-z][a-z0-9+.-]*):", "i")
+priv const DATA_IMAGE: federapp.rx.Re = federapp.rx.compile("^data:image\\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon)[;,]", "i")
+
+/// Darf die Adresse unveraendert stehen bleiben?
+pub fn safe_url(raw: str, image: bool) -> bool {
+    if raw.is_empty() { return false }
+    let probe = NOISE.replace(raw, "")
+    if probe.starts_with("#") { return true }
+    let .Some(m) = SCHEME.find(probe, 0) else { return true }
+    match std.text.ascii_lower_str(m.text(probe, 1)) {
+        "http" | "https" | "mailto" | "tel" | "blob" | "ftp" => true,
+        _ => image && DATA_IMAGE.test(probe),
+    }
+}
+
+priv fn style_prop(n: str) -> bool {
+    match n {
+        "color" | "background-color" | "font-size" | "font-family" | "font-style" | "font-weight" | "text-align" | "text-decoration" | "text-decoration-line" | "line-height" | "margin-left" | "margin-right" | "text-indent" | "letter-spacing" => true,
+        _ => inherited(n),
+    }
+}
+priv const STYLE_OK: federapp.rx.Re = federapp.rx.compile("^[A-Za-z0-9#%.,()'\" -]+$", "")
+priv const STYLE_BAD: federapp.rx.Re = federapp.rx.compile("(?:url\\(|expression\\(|javascript:|@import|\\\\)", "i")
+
+pub fn clean_style(value: str) -> str {
+    let out: Vec<str> = []
+    for part in value.split(";") {
+        let ix = part.find(":") ?? continue
+        let prop = federapp.text.lower_js(federapp.text.trim(part[0..ix].clone()))
+        let val = federapp.text.trim(part[ix + 1..part.len()].clone())
+        if !style_prop(prop) || val.is_empty() || STYLE_BAD.test(val) || !STYLE_OK.test(val) { continue }
+        out.push("$prop:$val")
+        if out.len() >= 12 { break }
+    }
+    std.text.join(out, ";")
+}
+
+priv const CLASS_OK: federapp.rx.Re = federapp.rx.compile("^[A-Za-z0-9_ -]+$", "")
+pub fn class_ok(value: str) -> bool { CLASS_OK.test(value) }
+
+// ---------- Elemente ----------
+
+@derive(std.Json)
+pub struct Attr { pub n: str, pub v: str }
+@derive(std.Json)
+pub struct Element { pub tag: str, pub attrs: Vec<Attr> }
+
+/// Was mit dem Element `at` geschieht: "drop" (samt Inhalt), "unwrap" oder "edit".
+/// Unveraenderte Elemente kommen nicht vor.
+@derive(std.Json)
+pub struct Verdict { pub at: u64, pub act: str, pub remove: Vec<str>, pub set: Vec<Attr> }
+
+priv const REL: str = "noopener noreferrer nofollow"
+
+priv fn short_number(v: str) -> bool {
+    if v.is_empty() || v.len() > 5 { return false }
+    for i in 0..v.len() { if !std.text.is_ascii_digit(v.byte(i)) { return false } }
+    true
+}
+
+priv fn judge(e: Element, at: u64) -> Verdict {
+    let tag = federapp.text.lower_js(e.tag)
+    let out = Verdict { at, act: "edit", remove: [], set: [] }
+    if dropped(tag) { out.act = "drop"; return out }
+    if !allowed(tag) { out.act = "unwrap"; return out }
+    if tag == "input" {
+        let kind: str = ""
+        for a in e.attrs { if a.n == "type" { kind = federapp.text.lower_js(a.v); break } }
+        if kind != "checkbox" { out.act = "drop"; return out }
+    }
+    let blank = false
+    for a in e.attrs {
+        let n = federapp.text.lower_js(a.n)
+        if !allowed_attr(tag, n) { out.remove.push(a.n.clone()); continue }
+        match n {
+            "style" => {
+                let v = clean_style(a.v)
+                if v.is_empty() { out.remove.push(n) } else if v != a.v { out.set.push(Attr { n, v }) }
+            },
+            "class" => { if !class_ok(a.v) { out.remove.push(n) } },
+            "href" | "src" | "constructor" | "__proto__" => { if !safe_url(a.v, n == "src" && tag == "img") { out.remove.push(n) } },
+            "width" | "height" | "colspan" | "rowspan" | "start" | "value" | "size" => {
+                let v = federapp.text.trim(a.v)
+                if !short_number(v) { out.remove.push(n) } else if v != a.v { out.set.push(Attr { n, v }) }
+            },
+            "target" => {
+                blank = a.v == "_blank"
+                out.set.push(Attr { n, v: if blank { "_blank" } else { "_self" } })
+            },
+            "rel" => out.set.push(Attr { n, v: REL }),
+            _ => {},
+        }
+    }
+    if tag == "input" { out.set.push(Attr { n: "disabled", v: "disabled" }) }
+    if tag == "a" && blank { out.set.push(Attr { n: "rel", v: REL }) }
+    out
+}
+
+pub fn judge_all(list: Vec<Element>) -> Vec<Verdict> {
+    let out: Vec<Verdict> = []
+    for i in 0..list.len() {
+        let v = judge(list[i], i)
+        if v.act != "edit" || !v.remove.is_empty() || !v.set.is_empty() { out.push(v) }
+    }
+    out
+}
+
+// ---------- Ohne DOM ----------
+
+priv const DROP_ALL: federapp.rx.Re = federapp.rx.compile("<\\s*(script|style|iframe|object|embed|form|svg|math|link|meta|base|template|noscript)\\b[\\s\\S]*?(?:<\\/\\s*\\1\\s*>|$)", "gi")
+priv const ANY_TAG: federapp.rx.Re = federapp.rx.compile("<\\/?[a-z][^>]*>", "gi")
+priv const NAME: federapp.rx.Re = federapp.rx.compile("^<\\s*\\/?\\s*([a-z0-9-]+)", "i")
+priv const INPUT: federapp.rx.Re = federapp.rx.compile("^<\\s*input\\b", "i")
+priv const IS_CHECKBOX: federapp.rx.Re = federapp.rx.compile("type\\s*=\\s*[\"']?checkbox", "i")
+priv const HANDLER: federapp.rx.Re = federapp.rx.compile("\\son[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "gi")
+priv const URL_ATTR: federapp.rx.Re = federapp.rx.compile("\\s(href|src)\\s*=\\s*(\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", "gi")
+
+/// Textfilter fuer Umgebungen ohne `DOMParser`.
+pub fn fallback(src: str) -> str {
+    let t = DROP_ALL.replace(src, "")
+    ANY_TAG.replace_with(t, { m =>
+        let tag = m.text(t, 0)
+        let name = match NAME.find(tag, 0) { .Some(k) => std.text.ascii_lower_str(k.text(tag, 1)), .None => "" }
+        if dropped(name) || !allowed(name) { return "" }
+        if tag.byte(1) == '/' { return "</$name>" }
+        if INPUT.test(tag) && !IS_CHECKBOX.test(tag) { return "" }
+        let kept = HANDLER.replace(tag, "")
+        URL_ATTR.replace_with(kept, { a =>
+            let attr = std.text.ascii_lower_str(a.text(kept, 1))
+            let v = a.text(kept, if a.has(3) { 3 } else if a.has(4) { 4 } else { 5 })
+            if safe_url(v, attr == "src") { " $attr=\"${v.replace("\"", "&quot;")}\"" } else { "" }
+        })
+    })
+}
+
+test "Filter" {
+    assert !safe_url("java\tscript:x", false) && safe_url("/a:b", false) && !safe_url("data:text/html,x", true) && safe_url("data:image/png;base64,A", true)
+    assert clean_style("color: red; position:fixed; background-color:url(x)") == "color:red"
+    assert fallback("<a href='javascript:x' onclick=\"y\">k</a><script>z</script><b>f") == "<a>k</a><b>f"
+    let v = judge_all([Element { tag: "A", attrs: [Attr { n: "href", v: "javascript:x" }, Attr { n: "onclick", v: "y" }] }, Element { tag: "B", attrs: [] }, Element { tag: "svg", attrs: [] }])
+    assert v.len() == 2 && v[0].remove == ["href", "onclick"] && v[1].act == "drop"
+}

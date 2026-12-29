@@ -88,11 +88,25 @@
       }
     }
 
+    // Aenderungen koennen selbst Ereignisse ausloesen (blur beim Entfernen eines
+    // Felds). Die warten, bis das DOM wieder zum gemerkten Baum passt.
+    let busy = false;
+    const waiting = [];
     function send(msg, data) {
       if (closed) return;
-      const r = JSON.parse(B.callText(STEP, JSON.stringify({ h: id, msg, data: data === undefined ? null : data })));
-      apply(r.ops);
-      for (const fx of r.fx) run(fx);
+      waiting.push([msg, data]);
+      if (busy) return;
+      const todo = [];
+      busy = true;
+      try {
+        while (waiting.length && !closed) {
+          const [m, d] = waiting.shift();
+          const r = JSON.parse(B.callText(STEP, JSON.stringify({ h: id, msg: m, data: d === undefined ? null : d })));
+          apply(r.ops);
+          todo.push(...r.fx);
+        }
+      } finally { busy = false; }
+      for (const fx of todo) run(fx);
     }
     async function run({ run: name_, args, reply }) {
       let data;
@@ -108,6 +122,20 @@
     return { send, close() { if (!closed) { closed = true; B.callText(CLOSE, id); el.replaceChildren(); } } };
   }
 
+  /* Bauteil ohne Ansicht: Zustand und Entscheidungen in Blood, Auftraege fuehrt `perform`
+   * sofort und der Reihe nach aus. Rueckgabe: drive(nachricht, daten). */
+  function automat(name, perform) {
+    let id = null;
+    return function drive(msg, data) {
+      if (id === null) id = B.callText(OPEN, name); // erst jetzt ist das WASM sicher da
+      const r = JSON.parse(B.callText(STEP, JSON.stringify({ h: id, msg, data: data === undefined ? null : data })));
+      for (const { run: what, args, reply } of r.fx) {
+        const result = perform[what](args);
+        if (reply) drive(reply, result);
+      }
+    };
+  }
+
   // Nur einfache Werte: das Ereignis selbst ueberlebt die Grenze nicht.
   function eventData(e, node) {
     const d = { x: e.offsetX, y: e.offsetY, pressure: e.pressure, pointer: e.pointerType, button: e.button, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey };
@@ -119,7 +147,7 @@
     return d;
   }
 
-  const api = { mount, handle(name, fn) { handlers[name] = fn; } };
+  const api = { mount, automat, handle(name, fn) { handlers[name] = fn; } };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FederDom = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

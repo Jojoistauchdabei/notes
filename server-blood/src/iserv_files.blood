@@ -1,0 +1,440 @@
+/// Dateien und Wolke (WebDAV): Listen, Inhalte, Vorschau und Vorschaubilder.
+namespace federwerk.iserv
+
+const MB: u64 = 1_048_576
+
+/// Fertige JSON-Antwort ohne das letzte Feld `cached`.
+pub struct Listing { text: str, cached: bool }
+
+pub fn Listing.json(move l: Listing) -> str {
+    let Listing { text, cached } = move l
+    text.push(if cached { ",\"cached\":true}" } else { ",\"cached\":false}" })
+    text
+}
+
+priv fn recall(key: str) -> Option<Listing> needs { State } {
+    let e = State.hit(key) ?? return .None
+    try { .Some(Listing { text: std.text.from_utf8(e.body)?, cached: true }) } catch { _ => .None }
+}
+priv fn remember(user: str, key: str, epoch: u64, move text: str) -> Listing needs { State } {
+    State.put(user, key, Entry { body: std.bytes.of_str(text) }, epoch)
+    Listing { text, cached: false }
+}
+/// `{area, contentType, content` - `content` ist fertiges JSON.
+priv fn listing_text(area: str, content_type: str, content: str) -> str {
+    "{\"area\":${jstr(area)},\"contentType\":${jstr(content_type)},\"content\":$content"
+}
+
+/// Ordner aus der Anfrage: Base64 oder Klartext.
+priv fn decode_folder(raw: str) -> str fails { federwerk.web.HttpError } {
+    if raw.is_empty() { return "Files" }
+    let decoded = std.text.from_utf8_lossy(unb64(raw))
+    let known = false
+    for root in ["Files", "Groups", "Wolke"] { if decoded == root || (decoded.starts_with("$root/") && !has_newline(decoded)) { known = true } }
+    let folder = if known { decoded } else { raw.clone() }
+    if folder.contains("\0") || folder.starts_with("/") || folder.split("/").contains("..") { fail err(400, "Ungültiger IServ-Ordnerpfad.") }
+    folder
+}
+
+priv fn cloud_origin(c: Conf) -> str needs { federwerk.web.Vars } {
+    let u = parse_url(c.server) catch { _ => return "" }
+    if local_allowed(u.host) { return c.server.clone() }
+    let host = u.host.clone()
+    for p in ["www.", "iserv."] { if host.starts_with(p) { host = host[p.len()..host.len()].clone(); break } }
+    if host.starts_with("cloudfiles.") { "https://$host" } else { "https://cloudfiles.$host" }
+}
+priv fn cloud_auth(c: Conf) -> str { "Basic ${b64("${c.username}:${c.password}")}" }
+priv fn cloud_url(origin: str, c: Conf, segments: Vec<str>) -> str { "$origin/remote.php/dav/files/${enc_uri(c.dav_id)}/${enc_path(segments)}" }
+priv fn cloud_segments(path: str) -> Vec<str> fails { federwerk.web.HttpError } {
+    let parts = path.split("/")
+    let bad = parts[0] != "Wolke"
+    for p in parts { if p == ".." || p == "." || p.contains("\\") || p.contains("\0") { bad = true } }
+    if bad { fail err(400, "Ungültiger Wolke-Pfad.") }
+    let out: Vec<str> = []
+    for i in 1..parts.len() { if !parts[i].is_empty() { out.push(parts[i].clone()) } }
+    out
+}
+
+priv fn identity_key(c: Conf, kind: str) -> str needs { federwerk.native.Sys } {
+    federwerk.crypto.sha256_hex("[${jstr(kind)},${jstr(c.server)},${jstr(c.username)},${jstr(c.cookie)}]")
+}
+
+/// Der Anmeldename ist nicht immer die Kennung in der Wolke.
+priv fn resolve_cloud(mut c: Conf, origin: str) needs { Scope } {
+    let key = identity_key(c, "dav")
+    let id = match State.identity(key) {
+        .Some(v) => v.clone(),
+        .None => {
+            let v = find_principal(c, origin)
+            State.set_identity(key, v)
+            v
+        },
+    }
+    c.dav_id = if id.is_empty() { c.username.clone() } else { id }
+}
+priv fn find_principal(c: Conf, origin: str) -> str needs { Scope } {
+    let r = fetch(Call {
+        method: "PROPFIND", url: "$origin/remote.php/dav/", timeout_ms: 8000, limit: 200_000,
+        headers: [("Authorization", cloud_auth(c)), ("Depth", "0"), ("Content-Type", "application/xml")],
+        body: std.bytes.of_str("<d:propfind xmlns:d=\"DAV:\"><d:prop><d:current-user-principal/></d:prop></d:propfind>"),
+    })
+    if r.status != 207 || r.over { return "" }
+    let xml = r.text()
+    let mark = "/principals/users/"
+    let from: u64 = 0
+    while (try xml.find_from(mark, from)).ok() is .Some(at) {
+        let start = at + mark.len()
+        let end = start
+        while end < xml.len() && xml.byte(end) != '/' && xml.byte(end) != '<' && xml.byte(end) != '>' { end += 1 }
+        if end > start {
+            let part = xml[start..end].clone()
+            let id = dec_uri(xml_text(part)) ?? return ""
+            return if id == "." || id == ".." || id.contains("/") || id.contains("\\") || id.contains("\0") { "" } else { id }
+        }
+        from = start
+    }
+    ""
+}
+
+priv fn list_cloud(user: str, conf: Conf, folder_raw: str) -> Listing needs { Scope } fails { federwerk.web.HttpError } {
+    let c = conf.clone()
+    if c.password.is_empty() { fail err(409, "IServ-Wolke benötigt eine erneute Anmeldung.") }
+    let folder = decode_folder(if folder_raw.is_empty() { "Wolke" } else { folder_raw })?
+    if !folder.starts_with("Wolke") { fail err(400, "Ungültiger Wolke-Ordner.") }
+    let relative = cloud_segments(folder)?
+    let key = "$user|wolke|$folder"
+    if recall(key) is .Some(l) { return l }
+    let epoch = State.epoch(user)
+    let origin = cloud_origin(c)
+    let _ = check_host(origin)?
+    resolve_cloud(mut c, origin)
+    let r = fetch(Call {
+        method: "PROPFIND", url: cloud_url(origin, c, relative), timeout_ms: DEFAULT_MS, limit: 12_000_000,
+        headers: [("Authorization", cloud_auth(c)), ("Depth", "1"), ("Content-Type", "application/xml; charset=utf-8"), ("Accept", "application/xml")],
+        body: std.bytes.of_str("<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:displayname/><d:getcontentlength/><d:getlastmodified/><d:resourcetype/></d:prop></d:propfind>"),
+    })
+    dns_check(r)?
+    if r.status == 0 { fail outage("IServ-Wolke-Server ist nicht erreichbar. Prüfe, ob das Wolke-Modul dieser Schule verfügbar ist.", r) }
+    if r.status == 401 || r.status == 403 { fail err(401, "IServ-Wolke hat die Anmeldung abgelehnt. Bitte erneut verbinden.") }
+    if r.status == 404 { fail err(404, "IServ-Wolke ist für diese Schule oder dieses Konto noch nicht verfügbar. Prüfe Modulaktivierung und Kontobereitstellung; die erste Synchronisierung kann bis zu 30 Minuten dauern.") }
+    if r.status != 207 { fail outage("IServ-Wolke antwortet mit HTTP ${r.status}. Prüfe, ob das Wolke-Modul aktiviert ist.", r) }
+    let xml = r.text()
+    if r.over || federwerk.web.len16(xml) > 4_000_000 { fail err(413, "IServ-Wolke-Ordner ist zu groß.") }
+    remember(user, key, epoch, listing_text("wolke", "application/json", cloud_rows(xml, origin, c.dav_id, relative)))
+}
+
+/// Eintraege eines Ordners aus der DAV-Antwort.
+priv fn cloud_rows(xml: str, origin: str, dav_id: str, relative: Vec<str>) -> str {
+    let marker = "/remote.php/dav/files/$dav_id/"
+    let current = std.text.join(relative, "/")
+    let base: Option<Url> = try { .Some(parse_url(origin)?) } catch { _ => .None }
+    let folder = if relative.is_empty() { "Wolke" } else { "Wolke/$current" }
+    let out: str = "{\"data\":["
+    let first = true
+    let at: u64 = 0
+    while element(xml, "response", at, true) is .Some(e) {
+        at = e.end
+        let body = xml[e.from..e.to].clone()
+        let href_raw = inner(body, "href")
+        if href_raw.is_empty() { continue }
+        let path = try { parse_url(xml_text(href_raw), base)?.path } catch { _ => continue }
+        let href = dec_uri(path) ?? continue
+        if !href.starts_with(marker) { continue }
+        let rel = href[marker.len()..href.len()].clone()
+        if rel.ends_with("/") { rel = rel[0..rel.len() - 1].clone() }
+        if rel == current { continue }
+        let cut = std.text.rfind(rel, "/") ?? std.u64.MAX
+        let parent = if cut == std.u64.MAX { "" } else { rel[0..cut].clone() }
+        if parent != current { continue }
+        let props = inner(body, "prop")
+        let display = xml_text(inner(props, "displayname"))
+        let name = if !display.is_empty() { display } else if cut == std.u64.MAX { rel.clone() } else { rel[cut + 1..rel.len()].clone() }
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"id\":\"${b64("Wolke/$rel")}\",\"name\":{\"text\":${jstr(name)}},\"type\":{\"id\":\"${if is_collection(inner(props, "resourcetype")) { "Folder" } else { "File" }}\"},\"size\":${content_length(props)},\"path\":${jstr(folder)},\"date\":{\"display\":${jstr(xml_text(inner(props, "getlastmodified")))}}}")
+    }
+    out.push("],\"breadcrumbs\":[{\"name\":\"Wolke\",\"id\":\"${b64("Wolke")}\"}")
+    let path: str = "Wolke"
+    for name in relative {
+        path.push("/$name")
+        out.push(",{\"name\":${jstr(name)},\"id\":\"${b64(path)}\"}")
+    }
+    out.push("]}")
+    out
+}
+
+/// `/<(?:ns:)?collection\s*\/?\s*>/i`.
+priv fn is_collection(s: str) -> bool {
+    let at: u64 = 0
+    while (try s.find_from("<", at)).ok() is .Some(p) {
+        at = p + 1
+        let i = skip_ws(s, name_after(s, p + 1, "collection", true) ?? continue)
+        if i < s.len() && s.byte(i) == '/' { i = skip_ws(s, i + 1) }
+        if i < s.len() && s.byte(i) == '>' { return true }
+    }
+    false
+}
+
+/// `/<(?:ns:)?getcontentlength\b[^>]*>(\d+)</i`, sonst 0.
+priv fn content_length(s: str) -> str {
+    let at: u64 = 0
+    while tag(s, "getcontentlength", at, true) is .Some(t) {
+        let end = t.end
+        while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+        if end > t.end && end < s.len() && s.byte(end) == '<' {
+            let digits = s[t.end..end].clone()
+            return js_number(if digits.starts_with("0") { "${std.num.parse_f64(digits) ?? 0.0}" } else { digits })
+        }
+        at = t.at + 1
+    }
+    "0"
+}
+
+/// Dateiliste der Bereiche `folders`, `files` und `wolke`.
+priv fn list_files(user: str, c: Conf, folder_raw: str, area: str) -> Listing needs { Scope } fails { federwerk.web.HttpError } {
+    if area == "wolke" { return list_cloud(user, c, folder_raw)? }
+    let folder = decode_folder(folder_raw)?
+    let key = "$user|$area|$folder"
+    if recall(key) is .Some(l) { return l }
+    let epoch = State.epoch(user)
+    let r = fetch(Call {
+        url: "${c.server}/iserv/file/api/list/${enc_path(folder.split("/"))}",
+        headers: [("Cookie", c.cookie.clone()), ("Accept", "application/json"), ("X-ISERV-CSRF-PROTECTION", "yes pls")],
+    })
+    dns_check(r)?
+    if r.status == 0 { fail outage("IServ-Dateien konnten nicht geladen werden: keine Antwort vom IServ-Server.", r) }
+    if is_redirect(r.status) || r.status == 401 || r.status == 403 { fail expired_session(r.status) }
+    if !r.ok() { fail outage("IServ-Dateiliste nicht erreichbar (HTTP ${r.status}).", r) }
+    let v = r.json() ?? fail err(502, "IServ hat keine Dateiliste im JSON-Format geliefert.")
+    let good = match v.get_view("data") { .Some(d) => d is .List { .. }, .None => false }
+    if !good { fail err(502, "IServ-Dateiliste hat ein unerwartetes Format.") }
+    let t = r.header("Content-Type")
+    remember(user, key, epoch, listing_text(area, if t.is_empty() { "application/json" } else { t }, js_json(v)))
+}
+
+/// Fuer den Hintergrundabgleich.
+priv fn list_folder(user: str, c: Conf, folder: str, area: str) -> str needs { Scope } fails { federwerk.web.HttpError } {
+    list_files(user, c, b64(folder), area)?.json()
+}
+
+priv fn is_redirect(status: u16) -> bool { status == 301 || status == 302 || status == 303 || status == 307 || status == 308 }
+priv fn expired_session(status: u16) -> federwerk.web.HttpError {
+    err(401, "IServ-Sitzung abgelaufen oder nicht berechtigt (HTTP $status). Bitte erneut verbinden.")
+}
+
+// Inhalte
+
+priv fn extension(name: str) -> str {
+    let dot = std.text.rfind(name, ".") ?? return ""
+    let ext = name[dot + 1..name.len()].clone()
+    for i in 0..ext.len() { if !std.text.is_ascii_alnum(ext.byte(i)) { return "" } }
+    std.text.ascii_lower_str(ext)
+}
+const DOCX: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+priv fn document_type(ext: str) -> str {
+    match ext {
+        "pdf" => "application/pdf", "doc" => "application/msword", "docx" => DOCX,
+        "odt" => "application/vnd.oasis.opendocument.text", "rtf" => "application/rtf",
+        "txt" => "text/plain", "md" => "text/markdown", "csv" => "text/csv",
+        "xls" => "application/vnd.ms-excel", "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint", "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp",
+        _ => "",
+    }
+}
+priv fn preview_type(ext: str) -> str {
+    match ext {
+        "excalidraw" => "application/vnd.excalidraw+json",
+        "txt" | "md" | "csv" => "text/plain",
+        "pdf" | "docx" | "png" | "jpg" | "jpeg" | "gif" | "webp" => document_type(ext),
+        _ => "",
+    }
+}
+/// Teile eines Dateipfads aus der Anfrage.
+priv fn file_segments(value: str) -> Vec<str> fails { federwerk.web.HttpError } {
+    if value.is_empty() || federwerk.web.len16(value) > 1200 || value.contains("\\") || value.contains("\0") || value.split("/").contains("..") {
+        fail err(400, "Ungültiger IServ-Dateipfad.")
+    }
+    let out = parts_of(value)
+    if out.is_empty() { fail err(400, "Datei fehlt.") }
+    out
+}
+priv fn is_login_page(mime: str) -> bool { mime == "text/html" || mime == "application/xhtml+xml" }
+
+priv fn cloud_file(conf: Conf, segments: Vec<str>, expected: str, limit: u64) -> Vec<u8> needs { Scope } fails { federwerk.web.HttpError } {
+    let c = conf.clone()
+    let origin = cloud_origin(c)
+    let _ = check_host(origin)?
+    resolve_cloud(mut c, origin)
+    let r = fetch(Call {
+        url: cloud_url(origin, c, segments), timeout_ms: DEFAULT_MS, limit,
+        headers: [("Authorization", cloud_auth(c)), ("Accept", "$expected,application/octet-stream;q=0.8")],
+    })
+    dns_check(r)?
+    if !r.ok() { fail outage("IServ-Wolke-Datei konnte nicht geladen werden.", r) }
+    if is_login_page(r.mime()) { fail err(502, "IServ-Wolke hat statt der Datei eine Anmeldeseite geliefert.") }
+    bounded(r, "IServ-Wolke-Datei ist zu groß.")?
+}
+
+/// Datei zum Einfuegen in ein Dokument. `preload` umgeht Cache und Offline-Kopie.
+pub fn file_content(user: str, path: str, preload: bool = false) -> Entry needs { Scope } fails { federwerk.web.HttpError } {
+    let c = read_conf(user) ?? fail err(409, "IServ ist noch nicht verbunden.")
+    let segments = file_segments(path)?
+    let name = segments[segments.len() - 1].clone()
+    let ext = extension(name)
+    let expected = document_type(ext)
+    if expected.is_empty() { fail err(415, "Dieser Dateityp kann nicht in ein Dokument eingefügt werden.") }
+    let key = "$user|content|$path"
+    if !preload { if State.hit(key) is .Some(e) { return e } }
+    let epoch = State.epoch(user)
+    let clean = std.text.join(segments, "/")
+    if !preload { if stored(user, clean) is .Some(bytes) { return Entry { body: bytes, mime: expected, name } } }
+    let bytes: Vec<u8> = if segments[0] == "Wolke" { cloud_file(c, cloud_segments(clean)?, expected, DOC_LIMIT)? } else {
+        let r = fetch(Call {
+            url: "${c.server}/iserv/file/-/${enc_path(segments)}", timeout_ms: DEFAULT_MS, limit: DOC_LIMIT,
+            headers: [("Cookie", c.cookie.clone()), ("Accept", "$expected,application/octet-stream;q=0.8")],
+        })
+        dns_check(r)?
+        if !r.ok() { fail outage("IServ-Datei konnte nicht geladen werden.", r) }
+        let got = r.mime()
+        if is_login_page(got) { fail err(502, "IServ hat statt der Datei eine Anmeldeseite geliefert.") }
+        if preload && got != "application/octet-stream" && got != expected && !(ext == "docx" && got == "application/zip") && !((ext == "md" || ext == "csv") && got == "text/plain") {
+            fail err(415, "Unerwartetes Dateiformat.")
+        }
+        bounded(r, "Datei ist größer als 25 MB.")?
+    }
+    if bytes.is_empty() || bytes.len() > DOC_LIMIT { fail err(413, "Datei ist leer oder größer als 25 MB.") }
+    let e = Entry { body: bytes, mime: expected, name }
+    if !preload { State.put(user, key, e.clone(), epoch) }
+    e
+}
+
+/// Vorschau als JSON mit Base64-Inhalt.
+pub fn preview(user: str, path: str) -> str needs { Scope } fails { federwerk.web.HttpError } {
+    let c = read_conf(user) ?? fail err(409, "IServ ist noch nicht verbunden.")
+    let segments = file_segments(path)?
+    let ext = extension(segments[segments.len() - 1])
+    let expected = preview_type(ext)
+    if expected.is_empty() { fail err(415, "Für diesen Dateityp gibt es keine Vorschau.") }
+    let max: u64 = if ext == "excalidraw" { 25 * MB } else if ext == "docx" { 10 * MB } else { 5 * MB }
+    let key = "$user|preview|$path"
+    if State.hit(key) is .Some(e) { return preview_json(expected, e.body, true) }
+    let epoch = State.epoch(user)
+    let clean = std.text.join(segments, "/")
+    let copy = stored(user, clean)
+    let bytes: Vec<u8> = if copy is .Some(b) { b.clone() } else if segments[0] == "Wolke" { cloud_file(c, cloud_segments(clean)?, expected, max)? } else {
+        let r = fetch(Call {
+            url: "${c.server}/iserv/file/-/${enc_path(segments)}", timeout_ms: 20_000, limit: max,
+            headers: [("Cookie", c.cookie.clone()), ("Accept", "$expected,application/octet-stream;q=0.8"), ("X-ISERV-CSRF-PROTECTION", "yes pls"), ("Referer", "${c.server}/iserv/file/")],
+        })
+        if !r.ok() { fail outage("IServ-Datei konnte nicht geladen werden. Bitte IServ erneut verbinden und die Datei noch einmal öffnen.", r) }
+        let got = r.mime()
+        if is_login_page(got) { fail err(502, "IServ hat statt der Datei eine Anmeldeseite geliefert. Bitte erneut verbinden.") }
+        let drawing = ext == "excalidraw" && one_of(got, ["application/json", "text/plain", "application/x-excalidraw"])
+        if !drawing && got != "application/octet-stream" && got != expected && !(ext == "docx" && got == "application/zip") {
+            fail err(415, "Für diesen Dateityp gibt es keine Vorschau.")
+        }
+        bounded(r, "Vorschau ist zu groß.")?
+    }
+    if bytes.len() > max { fail err(413, "Vorschau ist zu groß.") }
+    let text = preview_json(expected, bytes, false)
+    State.put(user, key, Entry { body: bytes }, epoch)
+    text
+}
+priv fn preview_json(mime: str, bytes: Vec<u8>, cached: bool) -> str {
+    let out = std.text.with_capacity(bytes.len() / 3 * 4 + 160)
+    out.push("{\"mime\":\"$mime\",\"size\":${bytes.len()},\"data\":\"")
+    std.enc.push_base64(mut out, bytes, bytes.len(), .Standard)
+    out.push("\",\"cached\":$cached}")
+    out
+}
+
+// Vorschaubilder
+
+pub fn thumbnail(user: str, reference: str) -> Entry needs { Scope } fails { federwerk.web.HttpError } {
+    if reference.starts_with("pdf:") { return pdf_cover(user, reference[4..reference.len()].clone())? }
+    let c = read_conf(user) ?? fail err(409, "IServ ist noch nicht verbunden.")
+    let u = try { parse_url(reference, .Some(parse_url(c.server)?))? } catch { _ => fail err(400, "Ungültiger IServ-Vorschaubildpfad.") }
+    if u.origin() != c.server || !u.path.starts_with("/iserv/file/thumbnail/") || u.path.contains("..") || u.path.contains("\\") {
+        fail err(400, "Ungültiger IServ-Vorschaubildpfad.")
+    }
+    let ref_path = "${u.path}${u.search()}"
+    let key = "$user|thumbnail|$ref_path"
+    if State.hit(key) is .Some(e) { return e }
+    let epoch = State.epoch(user)
+    let r = fetch(Call { url: "${c.server}$ref_path", limit: 2 * MB, headers: [("Cookie", c.cookie.clone()), ("Accept", "image/avif,image/webp,image/png,image/jpeg")] })
+    dns_check(r)?
+    if !r.ok() { fail outage("IServ-Vorschaubild konnte nicht geladen werden.", r) }
+    let mime = r.mime()
+    if !one_of(mime, ["image/avif", "image/webp", "image/png", "image/jpeg"]) { fail err(415, "IServ hat kein Bild als Vorschau geliefert.") }
+    let bytes = bounded(r, "Vorschaubild ist zu groß.")?
+    if bytes.is_empty() { fail err(413, "Vorschaubild ist zu groß.") }
+    let e = Entry { body: bytes, mime }
+    State.put(user, key, e.clone(), epoch)
+    e
+}
+
+/// `/^(Files|Groups|Wolke)\/.+\.pdf$/i`.
+priv fn is_pdf_path(name: str) -> bool {
+    if has_newline(name) { return false }
+    for root in ["files/", "groups/", "wolke/"] { if ci_at(name, 0, root) { return name.len() > root.len() + 4 && ci_at(name, name.len() - 4, ".pdf") } }
+    false
+}
+
+/// Erste Seite einer PDF; es rechnet immer nur ein Prozess.
+priv fn pdf_cover(user: str, name: str) -> Entry needs { Scope } fails { federwerk.web.HttpError } {
+    if !is_pdf_path(name) || federwerk.web.len16(name) > 1200 { fail err(400, "Ungültiger PDF-Pfad.") }
+    let key = "$user|thumbnail|pdf:$name"
+    let epoch = State.epoch(user)
+    if State.hit(key) is .Some(e) { return e }
+    if !State.cover_enter() { fail err(429, "Zu viele gleichzeitige Vorschauen.") }
+    defer State.cover_leave()
+    if State.epoch(user) != epoch { fail err(409, "Konto gewechselt.") }
+    // Dieselbe Vorschau kann waehrend des Wartens fertig geworden sein.
+    if State.hit(key) is .Some(e) { return e }
+    let pdf = file_content(user, name)?
+    let head = pdf.body.view_of()[0..std.num.min(1024, pdf.body.len())]
+    if find_bytes(head, "%PDF-", 0) is .None { fail err(415, "Keine PDF-Datei.") }
+    let image = render_cover(pdf.body) ?? fail err(415, "PDF-Vorschau nicht verfügbar.")
+    if State.epoch(user) != epoch { fail err(409, "Konto gewechselt.") }
+    let e = Entry { body: image, mime: "image/jpeg" }
+    State.put(user, key, e.clone(), epoch)
+    e
+}
+
+/// `pdftoppm` mit 8 Sekunden Frist und hoechstens 1 MB Ausgabe.
+priv fn render_cover(pdf: [u8]) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/pdftoppm")
+    for a in ["-f", "1", "-l", "1", "-singlefile", "-scale-to", "360", "-jpeg", "-"] { std.sys.arg(mut cmd, a) }
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "LANG=C.UTF-8"])
+    std.sys.timeout(mut cmd, 8_000_000_000)
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) catch { _ => return .None }
+    // Ein frueh beendetes Kind ist kein Fehler: es zaehlt nur das Bild.
+    let fine = try { child.write_all(pdf)?; true } catch { std.sys.IoError { kind, .. } => kind is .BrokenPipe }
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    while fine {
+        let n = child.read_stdout_some(mut out) catch { _ => { fine = false; 0 } }
+        if n == 0 { break }
+        if out.len() > MB { fine = false }
+    }
+    if !fine {
+        child.abort()
+        return .None
+    }
+    let exit = std.sys.IoChild.close_exit(move child) catch { _ => return .None }
+    if !(exit is .Code { code } && code == 0) || out.len() < 2 { return .None }
+    let b = out.view_of()
+    if b[0] != 255 || b[1] != 216 { return .None }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+test "Ordner, Wolke-Zeilen, Pfade" {
+    assert decode_folder("")? == "Files" && decode_folder(b64("Files/Ä b"))? == "Files/Ä b" && decode_folder("Wolke/x")? == "Wolke/x"
+    for bad in [b64("Files/../x"), "/x", "../x"] { assert (try decode_folder(bad)) is .Err(_) }
+    assert is_pdf_path("wolke/a.PDF") && !is_pdf_path("Files/.pdf") && !is_pdf_path("x/a.pdf")
+    assert extension("a.b.PDF") == "pdf" && extension("a.p-f") == "" && extension("a") == ""
+    let xml = "<d:response><d:href>/remote.php/dav/files/a%20b/</d:href></d:response><D:Response><D:href>/remote.php/dav/files/a%20b/S%26x/</D:href><D:prop><D:resourcetype><D:collection/></D:resourcetype><D:getcontentlength>012</D:getcontentlength></D:prop></D:Response>"
+    assert cloud_rows(xml, "https://h", "a b", []) == "{\"data\":[{\"id\":\"${b64("Wolke/S&x")}\",\"name\":{\"text\":\"S&x\"},\"type\":{\"id\":\"Folder\"},\"size\":12,\"path\":\"Wolke\",\"date\":{\"display\":\"\"}}],\"breadcrumbs\":[{\"name\":\"Wolke\",\"id\":\"V29sa2U=\"}]}"
+}

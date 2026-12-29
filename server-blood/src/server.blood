@@ -137,7 +137,7 @@ priv fn static_reply(req: http.Request, root: str) -> http.Response needs { fede
 }
 
 pub layer Worker(static_root: str, started_ms: i64): http.WorkerHandler
-    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, federwerk.events.Live, federwerk.mobile.Codes, federwerk.p2p.Tickets, federwerk.guests.Budget, federwerk.webuntis.Upstream, federwerk.chatgpt.Flow, federwerk.workos.Logins, std.sys.Clock, federwerk.web.Vars, std.sys.Fs, std.sys.Stdio }
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, federwerk.events.Live, federwerk.mobile.Codes, federwerk.p2p.Tickets, federwerk.guests.Budget, federwerk.webuntis.Upstream, federwerk.chatgpt.Flow, federwerk.workos.Logins, std.sys.Clock, federwerk.web.Vars, std.sys.Fs, std.sys.Stdio, federwerk.iserv.State, federwerk.iserv.Docs, std.sys.Process }
 {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         federwerk.native.Sys.enter()
@@ -163,7 +163,9 @@ pub layer Worker(static_root: str, started_ms: i64): http.WorkerHandler
             },
             .Ok(.Stream { id }) => federwerk.aichat.outcome(id),
             .Err(e) => {
-                if e.status >= 500 { std.sys.Stdio.eprintln("[federwerk] FEHLER ${federwerk.web.path(req)}: ${e.message}") }
+                if !e.upstream.is_empty() {
+                    std.sys.Stdio.eprintln("[federwerk] AUSFALL ${e.status} ${std.Name.name(req.method())} ${federwerk.web.path(req)} ${e.message} [${e.upstream}]")
+                } else if e.status >= 500 { std.sys.Stdio.eprintln("[federwerk] FEHLER ${federwerk.web.path(req)}: ${e.message}") }
                 .Reply(cors(to_response(federwerk.web.error_reply(e)), origin))
             },
         }

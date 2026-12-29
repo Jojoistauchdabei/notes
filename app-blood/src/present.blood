@@ -1,0 +1,206 @@
+/// Praesentieren: `Control` steuert im Hauptfenster (js/present.js), `Screen` zeigt auf dem
+/// zweiten Schirm (js/present-view.js). Beide sind Automaten ohne Ansicht; Folien-Inhalt
+/// (Striche, data-URLs) und Canvas bleiben in der Huelle.
+namespace federapp.present
+
+priv fn s(v: str) -> std.json.Value { federapp.ui.string(v) }
+priv fn n(v: u64) -> std.json.Value { std.json.Value.from_u64(v) }
+priv fn yes(v: bool) -> std.json.Value { .Bool { value: v } }
+
+pub struct Control {
+    on: bool = false,
+    window: bool = false,
+    ids: Vec<str> = [],
+    start: u64 = 0,
+    title: str = "",
+    idx: u64 = 0,
+    /// Fingerabdruck des zuletzt gesendeten Inhalts.
+    key: str = "",
+}
+
+priv fn position(ids: Vec<str>, id: str) -> Option<u64> {
+    for i in 0..ids.len() { if ids[i] == id { return .Some(i) } }
+    .None
+}
+priv fn chrome(c: Control, mut fx: Vec<federapp.ui.Fx>) {
+    let text = if !c.on { "" } else if c.window { "▶ präsentiert (Fenster)" } else { "▶ präsentiert (Extern)" }
+    federapp.ui.tell(mut fx, "chrome", federapp.ui.object([("on", yes(c.on)), ("text", s(text))]))
+}
+priv fn send_deck(c: Control, mut fx: Vec<federapp.ui.Fx>) {
+    let ids: Vec<std.json.Value> = []
+    for id in c.ids { ids.push(s(id)) }
+    federapp.ui.tell(mut fx, "send", federapp.ui.object([
+        ("t", s("deck")), ("ids", federapp.ui.list(ids)), ("start", n(c.start)), ("count", n(c.ids.len())), ("title", s(c.title)), ("index", n(c.idx)),
+    ]))
+}
+priv fn send_slide(c: Control, mut fx: Vec<federapp.ui.Fx>) {
+    if c.on && c.ids.len() > 0 { federapp.ui.tell(mut fx, "slide", n(c.idx)) }
+}
+priv fn take_deck(mut c: Control, e: federapp.ui.Event) {
+    c.ids = []
+    for r in e.rows("ids") { c.ids.push(r.data.as_str() ?? "") }
+    c.start = (e.num("start") ?? 0.0).to_u64()
+    c.title = e.text("title")
+}
+/// Seitenliste hat sich waehrend der Show geaendert: neues Deck, Position moeglichst halten.
+priv fn sync_deck(mut c: Control, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    let ids: Vec<str> = []
+    for r in e.rows("ids") { ids.push(r.data.as_str() ?? "") }
+    if ids == c.ids { return }
+    let showing: Option<str> = c.ids.get_cloned(c.idx)
+    take_deck(mut c, e)
+    c.idx = match showing { .Some(id) => position(c.ids, id) ?? 0, .None => 0 }
+    send_deck(c, mut fx)
+    send_slide(c, mut fx)
+}
+priv fn step(mut c: Control, forward: bool, mut fx: Vec<federapp.ui.Fx>) {
+    if c.ids.len() == 0 || (forward && c.idx + 1 >= c.ids.len()) || (!forward && c.idx == 0) {
+        federapp.ui.tell(mut fx, "boundary", .Null)
+        return
+    }
+    c.idx = if forward { c.idx + 1 } else { c.idx - 1 }
+    // Das Hauptfenster geht mit, wenn der Empfaenger blaettert.
+    // Dabei kann sich das Deck aendern, deshalb die Folie erst danach.
+    fx.push(federapp.ui.Fx { run: "follow", args: s(c.ids[c.idx]), reply: "followed" })
+}
+priv fn black(c: Control, on: bool, mut fx: Vec<federapp.ui.Fx>) {
+    federapp.ui.tell(mut fx, "send", federapp.ui.object([("t", s("black")), ("on", yes(on))]))
+    chrome(c, mut fx)
+}
+priv fn stop(mut c: Control, mut fx: Vec<federapp.ui.Fx>) {
+    federapp.ui.tell(mut fx, "send", federapp.ui.object([("t", s("bye"))]))
+    federapp.ui.tell(mut fx, "hangup", .Null)
+    c = Control {}
+    chrome(c, mut fx)
+}
+
+impl federapp.ui.Component for Control {
+    fn update(mut c: Control, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        if e.msg == "start" {
+            if c.on || e.rows("ids").len() == 0 { return }
+            c.on = true
+            c.window = e.text("mode") != "presentation"
+            take_deck(mut c, e)
+            c.idx = c.start
+            chrome(c, mut fx)
+            federapp.ui.tell(mut fx, if c.window { "open-window" } else { "open-screen" }, .Null)
+            return
+        }
+        if !c.on { return }
+        match e.msg {
+            "stop" => stop(mut c, mut fx),
+            "gone" => { c = Control {}; federapp.ui.tell(mut fx, "forget", .Null); chrome(c, mut fx) },
+            "window" => c.window = true,
+            "key" => c.key = e.text("key"),
+            // Wer bis zum Aufloesen der Bilder weiterblaettert, verwirft die Folie.
+            "built" => if e.num("k") is .Some(k) && k == c.idx.to_f64() { federapp.ui.tell(mut fx, "show", .Null) },
+            "page" => {
+                sync_deck(mut c, e, mut fx)
+                let at = position(c.ids, e.text("id")) ?? return
+                if at == c.idx { return }
+                c.idx = at
+                send_slide(c, mut fx)
+            },
+            "followed" => send_slide(c, mut fx),
+            "canvas" => if e.text("key") != c.key { fx.push(federapp.ui.Fx { run: "survey", args: .Null, reply: "redrawn" }) },
+            "redrawn" => {
+                sync_deck(mut c, e, mut fx)
+                let at = position(c.ids, e.text("id")) ?? return
+                c.idx = at
+                send_slide(c, mut fx)
+            },
+            "message" => match e.text("t") {
+                "hello" => { send_deck(c, mut fx); send_slide(c, mut fx) },
+                "nav" => step(mut c, (e.num("dir") ?? 0.0) > 0.0, mut fx),
+                "goto" => {
+                    if c.ids.len() == 0 { return }
+                    let want = (e.num("n") ?? 0.0).to_u64()
+                    let i = std.num.min(want, c.ids.len() - 1)
+                    if i == c.idx { return }
+                    c.idx = i
+                    send_slide(c, mut fx)
+                },
+                "black" => black(c, e.flag("on"), mut fx),
+                "bye" => stop(mut c, mut fx),
+                _ => {},
+            },
+            _ => {},
+        }
+    }
+    fn view(c: Control) -> federapp.dom.Elem { federapp.dom.Elem { tag: "" } }
+}
+
+pub struct Screen {
+    count: u64 = 0,
+    shown: bool = false,
+    black: bool = false,
+    laser: bool = false,
+}
+priv fn label(c: Screen, index: Option<f64>, mut fx: Vec<federapp.ui.Fx>) {
+    let at = std.num.min((index ?? 0.0).to_u64(), std.num.max(c.count, 1) - 1) + 1
+    federapp.ui.tell(mut fx, "count", s(if c.count > 0 { "$at / ${c.count}" } else { "– / –" }))
+}
+priv fn wake(mut fx: Vec<federapp.ui.Fx>) { federapp.ui.tell(mut fx, "wake", .Null) }
+priv fn nav(c: Screen, forward: bool, mut fx: Vec<federapp.ui.Fx>) {
+    // Das Steuergeraet ist die Wahrheit: es kennt Dokument und Hauptfenster.
+    if c.count > 0 { federapp.ui.tell(mut fx, "send", federapp.ui.object([("t", s("nav")), ("dir", std.json.Value.from_i64(if forward { 1 } else { -1 }))])) }
+}
+priv fn jump(at: i64, mut fx: Vec<federapp.ui.Fx>) {
+    federapp.ui.tell(mut fx, "send", federapp.ui.object([("t", s("goto")), ("n", std.json.Value.from_i64(at))]))
+}
+priv fn set_black(mut c: Screen, on: bool, own: bool, mut fx: Vec<federapp.ui.Fx>) {
+    c.black = on
+    federapp.ui.tell(mut fx, "black", yes(on))
+    if own { federapp.ui.tell(mut fx, "send", federapp.ui.object([("t", s("black")), ("on", yes(on))])) }
+    wake(mut fx)
+}
+priv fn toggle_laser(mut c: Screen, mut fx: Vec<federapp.ui.Fx>) {
+    c.laser = !c.laser
+    federapp.ui.tell(mut fx, "laser", yes(c.laser))
+    wake(mut fx)
+}
+
+impl federapp.ui.Component for Screen {
+    fn update(mut c: Screen, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "deck" => {
+                c.count = (e.num("n") ?? 0.0).to_u64()
+                label(c, e.num("index"), mut fx)
+                federapp.ui.tell(mut fx, "title", s(e.text("title")))
+                if !c.shown { federapp.ui.tell(mut fx, "waiting", yes(c.count == 0)) }
+            },
+            "slide" => {
+                c.shown = true
+                if e.num("k").is_some() { label(c, e.num("k"), mut fx) }
+                federapp.ui.tell(mut fx, "waiting", yes(false))
+            },
+            "remote-black" => set_black(mut c, e.flag("on"), false, mut fx),
+            "idle" => if c.count > 0 { federapp.ui.tell(mut fx, "hide-bar", .Null) },
+            "prev" => nav(c, false, mut fx),
+            "next" => nav(c, true, mut fx),
+            "black" => set_black(mut c, !c.black, true, mut fx),
+            "laser" => toggle_laser(mut c, mut fx),
+            // Klick irgendwo blaettert weiter, im linken Viertel zurueck.
+            "click" => { nav(c, !((e.num("x") ?? 0.0) < (e.num("width") ?? 0.0) * 0.25), mut fx); wake(mut fx) },
+            "key" => key(mut c, e.text("key"), mut fx),
+            _ => {},
+        }
+    }
+    fn view(c: Screen) -> federapp.dom.Elem { federapp.dom.Elem { tag: "" } }
+}
+priv fn key(mut c: Screen, k: str, mut fx: Vec<federapp.ui.Fx>) {
+    let own = k is "ArrowRight" | "PageDown" | " " | "Spacebar" | "Enter" | "ArrowLeft" | "PageUp" | "Backspace" | "Home" | "End"
+    if own { federapp.ui.tell(mut fx, "prevent", .Null) }
+    match k {
+        "ArrowRight" | "PageDown" | " " | "Spacebar" | "Enter" => nav(c, true, mut fx),
+        "ArrowLeft" | "PageUp" | "Backspace" => nav(c, false, mut fx),
+        "Home" => jump(0, mut fx),
+        "End" => jump(c.count.to_i64() - 1, mut fx),
+        "b" | "B" | "." => set_black(mut c, !c.black, true, mut fx),
+        "l" | "L" => toggle_laser(mut c, mut fx),
+        "f" | "F" => federapp.ui.tell(mut fx, "fullscreen", .Null),
+        "Escape" => federapp.ui.tell(mut fx, "leave", .Null),
+        _ => return,
+    }
+    wake(mut fx)
+}
