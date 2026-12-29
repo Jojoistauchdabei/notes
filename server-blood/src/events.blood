@@ -1,0 +1,108 @@
+/// Live-Kanal (SSE). Ein Ereignis traegt keine Nutzdaten, nur "zieh nach" - siehe
+/// `server/events.js`.
+namespace federwerk.events
+
+/// `page` kennzeichnet eine geladene Seite (ungeprueft, nur gegen das eigene Echo),
+/// `session` ist der Hash des Sitzungstokens.
+pub struct Client { pub conn: http.ConnId, pub user: str, pub channels: Vec<str>, pub share: str, pub page: str = "", pub session: str = "" }
+
+/// Wer eine Aenderung ausgeloest hat; diese Seite bekommt keine Meldung.
+pub struct Sender { pub page: str = "", pub session: str = "" }
+
+/// 32 Hex-Zeichen, sonst leer.
+pub fn page_id(v: str) -> str {
+    if v.len() != 32 { return "" }
+    for i in 0..32 {
+        let c = v.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return "" }
+    }
+    v.clone()
+}
+
+/// Wer hoert auf welcher Verbindung zu?
+pub shareable service Live {
+    fn add(move c: Client)
+    fn drop(conn: http.ConnId)
+    /// Meldet `channel` an alle Verbindungen von `user`; `share` leer = ohne Freigabebezug.
+    fn notify(user: str, channel: str, share: str)
+    /// Wie `notify`, aber ohne die Seite des Absenders - ausser ein weiterer Tab derselben
+    /// Sitzung ist offen: Tabs teilen sich den Sync-Merkzettel und brauchen das Echo.
+    fn notify_from(user: str, channel: str, from: Sender)
+    /// Trennt alle Verbindungen eines Nutzers.
+    fn disconnect(user: str)
+    /// Meldet `share_events` an alle, die `share` offen haben, ausser `sender`.
+    fn notify_share(share: str, sender: str)
+    /// (Verbindungen, beobachtete Freigaben)
+    fn stats() -> (u64, u64)
+}
+
+priv fn clients_new() -> std.sync.Mutex<Vec<Client>> { std.sync.Mutex.new<Vec<Client>>([]) }
+priv fn clients_drop(move m: std.sync.Mutex<Vec<Client>>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+priv fn frame(channel: str) -> http.SseFrame needs { std.sys.Clock } {
+    http.SseFrame { event: "change", data: "{\"channels\":[\"$channel\"],\"at\":${federwerk.web.now_ms()}}" }
+}
+
+pub layer Live.Memory: Live needs { http.SseHub, std.sys.Clock } {
+    let clients: std.sync.Mutex<Vec<Client>> = clients_new()
+    defer clients_drop(move clients)
+
+    fn add(move c: Client) { clients.with { mut v => v.push(move c) } }
+    fn drop(conn: http.ConnId) { clients.with { mut v => v.retain { c => c.conn != conn } } }
+
+    fn notify(user: str, channel: str, share: str) {
+        // Ziele erst sammeln: push_to weckt den Reactor und darf nicht unter dem Mutex laufen.
+        let to = clients.with { mut v =>
+            let out: Vec<http.ConnId> = []
+            for c in v {
+                if c.user != user { continue }
+                if !share.is_empty() && !c.share.is_empty() && c.share != share { continue }
+                if c.channels.contains(channel) || c.channels.contains("*") { out.push(c.conn) }
+            }
+            out
+        }
+        for conn in to { let _ = http.SseHub.push_to(conn, frame(channel)) }
+    }
+
+    fn notify_from(user: str, channel: str, from: Sender) {
+        let to = clients.with { mut v =>
+            let skip = !from.page.is_empty()
+            for c in v { if c.user == user && c.session == from.session && c.page != from.page { skip = false } }
+            let out: Vec<http.ConnId> = []
+            for c in v {
+                if c.user != user || (skip && c.page == from.page) { continue }
+                if c.channels.contains(channel) || c.channels.contains("*") { out.push(c.conn) }
+            }
+            out
+        }
+        for conn in to { let _ = http.SseHub.push_to(conn, frame(channel)) }
+    }
+
+    fn disconnect(user: str) {
+        // Der Reactor schliesst keine fremde Verbindung auf Zuruf. Ohne Eintrag
+        // bekommt sie aber nichts mehr, und jede neue Anfrage scheitert an der Sitzung.
+        clients.with { mut v => v.retain { c => c.user != user } }
+    }
+
+    fn notify_share(share: str, sender: str) {
+        let to = clients.with { mut v =>
+            let users: Vec<str> = []
+            for c in v { if c.share == share && c.user != sender && !users.contains(c.user) { users.push(c.user.clone()) } }
+            let out: Vec<http.ConnId> = []
+            for c in v {
+                if !users.contains(c.user) || (!c.share.is_empty() && c.share != share) { continue }
+                if c.channels.contains("share_events") || c.channels.contains("*") { out.push(c.conn) }
+            }
+            out
+        }
+        for conn in to { let _ = http.SseHub.push_to(conn, frame("share_events")) }
+    }
+
+    fn stats() -> (u64, u64) {
+        clients.with { mut v =>
+            let shares: Vec<str> = []
+            for c in v { if !c.share.is_empty() && !shares.contains(c.share) { shares.push(c.share.clone()) } }
+            (v.len(), shares.len())
+        }
+    }
+}

@@ -1,0 +1,139 @@
+namespace federwerk.db
+
+/// Ab so vielen offenen Nutzer-Datenbanken raeumt `Db.trim` auf (je ca. 0,5 MB Cache).
+const MAX_OPEN: u64 = 16
+
+struct Pool {
+    auth: u64 = 0,
+    social: u64 = 0,
+    /// Zuletzt benutzte am Ende.
+    users: Vec<(str, u64)> = [],
+}
+
+priv fn pool_new() -> std.sync.Mutex<Pool> { std.sync.Mutex.new<Pool>(Pool {}) }
+priv fn pool_drop(move m: std.sync.Mutex<Pool>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+priv fn open_with(path: str, schema: str) -> u64 needs { federwerk.native.Sys } fails { SqlError } {
+    let raw = federwerk.native.Sys.db_open(path)
+    if raw == 0 { fail SqlError { message: "Datenbank nicht zu oeffnen: $path" } }
+    let h = Handle { raw }
+    errdefer federwerk.native.Sys.db_close(raw)
+    h.script("PRAGMA journal_mode = WAL")?
+    h.script(schema)?
+    raw
+}
+
+pub fn valid_user(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Nutzerverzeichnis mit `.secret`, wie `server/user-store.js`.
+pub fn home(data: str, user: str) -> str needs { federwerk.native.Sys, std.sys.Fs } fails { SqlError } {
+    if !valid_user(user) { fail SqlError { message: "Invalid user ID" } }
+    let dir = "$data/users/$user"
+    let secret = "$dir/.secret"
+    if !(std.sys.Fs.exists(secret) ?? false) {
+        try {
+            std.sys.Fs.make_dir_all(dir)?
+            let _ = federwerk.native.Sys.chmod(dir, 0o700)
+            std.sys.Fs.write_atomic(secret, federwerk.crypto.random_bytes(32))?
+            let _ = federwerk.native.Sys.chmod(secret, 0o600)
+        } catch {
+            e => fail SqlError { message: "Nutzerverzeichnis: $e" },
+        }
+    }
+    dir
+}
+
+pub layer Db.Live(data: str): Db needs { federwerk.native.Sys, std.sys.Fs } {
+    let pool: std.sync.Mutex<Pool> = pool_new()
+    defer pool_drop(move pool)
+
+    fn data_dir() -> str { data.clone() }
+
+    fn auth() -> Handle fails { SqlError } {
+        pool.with { mut p =>
+            if p.auth == 0 {
+                std.sys.Fs.make_dir_all(data) ?? ()
+                p.auth = open_with("$data/auth.db", AUTH_SCHEMA)?
+                // Aeltere Datenbanken: NULL heisst "nie bestaetigt".
+                let h = Handle { raw: p.auth }
+                if h.one("SELECT 1 FROM pragma_table_info('users') WHERE name = 'email_verified_at'", [])? is .None {
+                    h.script("ALTER TABLE users ADD COLUMN email_verified_at INTEGER")?
+                }
+            }
+            Handle { raw: p.auth }
+        }
+    }
+
+    fn social() -> Handle fails { SqlError } {
+        pool.with { mut p =>
+            if p.social == 0 {
+                std.sys.Fs.make_dir_all(data) ?? ()
+                p.social = open_with("$data/social.db", SOCIAL_SCHEMA)?
+            }
+            Handle { raw: p.social }
+        }
+    }
+
+    fn docs(user: str) -> Handle fails { SqlError } {
+        pool.with { mut p =>
+            for i in 0..p.users.len() {
+                if p.users[i].0 == user {
+                    let hit = p.users.remove(i) ?? break
+                    let raw = hit.1
+                    p.users.push(move hit)
+                    return Handle { raw }
+                }
+            }
+            let dir = home(data, user)?
+            let raw = open_with("$dir/docs.db", DOCS_SCHEMA)?
+            p.users.push((user.clone(), raw))
+            Handle { raw }
+        }
+    }
+
+    fn trim() {
+        pool.with { mut p =>
+            while p.users.len() > MAX_OPEN {
+                let old = p.users.remove(0) ?? break
+                federwerk.native.Sys.db_close(old.1)
+            }
+        }
+    }
+
+    fn close_all() {
+        pool.with { mut p =>
+            for u in p.users { federwerk.native.Sys.db_close(u.1) }
+            p.users.clear()
+            if p.auth != 0 { federwerk.native.Sys.db_close(p.auth) }
+            if p.social != 0 { federwerk.native.Sys.db_close(p.social) }
+            p.auth = 0
+            p.social = 0
+        }
+    }
+}
+
+test "Oeffnen, Schreiben, Lesen, Transaktion" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwdb")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        provide { Db.Live(dir) } {
+            let h = Db.docs("u_1")?
+            h.exec("INSERT INTO folders VALUES (?,?,?,?,?,?)", [.Text("a"), .Text("Ä ö"), .Null, .Int(1), .Int(2), .Null])?
+            let row = h.one("SELECT name, parent_id, updated_at FROM folders WHERE id = ?", [.Text("a")])? ?? Row { cols: [] }
+            assert row.text(0) == "Ä ö"
+            assert row.is_null(1)
+            assert row.int(2) == 2
+            assert h.one("SELECT 1 FROM folders WHERE id = ?", [.Text("x")])? is .None
+            Db.close_all()
+        }
+    }
+}

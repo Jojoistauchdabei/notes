@@ -1,0 +1,111 @@
+/// Papiervorlagen und Textstil: Katalog und Normalisierung, wie `js/paper-templates.js`
+/// und `sanitizeTextStyle` in `js/pencil.js`.
+namespace federapp.paper
+
+/// Id, Name, Gruppe, Hoehe (Breite immer 1000), CSS-Klassen, Grundfarbe.
+priv const CATALOG: [(str, str, str, u64, str, str); 12] = [
+    ("blank-a4", "Blanko A4", "Blanko & Formate", 1414, "", "#fffdf6"),
+    ("blank-a5", "Blanko A5 hoch", "Blanko & Formate", 1419, "", "#fffdf6"),
+    ("blank-square", "Blanko Quadrat", "Blanko & Formate", 1000, "", "#fffdf6"),
+    ("blank-letter", "Blanko US-Letter", "Blanko & Formate", 1294, "", "#fffdf6"),
+    ("lined-a4", "Liniert A4", "Linien & Raster", 1414, "lined", "#fffdf6"),
+    ("lined-margin-a4", "Liniert mit Rand", "Linien & Raster", 1414, "lined paper-margin", "#fffdf6"),
+    ("grid-a4", "Kariert klein A4", "Linien & Raster", 1414, "grid", "#ffffff"),
+    ("grid-large-a4", "Kariert groß A4", "Linien & Raster", 1414, "paper-grid-lg", "#ffffff"),
+    ("dots-a4", "Punktraster A4", "Linien & Raster", 1414, "paper-dots", "#fffdf6"),
+    ("cornell-a4", "Cornell-Notizen", "Spezial", 1414, "paper-cornell", "#fffdf6"),
+    ("todo-a4", "Checkliste / Todo", "Spezial", 1414, "paper-todo", "#fffdf6"),
+    ("music-a4", "Notenlinien", "Spezial", 1414, "paper-music", "#fffdf6"),
+]
+
+/// Eine Zeile je Vorlage, Felder durch Tabulator getrennt.
+pub fn catalog() -> str {
+    let rows: Vec<str> = []
+    for t in CATALOG { rows.push("${t.0}\t${t.1}\t${t.2}\t1000\t${t.3}\t${t.4}\t${t.5}") }
+    std.text.join(rows, "\n")
+}
+
+/// Kanonische Id: Altnamen abbilden, Unbekanntes wird Blanko A4.
+pub fn normalize(id: str) -> str {
+    if id == "lined" { return "lined-a4" }
+    if id == "grid" { return "grid-a4" }
+    for t in CATALOG { if t.0 == id { return id.clone() } }
+    "blank-a4"
+}
+
+priv fn skip(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        let w = federapp.text.space(s, i)
+        if w == 0 { break }
+        i += w
+    }
+    i
+}
+
+priv fn digit(s: str, i: u64) -> bool { i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' }
+
+priv fn hex_pair(mut out: str, n: u64) {
+    let v = if n > 255 { 255u64 } else { n }
+    for d in [v / 16, v % 16] { std.text.push_scalar(mut out, (if d < 10 { 48 + d } else { 87 + d }).to_u32()) }
+}
+
+/// `rgb(r, g, b)` oder `rgba(r, g, b, a)`; der Alphawert wird verworfen.
+priv fn rgb(s: str) -> Option<str> {
+    let i: u64 = if s.starts_with("rgba(") { 5 } else if s.starts_with("rgb(") { 4 } else { return .None }
+    let out: str = "#"
+    for k in 0..3u64 {
+        if k > 0 {
+            if i >= s.len() || s.byte(i) != ',' { return .None }
+            i += 1
+        }
+        i = skip(s, i)
+        let start = i
+        let n: u64 = 0
+        while digit(s, i) && i - start < 3 { n = n * 10 + (s.byte(i) - '0').to_u64(); i += 1 }
+        if i == start { return .None }
+        hex_pair(mut out, n)
+        i = skip(s, i)
+    }
+    if i < s.len() && s.byte(i) == ',' {
+        i = skip(s, i + 1)
+        let start = i
+        while digit(s, i) || (i < s.len() && s.byte(i) == '.') { i += 1 }
+        if i == start { return .None }
+        i = skip(s, i)
+    }
+    if i + 1 == s.len() && s.byte(i) == ')' { .Some(out) } else { .None }
+}
+
+/// CSS-Farbe als `#rrggbb`, `.None` = nicht erkannt.
+pub fn hex_color(v: str) -> Option<str> {
+    let s = federapp.text.trim(v)
+    if !s.starts_with("#") { return rgb(s) }
+    if s.len() != 4 && s.len() != 7 { return .None }
+    let out: str = "#"
+    for i in 1..s.len() {
+        let c = std.text.ascii_lower(s.byte(i))
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return .None }
+        std.text.push_scalar(mut out, c.to_u32())
+        if s.len() == 4 { std.text.push_scalar(mut out, c.to_u32()) }
+    }
+    .Some(out)
+}
+
+@derive(std.Json)
+pub struct Style { pub size: Option<f64>, pub color: str, pub align: str }
+
+/// Schriftgroesse, Farbe und Ausrichtung, je Zeile eins; Ungueltiges faellt auf den Standard.
+pub fn style(s: Style) -> str {
+    let size: f64 = match s.size { .Some(n) => (96.0f64).minimum((8.0f64).maximum(federapp.inkbuf.round(n))), .None => 17.0 }
+    let color = hex_color(s.color) ?? "#2a1a0e"
+    let a = federapp.text.trim(std.text.ascii_lower_str(s.align))
+    let align = if a == "center" || a == "middle" { "center" } else if a == "right" || a == "end" { "right" } else { "left" }
+    "${size.to_u64()}\n$color\n$align"
+}
+
+test "Papier und Farben" {
+    assert normalize("grid") == "grid-a4" && normalize("todo-a4") == "todo-a4" && normalize("x") == "blank-a4"
+    assert (hex_color(" #AbC ") ?? "") == "#aabbcc" && (hex_color("rgba(300, 0,15 , .5)") ?? "") == "#ff000f"
+    assert hex_color("rgb(1,2)").is_none() && hex_color("#äb").is_none()
+}

@@ -1,0 +1,256 @@
+/// Restore aus einem Backup-Ziel, Port von `deploy/lxc/restore.js`.
+///
+///   fw-restore [--source DIR] [--data DIR] [--list | --date DATUM | --undated]
+///
+/// Schreibt nur im Zielverzeichnis und loescht dort nichts; die Quelle wird nur
+/// gelesen. Jede Datei wird neben dem Ziel vorbereitet und geprueft und ersetzt es
+/// erst dann. Ein liegengebliebenes -wal, -shm oder -journal am Ziel wird in
+/// `<name>.vor-restore` umbenannt, sonst spielte SQLite den alten Stand ein.
+/// Vorher den Dienst anhalten.
+namespace federwerk.restore
+
+/// Abbruch mit einer Meldung fuer den Menschen.
+struct Quit { message: str }
+
+struct Source { abs: str, rel: str, plain: bool = false }
+
+priv fn log(msg: str) needs { std.sys.Stdio } { federwerk.tools.out("[restore] $msg") }
+
+priv fn find_databases(dir: str, prefix: str, mut found: Vec<Source>) needs { federwerk.native.Sys } {
+    let entries = federwerk.tools.list(dir) catch { _ => return }
+    for e in entries {
+        let full = federwerk.tools.join([dir.clone(), e.name.clone()])
+        let rel: str = if prefix.is_empty() { e.name.clone() } else { "$prefix/${e.name}" }
+        if e.kind == .Dir {
+            find_databases(full, rel, mut found)
+        } else if e.kind == .File && e.name.ends_with(".db") {
+            found.push(Source { abs: move full, rel: move rel })
+        }
+    }
+}
+
+/// Datierter Ordner jeder Art, auch unfertig.
+priv fn is_any_set(name: str) -> bool {
+    federwerk.tools.set_stamp(name, .Complete) is .Some(_) || federwerk.tools.set_stamp(name, .Incomplete) is .Some(_)
+        || federwerk.tools.partial_stamp(name) is .Some(_)
+}
+
+/// Dateiliste eines Satzes; `.None`, wenn sie fehlt oder unlesbar ist.
+priv fn files_of(source: str, name: str) -> Option<Vec<std.json.Value>> needs { std.sys.Fs } {
+    let .Some(m) = federwerk.tools.manifest(federwerk.tools.join([source.clone(), name.clone()])) else { return .None }
+    match m.get_view("files") {
+        .Some(files) => match files {
+            .List { items } => {
+                let out: Vec<std.json.Value> = []
+                for i in 0..items.len() { out.push(items[i].clone()) }
+                .Some(out)
+            },
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+priv fn missing_from(source: str, name: str) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    if federwerk.tools.manifest(federwerk.tools.join([source.clone(), name.clone()])) is .Some(m) {
+        if m.get_view("missing") is .Some(list) {
+            if list is .List { items } {
+                for i in 0..items.len() { names.push(if items[i].is_null() { "" } else { federwerk.web.to_string(items[i]) }) }
+            }
+        }
+    }
+    let text = std.text.join(names, ", ")
+    if text.is_empty() { "unbekannt" } else { text }
+}
+
+priv fn find_sets(source: str, kind: federwerk.tools.SetKind) -> Vec<str>
+    needs { federwerk.native.Sys, std.sys.Fs, std.sys.Stdio } fails { federwerk.tools.Fault }
+{
+    let out: Vec<str> = []
+    for e in federwerk.tools.list(source)? {
+        if e.kind != .Dir || !(federwerk.tools.set_stamp(e.name, kind) is .Some(_)) { continue }
+        if files_of(source, e.name) is .Some(_) { out.push(e.name.clone()) } else {
+            log("WARNUNG: ${e.name} hat keine lesbare Dateiliste - wird nicht verwendet.")
+        }
+    }
+    out
+}
+
+/// Der neueste Satz, dessen Zeitstempel mit `date` beginnt.
+priv fn newest(sets: Vec<str>, kind: federwerk.tools.SetKind, date: str) -> Option<str> {
+    let hit: Option<str> = .None
+    for name in sets {
+        if federwerk.tools.set_stamp(name, kind) is .Some(at) && at.starts_with(date) { hit = .Some(name.clone()) }
+    }
+    hit
+}
+
+/// Waehlt den Satz. `""` steht fuer die alte undatierte Ablage.
+priv fn choose_set(source: str, sets: Vec<str>, date: Option<str>, undated: bool) -> str
+    needs { federwerk.native.Sys, std.sys.Fs, std.sys.Stdio } fails { federwerk.tools.Fault, Quit }
+{
+    if undated { return "" }
+    if date is .Some(day) {
+        if !federwerk.tools.is_day(day) && !federwerk.tools.is_stamp(day) { fail Quit { message: "--date erwartet JJJJ-MM-TT oder JJJJ-MM-TTThhmmssZ." } }
+        if newest(sets, .Complete, day) is .Some(hit) { return hit.clone() }
+        if newest(find_sets(source, .Incomplete)?, .Incomplete, day) is .Some(part) {
+            log("WARNUNG: Zu $day gibt es nur den unvollstaendigen Satz $part. Darin fehlt: ${missing_from(source, part)}")
+            return part.clone()
+        }
+        let have = std.text.join(sets, ", ")
+        fail Quit { message: "Kein vollstaendiger Satz fuer $day unter $source. Vorhanden: ${if have.is_empty() { "keiner" } else { have }}" }
+    }
+    if sets.len() > 0 { return sets[sets.len() - 1].clone() }
+    // Die undatierten Dateien koennen Monate alt sein. Gibt es datierte Ordner, aber
+    // keinen brauchbaren, soll das niemand unbemerkt zurueckspielen.
+    for e in federwerk.tools.list(source)? {
+        if is_any_set(e.name) {
+            fail Quit { message: "Kein vollstaendiger datierter Satz unter $source. Die alte Ablage nur bewusst mit --undated verwenden." }
+        }
+    }
+    ""
+}
+
+/// Alte Ablage: alles ausser den datierten Ordnern.
+priv fn undated_files(source: str) -> Vec<Source> needs { federwerk.native.Sys } {
+    let all: Vec<Source> = []
+    find_databases(source, "", mut all)
+    let out: Vec<Source> = []
+    for db in all {
+        if !is_any_set(db.rel.split("/")[0]) { out.push(db.clone()) }
+    }
+    out
+}
+
+/// Kopiert eine Datenbank samt WAL nach `tmp` und fuehrt dort beides zusammen.
+/// Geoeffnet wird nur die Kopie: schon lesendes Oeffnen legt Dateien an.
+/// `unreadable` wird gesetzt, wenn bestaetigte Aenderungen im WAL verloren gingen.
+priv fn stage_database(source: str, tmp: str, mut unreadable: bool) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    federwerk.tools.copy(source, tmp)?
+    for ext in ["-wal", "-journal"] {
+        if federwerk.tools.exists("$source$ext") { federwerk.tools.copy("$source$ext", "$tmp$ext")? }
+    }
+    let committed: i64 = if federwerk.tools.exists("$tmp-wal") { federwerk.tools.wal_committed("$tmp-wal")? } else { 0 }
+    let db = federwerk.db.open_file(tmp, false) catch { e => fail federwerk.tools.sql(e) }
+    defer db.close()
+    let row = db.one("PRAGMA integrity_check", []) catch { e => fail federwerk.tools.sql(e) }
+    let verdict = match row { .Some(r) => r.text(0), .None => "undefined" }
+    if verdict != "ok" { fail federwerk.tools.fault("Integritaet schlecht: $verdict") }
+    // SQLite uebergeht unlesbare WAL-Eintraege stillschweigend.
+    let done = db.one("PRAGMA wal_checkpoint(PASSIVE)", []) catch { e => fail federwerk.tools.sql(e) }
+    let applied: i64 = match done { .Some(r) => r.int(1), .None => -1 }
+    if applied < committed {
+        unreadable = true
+        fail federwerk.tools.fault("$source-wal enthaelt Aenderungen, die sich nicht lesen lassen. Ohne sie: Quelle ohne die -wal-Datei an einen anderen Ort kopieren und von dort wiederherstellen")
+    }
+}
+
+priv fn clear_temp(tmp: str) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    for ext in ["", "-wal", "-shm", "-journal"] { federwerk.tools.remove_file("$tmp$ext")? }
+}
+
+/// Nur, was die Dateiliste kennt und was mit der richtigen Groesse da ist.
+priv fn listed_files(source: str, set: str, found: Vec<Source>, mut skipped: u64) -> Vec<Source>
+    needs { federwerk.native.Sys, std.sys.Fs, std.sys.Stdio } fails { federwerk.tools.Fault }
+{
+    let out: Vec<Source> = []
+    for f in files_of(source, set) ?? [] {
+        if f.is_null() { fail federwerk.tools.fault("Unlesbarer Eintrag in der Dateiliste von $set") }
+        let rel: str = match f.get_view("rel") { .Some(v) => federwerk.web.to_string(v), .None => "undefined" }
+        let size: Option<i64> = match f.get_view("size") { .Some(v) => v.as_i64(), .None => .None }
+        let hit: Option<Source> = .None
+        for db in found { if db.rel == rel { hit = .Some(db.clone()) } }
+        if hit is .Some(db) && size is .Some(want) {
+            if federwerk.tools.size(db.abs)? == want {
+                out.push(Source { abs: db.abs.clone(), rel: db.rel.clone(), plain: federwerk.web.truthy(f, "plain") })
+                continue
+            }
+        }
+        log("WARNUNG: $rel fehlt in $set oder hat die falsche Groesse - uebersprungen (Ziel bleibt unveraendert).")
+        skipped += 1
+    }
+    out
+}
+
+/// Liefert den Exit-Code.
+priv fn run(argv: Vec<str>) -> u8 needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Fs, std.sys.Stdio } fails { federwerk.tools.Fault, Quit } {
+    let source = federwerk.tools.resolve(federwerk.tools.arg(argv, "source", federwerk.web.env_or("FW_BACKUP_DIR", "/srv/federwerk/backups")))?
+    let data = federwerk.tools.resolve(federwerk.tools.arg(argv, "data", federwerk.web.env_or("FW_DATA_DIR", "/srv/federwerk/data")))?
+    let undated = argv.contains("--undated")
+    let date: Option<str> = .None
+    for a in argv { if a == "--date" || a.starts_with("--date=") { date = .Some(federwerk.tools.arg(argv, "date", "")) } }
+
+    if !federwerk.tools.exists(source) { fail Quit { message: "Quellverzeichnis fehlt: $source" } }
+    if undated && date is .Some(_) { fail Quit { message: "--date und --undated schliessen sich aus." } }
+    let sets = find_sets(source, .Complete)?
+    if argv.contains("--list") {
+        for name in sets { log("$name (${(files_of(source, name) ?? []).len()} Dateien)") }
+        for name in find_sets(source, .Incomplete)? { log("$name (${(files_of(source, name) ?? []).len()} Dateien, es fehlt: ${missing_from(source, name)})") }
+        log("${sets.len()} datierte Saetze, ${undated_files(source).len()} undatierte *.db unter $source")
+        return 0
+    }
+
+    let set = choose_set(source, sets, date, undated)?
+    let from = federwerk.tools.join([source.clone(), set.clone()])
+    let skipped: u64 = 0
+    let dbs: Vec<Source> = []
+    if set.is_empty() { dbs = undated_files(source) } else {
+        let found: Vec<Source> = []
+        find_databases(from, "", mut found)
+        dbs = listed_files(source, set, found, mut skipped)?
+    }
+    if dbs.len() == 0 && skipped == 0 {
+        log("Keine *.db unter $from - nichts zu restaurieren.")
+        return 0
+    }
+    log(if set.is_empty() { "Satz: alte undatierte Ablage" } else { "Satz: $set" })
+    let restored: u64 = 0
+    let unreadable = false
+    for db in dbs {
+        let dest = federwerk.tools.join([data.clone(), db.rel.clone()])
+        let tmp = "$dest.restore-partial"
+        federwerk.tools.make_dirs(federwerk.tools.dirname(dest))?
+        clear_temp(tmp)?
+        try {
+            if db.plain { federwerk.tools.copy(db.abs, tmp)? } else { stage_database(db.abs, tmp, mut unreadable)? }
+        } catch {
+            e => {
+                clear_temp(tmp)?
+                log("WARNUNG: Snapshot ${db.rel} ist beschaedigt - uebersprungen (Ziel bleibt unveraendert): ${e.message}")
+                skipped += 1
+                continue
+            },
+        }
+        for ext in ["-wal", "-shm", "-journal"] {
+            if federwerk.tools.exists("$dest$ext") { federwerk.tools.rename("$dest$ext", "$dest$ext.vor-restore")? }
+        }
+        federwerk.tools.rename(tmp, dest)?
+        log("Restored: ${db.rel} -> $dest")
+        restored += 1
+    }
+    log("Restore abgeschlossen aus $from nach $data ($restored wiederhergestellt, $skipped uebersprungen).")
+    if unreadable { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let vars = federwerk.web.read_vars()
+        provide { federwerk.web.Vars.Fixed(vars) } {
+            try { run(std.os.args())? } catch {
+                Quit { message } => {
+                    federwerk.tools.err("[restore] FEHLER: $message")
+                    1
+                },
+                federwerk.tools.Fault { message, .. } => {
+                    federwerk.tools.err("[restore] FEHLER: Error: $message")
+                    1
+                },
+            }
+        }
+    }
+}
+
+test "Nur echte Satznamen zaehlen als datiert" {
+    assert is_any_set("snapshot-2026-01-31T021700Z") && is_any_set("unvollstaendig-2026-01-31T021700Z.partial")
+    assert !is_any_set("snapshot-2026-01-31") && !is_any_set("snapshot-2026-01-31T021700Z.db") && !is_any_set("manuell")
+}

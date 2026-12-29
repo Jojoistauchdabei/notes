@@ -1,0 +1,383 @@
+/// SQLite-Snapshots pro Nutzer, Port von `deploy/lxc/backup.js`.
+///
+///   fw-backup [--data DIR] [--out DIR] [--keep DAYS] [--remote DIR]
+///
+/// Jeder Lauf legt einen eigenen, datierten Satz an (Zeit in UTC). Geschrieben wird
+/// in `<name>.partial`; erst der fertige, gepruefte Satz bekommt per rename seinen
+/// Namen. Fehlt etwas, heisst er `unvollstaendig-…`, der Lauf endet mit Status 1 und
+/// loescht nichts. Aufgeraeumt werden nur Saetze, die dieses Programm selbst angelegt
+/// hat (Name UND Dateiliste passen); der neueste vollstaendige bleibt immer.
+namespace federwerk.backup
+
+const MANIFEST: str = "snapshot.json"
+/// Bleibt immer frei: eine volle Platte wuerde die App selbst anhalten.
+const RESERVE: i64 = 268_435_456
+const DAY_MS: i64 = 86_400_000
+
+/// Abbruch mit einer Meldung fuer den Menschen.
+struct Quit { message: str }
+
+struct Source { abs: str, rel: str }
+struct Saved { rel: str, size: i64, plain: bool }
+
+priv fn log(msg: str) needs { std.sys.Stdio } { federwerk.tools.out("[backup] $msg") }
+
+priv fn not_saved(mut missing: Vec<str>, rel: str, e: federwerk.tools.Fault) needs { std.sys.Stdio } {
+    missing.push(rel.clone())
+    federwerk.tools.err("[backup] FEHLER: $rel nicht gesichert: ${e.message}")
+}
+
+/// Alle `*.db` unter `dir`. Nur ein inzwischen geloeschter Ordner ist harmlos; alles
+/// andere ergaebe einen unvollstaendigen Satz, der sich als vollstaendig ausgibt.
+priv fn find_databases(dir: str, prefix: str, mut found: Vec<Source>, mut missing: Vec<str>) needs { federwerk.native.Sys, std.sys.Stdio } {
+    let entries = federwerk.tools.list(dir) catch {
+        e => {
+            if e.code != "ENOENT" { not_saved(mut missing, if prefix.is_empty() { dir } else { prefix }, e) }
+            return
+        },
+    }
+    for e in entries {
+        let full = federwerk.tools.join([dir.clone(), e.name.clone()])
+        let rel: str = if prefix.is_empty() { e.name.clone() } else { "$prefix/${e.name}" }
+        if e.kind == .Dir {
+            find_databases(full, rel, mut found, mut missing)
+        } else if e.kind == .File && e.name.ends_with(".db") {
+            found.push(Source { abs: move full, rel: move rel })
+        }
+    }
+}
+
+/// `users/<id>/<ordner>/…`: dort liegt nur der IServ-Cache.
+priv fn in_user_folder(rel: str) -> bool {
+    let parts = rel.split("/")
+    parts.len() >= 4 && parts[0] == "users"
+}
+/// Bei den Datenbanken des Servers entscheidet der Pfad: eine docs.db ohne
+/// SQLite-Kopf ist beschaedigt und darf nicht als gewoehnliche Datei durchgehen.
+priv fn is_database(src: Source) -> bool needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    if src.rel == "auth.db" || src.rel == "social.db" { return true }
+    let parts = src.rel.split("/")
+    if parts.len() == 3 && parts[0] == "users" && parts[2] == "docs.db" { return true }
+    if in_user_folder(src.rel) { return false }
+    federwerk.tools.has_head(src.abs, b"SQLite format 3\x00")?
+}
+
+priv fn mb(bytes: i64) -> str { "${bytes / 1_048_576 + (if bytes % 1_048_576 > 0 { 1 } else { 0 })} MB" }
+/// `Math.round(bytes / 1024)`.
+priv fn kb(bytes: i64) -> i64 { (bytes + 512) / 1024 }
+
+priv fn size_or_zero(path: str) -> i64 needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    federwerk.tools.size(path) catch { e => if e.code == "ENOENT" || e.code == "ENOTDIR" { 0 } else { fail e } }
+}
+
+priv fn require_space(root: str, need: i64) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let free = federwerk.tools.free_space(root)?
+    if free - RESERVE < need {
+        fail federwerk.tools.fault("Zu wenig Speicherplatz in $root: ${mb(free)} frei, noetig sind ${mb(need)} plus ${mb(RESERVE)} Reserve. Es wurde nichts geloescht - bitte Platz schaffen oder FW_BACKUP_KEEP_DAYS senken.")
+    }
+}
+
+priv fn free_target(root: str, name: str) -> str needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let final_path = federwerk.tools.join([root.clone(), name.clone()])
+    if federwerk.tools.exists(final_path) { fail federwerk.tools.fault("Satz existiert bereits: $final_path") }
+    final_path
+}
+
+/// Legt `<root>/<name>.partial` an. Gefuellt wird nur dieser Ordner; erst
+/// `finish_set` gibt ihm seinen Namen.
+priv fn begin_set(root: str, name: str) -> str needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let partial = federwerk.tools.join([root.clone(), "$name.partial"])
+    let _ = free_target(root, name)?
+    // Nicht rekursiv: ein fremder Lauf in derselben Sekunde scheitert hier.
+    federwerk.tools.make_dir(partial)?
+    partial
+}
+priv fn finish_set(partial: str, root: str, name: str) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    federwerk.tools.rename(partial, free_target(root, name)?)?
+}
+/// Raeumt nur den eigenen unfertigen Ordner weg; Reste nimmt ein spaeterer Lauf mit.
+priv fn discard(partial: str) needs { federwerk.native.Sys } { federwerk.tools.remove_tree(partial) catch { _ => {} } }
+
+priv fn check_integrity(path: str, rel: str) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let db = federwerk.db.open_file(path, true) catch { e => fail federwerk.tools.sql(e) }
+    defer db.close()
+    let row = db.one("PRAGMA integrity_check", []) catch { e => fail federwerk.tools.sql(e) }
+    let verdict = match row { .Some(r) => r.text(0), .None => "undefined" }
+    if verdict != "ok" { fail federwerk.tools.fault("Integritaet von $rel schlecht: $verdict") }
+}
+
+priv fn copy_database(from: str, to: str) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let db = federwerk.db.open_file(from, true) catch { e => fail federwerk.tools.sql(e) }
+    defer db.close()
+    db.backup(to) catch { e => fail federwerk.tools.sql(e) }
+}
+
+priv fn snapshot_one(src: Source, dir: str) -> Saved needs { federwerk.native.Sys, std.sys.Stdio } fails { federwerk.tools.Fault } {
+    let dest = federwerk.tools.join([dir.clone(), src.rel.clone()])
+    federwerk.tools.make_dirs(federwerk.tools.dirname(dest))?
+    if !is_database(src)? {
+        federwerk.tools.copy(src.abs, dest)?
+        federwerk.tools.flush(dest)?
+        return Saved { rel: src.rel.clone(), size: federwerk.tools.size(dest)?, plain: true }
+    }
+    copy_database(src.abs, dest)?
+    // Pruefen, BEVOR der Snapshot als gut gilt.
+    check_integrity(dest, src.rel)?
+    // Das lesende Oeffnen einer WAL-Datenbank hinterlaesst leere Begleitdateien.
+    for ext in ["-wal", "-shm"] { federwerk.tools.remove_file("$dest$ext")? }
+    federwerk.tools.flush(dest)?
+    let size = federwerk.tools.size(dest)?
+    log("Snapshot ${src.rel} (${kb(size)} KB)")
+    Saved { rel: src.rel.clone(), size, plain: false }
+}
+
+priv fn copy_one(from: str, to: str, rel: str, size: i64) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let target = federwerk.tools.join([to.clone(), rel.clone()])
+    federwerk.tools.make_dirs(federwerk.tools.dirname(target))?
+    federwerk.tools.copy(federwerk.tools.join([from.clone(), rel.clone()]), target)?
+    federwerk.tools.flush(target)?
+    let got = federwerk.tools.size(target)?
+    if got != size { fail federwerk.tools.fault("Kopie von $rel unvollstaendig: $got statt $size Bytes") }
+}
+priv fn copy_set(from: str, to: str, files: Vec<Saved>) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let listed = federwerk.tools.size(federwerk.tools.join([from.clone(), MANIFEST]))?
+    for f in files { copy_one(from, to, f.rel, f.size)? }
+    copy_one(from, to, MANIFEST, listed)?
+}
+
+priv fn manifest_text(files: Vec<Saved>, missing: Vec<str>) -> str {
+    let list: Vec<std.json.Value> = []
+    for f in files {
+        let v: Vec<(str, std.json.Value)> = [("rel", federwerk.web.s(f.rel)), ("size", federwerk.web.n(f.size))]
+        if f.plain { v.push(("plain", federwerk.web.b(true))) }
+        list.push(federwerk.web.obj(v))
+    }
+    let top: Vec<(str, std.json.Value)> = [("files", federwerk.web.list(list))]
+    if missing.len() > 0 {
+        let gone: Vec<std.json.Value> = []
+        for m in missing { gone.push(federwerk.web.s(m)) }
+        top.push(("missing", federwerk.web.list(gone)))
+    }
+    "${federwerk.tools.pretty(federwerk.web.obj(top))}\n"
+}
+
+priv fn only_listed(dir: str, prefix: str, expected: Set<str>) -> bool needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let clean = true
+    for e in federwerk.tools.list(dir)? {
+        let rel: str = if prefix.is_empty() { e.name.clone() } else { "$prefix/${e.name}" }
+        if e.kind == .Dir {
+            if !only_listed(federwerk.tools.join([dir.clone(), e.name.clone()]), rel, expected)? { clean = false }
+            continue
+        }
+        let main_file: str = if rel.ends_with("-wal") || rel.ends_with("-shm") { rel[0..rel.len() - 4].clone() } else { rel.clone() }
+        if e.kind != .File || !expected.contains(main_file) { clean = false }
+    }
+    clean
+}
+/// Gehoert der Ordner wirklich uns? Nur wenn er ausschliesslich Dateien aus seiner
+/// eigenen Liste enthaelt. Hat jemand etwas dazugelegt, bleibt alles liegen.
+priv fn is_own_set(dir: str) -> bool needs { federwerk.native.Sys, std.sys.Fs } fails { federwerk.tools.Fault } {
+    let .Some(m) = federwerk.tools.manifest(dir) else { return false }
+    let expected = Set.new<str>()
+    match m.get_view("files") {
+        .Some(files) => match files {
+            .List { items } => for i in 0..items.len() {
+                if items[i].is_null() { return false }
+                if items[i].get_view("rel") is .Some(rel) {
+                    if rel.as_str() is .Some(name) { let _ = expected.insert(name.clone()) }
+                }
+            },
+            _ => return false,
+        },
+        .None => return false,
+    }
+    let _ = expected.insert(MANIFEST.clone())
+    only_listed(dir, "", expected)?
+}
+
+priv fn prune(root: str, keep_days: i64) needs { federwerk.native.Sys, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { federwerk.tools.Fault } {
+    let today = federwerk.web.now_ms() / DAY_MS
+    let dirs: Vec<str> = []
+    for e in federwerk.tools.list(root)? { if e.kind == .Dir { dirs.push(e.name.clone()) } }
+
+    // Reste abgeschossener Laeufe. Einen Tag Abstand, damit ein parallel laufender
+    // Lauf seinen Ordner behaelt.
+    for name in dirs {
+        if federwerk.tools.partial_stamp(name) is .Some(at) && older(today, at, 2) {
+            federwerk.tools.remove_tree(federwerk.tools.join([root.clone(), name.clone()]))?
+        }
+    }
+
+    // (Name, Zeitstempel) der eigenen Saetze; der neueste vollstaendige faellt heraus.
+    let own: Vec<(str, str)> = []
+    let foreign: Vec<str> = []
+    for name in dirs {
+        if federwerk.tools.set_stamp(name, .Complete) is .Some(at) {
+            if is_own_set(federwerk.tools.join([root.clone(), name.clone()]))? { own.push((name.clone(), at.clone())) } else { foreign.push(name.clone()) }
+        }
+    }
+    let _ = own.pop() catch { std.NotFound { .. } => ("", "") }
+    for name in dirs {
+        if federwerk.tools.set_stamp(name, .Incomplete) is .Some(at) {
+            if is_own_set(federwerk.tools.join([root.clone(), name.clone()]))? { own.push((name.clone(), at.clone())) }
+        }
+    }
+    let n: u64 = 0
+    for s in own {
+        if !older(today, s.1, keep_days) { continue }
+        // Erst umbenennen: ein Abbruch mitten im Loeschen darf keinen halben Satz
+        // hinterlassen, der noch wie ein vollstaendiger aussieht.
+        let partial = federwerk.tools.join([root.clone(), "${s.0}.partial"])
+        federwerk.tools.rename(federwerk.tools.join([root.clone(), s.0.clone()]), partial)?
+        federwerk.tools.remove_tree(partial)?
+        n += 1
+    }
+    for name in foreign {
+        log("WARNUNG: ${federwerk.tools.join([root.clone(), name.clone()])} enthaelt fremde Dateien oder keine lesbare Dateiliste - wird nie automatisch geloescht.")
+    }
+    if n > 0 { log("Aufraeumen: $n Satz/Saetze ausserhalb der $keep_days Tage aus $root") }
+}
+/// Mindestens `days` Kalendertage alt. Ein unsinniges Datum ist nie alt genug.
+priv fn older(today: i64, at: str, days: i64) -> bool {
+    match federwerk.tools.day_number(at[0..10]) { .Some(d) => today - d >= days, .None => false }
+}
+
+/// Ohne gemountetes Ziel wuerde die Kopie im Mount-Root landen und beim naechsten
+/// Mount verdeckt verschwinden. Deshalb hart pruefen.
+priv fn remote_ready(remote: str) -> bool needs { federwerk.native.Sys, std.sys.Stdio } {
+    if remote.is_empty() { return false }
+    if !federwerk.tools.exists(federwerk.tools.join([remote.clone(), "."])) {
+        log("WARNUNG: $remote existiert nicht (QNAP nicht gemountet?) - nur lokaler Snapshot.")
+        return false
+    }
+    let probe = federwerk.tools.join([remote.clone(), ".backup-probe-${federwerk.native.Sys.pid()}"])
+    try {
+        federwerk.tools.write(probe, "ok")?
+        federwerk.tools.remove_file(probe)?
+        true
+    } catch {
+        e => {
+            log("WARNUNG: $remote nicht beschreibbar (${e.message}) - nur lokaler Snapshot.")
+            false
+        },
+    }
+}
+
+/// Der lokale Satz; liefert seinen Namen (`unvollstaendig-…`, wenn etwas fehlt).
+priv fn save_local(root: str, stamp: str, sources: Vec<Source>, mut done: Vec<Saved>, mut missing: Vec<str>) -> str
+    needs { federwerk.native.Sys, std.sys.Stdio } fails { federwerk.tools.Fault }
+{
+    let partial = begin_set(root, "snapshot-$stamp")?
+    errdefer discard(partial)
+    fill_set(partial, sources, mut done, mut missing)?
+    let name = if missing.len() > 0 { "unvollstaendig-$stamp" } else { "snapshot-$stamp" }
+    finish_set(partial, root, name)?
+    name
+}
+priv fn save_mirror(remote: str, name: str, local: str, files: Vec<Saved>) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let partial = begin_set(remote, name)?
+    errdefer discard(partial)
+    copy_set(local, partial, files)?
+    finish_set(partial, remote, name)?
+}
+
+/// Sichert alle Quellen nach `dir` und schreibt die Dateiliste.
+priv fn fill_set(dir: str, sources: Vec<Source>, mut done: Vec<Saved>, mut missing: Vec<str>)
+    needs { federwerk.native.Sys, std.sys.Stdio } fails { federwerk.tools.Fault }
+{
+    for src in sources {
+        try { done.push(snapshot_one(src, dir)?) } catch {
+            e => {
+                let dest = federwerk.tools.join([dir.clone(), src.rel.clone()])
+                for ext in ["", "-wal", "-shm", "-journal"] { federwerk.tools.remove_file("$dest$ext")? }
+                // Der IServ-Cache raeumt sich nebenher selbst auf.
+                if !(e.code == "ENOENT" && in_user_folder(src.rel) && !federwerk.tools.exists(src.abs)) { not_saved(mut missing, src.rel, e) }
+            },
+        }
+    }
+    if done.len() == 0 { fail federwerk.tools.fault("Keine einzige Datei gesichert, aeltere Saetze bleiben unveraendert.") }
+    let listed = federwerk.tools.join([dir.clone(), MANIFEST])
+    federwerk.tools.write(listed, manifest_text(done, missing))?
+    federwerk.tools.flush(listed)?
+}
+
+priv fn run(argv: Vec<str>) needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { federwerk.tools.Fault, Quit } {
+    let data = federwerk.tools.resolve(federwerk.tools.arg(argv, "data", federwerk.web.env_or("FW_DATA_DIR", "/srv/federwerk/data")))?
+    let root = federwerk.tools.resolve(federwerk.tools.arg(argv, "out", federwerk.web.env_or("FW_BACKUP_DIR", "/srv/federwerk/backups")))?
+    let remote = federwerk.tools.arg(argv, "remote", federwerk.web.env("FW_BACKUP_REMOTE"))
+    let keep = federwerk.tools.number(federwerk.tools.arg(argv, "keep", federwerk.web.env_or("FW_BACKUP_KEEP_DAYS", "14")))
+    if !federwerk.tools.exists(data) { fail Quit { message: "Datenverzeichnis fehlt: $data" } }
+
+    let missing: Vec<str> = []
+    let sources: Vec<Source> = []
+    find_databases(data, "", mut sources, mut missing)
+    if sources.len() == 0 && missing.len() == 0 {
+        log("Keine *.db unter $data - nichts zu tun (App laeuft noch nicht?).")
+        return
+    }
+    let remote_ok = remote_ready(remote)
+
+    let stamp = federwerk.tools.stamp(federwerk.web.now_ms())
+    federwerk.tools.make_dirs(root)?
+    // Obergrenze: der Snapshot enthaelt auch, was noch im WAL steht.
+    let need: i64 = 0
+    for s in sources { need += size_or_zero(s.abs)? + size_or_zero("${s.abs}-wal")? }
+    require_space(root, need)?
+    let done: Vec<Saved> = []
+    let name = save_local(root, stamp, sources, mut done, mut missing)?
+
+    let total: i64 = 0
+    for f in done { total += f.size }
+    let local = federwerk.tools.join([root.clone(), name.clone()])
+    log("${done.len()} Datei(en), ${kb(total)} KB gesamt -> $local")
+    if remote_ok {
+        try {
+            require_space(remote, total)?
+            save_mirror(remote, name, local, done)?
+        } catch { e => fail federwerk.tools.fault("Spiegeln nach $remote fehlgeschlagen: ${e.message} Der lokale Satz $name ist fertig, aeltere Saetze bleiben an beiden Orten.") }
+        log("Gespiegelt nach ${federwerk.tools.join([remote.clone(), name.clone()])}")
+    }
+
+    // Erst hier, nach allem, was scheitern kann.
+    if missing.len() > 0 {
+        fail Quit { message: "${missing.len()} Datei(en) nicht gesichert: ${std.text.join(missing, ", ")}. Es wurde nichts geloescht." }
+    }
+    if keep.is_nan() || keep == std.f64.INFINITY || keep != keep.floor() || keep < 1.0 {
+        fail Quit { message: "FW_BACKUP_KEEP_DAYS / --keep muss eine ganze Zahl ab 1 sein. Der Satz ist gesichert, es wurde nichts geloescht." }
+    }
+    prune(root, keep.to_i64())?
+    if remote_ok { prune(remote, keep.to_i64())? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let vars = federwerk.web.read_vars()
+        provide { federwerk.web.Vars.Fixed(vars) } {
+            try {
+                run(std.os.args())?
+                0
+            } catch {
+                Quit { message } => {
+                    federwerk.tools.err("[backup] FEHLER: $message")
+                    1
+                },
+                federwerk.tools.Fault { message, .. } => {
+                    federwerk.tools.err("[backup] FEHLER: Error: $message")
+                    1
+                },
+            }
+        }
+    }
+}
+
+test "Welche Pfade Datenbanken sind" {
+    assert in_user_folder("users/u1/IServ/Thumbs.db") && in_user_folder("users/u1/a/b/c.db")
+    assert !in_user_folder("users/u1/docs.db") && !in_user_folder("andere/u1/x/y.db")
+    assert mb(1) == "1 MB" && mb(1_048_576) == "1 MB" && mb(1_048_577) == "2 MB" && mb(0) == "0 MB"
+    assert kb(511) == 0 && kb(512) == 1 && kb(1536) == 2
+}
+
+test "Unsinnige Daten sind nie alt genug zum Loeschen" {
+    assert older(20_000, "1970-01-01T000000Z", 14)
+    assert !older(20_000, "1970-13-01T000000Z", 14) && !older(0, "2026-01-01T000000Z", 1)
+}

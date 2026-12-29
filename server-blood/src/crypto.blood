@@ -1,0 +1,51 @@
+/// Krypto ueber OpenSSL (libcrypto).
+namespace federwerk.crypto
+
+pub struct Failed {}
+
+pub fn random_bytes(n: u64) -> Vec<u8> needs { federwerk.native.Sys } {
+    let out = Vec.filled<u8>(n, 0)
+    let rc = federwerk.native.Sys.random(mut out.items.slice_mut(0, n))
+    // Ohne Zufall darf kein Token entstehen: lieber abstuerzen.
+    assert rc == 0
+    out
+}
+
+pub fn hex(b: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(b.len() * 2)
+    for x in b {
+        out.push_byte(digits.byte((x >> 4).to_u64()))
+        out.push_byte(digits.byte((x & 15).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+pub fn random_hex(n: u64) -> str needs { federwerk.native.Sys } { hex(random_bytes(n)) }
+
+pub fn sha256(data: [u8]) -> Vec<u8> needs { federwerk.native.Sys } {
+    let out = Vec.filled<u8>(32, 0)
+    let rc = federwerk.native.Sys.sha256(data, mut out.items.slice_mut(0, 32))
+    assert rc == 0
+    out
+}
+
+pub fn sha256_hex(data: [u8]) -> str needs { federwerk.native.Sys } { hex(sha256(data)) }
+
+/// scrypt mit den Node-Parametern N=16384, r=8, p=1. Teuer: nie unter `Db.atomic` aufrufen.
+pub fn scrypt(password: str, salt: str, len: u64) -> Vec<u8> needs { federwerk.native.Sys } {
+    let out = Vec.filled<u8>(len, 0)
+    let rc = federwerk.native.Sys.scrypt(password, salt, mut out.items.slice_mut(0, len))
+    assert rc == 0
+    out
+}
+
+pub fn ct_eq(a: [u8], b: [u8]) -> bool needs { federwerk.native.Sys } { federwerk.native.Sys.ct_eq(a, b) == 1 }
+
+test "sha256 und scrypt stimmen mit Node ueberein" {
+    provide { federwerk.native.Sys } {
+        assert sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert hex(scrypt("x", "dummy-salt-for-constant-time", 8)).len() == 16
+        assert random_hex(12).len() == 24
+    }
+}

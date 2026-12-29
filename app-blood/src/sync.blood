@@ -1,0 +1,145 @@
+/// Entscheidungen des Abgleichs, Verhalten wie `js/appwrite-sync.js`. Ein Fehler hier
+/// kostet Notizen: jede Funktion ist rein, IDs und Hashes kommen als Nummern an.
+namespace federapp.sync
+
+// Bits je Zeile in `plan`.
+const LOCAL: u64 = 1
+const REMOTE: u64 = 2
+const META: u64 = 4
+const DELETED: u64 = 8
+/// `meta.hash === undefined`
+const NO_HASH: u64 = 16
+/// `meta.hash === local.hash`
+const SAME_HASH: u64 = 32
+/// `remote.updatedAtMs === meta.remoteUpdatedAtMs`
+const SAME_REV: u64 = 64
+/// `remote.updatedAtMs > (meta.remoteUpdatedAtMs || 0)`
+const NEWER: u64 = 128
+
+@derive(Copy, Eq)
+pub enum Action { Nothing, PushNew, PushRevive, PushChanged, Pull, Conflict, PushDelete, LocalDelete, Download, MetaDrop, Adopt }
+
+pub fn Action.code(a: Action) -> u8 {
+    match a {
+        .Nothing => 0, .PushNew => 1, .PushRevive => 2, .PushChanged => 3, .Pull => 4, .Conflict => 5,
+        .PushDelete => 6, .LocalDelete => 7, .Download => 8, .MetaDrop => 9, .Adopt => 10,
+    }
+}
+
+pub fn decide(bits: u64) -> Action {
+    let l = bits & LOCAL != 0
+    let r = bits & REMOTE != 0
+    let m = bits & META != 0
+    let gone = bits & DELETED != 0
+    let no_hash = bits & NO_HASH != 0
+    let same = bits & SAME_HASH != 0
+    if l && !r && !m { return .PushNew }
+    if l && !r { return if !no_hash && !same { .PushRevive } else { .LocalDelete } }
+    if !l && r && !gone {
+        if !m { return .Download }
+        // Nur die Fassung loeschen, die dieses Geraet wirklich gesehen hat.
+        return if bits & SAME_REV != 0 { .PushDelete } else { .Download }
+    }
+    if !l { return if m { .MetaDrop } else { .Nothing } }
+    if gone { return if !m || no_hash || !same { .PushRevive } else { .LocalDelete } }
+    if !m { return .Adopt }
+    let newer = bits & NEWER != 0
+    if same { if newer { .Pull } else { .Nothing } } else if newer { .Conflict } else { .PushChanged }
+}
+
+/// Ein Byte Merkmale je ID hinein, ein Byte Aktion heraus.
+pub fn plan(input: [u8], mut out: std.bytes.Bytes) {
+    for i in 0..input.len() { out.push_byte(decide(input[i].to_u64()).code()) }
+}
+
+/// Zweite Pruefung vor dem Loeschen. Je Eintrag zwei Bytes: Aktion und Beleg (Loeschvermerk
+/// des Nutzers bei `PushDelete`, Loeschmarke des Servers bei `LocalDelete`).
+/// Ohne Beleg wird aus dem Hochladen der Loeschung ein Download, aus dem lokalen Loeschen nichts.
+pub fn confirm(input: [u8], mut out: std.bytes.Bytes) {
+    for i in 0..input.len() / 2 {
+        let action = input[i * 2]
+        let proven = input[i * 2 + 1] == 1
+        out.push_byte(if proven { action } else if action == Action.PushDelete.code() { Action.Download.code() } else if action == Action.LocalDelete.code() { 0 } else { action })
+    }
+}
+
+/// Darf ein Loeschvermerk weg? Bits: 1 unveraendert, 2 Server kennt die Datei,
+/// 4 Server hat Loeschmarke, 8 lokal vorhanden, 16 gerade geladen.
+pub fn settled(input: [u8], mut out: std.bytes.Bytes) {
+    for i in 0..input.len() {
+        let b = input[i]
+        out.push_byte(if b & 1 != 0 && (b & 2 == 0 || b & 28 != 0) { 1 } else { 0 })
+    }
+}
+
+/// Ordner vom Server uebernehmen? Je Ordner: gesperrt (lokal geloescht oder geaendert),
+/// Metadaten vorhanden, Stand des Servers, gemerkter Stand, Name fehlt.
+pub fn folder_pull(input: [u8], mut out: std.bytes.Bytes) {
+    for i in 0..federapp.wire.count(input) / 5 {
+        let k = i * 5
+        let newer = !federapp.wire.flag(input, k + 1) || federapp.wire.at(input, k + 2) > federapp.wire.truthy(federapp.wire.at(input, k + 3), 0.0)
+        out.push_byte(if !federapp.wire.flag(input, k) && newer && !federapp.wire.flag(input, k + 4) { 1 } else { 0 })
+    }
+}
+
+/// Seiten nach Wahl zusammenfuehren. Je Zeile Bits 1 Cloud, 2 lokal, 4 geaendert und die
+/// Wahl (1 Cloud, 2 lokal, 3 beide, 0 keine). Ergebnis je Zeile 0 nichts, 1 Cloud, 2 lokal,
+/// 3 beide; 9 = ungeprueft (Abbruch an dieser Zeile).
+pub fn merge(input: [u8], mut out: std.bytes.Bytes) {
+    for i in 0..input.len() / 2 {
+        let bits = input[i * 2]
+        let choice: u8 = if bits & 4 != 0 { input[i * 2 + 1] } else { 1 }
+        if choice == 3 && bits & 3 == 3 { out.push_byte(3) }
+        else if choice == 1 || choice == 2 { out.push_byte(bits & choice) }
+        else { out.push_byte(9); return }
+    }
+}
+
+/// Form des Umschlags. Bits: 1 Office, 2 Zeichnung, 4 Deck, 8 Deckdaten, 16 PDF.
+/// Ergebnis: 0 Notizbuch, 1 PDF, 2 Deck, 3 Office, 4 Zeichnung.
+pub fn envelope(bits: u64) -> u8 {
+    if bits & 1 != 0 { 3 } else if bits & 2 != 0 { 4 } else if bits & 12 != 0 { 2 } else if bits & 16 != 0 { 1 } else { 0 }
+}
+
+priv fn alnum(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+priv fn id_char(c: u8) -> bool { alnum(c) || c == '.' || c == '_' || c == '-' }
+
+/// Gueltige Dokument-IDs bleiben, der Rest wird abgebildet (`rowIdForBook`).
+pub fn row_id(s: str) -> str {
+    let ok = !s.is_empty() && s.len() <= 36 && alnum(s.byte(0))
+    for i in 0..s.len() { if !id_char(s.byte(i)) { ok = false } }
+    if ok { return s.clone() }
+    let out: str = "b"
+    for c in s.chars() {
+        // `toLowerCase` macht aus dem Kelvin-Zeichen ein k und aus I mit Punkt ein i.
+        let l: u32 = if c == 0x212A { 'k' } else if c == 0x130 { 'i' } else if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        if l >= 128 || !id_char(l.to_u8()) || (out.len() == 1 && !alnum(l.to_u8())) { continue }
+        std.text.push_scalar(mut out, l)
+    }
+    if out.len() == 1 { return "bbook" }
+    if out.len() > 36 { out[0..36].clone() } else { out }
+}
+
+/// `/\(Konflikt [^)]*\)\s*$/`
+pub fn conflict_title(s: str) -> bool {
+    let t = federapp.text.trim(s)
+    if !t.ends_with(")") { return false }
+    let end = t.len() - 1
+    let from: u64 = 0
+    for i in 0..end { if t.byte(i) == ')' { from = i + 1 } }
+    let at = t.find_from("(Konflikt ", from) ?? return false
+    at + 10 <= end
+}
+
+test "Abgleich entscheidet wie die Vorlage" {
+    assert decide(LOCAL) == .PushNew && decide(REMOTE) == .Download && decide(REMOTE | DELETED) == .Nothing
+    assert decide(LOCAL | META | SAME_HASH) == .LocalDelete && decide(LOCAL | META) == .PushRevive && decide(LOCAL | META | NO_HASH) == .LocalDelete
+    assert decide(REMOTE | META) == .Download && decide(REMOTE | META | SAME_REV) == .PushDelete && decide(META) == .MetaDrop
+    assert decide(LOCAL | REMOTE) == .Adopt && decide(LOCAL | REMOTE | META | NEWER) == .Conflict
+    assert decide(LOCAL | REMOTE | META | SAME_HASH | NEWER) == .Pull && decide(LOCAL | REMOTE | META | SAME_HASH) == .Nothing
+    assert decide(LOCAL | REMOTE | DELETED | META | SAME_HASH) == .LocalDelete && decide(LOCAL | REMOTE | DELETED) == .PushRevive
+}
+test "IDs und Konflikttitel" {
+    assert row_id("abc-1") == "abc-1" && row_id("Buch mit Ä!") == "bbuchmit" && row_id("") == "bbook" && row_id("--\u{212a}x ") == "bkx"
+    assert conflict_title("A (Konflikt 1.1.2026, 10:00:00) ") && !conflict_title("A (Konflikt 1) b") && !conflict_title("(Konflikt a) b)") && !conflict_title("(Konflikt)")
+}

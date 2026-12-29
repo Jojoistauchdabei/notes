@@ -1,0 +1,154 @@
+/// Kartentext und CSV-Austausch, Verhalten wie `js/flashcards.js`.
+namespace federapp.csv
+
+@derive(std.Json)
+pub struct Card { pub front: str, pub back: str }
+
+/// Position hinter dem ersten `what` ab `from`, ohne Gross-/Kleinschreibung (`what` klein).
+priv fn after_fold(s: str, from: u64, what: str) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        i = s.find_from("<", i) ?? return .None
+        if fold_at(s, i, what) { return .Some(i + what.len()) }
+        i += 1
+    }
+    .None
+}
+priv fn fold_at(s: str, at: u64, what: str) -> bool {
+    if at + what.len() > s.len() { return false }
+    for i in 0..what.len() { if std.text.ascii_lower(s.byte(at + i)) != what.byte(i) { return false } }
+    true
+}
+
+/// Ersetzt `<name ... </name>` samt Inhalt durch ein Leerzeichen.
+priv fn drop_element(s: str, open: str, close: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let run: u64 = 0
+    loop {
+        let start = after_fold(s, run, open) ?? break
+        let end = after_fold(s, start, close) ?? break
+        out.push(s[run..start - open.len()])
+        out.push(" ")
+        run = end
+    }
+    out.push(s[run..s.len()])
+    out
+}
+priv fn drop_tags(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let run: u64 = 0
+    loop {
+        let start = s.find_from("<", run) ?? break
+        let end = s.find_from(">", start) ?? break
+        out.push(s[run..start])
+        out.push(" ")
+        run = end + 1
+    }
+    out.push(s[run..s.len()])
+    out
+}
+/// Leerzeichen, Tabs und geschuetzte Leerzeichen zu einem Leerzeichen.
+priv fn squeeze(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let i: u64 = 0
+    let run: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        let w: u64 = if c == ' ' || c == '\t' { 1 } else if c == 0xc2 && std.text.matches_at(s, i, "\u{a0}") { 2 } else { 0 }
+        if w == 0 { i += 1; continue }
+        out.push(s[run..i])
+        if !(run == i && i > 0) { out.push(" ") }
+        i += w
+        run = i
+    }
+    out.push(s[run..s.len()])
+    out
+}
+
+/// Sichtbarer Text einer Kartenseite.
+pub fn strip(text: str) -> str {
+    let s = text.clone()
+    if s.contains("<") { s = drop_tags(drop_element(drop_element(s, "<script", "</script>"), "<style", "</style>")) }
+    if s.contains("&") {
+        s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+        s = s.replace("&#x27;", "'").replace("&#X27;", "'").replace("&amp;", "&")
+    }
+    federapp.text.trim(squeeze(s))
+}
+
+/// Eine CSV-Zelle, bei Bedarf in Anfuehrungszeichen.
+pub fn cell(text: str) -> str {
+    let s = strip(text)
+    for c in ["\"", ";", ",", "\t", "\r", "\n"] { if s.contains(c) { return "\"${s.replace("\"", "\"\"")}\"" } }
+    s
+}
+
+struct Cell { sep: u8, text: str }
+
+/// Zeilen aus Zellen mit dem Trennzeichen davor (0 am Anfang).
+priv fn rows(s: str) -> Vec<Vec<Cell>> {
+    let all: Vec<Vec<Cell>> = []
+    let line: Vec<Cell> = []
+    let text: str = ""
+    let sep: u8 = 0
+    let quoted = false
+    let i: u64 = 0
+    while i < s.len() {
+        // Alles bis zum naechsten Sonderzeichen am Stueck; Sonderzeichen sind ASCII.
+        let run = i
+        while i < s.len() && !special(s.byte(i), quoted) { i += 1 }
+        text.push(s[run..i])
+        if i >= s.len() { break }
+        let c = s.byte(i)
+        i += 1
+        if quoted {
+            if i < s.len() && s.byte(i) == '"' { text.push("\""); i += 1 } else { quoted = false }
+        } else if c == '"' { quoted = true }
+        else if c == '\r' { continue }
+        else {
+            line.push(Cell { sep, text: std.mem.replace(mut text, "") })
+            sep = if c == '\n' { 0 } else { c }
+            if c == '\n' { all.push(std.mem.replace(mut line, [])) }
+        }
+    }
+    line.push(Cell { sep, text })
+    all.push(line)
+    all
+}
+priv fn special(c: u8, quoted: bool) -> bool { c == '"' || (!quoted && (c == ';' || c == '\t' || c == ',' || c == '\n' || c == '\r')) }
+priv fn uses(line: Vec<Cell>, sep: u8) -> bool {
+    for c in line { if c.sep == sep { return true } }
+    false
+}
+
+/// Vorder- und Rueckseite je Zeile. Es zaehlt das Trennzeichen, das in den meisten Zeilen vorkommt.
+pub fn parse(s: str) -> Vec<Card> {
+    let all = rows(s)
+    let order: Vec<(u8, u64)> = [(';', 0), ('\t', 0), (',', 0)]
+    for k in 0..3 { for line in all { if uses(line, order[k].0) { order[k] = (order[k].0, order[k].1 + 1) } } }
+    order.sort_by { a, b => b.1.cmp(a.1) }
+    let out: Vec<Card> = []
+    for line in all {
+        let sep: u8 = 0
+        for o in order { if sep == 0 && uses(line, o.0) { sep = o.0 } }
+        let front: str = ""
+        let back: str = ""
+        let behind = false
+        for c in line {
+            let split = !behind && c.sep != 0 && c.sep == sep
+            if split { behind = true }
+            let lead: str = if split || c.sep == 0 { "" } else { std.text.from_scalar(c.sep.to_u32()) }
+            if behind { back.push(lead); back.push(c.text) } else { front.push(lead); front.push(c.text) }
+        }
+        let card = Card { front: federapp.text.trim(front), back: federapp.text.trim(back) }
+        if !card.front.is_empty() || !card.back.is_empty() { out.push(card) }
+    }
+    out
+}
+
+test "Kartentext und CSV" {
+    assert strip("<b>a</b>\u{a0} &amp;lt; <script>x</script>c &#X27;") == "a &lt; c '"
+    let p = parse("a;b\nc,d;\"e;\"\"f\"\n\ng\th")
+    assert p.len() == 3 && p[1].front == "c,d" && p[1].back == "e;\"f" && p[2].front == "g" && p[2].back == "h"
+    assert cell("a;b") == "\"a;b\"" && cell("c") == "c"
+}

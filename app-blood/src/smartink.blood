@@ -1,0 +1,208 @@
+/// Handschrift-Synthese: Grenzen, Normalisierung und Satz, wie `js/smart-ink-core.js`.
+namespace federapp.smartink
+
+/// Fehlernummern; die Texte stehen in `host/smart-ink-core.js`.
+priv const NO_STROKES: f64 = 1.0
+priv const MANY_STROKES: f64 = 2.0
+priv const BAD_X: f64 = 3.0
+priv const BAD_Y: f64 = 4.0
+priv const BAD_PRESSURE: f64 = 5.0
+priv const LONG_SAMPLE: f64 = 6.0
+priv const BAD_ADVANCE: f64 = 7.0
+priv const PROFILE_LIMITS: f64 = 8.0
+priv const BAD_EM: f64 = 9.0
+priv const BAD_BASELINE: f64 = 10.0
+priv const TOO_WIDE: f64 = 11.0
+priv const TOO_MANY: f64 = 12.0
+priv const MALFORMED: f64 = 13.0
+
+@inline
+priv fn within(x: f64, lo: f64, hi: f64) -> bool { x >= lo && x <= hi }
+
+/// Prueft Schreibproben in der Reihenfolge der Vorlage. Eingabe ist eine Folge von
+/// `[1, Striche]` Probe beginnt, `[2, n, (x,y,p)*n]` Strich, `[3, Breite]` Probe endet,
+/// `[9, Fehler]` die Huelle fand hier einen Formfehler. Ergebnis 0 = gueltig.
+pub fn validate(input: [u8], limits: bool) -> f64 {
+    let total = federapp.inkbuf.count(input)
+    let i: u64 = 0
+    let points: u64 = 0
+    let all: u64 = 0
+    let variants: u64 = 0
+    while i + 1 < total {
+        let tag = federapp.inkbuf.at(input, i)
+        let v = federapp.inkbuf.at(input, i + 1)
+        i += 2
+        if tag == 1.0 {
+            if v == 0.0 { return NO_STROKES }
+            if v > 64.0 { return MANY_STROKES }
+            points = 0
+        } else if tag == 2.0 {
+            let n = federapp.inkbuf.index(input, i - 1, (total - i) / 3)
+            for _ in 0..n {
+                if !within(federapp.inkbuf.at(input, i), -4.0, 16.0) { return BAD_X }
+                if !within(federapp.inkbuf.at(input, i + 1), -6.0, 6.0) { return BAD_Y }
+                if !within(federapp.inkbuf.at(input, i + 2), 0.0, 1.0) { return BAD_PRESSURE }
+                i += 3
+            }
+            points += n
+        } else if tag == 3.0 {
+            if points > 5000 { return LONG_SAMPLE }
+            if !within(v, 0.12, 16.0) { return BAD_ADVANCE }
+            all += points
+            variants += 1
+        } else { return if tag == 9.0 { v } else { MALFORMED } }
+    }
+    if limits && (all > 50000 || variants > 800) { PROFILE_LIMITS } else { 0.0 }
+}
+
+/// Eingabe `[x-Hoehe, Grundlinie, (x,y,p)*]`, Ausgabe `[0, Breite, (x,y,p)*]` oder `[Fehler]`.
+pub fn capture(input: [u8], mut out: std.bytes.Bytes) {
+    let em = federapp.inkbuf.at(input, 0)
+    let base = federapp.inkbuf.at(input, 1)
+    let n = (federapp.inkbuf.count(input).saturating_sub(2)) / 3
+    let lo = std.f64.INFINITY
+    let hi = -std.f64.INFINITY
+    for i in 0..n {
+        let x = federapp.inkbuf.at(input, 2 + i * 3)
+        if !within(x, 0.0, 600.0) { federapp.inkbuf.put(mut out, BAD_X); return }
+        lo = lo.minimum(x)
+        hi = hi.maximum(x)
+    }
+    if !within(em, 20.0, 100.0) { federapp.inkbuf.put(mut out, BAD_EM); return }
+    if !within(base, 40.0, 175.0) { federapp.inkbuf.put(mut out, BAD_BASELINE); return }
+    federapp.inkbuf.put(mut out, 0.0)
+    federapp.inkbuf.put(mut out, (16.0f64).minimum((0.35f64).maximum((hi - lo) / em + 0.16)))
+    for i in 0..n {
+        let p = federapp.inkbuf.at(input, 4 + i * 3)
+        let q = if p.is_nan() || p == 0.0 { 0.5 } else { p }
+        federapp.inkbuf.put(mut out, federapp.inkbuf.to_fixed((federapp.inkbuf.at(input, 2 + i * 3) - lo) / em, 10000))
+        federapp.inkbuf.put(mut out, federapp.inkbuf.to_fixed((federapp.inkbuf.at(input, 3 + i * 3) - base) / em, 10000))
+        federapp.inkbuf.put(mut out, federapp.inkbuf.to_fixed((0.0f64).maximum((1.0f64).minimum(q)), 1000))
+    }
+}
+
+@overflow(wrap)
+priv fn seed_of(s: str) -> u32 {
+    let h: u32 = 2166136261
+    // Je Zeichen nur die erste UTF-16-Einheit, wie `charCodeAt(0)`.
+    for c in s.chars() { h = (h ^ (if c >= 0x10000 { 0xD800 + ((c - 0x10000) >> 10) } else { c })) * 16777619 }
+    if h == 0 { 1 } else { h }
+}
+
+/// Naechste Zufallszahl 0..1 (mulberry32); derselbe Text sieht immer gleich aus.
+@overflow(wrap)
+priv fn random(mut state: u32) -> f64 {
+    state = state + 0x6D2B79F5
+    let t = state
+    t = (t ^ (t >> 15)) * (t | 1)
+    t = t ^ (t + (t ^ (t >> 7)) * (t | 61))
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+@derive(Copy)
+priv struct Sample { advance: f64, first: u64, strokes: u64 }
+@derive(Copy)
+priv struct Group { first: u64, len: u64 }
+@derive(Copy)
+priv struct Item { sample: u64, scale: f64, advance: f64 }
+@derive(Copy)
+priv struct Pen { x: f64, baseline: f64, points: u64, strokes: u64, min_y: f64, max_y: f64, max_x: f64 }
+
+priv fn place(input: [u8], s: Sample, it: Item, max_width: f64, gap: f64, mut pen: Pen, mut out: std.bytes.Bytes) -> bool {
+    if pen.x + it.advance > max_width { pen.x = 0.0; pen.baseline += gap }
+    let i = s.first
+    for _ in 0..s.strokes {
+        let n = federapp.inkbuf.index(input, i, federapp.inkbuf.count(input))
+        i += 1
+        if pen.strokes >= 4000 || pen.points + n > 50000 { return false }
+        federapp.inkbuf.put(mut out, n.to_f64())
+        for _ in 0..n {
+            let x = federapp.inkbuf.to_fixed(pen.x + federapp.inkbuf.at(input, i) * it.scale, 100)
+            let y = federapp.inkbuf.to_fixed(pen.baseline + federapp.inkbuf.at(input, i + 1) * it.scale, 100)
+            let p = federapp.inkbuf.to_fixed((0.1f64).maximum((1.0f64).minimum(federapp.inkbuf.at(input, i + 2))), 1000)
+            pen.min_y = pen.min_y.minimum(y)
+            pen.max_y = pen.max_y.maximum(y)
+            pen.max_x = pen.max_x.maximum(x)
+            for v in [x, y, p] { federapp.inkbuf.put(mut out, v) }
+            i += 3
+        }
+        pen.points += n
+        pen.strokes += 1
+    }
+    pen.x += it.advance
+    true
+}
+
+/// Setzt Text aus Schreibproben. Eingabe `[em, Breite, Zeilenabstand, g, u, (Gruppe)*g, (Einheit)*u]`,
+/// dahinter der Startwert als UTF-8 (`seed_len` Bytes, letzter Wert vor den Gruppen).
+/// Gruppe `[k, (Breite, s, (n, (x,y,p)*n)*s)*k]` = Varianten eines Zeichens oder Worts.
+/// Einheit: >= 0 Gruppe, -1 Zeilenwechsel, -2 Tabulator, -3 Leerraum, -4 Wortende.
+/// Ausgabe `[0, Strichdicke, Breite, Hoehe, minY, maxY, maxX, Punkte, (n, (x,y,p)*n)*]` oder `[Fehler, Gruppe]`.
+pub fn generate(all: [u8], mut out: std.bytes.Bytes) {
+    let seed_len = federapp.inkbuf.index(all, 5, all.len())
+    let input = all[0..all.len() - seed_len]
+    let seed = seed_of(std.text.from_utf8_lossy(all[all.len() - seed_len..all.len()]))
+    let total = federapp.inkbuf.count(input)
+    let em = federapp.inkbuf.at(input, 0)
+    let max_width = federapp.inkbuf.at(input, 1)
+    let gap = federapp.inkbuf.at(input, 2) * em
+    let group_count = federapp.inkbuf.index(input, 3, total)
+    let units = federapp.inkbuf.index(input, 4, total)
+    let samples: Vec<Sample> = []
+    let groups: Vec<Group> = []
+    let i: u64 = 6
+    for _ in 0..group_count {
+        let k = federapp.inkbuf.index(input, i, total)
+        i += 1
+        groups.push(Group { first: samples.len(), len: k })
+        for _ in 0..k {
+            let advance = federapp.inkbuf.at(input, i)
+            let strokes = federapp.inkbuf.index(input, i + 1, total)
+            i += 2
+            let first = i
+            let right: f64 = 0.0
+            for _ in 0..strokes {
+                let n = federapp.inkbuf.index(input, i, total)
+                i += 1
+                for _ in 0..n { right = right.maximum(federapp.inkbuf.at(input, i)); i += 3 }
+            }
+            samples.push(Sample { advance: advance.maximum(right), first, strokes })
+        }
+    }
+    let pen = Pen { x: 0.0, baseline: 0.0, points: 0, strokes: 0, min_y: std.f64.INFINITY, max_y: -std.f64.INFINITY, max_x: -std.f64.INFINITY }
+    let body = std.bytes.Bytes.new()
+    let word: Vec<Item> = []
+    for u in 0..units {
+        let unit = federapp.inkbuf.at(input, i + u)
+        if unit == -1.0 { pen.x = 0.0; pen.baseline += gap; continue }
+        if unit == -2.0 { pen.x += em * 2.4; continue }
+        if unit == -3.0 { pen.x += em * 0.58; continue }
+        if unit == -4.0 {
+            let width: f64 = 0.0
+            for it in word { width += it.advance }
+            if pen.x != 0.0 && width <= max_width && pen.x + width > max_width { pen.x = 0.0; pen.baseline += gap }
+            for it in word {
+                if !place(input, samples[it.sample], it, max_width, gap, mut pen, mut body) {
+                    federapp.inkbuf.put(mut out, TOO_MANY)
+                    return
+                }
+            }
+            word.clear()
+            continue
+        }
+        let g = unit.to_u64()
+        if g >= groups.len() || groups[g].len == 0 { federapp.inkbuf.put(mut out, MALFORMED); return }
+        // Die gewaehlte Variante inklusive Skalierung vor dem Umbruch messen.
+        let pick = groups[g].first + (random(mut seed) * groups[g].len.to_f64()).floor().to_u64()
+        let scale = em * (0.97 + random(mut seed) * 0.06)
+        let advance = samples[pick].advance * scale
+        if advance > max_width {
+            federapp.inkbuf.put(mut out, TOO_WIDE)
+            federapp.inkbuf.put(mut out, unit)
+            return
+        }
+        word.push(Item { sample: pick, scale, advance })
+    }
+    for v in [0.0f64, em * 0.075, em.maximum(pen.max_x), em.maximum(pen.max_y - pen.min_y), pen.min_y, pen.max_y, pen.max_x, pen.points.to_f64()] { federapp.inkbuf.put(mut out, v) }
+    out.push_bytes(body.view_of())
+}

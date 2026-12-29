@@ -1,0 +1,4 @@
+.blood/
+*.o
+/build/
+.repo

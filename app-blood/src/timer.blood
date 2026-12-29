@@ -1,0 +1,57 @@
+/// Fokus-Timer als reine Uebergaenge, Verhalten wie `js/focus-timer.js`.
+/// Zustand: Countdown?, Dauer, Wert, laeuft?, Startzeit.
+namespace federapp.timer
+
+const DAY: f64 = 86400.0
+const MAX_AGE_MS: f64 = 604800000.0
+
+/// Wert nach der bisher gelaufenen Zeit.
+priv fn current(countdown: bool, value: f64, started: f64, now: f64) -> f64 {
+    let elapsed = federapp.wire.max(0.0, (now - started) / 1000.0)
+    if countdown { federapp.wire.max(0.0, value - elapsed) } else { value + elapsed }
+}
+
+/// Countdown?, Wert, laeuft?, Startzeit, jetzt -> abgelaufen?, Anzeige, genauer Wert.
+pub fn look(input: [u8], mut out: std.bytes.Bytes) {
+    let countdown = federapp.wire.flag(input, 0)
+    let value = federapp.wire.at(input, 1)
+    let running = federapp.wire.flag(input, 2)
+    let exact = if running { current(countdown, value, federapp.wire.at(input, 3), federapp.wire.at(input, 4)) } else { value }
+    federapp.wire.put_flag(mut out, running && countdown && exact == 0.0)
+    federapp.wire.put(mut out, if countdown { std.f64.ceil(exact) } else { std.f64.floor(exact) })
+    federapp.wire.put(mut out, exact)
+}
+
+/// Gespeicherter Stand brauchbar? Countdown (1) / Stoppuhr (0) / sonst (-1), Dauer, Wert,
+/// gespeichert um, laeuft?, Startzeit, jetzt. Was in JS keine Zahl war, kommt als NaN.
+pub fn valid(input: [u8]) -> bool {
+    let mode = federapp.wire.at(input, 0)
+    let duration = federapp.wire.at(input, 1)
+    let value = federapp.wire.at(input, 2)
+    let saved = federapp.wire.at(input, 3)
+    let started = federapp.wire.at(input, 5)
+    let now = federapp.wire.at(input, 6)
+    if mode != 0.0 && mode != 1.0 { return false }
+    let countdown = mode == 1.0
+    if !countdown_ok(duration) { return false }
+    if !(value >= 0.0 && value <= if countdown { duration } else { MAX_AGE_MS / 1000.0 }) { return false }
+    if !(std.f64.is_finite(saved) && saved >= 0.0 && saved <= now && now - saved <= MAX_AGE_MS) { return false }
+    if !federapp.wire.flag(input, 4) { return true }
+    std.f64.is_finite(started) && started >= 0.0 && started <= saved && now - started <= MAX_AGE_MS && (!countdown || value > 0.0)
+}
+/// Ganze Sekunden, 1 Sekunde bis 24 Stunden.
+pub fn countdown_ok(seconds: f64) -> bool { seconds >= 1.0 && seconds <= DAY && std.f64.floor(seconds) == seconds }
+
+/// `MM:SS`, ab einer Stunde `HH:MM:SS`.
+pub fn clock(seconds: f64) -> str {
+    let s = federapp.wire.max(0.0, std.f64.floor(seconds))
+    let hours: str = if s >= 3600.0 { "${federapp.wire.pad2(std.f64.floor(s / 3600.0))}:" } else { "" }
+    "$hours${federapp.wire.pad2(rem(std.f64.floor(s / 60.0), 60.0))}:${federapp.wire.pad2(rem(s, 60.0))}"
+}
+/// `%` in JS fuer nicht negative Zahlen.
+pub fn rem(a: f64, b: f64) -> f64 { if std.f64.is_finite(a) { a % b } else { std.f64.NAN } }
+
+test "Timer" {
+    assert clock(0.0) == "00:00" && clock(1500.0) == "25:00" && clock(3661.0) == "01:01:01"
+    assert countdown_ok(86400.0) && !countdown_ok(1.5) && !countdown_ok(std.f64.NAN) && current(true, 10.0, 0.0, 3500.0) == 6.5
+}

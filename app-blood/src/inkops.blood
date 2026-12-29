@@ -1,0 +1,42 @@
+/// Operationen 200-299: der Weg des Stifts und die Seitengeometrie.
+namespace federapp.inkops
+
+/// Eingaben sind Float64-Puffer, wo nicht anders vermerkt; daher ohne Umweg ueber Text.
+pub fn run(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
+    match op {
+        200 => { federapp.ink.stroke(input, mut out); true },
+        201 => { federapp.ink.chaikin(input, mut out); true },
+        202 => federapp.ink.live_open(mut out),
+        203 => federapp.ink.live_extend(input, mut out),
+        204 => federapp.ink.live_draw(input, mut out),
+        205 => federapp.ink.live_close(input),
+        206 => federapp.ink.stabilize(input, mut out),
+        210 => { federapp.erase.bounds(input, mut out); true },
+        211 => { federapp.erase.near(input, mut out); true },
+        212 => { federapp.erase.hits(input, mut out); true },
+        213 => { federapp.erase.trail_hits(input, mut out); true },
+        214 => { out.push_byte(if federapp.erase.scribble(input) { 1 } else { 0 }); true },
+        215 => { out.push_byte(federapp.erase.tap(input)); true },
+        220 => { federapp.inkbuf.put(mut out, federapp.smartink.validate(input, false)); true },
+        221 => { federapp.inkbuf.put(mut out, federapp.smartink.validate(input, true)); true },
+        222 => { federapp.smartink.capture(input, mut out); true },
+        223 => { federapp.smartink.generate(input, mut out); true },
+        // 230-232, 251: Text oder JSON.
+        230 => { out.push_str(federapp.paper.catalog()); true },
+        231 => { out.push_str(federapp.paper.normalize(std.text.from_utf8_lossy(input))); true },
+        232 => {
+            let s = try { std.json.decode<federapp.paper.Style>(std.text.from_utf8_lossy(input))? } catch { _ => return false }
+            out.push_str(federapp.paper.style(s))
+            true
+        },
+        240 => { federapp.flow.layout(input, mut out); true },
+        241 => { federapp.flow.scroll(input, mut out); true },
+        242 => { federapp.flow.pages(input, mut out); true },
+        243 => { federapp.inkbuf.put(mut out, federapp.flow.step(input)); true },
+        244 => { federapp.flow.dims(input, mut out); true },
+        245 => { federapp.flow.fit(input, mut out); true },
+        250 => federapp.flow.sheet(input, mut out),
+        251 => { out.push_str(std.json.encode(federapp.blocks.parse(std.text.from_utf8_lossy(input)))); true },
+        _ => false,
+    }
+}

@@ -1,0 +1,173 @@
+/// Seitenstapel, Folien und Sammelbild: reine Geometrie wie `js/pageflow.js`,
+/// `js/presentflow.js` und `sheetLayout` aus `js/contact-sheet.js`.
+namespace federapp.flow
+
+priv fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
+    if !(hi >= lo) { return lo }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Eingabe `[Luecke, Hoehe*]`, Ausgabe `[Luecke, Gesamthoehe, Oberkante*, Hoehe*]`.
+pub fn layout(input: [u8], mut out: std.bytes.Bytes) {
+    let n = federapp.inkbuf.count(input).saturating_sub(1)
+    let gap = federapp.inkbuf.num(federapp.inkbuf.at(input, 0), 18.0)
+    if !(gap >= 0.0) { gap = 18.0 }
+    let heights: Vec<f64> = []
+    let tops: Vec<f64> = []
+    let y: f64 = 0.0
+    for i in 0..n {
+        let h = federapp.inkbuf.num(federapp.inkbuf.at(input, 1 + i), 0.0)
+        if !(h > 0.0) { h = 1.0 }
+        heights.push(h)
+        tops.push(y)
+        y += h
+        if i + 1 < n { y += gap }
+    }
+    federapp.inkbuf.put(mut out, gap)
+    federapp.inkbuf.put(mut out, y)
+    for v in tops { federapp.inkbuf.put(mut out, v) }
+    for v in heights { federapp.inkbuf.put(mut out, v) }
+}
+
+priv fn max_scroll(height: f64, view: f64) -> f64 { (0.0f64).maximum(height - (0.0f64).maximum(federapp.inkbuf.num(view, 0.0))) }
+
+/// `[scrollTop, Gesamthoehe, Sichthoehe]` -> geklemmter Offset.
+pub fn scroll(input: [u8], mut out: std.bytes.Bytes) {
+    federapp.inkbuf.put(mut out, clamp(federapp.inkbuf.num(federapp.inkbuf.at(input, 0), 0.0), 0.0, max_scroll(federapp.inkbuf.at(input, 1), federapp.inkbuf.at(input, 2))))
+}
+
+priv fn page_at(input: [u8], n: u64, top: f64, max: f64, lead: f64) -> f64 {
+    let ld = federapp.inkbuf.num(lead, 12.0)
+    if !(ld >= 0.0) { ld = 12.0 }
+    let line = top + ld
+    for i in 0..n {
+        if federapp.inkbuf.at(input, 5 + i * 2) + federapp.inkbuf.at(input, 6 + i * 2) > line {
+            return if max > 0.0 && top >= max { (n - 1).to_f64() } else { i.to_f64() }
+        }
+    }
+    (n - 1).to_f64()
+}
+
+/// Eingabe `[Art, scrollTop, Sichthoehe, Fokus/Vorlauf, Gesamthoehe, (Oberkante, Hoehe)*]`.
+/// Art 0: aktive Seite. Art 1: Mount-Fenster `[Anfang, Ende]`.
+pub fn pages(input: [u8], mut out: std.bytes.Bytes) {
+    let n = federapp.inkbuf.count(input).saturating_sub(5) / 2
+    let view = federapp.inkbuf.at(input, 2)
+    let max = max_scroll(federapp.inkbuf.at(input, 4), view)
+    let top = clamp(federapp.inkbuf.num(federapp.inkbuf.at(input, 1), 0.0), 0.0, max)
+    let ranged = federapp.inkbuf.at(input, 0) != 0.0
+    if n == 0 {
+        federapp.inkbuf.put(mut out, if ranged { 0.0 } else { -1.0 })
+        if ranged { federapp.inkbuf.put(mut out, -1.0) }
+        return
+    }
+    if !ranged { federapp.inkbuf.put(mut out, page_at(input, n, top, max, federapp.inkbuf.at(input, 3))); return }
+    let h = (0.0f64).maximum(federapp.inkbuf.num(view, 0.0))
+    let over = (0.0f64).maximum(federapp.inkbuf.num(federapp.inkbuf.at(input, 3), 600.0))
+    let from = top - over
+    let to = top + h + over
+    let start: Option<u64> = .None
+    let end: u64 = 0
+    for i in 0..n {
+        let y = federapp.inkbuf.at(input, 5 + i * 2)
+        // Strikt: was genau am Rand endet, hat keinen sichtbaren Pixel.
+        if y + federapp.inkbuf.at(input, 6 + i * 2) <= from { continue }
+        if y >= to { break }
+        if start.is_none() { start = .Some(i) }
+        end = i
+    }
+    match start {
+        .Some(s) => { federapp.inkbuf.put(mut out, s.to_f64()); federapp.inkbuf.put(mut out, end.to_f64()) },
+        .None => {
+            let p = page_at(input, n, top, max, 0.0)
+            federapp.inkbuf.put(mut out, p)
+            federapp.inkbuf.put(mut out, p)
+        },
+    }
+}
+
+/// Nachbar ohne Rundlauf. Eingabe `[Index, Richtung, Anzahl, streng]`; `NaN` = keiner.
+/// Streng (Blaettern) lehnt ungueltigen Index und Richtung 0 ab, sonst (Folien) wird geklemmt.
+pub fn step(input: [u8]) -> f64 {
+    let strict = federapp.inkbuf.at(input, 3) != 0.0
+    let i = federapp.inkbuf.num(federapp.inkbuf.at(input, 0), if strict { -1.0 } else { 0.0 }).floor()
+    let n = federapp.inkbuf.num(federapp.inkbuf.at(input, 2), 0.0).floor()
+    let dir = federapp.inkbuf.at(input, 1)
+    let d: f64 = if dir > 0.0 { 1.0 } else if dir < 0.0 { -1.0 } else { 0.0 }
+    if !(n > 0.0) || (strict && (i < 0.0 || d == 0.0)) { return std.f64.NAN }
+    if i < 0.0 { i = 0.0 }
+    if i >= n { i = n - 1.0 }
+    if d == 0.0 { return i }
+    let next = i + d
+    if next < 0.0 || next >= n { std.f64.NAN } else { next }
+}
+
+/// Seitenmasse aus der Leitung: 200..2400 je Kante, sonst `.None`.
+priv fn safe_dims(w: f64, h: f64) -> Option<(f64, f64)> {
+    let a = federapp.inkbuf.round(federapp.inkbuf.num(w, 0.0))
+    let b = federapp.inkbuf.round(federapp.inkbuf.num(h, 0.0))
+    if a < 200.0 || b < 200.0 || a > 2400.0 || b > 2400.0 { .None } else { .Some((a, b)) }
+}
+
+/// `[w, h]` -> geprueft, leer = ungueltig.
+pub fn dims(input: [u8], mut out: std.bytes.Bytes) {
+    if safe_dims(federapp.inkbuf.at(input, 0), federapp.inkbuf.at(input, 1)) is .Some(d) {
+        federapp.inkbuf.put(mut out, d.0)
+        federapp.inkbuf.put(mut out, d.1)
+    }
+}
+
+/// Seite ganz in den Schirm einpassen. Eingabe `[w, h, Breite, Hoehe, Rand]`.
+pub fn fit(input: [u8], mut out: std.bytes.Bytes) {
+    let d = safe_dims(federapp.inkbuf.at(input, 0), federapp.inkbuf.at(input, 1)) ?? (1000.0, 1414.0)
+    let pad = (0.0f64).maximum(federapp.inkbuf.num(federapp.inkbuf.at(input, 4), 0.0))
+    let vw = (0.0f64).maximum(federapp.inkbuf.num(federapp.inkbuf.at(input, 2), 0.0)) - 2.0 * pad
+    let vh = (0.0f64).maximum(federapp.inkbuf.num(federapp.inkbuf.at(input, 3), 0.0)) - 2.0 * pad
+    let small = vw <= 0.0 || vh <= 0.0
+    let s = (vw / d.0).minimum(vh / d.1)
+    federapp.inkbuf.put(mut out, if small { 1.0 } else { (1.0f64).maximum((d.0 * s).floor()) })
+    federapp.inkbuf.put(mut out, if small { 1.0 } else { (1.0f64).maximum((d.1 * s).floor()) })
+}
+
+/// Raster mit den groesstmoeglichen Kacheln. Eingabe `[w,h]*` (1 bis 40), Ausgabe
+/// `[Breite, Hoehe, Spalten, Zeilen, Zellbreite, Zellhoehe, (left,top,x,y,w,h)*]`.
+pub fn sheet(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    let n = federapp.inkbuf.count(input) / 2
+    if n == 0 || n > 40 { return false }
+    let ratios: Vec<f64> = []
+    for i in 0..n { ratios.push(federapp.inkbuf.at(input, i * 2) / federapp.inkbuf.at(input, i * 2 + 1)) }
+    // Einfuegesortieren: stabil und ohne Annahmen ueber NaN.
+    for i in 1..n {
+        let j = i
+        while j > 0 && ratios[j - 1] > ratios[j] {
+            let t = ratios[j]
+            ratios[j] = ratios[j - 1]
+            ratios[j - 1] = t
+            j -= 1
+        }
+    }
+    let ratio = (4.0f64).minimum((0.25f64).maximum(ratios[n / 2]))
+    let best: f64 = 0.0
+    let cols: u64 = 0
+    let rows: u64 = 0
+    for c in 1..=n {
+        let r = (n + c - 1) / c
+        let w = (1000.0f64).minimum(2000.0 / c.to_f64() - 4.0).minimum((2000.0 / r.to_f64() - 16.0 - 4.0) * ratio)
+        if w > 0.0 && (cols == 0 || w > best + 0.5) { best = w; cols = c; rows = r }
+    }
+    if cols == 0 { return false }
+    let cw = (1.0f64).maximum(best.floor())
+    let ch = (1.0f64).maximum((best / ratio).floor())
+    for v in [cols.to_f64() * (cw + 4.0) - 4.0, rows.to_f64() * (ch + 16.0 + 4.0) - 4.0, cols.to_f64(), rows.to_f64(), cw, ch] { federapp.inkbuf.put(mut out, v) }
+    for i in 0..n {
+        let sw = federapp.inkbuf.at(input, i * 2)
+        let sh = federapp.inkbuf.at(input, i * 2 + 1)
+        let scale = (cw / sw).minimum(ch / sh)
+        let w = (1.0f64).maximum(federapp.inkbuf.round(sw * scale))
+        let h = (1.0f64).maximum(federapp.inkbuf.round(sh * scale))
+        let left = (i % cols).to_f64() * (cw + 4.0)
+        let top = (i / cols).to_f64() * (ch + 16.0 + 4.0)
+        for v in [left, top, left + ((cw - w) / 2.0).floor(), top + 16.0, w, h] { federapp.inkbuf.put(mut out, v) }
+    }
+    true
+}

@@ -1,0 +1,190 @@
+/// HTML zu Text ohne DOM und #Tags, Verhalten wie `js/ink-index.js`.
+namespace federapp.html
+
+priv fn starts_fold(s: str, at: u64, what: str) -> bool {
+    if at + what.len() > s.len() { return false }
+    for i in 0..what.len() { if std.text.ascii_lower(s.byte(at + i)) != what.byte(i) { return false } }
+    true
+}
+
+/// Vorangestellter Tagname wie im Regex `/<(name)[^>]*>/`: ohne Wortgrenze, daher
+/// trifft `li` auch `<link>` - genau wie die Vorlage.
+priv fn any_prefix(s: str, at: u64, names: [str]) -> bool {
+    for n in names { if starts_fold(s, at, n) { return true } }
+    false
+}
+
+priv fn checkbox(tag: str) -> str {
+    let at = tag.find("data-marker=\"") ?? tag.len()
+    if at + 14 < tag.len() && tag.byte(at + 14) == '"' {
+        let c = std.text.ascii_lower(tag.byte(at + 13))
+        if c == ' ' || c == 'x' || c == '/' { return "[${std.text.from_scalar(c.to_u32())}] " }
+    }
+    if std.text.ascii_lower_str(tag).contains("checked") { "[x] " } else { "[ ] " }
+}
+
+/// `String.fromCharCode(n)`; Ersatzhaelften werden zu U+FFFD.
+priv fn char_code(mut out: str, n: u64) {
+    let c = n % 65536
+    std.text.push_scalar(mut out, if c >= 0xD800 && c < 0xE000 { 0xFFFD } else { c.to_u32() })
+}
+
+priv fn digits(s: str, from: u64, base: u64) -> (u64, u64) {
+    let v: u64 = 0
+    let i = from
+    while i < s.len() {
+        let c = std.text.ascii_lower(s.byte(i))
+        let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if base == 16 && c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else { break }
+        v = (v * base + d) % 65536
+        i += 1
+    }
+    (v, i)
+}
+
+priv const BLOCKS: [str; 17] = ["p", "div", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "section", "article", "header", "footer", "tr"]
+
+priv enum Pass { Input, Item, Break, Close, Any }
+
+/// Ersetzung fuer das Tag ab `at` (ein `<`), `.None` = dieser Durchgang laesst es stehen.
+priv fn replacement(p: Pass, s: str, at: u64, end: u64) -> Option<str> {
+    match p {
+        .Input => if starts_fold(s, at + 1, "input") { .Some(checkbox(s[at..end + 1].clone())) } else { .None },
+        .Item => if starts_fold(s, at + 1, "li") { .Some("- ") } else { .None },
+        .Break => if any_prefix(s, at + 1, ["br", "hr"]) { .Some("\n") } else { .None },
+        .Close => if at + 1 < end && s.byte(at + 1) == '/' && any_prefix(s, at + 2, BLOCKS) { .Some("\n") } else { .None },
+        .Any => .Some(""),
+    }
+}
+
+/// Ein Regex-Durchgang der Vorlage. Getrennte Durchgaenge, weil ein loses `<` sonst
+/// ein folgendes Tag verschluckt, das die Vorlage noch erkennt.
+priv fn run_pass(p: Pass, s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let i: u64 = 0
+    let run: u64 = 0
+    while i < s.len() {
+        i = s.find_from("<", i) ?? break
+        let end = s.find_from(">", i) ?? break
+        match replacement(p, s, i, end) {
+            .None => i += 1,
+            .Some(with) => {
+                out.push(s[run..i])
+                out.push(with)
+                i = end + 1
+                run = i
+            },
+        }
+    }
+    out.push(s[run..s.len()])
+    out
+}
+
+/// Sichtbarer Text; Listenpunkte werden `- `, Aufgaben `[x]`/`[ ]`.
+pub fn strip(h: str) -> str {
+    let s = h.clone()
+    if h.contains("<") {
+        s = run_pass(.Input, s)
+        s = run_pass(.Item, s)
+        s = run_pass(.Break, s)
+        s = run_pass(.Close, s)
+        s = run_pass(.Any, s)
+    }
+    if s.contains("&") {
+        // Reihenfolge der Vorlage: dezimal vor hexadezimal, `&amp;` zuletzt.
+        s = decode(s, false)
+        s = decode(s, true).replace("&amp;", "&")
+    }
+    if s.contains("\r") { s.replace("\r\n", "\n").replace("\r", "\n") } else { s }
+}
+
+/// Eine Entity bei `at` (Zeichen `&`); liefert die Position dahinter, oder `at`.
+priv fn entity(s: str, at: u64, hex: bool, mut out: str) -> u64 {
+    if hex {
+        if !std.text.matches_at(s, at, "&#x") { return at }
+        let (v, end) = digits(s, at + 3, 16)
+        if end == at + 3 || end >= s.len() || s.byte(end) != ';' { return at }
+        char_code(mut out, v)
+        return end + 1
+    }
+    if starts_fold(s, at, "&nbsp;") { out.push(" "); return at + 6 }
+    if starts_fold(s, at, "&apos;") || starts_fold(s, at, "&#x27;") { out.push("'"); return at + 6 }
+    if std.text.matches_at(s, at, "&lt;") { out.push("<"); return at + 4 }
+    if std.text.matches_at(s, at, "&gt;") { out.push(">"); return at + 4 }
+    if std.text.matches_at(s, at, "&quot;") { out.push("\""); return at + 6 }
+    if std.text.matches_at(s, at, "&#") {
+        let (v, end) = digits(s, at + 2, 10)
+        if end > at + 2 && end < s.len() && s.byte(end) == ';' { char_code(mut out, v); return end + 1 }
+    }
+    at
+}
+
+priv fn decode(s: str, hex: bool) -> str {
+    let out = std.text.with_capacity(s.len())
+    let i: u64 = 0
+    let run: u64 = 0
+    while i < s.len() {
+        i = s.find_from("&", i) ?? break
+        out.push(s[run..i])
+        let next = entity(s, i, hex, mut out)
+        run = next
+        i = if next > i { next } else { i + 1 }
+    }
+    out.push(s[run..s.len()])
+    out
+}
+
+/// Buchstabe, Ziffer, `_`, Umlaut; `first` verbietet Ziffern. Liefert die Laenge in Bytes, 0 = nein.
+priv fn tag_char(s: str, at: u64, first: bool) -> u64 {
+    if at >= s.len() { return 0 }
+    let c = s.byte(at)
+    let l = std.text.ascii_lower(c)
+    if (l >= 'a' && l <= 'z') || c == '_' { return 1 }
+    if !first && c >= '0' && c <= '9' { return 1 }
+    for u in ["ä", "ö", "ü", "Ä", "Ö", "Ü", "ß"] { if std.text.matches_at(s, at, u) { return 2 } }
+    0
+}
+
+priv fn boundary(s: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let c = s.byte(at - 1)
+    if c <= ' ' || c == '(' || c == '[' || c == '{' || c == '>' || c == '"' || c == '\'' { return true }
+    for q in ["“", "„", "‚", "«", "\u{a0}", "\u{2028}", "\u{2029}"] { if at >= q.len() && std.text.matches_at(s, at - q.len(), q) { return true } }
+    false
+}
+
+priv fn lower_de(s: str) -> str {
+    std.text.ascii_lower_str(s).replace("Ä", "ä").replace("Ö", "ö").replace("Ü", "ü")
+}
+
+/// `#tag` und `#a/b`, kleingeschrieben, ohne Duplikate, sortiert.
+pub fn tags(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '#' || !boundary(s, i) || tag_char(s, i + 1, true) == 0 { i += 1; continue }
+        let parts: Vec<str> = []
+        let at = i + 1
+        loop {
+            let start = at
+            loop {
+                let w = tag_char(s, at, false)
+                if w > 0 { at += w } else if at > start && at < s.len() && s.byte(at) == '-' { at += 1 } else { break }
+            }
+            let end = at
+            while end > start && s.byte(end - 1) == '-' { end -= 1 }
+            if end > start { parts.push(s[start..end].clone()) }
+            if at < s.len() && s.byte(at) == '/' && tag_char(s, at + 1, false) > 0 { at += 1 } else { break }
+        }
+        let tag = lower_de(std.text.join(parts, "/"))
+        if !tag.is_empty() && !out.contains(tag) { out.push(tag) }
+        i = at
+    }
+    out.sort()
+    out
+}
+
+test "Text und Tags" {
+    assert strip("<ul><li><input type=\"checkbox\" data-marker=\"X\">Kerzen</li><li><input type=\"checkbox\">Wein</li></ul>") == "- [x] Kerzen\n- [ ] Wein\n\n"
+    assert strip("a &lt; b &amp;lt; c&#39;s &#x41;<br>z<offen") == "a < b &lt; c's A\nz<offen"
+    assert tags("siehe #Tag, #a/B/c- und a#b #1 (#Über)") == ["a/b/c", "tag", "über"]
+}

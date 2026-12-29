@@ -1,0 +1,47 @@
+namespace federwerk.office
+
+priv fn status<T>(r: Result<T, federwerk.web.HttpError>) -> u16 { match r { .Ok(_) => 200, .Err(e) => e.status } }
+priv fn parse(t: str) -> std.json.Value { std.json.Value.parse(t) ?? .Null }
+priv fn field(json: str, a: str, b: str = "") -> str {
+    let v = parse(json)
+    let x = v.get_view(a) ?? return ""
+    if b.is_empty() { federwerk.js.string(x) } else { federwerk.js.str_at(x, b) ?? "" }
+}
+priv fn edit_text(t: str, base: i64) -> std.json.Value { parse("{\"text\":\"$t\",\"baseRevision\":$base}") }
+
+test "Textkopie: Rechte, Revision, Widerruf" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwoffice")?
+        defer tmp.close_quiet()
+        provide { federwerk.db.Db.Live(tmp.path()), federwerk.guests.Budget.Memory } {
+            let at = federwerk.web.now_ms() + 3_600_000
+            let made = create("u_o", parse("{\"bookId\":\"d\",\"text\":\"Anfang\",\"mode\":\"edit\",\"expiresAt\":$at}"))?
+            let id = field(made, "copy", "id")
+            assert field(made, "copy", "title") == "Gemeinsamer WordCraft-Text" && field(made, "kind") == "office"
+            assert status(try read_own("u_x", id)) == 404 && status(try read("ow_x")) == 404 && status(try links("u_x", id)) == 404
+
+            // Fremde Kopie laesst sich auch auf dem direkten Weg nicht verlinken.
+            let v = parse("{\"mode\":\"read\",\"expiresAt\":$at}")
+            assert status(try federwerk.guests.create("u_x", terms("d", "T", v), .Office { copy: id.clone(), text: .None })) == 403
+            let reading = "{${federwerk.guests.create("u_o", terms("d", "T", v), .Office { copy: id.clone(), text: .None })?}}"
+
+            let editor = field(federwerk.guests.join(field(made, "invitationToken"))?, "token")
+            let reader = field(federwerk.guests.join(field(reading, "invitationToken"))?, "token")
+            assert read_guest(federwerk.guests.resolve_token(reader)?)?.text == "Anfang"
+            assert status(try save_guest(federwerk.guests.resolve_token(reader)?, edit_text("x", 1))) == 403
+            assert status(try save_guest(federwerk.guests.resolve_token(editor)?, edit_text("A", 1))) == 200
+            assert status(try save_guest(federwerk.guests.resolve_token(editor)?, edit_text("B", 1))) == 409
+            assert status(try save_guest(federwerk.guests.resolve_token(editor)?, parse("{\"text\":\"B\"}"))) == 400
+            assert read(id)?.text == "A" && read(id)?.revision == 2
+
+            // Recht erlischt zwischen Pruefung und Schreiben: die Anweisung selbst verweigert.
+            let stale = federwerk.guests.resolve_token(editor)?
+            let _ = federwerk.shares.exec("UPDATE shares SET revoked = 1 WHERE share_id = ?", [.Text(stale.share.id.clone())])?
+            assert status(try save_guest(stale, edit_text("spaet", 2))) == 403
+            assert status(try federwerk.guests.resolve_token(editor)) == 403
+            assert status(try federwerk.guests.resolve_token(reader)) == 200
+            assert read(id)?.text == "A"
+            federwerk.db.Db.close_all()
+        }
+    }
+}

@@ -1,0 +1,232 @@
+/// Anmeldung ueber WorkOS AuthKit mit PKCE, ohne SDK. Anfragen, Kopfzeilen und
+/// Wiederholungen entsprechen `@workos-inc/node` 12.6.0.
+namespace federwerk.workos
+
+const API: str = "https://api.workos.com"
+/// `encodeURIComponent` ohne `!'*`, wie `toQueryString` im SDK.
+const KEEP: str = "-_.~()"
+const PENDING_MS: i64 = 300_000
+const MAX_PENDING: u64 = 10_000
+/// Das SDK wiederholt bis zu dreimal mit je 60 s; hier haelt das einen Worker fest,
+/// deshalb gilt die Grenze fuer alle Versuche zusammen.
+const BUDGET_MS: i64 = 60_000
+const NOT_CONFIGURED: str = "WorkOS ist nicht konfiguriert."
+
+pub struct Pending { state: str, until: i64, redirect: str, client: str, verifier: str, proof: str, binding: str, owner: str }
+
+/// Begonnene Anmeldungen.
+pub shareable service Logins {
+    fn begin(move p: Pending, now: i64)
+    fn find(state: str) -> Option<Pending>
+    /// Verbraucht die Anmeldung; `false`, wenn eine andere Anfrage schneller war.
+    fn consume(state: str) -> bool
+}
+
+priv fn open_new() -> std.sync.Mutex<Vec<Pending>> { std.sync.Mutex.new<Vec<Pending>>([]) }
+priv fn open_drop(move m: std.sync.Mutex<Vec<Pending>>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+pub layer Logins.Memory: Logins {
+    let open: std.sync.Mutex<Vec<Pending>> = open_new()
+    defer open_drop(move open)
+
+    fn begin(move p: Pending, now: i64) {
+        open.with { mut v =>
+            v.retain { x => x.until > now }
+            // Der Aufruf braucht keine Anmeldung: Speicher begrenzen, aelteste zuerst.
+            if v.len() >= MAX_PENDING { let _ = try v.remove(0) }
+            v.push(move p)
+        }
+    }
+    fn find(state: str) -> Option<Pending> {
+        open.with { mut v =>
+            for p in v { if p.state == state { return .Some(p.clone()) } }
+            .None
+        }
+    }
+    fn consume(state: str) -> bool {
+        open.with { mut v =>
+            let before = v.len()
+            v.retain { p => p.state != state }
+            v.len() < before
+        }
+    }
+}
+
+/// `searchParams.getAll(name)`
+pub fn query_all(req: http.Request, name: str) -> Vec<str> { params(std.text.from_utf8_lossy(req.query()), name) }
+
+priv fn params(query: str, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        let eq = part.find("=") ?? part.len()
+        let key: str = ""
+        std.enc.push_percent_decode_form_lossy(mut key, part[0..eq])
+        if key != name { continue }
+        let val: str = ""
+        if eq < part.len() { std.enc.push_percent_decode_form_lossy(mut val, part[eq + 1..part.len()]) }
+        out.push(val)
+    }
+    out
+}
+
+priv struct Identity { email: str, name: str }
+
+priv fn retryable(status: u16) -> bool { status == 408 || status == 429 || status == 500 || status == 502 || status == 503 || status == 504 }
+
+/// Tauscht den Code ein; `.None` bei jedem Fehler, der im SDK eine Ausnahme waere.
+priv fn exchange(base: str, key: str, client: str, code: str, verifier: str, agent: Option<str>) -> Option<std.json.Value>
+    needs { federwerk.native.Sys, std.sys.Clock }
+{
+    let fields: Vec<(str, std.json.Value)> = [("grant_type", federwerk.web.s("authorization_code")), ("client_id", federwerk.web.s(client)),
+        ("client_secret", federwerk.web.s(key)), ("code", federwerk.web.s(code)), ("code_verifier", federwerk.web.s(verifier))]
+    if agent is .Some(a) { fields.push(("user_agent", federwerk.web.s(a))) }
+    let body = std.bytes.of_str(federwerk.web.obj(fields).encode())
+    // Derselbe Schluessel fuer alle Versuche: der Code wird hoechstens einmal eingeloest.
+    let once = "retry-${federwerk.upstream.uuid()}"
+    let end = federwerk.web.now_ms() + BUDGET_MS
+    let pause: i64 = 1125
+    for attempt in 1..=4 {
+        let left = end - federwerk.web.now_ms()
+        if left <= 0 { return .None }
+        let wait = pause * (50 + federwerk.crypto.random_bytes(1)[0].to_i64() * 100 / 256) / 100
+        let res = try federwerk.net.send(federwerk.net.Request {
+            method: "POST", url: "$base/user_management/authenticate", timeout_ms: left, body: body.clone(),
+            headers: [("Accept", "application/json, text/plain, */*"), ("Content-Type", "application/json"), ("User-Agent", "workos-node/12.6.0"),
+                ("Idempotency-Key", once.clone()), ("Authorization", "Bearer $key")],
+        })
+        match res {
+            .Ok(r) => {
+                if r.ok() {
+                    if !(r.header("Content-Type") ?? "").contains("application/json") { return .None }
+                    return r.json()
+                }
+                if !retryable(r.status) { return .None }
+                let after = std.num.parse_i64(r.header("Retry-After") ?? "") ?? -1
+                if after >= 0 { wait = std.num.min(after, 60) * 1000 }
+            },
+            .Err(_) => (),
+        }
+        if attempt == 4 || federwerk.web.now_ms() + wait >= end { return .None }
+        std.sys.Clock.sleep(std.time.millis(wait))
+        pause = pause * 3 / 2
+    }
+    .None
+}
+
+priv fn identity(v: std.json.Value) -> Option<Identity> {
+    let user = v.get_view("user") ?? return .None
+    let email = federwerk.web.text(user, "email")
+    let verified = user.get_view("email_verified") is .Some(x) && x.as_bool() == .Some(true)
+    if email.is_empty() || !verified { return .None }
+    let names: Vec<str> = []
+    for key in ["first_name", "last_name"] { if federwerk.web.truthy(user, key) { names.push(federwerk.web.text(user, key)) } }
+    let name = std.text.join(names, " ")
+    .Some(Identity { name: if name.is_empty() { email.clone() } else { name }, email })
+}
+
+priv fn state_cookie(value: str, seconds: i64) -> str { "fw_workos_state=$value; Path=/api/auth/workos; HttpOnly; Secure; SameSite=Lax; Max-Age=$seconds" }
+priv fn problem(status: u16, message: str) -> federwerk.web.Reply {
+    federwerk.web.error_reply(federwerk.web.err(status, message)).with("Referrer-Policy", "no-referrer")
+}
+priv fn go(location: str) -> federwerk.web.Reply {
+    federwerk.web.Reply { status: 302, content_type: "", headers: [("Location", location.clone()), ("Referrer-Policy", "no-referrer")] }
+}
+
+/// `GET /api/auth/workos/{login,callback}`
+pub fn route(req: http.Request, path: str, method: str) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, federwerk.mobile.Codes, federwerk.web.Vars, Logins, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    if method != "GET" || (path != "/api/auth/workos/login" && path != "/api/auth/workos/callback") { return .None }
+    let client = federwerk.web.env("WORKOS_CLIENT_ID")
+    let key = federwerk.web.env("WORKOS_API_KEY")
+    let public_url = federwerk.web.env("FW_PUBLIC_URL")
+    let origin = std.text.strip_suffix(public_url, "/") ?? public_url.clone()
+    // Die Herkunft kommt nur aus der Konfiguration. Host, weitergereichte Kopfzeilen und
+    // Parameter duerfen nie bestimmen, wohin umgeleitet wird.
+    let home = match federwerk.upstream.origin(origin) {
+        .Some(o) if o.https && !client.is_empty() && !key.is_empty() => o,
+        _ => fail federwerk.web.err(503, NOT_CONFIGURED),
+    }
+    let proto = req.header("X-Forwarded-Proto") ?? ""
+    let given = req.header("Origin") ?? origin.clone()
+    if (req.header("Host") ?? "") != home.host || given != origin || (!proto.is_empty() && proto != "https") {
+        fail federwerk.web.err(403, "Herkunft nicht erlaubt.")
+    }
+    let redirect = "$origin/api/auth/workos/callback"
+    let token = federwerk.auth.session_token(req)
+    let owner = match federwerk.auth.resolve(token)? { .Some(u) => u.id.clone(), .None => "" }
+    let binding = federwerk.upstream.digest(token)
+    let base = federwerk.upstream.base("FW_WORKOS_TEST_URL", API)
+    .Some(.Reply(if path == "/api/auth/workos/login" {
+        login(req, base, client, redirect, binding, owner)?
+    } else {
+        callback(req, base, key, client, redirect, token, binding, owner)?
+    }))
+}
+
+priv fn login(req: http.Request, base: str, client: str, redirect: str, binding: str, owner: str) -> federwerk.web.Reply
+    needs { federwerk.native.Sys, Logins, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    if req.query().len() > 0 { fail federwerk.web.err(400, "Ungültiger Anmeldepfad.") }
+    let (state, proof, verifier) = (federwerk.auth.random_token(32), federwerk.auth.random_token(32), federwerk.auth.random_token(32))
+    let now = federwerk.web.now_ms()
+    Logins.begin(Pending { state: state.clone(), until: now + PENDING_MS, redirect: redirect.clone(), client: client.clone(), verifier: verifier.clone(), proof: proof.clone(), binding: binding.clone(), owner: owner.clone() }, now)
+    let q = federwerk.upstream.encode([("client_id", client.clone()), ("code_challenge", federwerk.upstream.digest(verifier)), ("code_challenge_method", "S256"),
+        ("provider", "authkit"), ("redirect_uri", redirect.clone()), ("response_type", "code"), ("state", state)], KEEP)
+    go("$base/user_management/authorize?$q").with("Set-Cookie", state_cookie(proof, 300))
+}
+
+priv fn callback(req: http.Request, base: str, key: str, client: str, redirect: str, token: str, binding: str, owner: str) -> federwerk.web.Reply
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, federwerk.mobile.Codes, federwerk.web.Vars, Logins, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let states = query_all(req, "state")
+    let expired = problem(400, "WorkOS-Anmeldung abgelaufen. Bitte erneut anmelden.")
+    if states.len() != 1 { return expired }
+    let p = Logins.find(states[0]) ?? return expired
+    if p.until <= federwerk.web.now_ms() || p.redirect != redirect || p.client != client || federwerk.web.cookie(req, "fw_workos_state") != .Some(p.proof.clone()) { return expired }
+    // Verbraucht vor jedem Netzzugriff, auch bei Fehlschlag und Abbruch.
+    if !Logins.consume(p.state) { return expired }
+    let clear = state_cookie("", 0)
+    if p.binding != binding || p.owner != owner { return problem(409, "Konto gewechselt.").with("Set-Cookie", clear) }
+    if !query_all(req, "error").is_empty() { return problem(401, "WorkOS-Anmeldung wurde abgebrochen.").with("Set-Cookie", clear) }
+    let codes = query_all(req, "code")
+    if codes.len() != 1 || codes[0].is_empty() { return problem(400, "Ungültiger Anmeldecode.").with("Set-Cookie", clear) }
+    let agent = req.header("User-Agent")
+    let result = exchange(base, key, client, codes[0], p.verifier, agent) ?? federwerk.web.null()
+    // Ohne Nutzerobjekt scheitert das SDK selbst, daher 502 statt 403.
+    if !(result.get_view("user") is .Some(u) && u.is_object()) { return problem(502, "WorkOS-Anmeldung konnte nicht abgeschlossen werden.").with("Set-Cookie", clear) }
+    let who = identity(result) ?? return problem(403, "WorkOS hat kein bestätigtes Nutzerkonto geliefert.").with("Set-Cookie", clear)
+    if !owner.is_empty() {
+        let still = federwerk.auth.resolve(token)? is .Some(a) && a.id == owner
+        let same = federwerk.auth.find_by_mail(who.email)? is .Some(b) && b.id == owner
+        if !still || !same { return problem(409, "Konto gewechselt.").with("Set-Cookie", clear) }
+    }
+    let user = federwerk.auth.create_federated(who.email, who.name)?
+    let session = federwerk.auth.issue(user.id, agent ?? "")?
+    if !owner.is_empty() { federwerk.auth.logout(token)? }
+    go("/").with("Set-Cookie", federwerk.auth.cookie_header(session.0, federwerk.auth.SESSION_SECONDS)).with("Set-Cookie", clear)
+}
+
+test "Query mehrfach und leer" {
+    assert params("a=1&a=2&b", "a") == ["1", "2"] && params("a=1&a=2&b", "b") == [""] && params("", "a").is_empty()
+}
+
+priv fn who(s: str) -> str {
+    match (try std.json.Value.parse(s)) { .Ok(v) => match identity(v) { .Some(i) => i.name, .None => "-" }, .Err(_) => "?" }
+}
+
+test "Nur bestaetigte Adressen" {
+    assert who(r#"{"user":{"email":"a@b.de","email_verified":true,"first_name":"A","last_name":null}}"#) == "A"
+    assert who(r#"{"user":{"email":"a@b.de","email_verified":true}}"#) == "a@b.de"
+    assert who(r#"{"user":{"email":"a@b.de","email_verified":"true"}}"#) == "-"
+    assert who(r#"{}"#) == "-"
+}
+
+test "Anmeldung gilt einmal" {
+    provide { Logins.Memory } {
+        Logins.begin(Pending { state: "s", until: 10, redirect: "", client: "", verifier: "v", proof: "", binding: "", owner: "" }, 0)
+        assert Logins.find("s") is .Some(_)
+        assert Logins.consume("s") && !Logins.consume("s")
+    }
+}

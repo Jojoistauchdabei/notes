@@ -1,0 +1,18 @@
+/// Wunsch, das eigene Konto zu loeschen. Hier wird nur vermerkt, nichts geloescht.
+namespace federwerk.account
+
+pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    if path != "/api/account/deletion-request" || method != "POST" { return .None }
+    federwerk.web.require_json_type(req)?
+    let body = federwerk.web.body_json(req, 1024)?
+    let confirmed = body.get_view("confirmAccountId") is .Some(v) && v.as_str() == .Some(user.id.clone())
+    // Das Konto bestimmt die Sitzung, nie der Inhalt der Anfrage.
+    if req.header("X-Federwerk-Account") != .Some(user.id.clone()) || !confirmed { fail federwerk.web.err(400, "Bitte das angemeldete Konto bestätigen.") }
+    try {
+        let _ = federwerk.db.Db.auth()?.exec("INSERT INTO account_deletion_requests (user_id, requested_at) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING",
+            [.Text(user.id.clone()), .Int(federwerk.web.now_ms())])?
+    } catch { e => fail federwerk.web.sql(e) }
+    .Some(.Reply(federwerk.web.json(202, federwerk.web.obj([("status", federwerk.web.s("pending"))]))))
+}

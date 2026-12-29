@@ -1,0 +1,35 @@
+/// Entscheidungen von Server-Zugriff und lokalem Speicher, Verhalten wie `js/api.js` und `js/store.js`.
+namespace federapp.transport
+
+const PAUSE_MAX: f64 = 30000.0
+
+/// Abgebrochene Sync-Anfrage wiederholen? Status (NaN = Netzfehler), Daten beschaedigt?,
+/// letzte Pause -> naechste Pause in ms, -1 = Fehler melden.
+pub fn retry(status: f64, corrupt: bool, pause: f64) -> f64 {
+    let again = status != status || status == 0.0 || status >= 500.0 || status == 408.0 || status == 425.0 || status == 429.0
+    if !again || corrupt { -1.0 } else { federapp.wire.min(pause * 2.0, PAUSE_MAX) }
+}
+
+/// Seite einer Dokumentliste. Bits: 1 ist Liste, 2 hat Cursor, 4 Cursor wie zuletzt,
+/// 8 Server nennt kein `next`, 16 Seite ist voll. 0 = unvollstaendig, 1 = fertig, 2 = weiter.
+pub fn page(bits: u64) -> u8 {
+    if bits & 1 == 0 || bits & 6 == 6 || bits & 24 == 24 { 0 } else if bits & 2 != 0 { 2 } else { 1 }
+}
+
+/// Welche Kopie gilt beim Start? IndexedDB unlesbar?, IndexedDB hat einen Stand?, Zweitkopie?,
+/// Zweitkopie aus einer Sitzung ohne IndexedDB?, deren Ausgangsstand, Stand IndexedDB, Stand Zweitkopie.
+/// 0 leer, 1 nur Zweitkopie, 2 IndexedDB plus geaenderte Buecher, 3 IndexedDB, 4 Zweitkopie uebernehmen.
+pub fn newest(input: [u8]) -> u8 {
+    let idb = federapp.wire.flag(input, 1)
+    let base = federapp.wire.at(input, 4)
+    let idb_at = federapp.wire.at(input, 5)
+    if federapp.wire.flag(input, 0) { return 1 }
+    if idb && federapp.wire.flag(input, 3) && !(base != 0.0 && base >= idb_at) { return 2 }
+    if idb && federapp.wire.at(input, 6) <= idb_at { return 3 }
+    if federapp.wire.flag(input, 2) { 4 } else { 0 }
+}
+
+test "Wiederholen und neueste Kopie" {
+    assert retry(503.0, false, 1000.0) == 2000.0 && retry(429.0, false, 20000.0) == 30000.0 && retry(404.0, false, 1.0) == -1.0 && retry(500.0, true, 1.0) == -1.0
+    assert page(1) == 1 && page(3) == 2 && page(7) == 0 && page(25) == 0 && page(9) == 1 && page(0) == 0
+}

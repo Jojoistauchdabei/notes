@@ -1,0 +1,87 @@
+/// Laufzeit der Oberflaeche: ein Bauteil haelt Zustand und zuletzt gezeigten Baum in
+/// Blood; JavaScript kennt nur ein Handle.
+///
+/// Ablauf: Ereignis -> `update` (Zustand, Auftraege) -> `view` -> `diff` -> DOM.
+/// Auftraege (`Fx`) sind alles, was nur der Browser kann: fetch, Speicher, Uhr. Ihr
+/// Ergebnis kommt als gewoehnliches Ereignis zurueck.
+namespace federapp.ui
+
+/// Ein Ereignis: `msg` aus der Ansicht oder einem Auftrag, `data` je nach Art.
+pub struct Event { pub msg: str, pub data: std.json.Value }
+
+pub fn Event.text(e: Event, key: str) -> str {
+    match e.data.get_view(key) { .Some(v) => v.as_str() ?? "", .None => "" }
+}
+pub fn Event.flag(e: Event, key: str) -> bool {
+    match e.data.get_view(key) { .Some(v) => v.as_bool() ?? false, .None => false }
+}
+pub fn Event.num(e: Event, key: str) -> Option<f64> {
+    match e.data.get_view(key) { .Some(v) => v.as_f64(), .None => .None }
+}
+
+/// Auftrag an den Browser: Name eines Handlers in `host/`, Argumente, Antwortnachricht.
+@derive(std.Json)
+pub struct Fx { pub run: str, pub args: std.json.Value, pub reply: str }
+
+pub trait Component {
+    fn update(mut s: Self, e: Event, mut fx: Vec<Fx>)
+    fn view(s: Self) -> federapp.dom.Elem
+}
+
+/// Alle Bauteile. Neue hier eintragen; der Name steht in `host/dom.js` beim Einhaengen.
+pub enum Any { SyncStatus(federapp.sync_status.State) }
+
+priv fn create(name: str) -> Option<Any> {
+    match name {
+        "sync-status" => .Some(.SyncStatus(federapp.sync_status.State {})),
+        _ => .None,
+    }
+}
+priv fn Any.update(move a: Any, e: Event, mut fx: Vec<Fx>) -> Any {
+    match move a { .SyncStatus(s) => { Component.update(mut s, e, mut fx); .SyncStatus(s) } }
+}
+priv fn Any.view(a: Any) -> federapp.dom.Elem {
+    match a { .SyncStatus(s) => Component.view(s) }
+}
+
+/// `state` ist nur waehrend `update` leer.
+priv struct Live { state: Option<Any>, shown: federapp.dom.Elem }
+
+/// `name` -> Handle als Text.
+pub fn open(name: str, mut out: std.bytes.Bytes) -> bool {
+    let state = create(name) ?? return false
+    match std.hot.try_box_new(Live { state: .Some(state), shown: federapp.dom.Elem { tag: "" } }) {
+        .Ok(h) => { out.push_u64(h); true },
+        .Err(_) => false,
+    }
+}
+
+/// `{"h":"…","msg":"…","data":…}` -> `{"ops":[…],"fx":[…]}`.
+pub fn step(input: str, mut out: std.bytes.Bytes) -> bool {
+    let v = try { std.json.Value.parse(input)? } catch { _ => return false }
+    let ev = Event { msg: "", data: v }
+    let h = std.num.parse_u64(ev.text("h")) ?? return false
+    let data = ev.data.get("data") ?? std.json.Value.Null
+    let e = Event { msg: ev.text("msg"), data }
+    let done = std.hot.try_with_box_mut<Live, str>(h) { mut live =>
+        let fx: Vec<Fx> = []
+        let taken = std.mem.replace<Option<Any>>(mut live.state, .None)
+        let .Some(before) = move taken else { return "{\"ops\":[],\"fx\":[]}" }
+        let after = Any.update(move before, e, mut fx)
+        let next = after.view()
+        live.state = .Some(after)
+        let ops = federapp.dom.diff(live.shown, next)
+        live.shown = next
+        "{\"ops\":$ops,\"fx\":${std.json.encode(fx)}}"
+    }
+    match done {
+        .Some(s) => { out.push_str(s); true },
+        .None => false,
+    }
+}
+
+pub fn close(input: str) -> bool {
+    let h = std.num.parse_u64(input) ?? return false
+    let _ = std.hot.try_box_drop<Live>(h)
+    true
+}

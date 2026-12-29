@@ -1,0 +1,229 @@
+/// Kopplung und Datensaetze der iPad-App, Verhalten wie `server/mobile.js`.
+namespace federwerk.mobile
+
+const CODE_MS: i64 = 300_000
+
+struct Code { code: str, user: str, until: i64 }
+
+/// Einmal-Codes zum Koppeln eines Geraets; ein Neustart verwirft sie.
+pub shareable service Codes {
+    /// Neuer Code; ersetzt den bisherigen desselben Nutzers.
+    fn issue(user: str) -> str
+    /// Verbraucht den Code und liefert das Konto.
+    fn redeem(code: str) -> Option<str>
+    /// Verwirft die Codes eines Nutzers (SSO-Uebernahme, Passwortwechsel).
+    fn drop(user: str)
+}
+
+priv fn codes_new() -> std.sync.Mutex<Vec<Code>> { std.sync.Mutex.new<Vec<Code>>([]) }
+priv fn codes_drop(move m: std.sync.Mutex<Vec<Code>>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+pub layer Codes.Memory: Codes needs { federwerk.native.Sys, std.sys.Clock } {
+    let codes: std.sync.Mutex<Vec<Code>> = codes_new()
+    defer codes_drop(move codes)
+
+    fn issue(user: str) -> str {
+        let now = federwerk.web.now_ms()
+        let code = federwerk.crypto.random_hex(9)
+        codes.with { mut v =>
+            v.retain { c => c.until >= now && c.user != user }
+            v.push(Code { code: code.clone(), user: user.clone(), until: now + CODE_MS })
+        }
+        code
+    }
+
+    fn redeem(code: str) -> Option<str> {
+        let now = federwerk.web.now_ms()
+        codes.with { mut v =>
+            let user: Option<str> = .None
+            for c in v { if c.code == code && c.until >= now { user = .Some(c.user.clone()) } }
+            v.retain { c => c.code != code }
+            user
+        }
+    }
+
+    fn drop(user: str) { codes.with { mut v => v.retain { c => c.user != user } } }
+}
+
+/// `POST /api/mobile/redeem`; braucht keine Session und gehoert deshalb vor `require_user`.
+pub fn redeem(req: http.Request) -> federwerk.web.Reply
+    needs { federwerk.native.Sys, federwerk.db.Db, Codes, federwerk.web.Vars, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    federwerk.web.require_json_type(req)?
+    let v = federwerk.web.body_json(req, 1024)?
+    let id = Codes.redeem(std.text.ascii_lower_str(federwerk.web.text(v, "code").trim())) ?? fail federwerk.web.err(401, "Code ungültig oder abgelaufen.")
+    if federwerk.web.truthy(v, "owner") && !(v.get_view("owner") is .Some(.Str { value }) && value == id) {
+        fail federwerk.web.err(409, "Dieses iPad ist mit einem anderen Konto verbunden.")
+    }
+    let previous = federwerk.auth.session_token(req)
+    let (token, _) = federwerk.auth.issue(id, req.header("User-Agent") ?? "")?
+    // Nur die eigene alte Sitzung dieses Geraets abloesen, nie die eines anderen Kontos.
+    if federwerk.auth.resolve(previous)? is .Some(u) { if u.id == id { federwerk.auth.logout(previous)? } }
+    federwerk.web.json(200, federwerk.web.obj([("id", federwerk.web.s(id))]))
+        .with("Set-Cookie", federwerk.auth.cookie_header(token, federwerk.auth.SESSION_SECONDS))
+}
+
+// Datensaetze
+
+priv fn invalid() -> federwerk.web.HttpError { federwerk.web.err(400, "Ungültige Daten.") }
+
+priv fn uuid() -> str needs { federwerk.native.Sys } {
+    let b = federwerk.crypto.random_bytes(16)
+    b[6] = (b[6] & 15) | 64
+    b[8] = (b[8] & 63) | 128
+    let h = federwerk.crypto.hex(b)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+priv fn list(h: federwerk.db.Handle, kind: str, req: http.Request) -> Vec<federwerk.db.Row>
+    needs { federwerk.native.Sys } fails { federwerk.db.SqlError }
+{
+    let per: f64 = federwerk.scan.parse_int(federwerk.web.query(req, "per_page") ?? "") ?? 0.0
+    let limit: f64 = std.num.min(100.0, std.num.max(1.0, if per == 0.0 { 50.0 } else { per }))
+    let page: f64 = federwerk.scan.parse_int(federwerk.web.query(req, "page") ?? "") ?? 0.0
+    let offset: f64 = std.num.max(0.0, (if page == 0.0 { 1.0 } else { page }) - 1.0) * limit
+    h.all("SELECT body FROM mobile_records WHERE kind=? ORDER BY rowid DESC LIMIT ? OFFSET ?", [.Text(kind.clone()), .Real(limit), .Real(offset)])?
+}
+
+/// `{...bisher, ...neu, id, created, updated}` als JSON-Text, wie JavaScript ihn schreibt.
+priv fn save(h: federwerk.db.Handle, kind: str, path_id: str, method: str, body: [u8]) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, std.sys.Clock } fails { federwerk.db.SqlError, federwerk.web.HttpError }
+{
+    let fresh = std.bytes.Bytes.new()
+    let given: Vec<federwerk.scan.Entry> = []
+    let p = std.json.Pull.new(body)
+    try {
+        if p.peek_kind()? is .Object {
+            federwerk.scan.read_entries(mut p, mut fresh, mut given, false)?
+        } else {
+            p.skip_value()?
+            if p.at_end() { fail invalid() }
+        }
+        if !p.at_end() { fail federwerk.web.err(400, "Ungültiges JSON.") }
+    } catch {
+        std.json.Bad { .. } => fail federwerk.web.err(400, "Ungültiges JSON."),
+        _ => ?,
+    }
+
+    let id = path_id.clone()
+    if id.is_empty() {
+        let s = federwerk.scan.last_of(given, 0, given.len(), "id")
+        id = if federwerk.scan.truthy(fresh.view_of(), s) {
+            federwerk.scan.to_string(std.json.Value.parse_bytes(fresh.view_range(s.at, s.end)) catch { _ => fail invalid() })
+        } else { uuid() }
+    }
+    if federwerk.web.len16(id) > 200 { fail federwerk.web.err(400, "Ungültige ID.") }
+
+    let old = h.one("SELECT body FROM mobile_records WHERE kind=? AND id=?", [.Text(kind.clone()), .Text(id.clone())])?
+    if old is .None && method == "PATCH" { fail federwerk.web.err(404, "Notiz fehlt.") }
+
+    // Bisherige und neue Felder hintereinander; write_object loest Doppelte auf.
+    let buf = std.bytes.Bytes.new()
+    let entries: Vec<federwerk.scan.Entry> = []
+    if old is .Some(r) {
+        let q = std.json.Pull.new(r.text(0))
+        federwerk.scan.read_entries(mut q, mut buf, mut entries, false) catch { _ => fail federwerk.web.err(500, "Gespeicherter Datensatz ist beschaedigt.") }
+    }
+    let before = entries.len()
+    let shift = buf.len()
+    buf.push_bytes(fresh.view_of())
+    for e in given { entries.push(federwerk.scan.Entry { key: e.key.clone(), at: e.at + shift, value: e.value + shift, end: e.end + shift }) }
+
+    let now = "\"${federwerk.scan.iso_time(federwerk.web.now_ms())}\""
+    let created = std.bytes.Bytes.new()
+    let a = federwerk.scan.last_of(entries, 0, before, "created")
+    let b = federwerk.scan.last_of(entries, before, entries.len(), "created")
+    if federwerk.scan.truthy(buf.view_of(), a) { created.push_bytes(buf.view_range(a.at, a.end)) }
+    else if federwerk.scan.truthy(buf.view_of(), b) { created.push_bytes(buf.view_range(b.at, b.end)) }
+    else { created.push_str(now) }
+    federwerk.scan.add(mut buf, mut entries, "id", federwerk.web.s(id).encode())
+    federwerk.scan.add(mut buf, mut entries, "created", created.view_of())
+    federwerk.scan.add(mut buf, mut entries, "updated", now)
+
+    let item = std.bytes.Bytes.new()
+    federwerk.scan.write_object(buf.view_of(), entries, mut item)
+    h.exec_big("INSERT INTO mobile_records VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body", [.Text(kind.clone()), .Text(id)], item.view_of())?
+    item
+}
+
+priv fn records(req: http.Request, method: str, user: str, kind: str, id: str, learn: bool) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let raw = req.body_bytes()
+    let writes = method == "POST" || method == "PUT" || method == "PATCH"
+    if writes && raw.len() > 67_108_864 { fail federwerk.web.err(413, "Payload zu gross.") }
+    let fixed = std.bytes.Bytes.new()
+    if writes { fixed = federwerk.scan.repaired(raw) ?? std.bytes.Bytes.new() }
+    let body: [u8] = if !fixed.is_empty() { fixed.view_of() } else if raw.len() == 0 { "{}" } else { raw }
+    let out = std.bytes.Bytes.new()
+    if learn { out.push_str("{\"progress\":") }
+    federwerk.db.atomic() {
+        try {
+            let h = federwerk.db.Db.docs(user)?
+            h.script("CREATE TABLE IF NOT EXISTS mobile_records(kind TEXT, id TEXT, body TEXT NOT NULL, PRIMARY KEY(kind,id)) STRICT")?
+            if method == "GET" {
+                // Gespeichert ist bereits die Ausgabe von JSON.stringify.
+                let rows = list(h, kind, req)?
+                if learn {
+                    out.push_str(if rows.is_empty() { "null" } else { rows[0].text(0) })
+                } else {
+                    out.push_str("{\"items\":[")
+                    for i in 0..rows.len() {
+                        if i > 0 { out.push_byte(',') }
+                        out.push_str(rows[i].text(0))
+                    }
+                    out.push_str("]}")
+                }
+            } else if method == "DELETE" && !id.is_empty() {
+                let _ = h.exec("DELETE FROM mobile_records WHERE kind=? AND id=?", [.Text(kind.clone()), .Text(id.clone())])?
+                out.push_str("{\"ok\":true}")
+            } else if writes {
+                out.push_bytes(save(h, kind, id, method, body)?.view_of())
+            } else {
+                fail invalid()
+            }
+        } catch {
+            federwerk.db.SqlError { message } => fail federwerk.web.err(500, message),
+            _ => ?,
+        }
+    }?
+    if learn { out.push_byte('}') }
+    out
+}
+
+/// `/api/mobile/pair`, `/api/mobile/<art>[/<id>]` und `/api/learn/progress`.
+pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, Codes, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    if path == "/api/mobile/pair" && method == "POST" {
+        return .Some(.Reply(federwerk.web.json(200, federwerk.web.obj([("code", federwerk.web.s(Codes.issue(user.id)))]))))
+    }
+    if path == "/api/learn/progress" {
+        return .Some(.Reply(federwerk.web.Reply { body: records(req, method, user.id, "learning", "progress", true)? }))
+    }
+    for kind in ["notes", "craft_imports", "ios_devices"] {
+        let base = "/api/mobile/$kind"
+        let id: str = ""
+        if path != base {
+            let raw = federwerk.docs.segment(path, "$base/") ?? continue
+            id = std.text.from_utf8(std.enc.percent_decode_bytes(raw) catch { _ => fail federwerk.web.err(500, "URI malformed") }) catch { _ => fail federwerk.web.err(500, "URI malformed") }
+        }
+        return .Some(.Reply(federwerk.web.Reply { body: records(req, method, user.id, kind, id, false)? }))
+    }
+    .None
+}
+
+test "Codes gelten einmal und nur der letzte je Konto" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        provide { Codes.Memory } {
+            let old = Codes.issue("u")
+            let new = Codes.issue("u")
+            let other = Codes.issue("v")
+            assert new.len() == 18
+            assert Codes.redeem(old) is .None && Codes.redeem("") is .None
+            assert Codes.redeem(new) == .Some("u") && Codes.redeem(new) is .None
+            Codes.drop("v")
+            assert Codes.redeem(other) is .None
+        }
+    }
+}

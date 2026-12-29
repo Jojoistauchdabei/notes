@@ -1,0 +1,8 @@
+/// Federwerk-App: Fachlogik als WebAssembly. DOM, Canvas, Pointer und Speicher
+/// erreicht sie ueber die schmale Bruecke in `host/bridge.js`.
+Package {
+    name: "federapp"
+    version: "0.1.0"
+    src: "src"
+    ffi: Ffi { symbols: ["fw_*"] }
+}

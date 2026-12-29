@@ -1,0 +1,83 @@
+/// Reihenfolge von Seiten, Verhalten wie `js/move.js`. IDs sind Nummern aus `intern()`.
+namespace federapp.order
+
+const NONE: u64 = 0xffff_ffff_ffff
+
+priv fn position(input: [u8], from: u64, id: u64) -> u64 {
+    for i in from..federapp.wire.count(input) { if federapp.wire.index(input, i, NONE) == id { return i - from } }
+    NONE
+}
+
+/// ID, Ziel-ID (-1 = ans Ende), Seiten -> (von, nach); leer, wenn sich nichts aendert.
+pub fn reorder(input: [u8], mut out: std.bytes.Bytes) {
+    let id = federapp.wire.index(input, 0, NONE)
+    let before = federapp.wire.index(input, 1, NONE)
+    let from = position(input, 2, id)
+    if from == NONE || before == id { return }
+    let target = if before == NONE { federapp.wire.count(input) - 2 } else { position(input, 2, before) }
+    if target == NONE { return }
+    let to = if target > from { target - 1 } else { target }
+    if to == from { return }
+    federapp.wire.put_index(mut out, from)
+    federapp.wire.put_index(mut out, to)
+}
+
+/// ID, Platz (ab 1), Seiten -> Position der Seite, vor die eingefuegt wird; leer = ans Ende.
+pub fn before(input: [u8], mut out: std.bytes.Bytes) {
+    let id = federapp.wire.index(input, 0, NONE)
+    let rest: Vec<u64> = []
+    for i in 2..federapp.wire.count(input) { if federapp.wire.index(input, i, NONE) != id { rest.push(i - 2) } }
+    let at = federapp.wire.max(0.0, federapp.wire.min(rest.len().to_f64(), federapp.wire.round(federapp.wire.at(input, 1)) - 1.0))
+    if at == at && at < rest.len().to_f64() { federapp.wire.put_index(mut out, rest[at.to_u64()]) }
+}
+
+@derive(Copy)
+struct Seat { rank: u64, page: u64 }
+
+/// Gemerkte Reihenfolge anwenden: Anzahl Seiten, je Seite (ID, Objekt), dann die gemerkten IDs.
+/// Neue Seiten bleiben hinter ihrem jetzigen Vorgaenger, keine geht verloren.
+pub fn apply(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    let n = federapp.wire.index(input, 0, 0)
+    let total = federapp.wire.count(input)
+    if n * 2 + 1 > total { return false }
+    let ranks: Vec<u64> = Vec.filled<u64>(total + 1, NONE)
+    for k in n * 2 + 1..total {
+        let id = federapp.wire.index(input, k, NONE)
+        if id < ranks.len() { ranks[id] = k }
+    }
+    let seats: Vec<Seat> = []
+    let fresh: Vec<bool> = []
+    for i in 0..n {
+        let id = federapp.wire.index(input, 1 + i * 2, NONE)
+        let rank = if id < ranks.len() { ranks[id] } else { NONE }
+        fresh.push(rank == NONE)
+        if rank != NONE { seats.push(Seat { rank, page: i }) }
+    }
+    seats.sort_by { a, b => a.rank.cmp(b.rank) }
+    // Verkettete Liste, damit Einfuegen nicht die ganze Reihe verschiebt; n = Anfang.
+    let next: Vec<u64> = Vec.filled<u64>(n + 1, NONE)
+    let last = n
+    for s in seats { next[last] = s.page; last = s.page }
+    for i in 0..n {
+        if !fresh[i] { continue }
+        let at = if i == 0 { n } else { holder(input, next, n, i - 1) }
+        next[i] = next[at]
+        next[at] = i
+    }
+    let cur = next[n]
+    while cur != NONE { federapp.wire.put_index(mut out, cur); cur = next[cur] }
+    true
+}
+/// Erste Stelle in der Reihe mit demselben Objekt wie Seite `page` (`indexOf`).
+priv fn holder(input: [u8], next: Vec<u64>, start: u64, page: u64) -> u64 {
+    let object = federapp.wire.index(input, 2 + page * 2, NONE)
+    // Ein Objekt steht fast immer nur einmal im Buch: dann ist es die Seite selbst.
+    let twice = for i in 0..start { if i != page && federapp.wire.index(input, 2 + i * 2, NONE) == object { break true } } else { false }
+    if !twice { return page }
+    let cur = next[start]
+    while cur != NONE {
+        if federapp.wire.index(input, 2 + cur * 2, NONE) == object { return cur }
+        cur = next[cur]
+    }
+    start
+}

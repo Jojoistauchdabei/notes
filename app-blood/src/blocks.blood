@@ -1,0 +1,189 @@
+/// HTML einer Textbox zu Zeilen mit Ueberschriftstufe, wie `textBlocks` in `js/contact-sheet.js`.
+namespace federapp.blocks
+
+@derive(std.Json)
+pub struct Block { pub text: str, pub level: u64 }
+
+priv fn alpha(c: u8) -> bool { let l = std.text.ascii_lower(c); l >= 'a' && l <= 'z' }
+priv fn numeric(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn named(name: str) -> Option<str> {
+    let hit = match name {
+        "nbsp" => " ", "amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"", "apos" => "'",
+        "auml" => "ä", "ouml" => "ö", "uuml" => "ü", "Auml" => "Ä", "Ouml" => "Ö", "Uuml" => "Ü", "szlig" => "ß",
+        _ => return .None,
+    }
+    .Some(hit)
+}
+
+/// Entity ab `at` (Zeichen `&`) nach `out`; liefert die Position dahinter oder `at`.
+priv fn entity(s: str, at: u64, mut out: str) -> u64 {
+    let i = at + 1
+    if i < s.len() && s.byte(i) == '#' {
+        i += 1
+        let hex = i < s.len() && std.text.ascii_lower(s.byte(i)) == 'x'
+        if hex { i += 1 }
+        let start = i
+        let code: u64 = 0
+        while i < s.len() {
+            let c = std.text.ascii_lower(s.byte(i))
+            let d: u64 = if numeric(c) { (c - '0').to_u64() } else if hex && c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else { break }
+            // Gedeckelt: alles ueber U+10FFFF faellt ohnehin weg.
+            if code <= 0x10FFFF { code = code * (if hex { 16 } else { 10 }) + d }
+            i += 1
+        }
+        if i == start || i >= s.len() || s.byte(i) != ';' { return at }
+        if code > 0 && code <= 0x10FFFF { std.text.push_scalar(mut out, if code >= 0xD800 && code < 0xE000 { 0xFFFD } else { code.to_u32() }) }
+        return i + 1
+    }
+    let start = i
+    while i < s.len() && alpha(s.byte(i)) { i += 1 }
+    if i == start || i >= s.len() || s.byte(i) != ';' { return at }
+    match named(s[start..i].clone()) {
+        .Some(t) => { out.push(t); i + 1 },
+        .None => at,
+    }
+}
+
+priv fn decode(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let run: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        i = s.find_from("&", i) ?? break
+        out.push(s[run..i])
+        let next = entity(s, i, mut out)
+        run = next
+        i = if next > i { next } else { i + 1 }
+    }
+    out.push(s[run..s.len()])
+    out
+}
+
+priv fn fold_at(s: str, at: u64, what: str) -> bool {
+    if at + what.len() > s.len() { return false }
+    for i in 0..what.len() { if std.text.ascii_lower(s.byte(at + i)) != what.byte(i) { return false } }
+    true
+}
+
+/// Ende von `</name  >` ab `from`, oder `.None`.
+priv fn closing(s: str, from: u64, name: str) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        i = s.find_from("</", i) ?? return .None
+        if fold_at(s, i + 2, name) {
+            let j = i + 2 + name.len()
+            while j < s.len() {
+                let w = federapp.text.space(s, j)
+                if w == 0 { break }
+                j += w
+            }
+            if j < s.len() && s.byte(j) == '>' { return .Some(j + 1) }
+        }
+        i += 2
+    }
+    .None
+}
+
+/// Kommentare entfernen.
+priv fn without_comments(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let run: u64 = 0
+    while run < s.len() {
+        let a = s.find_from("<!--", run) ?? break
+        let b = s.find_from("-->", a + 4) ?? break
+        out.push(s[run..a])
+        run = b + 3
+    }
+    out.push(s[run..s.len()])
+    out
+}
+
+/// `<script>` und `<style>` samt Inhalt entfernen.
+priv fn without_code(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let run: u64 = 0
+    let i: u64 = 0
+    // Fehlt das Ende einmal, fehlt es auch fuer jeden spaeteren Anfang.
+    let open_ended: [bool; 2] = [false, false]
+    while i < s.len() {
+        i = s.find_from("<", i) ?? break
+        let k: u64 = if fold_at(s, i + 1, "script") { 0 } else if fold_at(s, i + 1, "style") { 1 } else { i += 1; continue }
+        let name = if k == 0 { "script" } else { "style" }
+        let after = i + 1 + name.len()
+        let word = after < s.len() && (alpha(s.byte(after)) || numeric(s.byte(after)) || s.byte(after) == '_')
+        if word || open_ended[k] { i += 1; continue }
+        let gt = s.find_from(">", after) ?? break
+        match closing(s, gt + 1, name) {
+            .Some(end) => { out.push(s[run..i]); run = end; i = end },
+            .None => { open_ended[k] = true; i += 1 },
+        }
+    }
+    out.push(s[run..s.len()])
+    out
+}
+
+priv fn flush(mut buf: str, level: u64, mut out: Vec<Block>) {
+    for line in decode(buf).split("\n") {
+        let text = std.text.with_capacity(line.len())
+        let run: u64 = 0
+        let i: u64 = 0
+        while i < line.len() {
+            if line.byte(i) != ' ' && line.byte(i) != '\t' { i += 1; continue }
+            text.push(line[run..i])
+            text.push(" ")
+            while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+            run = i
+        }
+        text.push(line[run..line.len()])
+        let t = federapp.text.trim(text)
+        if !t.is_empty() { out.push(Block { text: t, level }) }
+    }
+    buf = ""
+}
+
+priv const BREAKS: [str; 12] = ["p", "div", "br", "li", "ul", "ol", "tr", "table", "pre", "blockquote", "section", "article"]
+
+priv fn breaks(name: str) -> bool {
+    for b in BREAKS { if b == name { return true } }
+    false
+}
+
+/// Stufe 1-3 = Ueberschrift, 0 = Fliesstext.
+pub fn parse(html: str) -> Vec<Block> {
+    let s = without_code(without_comments(html))
+    let out: Vec<Block> = []
+    let buf: str = ""
+    let level: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let open = s.find_from("<", i) ?? s.len()
+        let close = s.find_from(">", open) ?? s.len()
+        // Ein loses `<` am Ende zaehlt nur direkt nach einem Tag als Tag, sonst als Text.
+        if close == s.len() && open > i { buf.push(s[i..s.len()]); break }
+        buf.push(s[i..open])
+        if open == s.len() { break }
+        i = if close < s.len() { close + 1 } else { s.len() }
+        let j = open + 1
+        let ends = j < s.len() && s.byte(j) == '/'
+        if ends { j += 1 }
+        let start = j
+        while j < s.len() && (alpha(s.byte(j)) || (j > start && numeric(s.byte(j)))) { j += 1 }
+        let name = std.text.ascii_lower_str(s[start..j].clone())
+        if name.len() == 2 && name.byte(0) == 'h' && name.byte(1) >= '1' && name.byte(1) <= '6' {
+            flush(mut buf, level, mut out)
+            let l = (name.byte(1) - '0').to_u64()
+            level = if ends { 0 } else if l > 3 { 3 } else { l }
+        } else if breaks(name) {
+            flush(mut buf, level, mut out)
+            if name == "li" && !ends { buf = "• " }
+        } else if ends && (name == "td" || name == "th") { buf.push("  ") }
+    }
+    flush(mut buf, level, mut out)
+    out
+}
+
+test "Textbloecke" {
+    let b = parse("<h2>Titel</h2><p>a &lt; b<br>&Uuml;ben</p><li>eins<SCRIPT a>x</script ><!-- y -->")
+    assert b.len() == 4 && b[0].level == 2 && b[1].text == "a < b" && b[2].text == "Üben" && b[3].text == "• eins"
+}

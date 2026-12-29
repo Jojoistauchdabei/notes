@@ -1,0 +1,228 @@
+/// HTTP-Server: ein Reactor-Thread fuer alle Verbindungen, ein kleiner Worker-Pool
+/// fuer Anfragen. Offene Live-Kanaele kosten dadurch keinen Thread.
+namespace federwerk.server
+
+const MAX_BODY: u64 = 68_157_440
+/// Interne Kopfzeile, mit der ein Worker dem Reactor das Abo mitgibt; geht nie hinaus.
+const SUBSCRIBE: str = "X-Fw-Subscribe"
+
+/// Route von `POST /api/ai/chat`: geht am Worker-Pool vorbei (`federwerk.aichat`).
+const CHAT_ROUTE: u32 = 100
+
+pub fn to_response(move r: federwerk.web.Reply) -> http.Response {
+    let federwerk.web.Reply { status, content_type, body, headers } = move r
+    // Leerer Typ: Antwort ohne Koerper, etwa eine Weiterleitung.
+    let bare = if content_type.is_empty() { http.Response.empty(status) } else {
+        http.Response.bytes(status, std.bytes.Bytes.into_vec(move body)).with_content_type(content_type)
+    }
+    let out = bare.with_header("X-Content-Type-Options", "nosniff")
+    let cache = false
+    for h in headers {
+        if std.text.eq_ignore_ascii_case(h.0, "Cache-Control") { cache = true }
+        out = out.with_added_header(h.0, h.1)
+    }
+    if cache { out } else { out.with_header("Cache-Control", "no-store") }
+}
+
+/// Erlaubter Fremd-Origin (fuer die CORS-Antwort) oder 403.
+pub fn check_origin(req: http.Request) -> Option<str> needs { federwerk.web.Vars } fails { federwerk.web.HttpError } {
+    let origin = req.header("Origin") ?? return .None
+    let public_url = federwerk.web.env("FW_PUBLIC_URL")
+    let at = origin.find("://") ?? fail federwerk.web.err(403, "Herkunft nicht erlaubt.")
+    let host = std.text.ascii_lower_str(std.text.strip_prefix(origin, origin[0..at + 3].clone()) ?? "")
+    let own = std.text.ascii_lower_str(req.header("Host") ?? "")
+    if (own.is_empty() || host != own) && (public_url.is_empty() || origin != public_url) {
+        fail federwerk.web.err(403, "Herkunft nicht erlaubt.")
+    }
+    .Some(origin.clone())
+}
+
+/// CORS-Kopfzeilen fuer einen erlaubten Fremd-Origin.
+pub fn cors_headers(origin: Option<str>) -> Vec<(str, str)> {
+    match origin {
+        .None => [],
+        .Some(o) => [("Access-Control-Allow-Origin", o.clone()), ("Vary", "Origin"), ("Access-Control-Allow-Credentials", "true"),
+            ("Access-Control-Allow-Headers", "Content-Type, X-Federwerk-Client"), ("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")],
+    }
+}
+
+priv fn cors(move r: http.Response, origin: Option<str>) -> http.Response {
+    let out = move r
+    for h in cors_headers(origin) { out = out.with_added_header(h.0, h.1) }
+    out
+}
+
+/// Inhalts-adressierte Namen (`app-1a2b3c4d.js`) aendern sich nie.
+priv fn immutable(path: str) -> bool {
+    let start = (std.text.rfind(path, "/") ?? 0)
+    let run: u64 = 0
+    let after_mark = false
+    for i in start..path.len() {
+        let c = path.byte(i)
+        if c == '.' && after_mark && run >= 8 { return true }
+        if c == '-' || c == '.' {
+            after_mark = true
+            run = 0
+        } else if after_mark && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+            run += 1
+        } else {
+            after_mark = false
+        }
+    }
+    false
+}
+
+priv fn mime(path: str) -> str {
+    let ext = std.text.ascii_lower_str(path[(std.text.rfind(path, ".") ?? path.len())..path.len()].clone())
+    match ext {
+        ".html" => "text/html; charset=utf-8",
+        ".js" | ".mjs" => "text/javascript; charset=utf-8",
+        ".css" => "text/css; charset=utf-8",
+        ".json" => "application/json; charset=utf-8",
+        ".webmanifest" => "application/manifest+json",
+        ".png" => "image/png",
+        ".jpg" | ".jpeg" => "image/jpeg",
+        ".webp" => "image/webp",
+        ".svg" => "image/svg+xml",
+        ".ico" => "image/x-icon",
+        ".pdf" => "application/pdf",
+        ".wasm" => "application/wasm",
+        ".woff2" => "font/woff2",
+        ".txt" | ".dic" | ".aff" => "text/plain; charset=utf-8",
+        ".map" => "application/json",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Normalisierter Pfad unterhalb der Wurzel; `.None` bei Ausbruchsversuchen.
+priv fn safe_path(raw: str) -> Option<str> {
+    let path: str = ""
+    std.enc.push_percent_decode_lossy(mut path, raw)
+    if path.contains("\0") || path.contains("\\") { return .None }
+    for seg in path.split("/") { if seg == ".." || seg == "." { return .None } }
+    if path.ends_with("/") { path.push("index.html") }
+    .Some(path)
+}
+
+priv fn etag_matches(header: str, tag: str) -> bool {
+    for t in header.split(",") {
+        let x = t.trim()
+        let bare = std.text.strip_prefix(x, "W/") ?? x.clone()
+        if x == "*" || "W/$bare" == tag { return true }
+    }
+    false
+}
+
+/// Eine Datei aus `dist/`, `.None` wenn es sie nicht gibt. Der ETag kommt aus dem
+/// Inhalt, nicht aus der mtime: die ist nach jedem Build neu.
+priv fn file_reply(req: http.Request, root: str, path: str) -> Option<http.Response> needs { federwerk.native.Sys, std.sys.Fs } {
+    let data = try { std.sys.Fs.read_regular_bounded("$root$path", 268_435_456)? } catch { _ => return .None }
+    let tag = "W/\"${federwerk.crypto.sha256_hex(data)[0..32]}\""
+    let known = etag_matches(req.header("If-None-Match") ?? "", tag)
+    let r = if known { http.Response.empty(304) } else { http.Response.bytes(200, std.bytes.Bytes.into_vec(move data)).with_content_type(mime(path)) }
+    // Kein Last-Modified: ohne max-age raten Browser daraus eine Frische-Dauer
+    // und bleiben auf der alten App haengen.
+    .Some(r.with_header("ETag", tag)
+        .with_header("Cache-Control", if immutable(path) { "public, max-age=31536000, immutable" } else { "must-revalidate" })
+        .with_header("X-Content-Type-Options", "nosniff"))
+}
+
+priv fn static_reply(req: http.Request, root: str) -> http.Response needs { federwerk.native.Sys, std.sys.Fs } {
+    if safe_path(federwerk.web.path(req)) is .Some(path) {
+        if file_reply(req, root, path) is .Some(r) { return r.clone() }
+        // Pfade ohne Endung gehoeren der App: Shell ausliefern.
+        if !path.contains(".") { if file_reply(req, root, "/index.html") is .Some(r) { return r.clone() } }
+    }
+    to_response(federwerk.web.error_reply(federwerk.web.err(404, "Nicht gefunden.")))
+}
+
+pub layer Worker(static_root: str, started_ms: i64): http.WorkerHandler
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, federwerk.events.Live, federwerk.mobile.Codes, federwerk.p2p.Tickets, federwerk.guests.Budget, federwerk.webuntis.Upstream, federwerk.chatgpt.Flow, federwerk.workos.Logins, std.sys.Clock, federwerk.web.Vars, std.sys.Fs, std.sys.Stdio }
+{
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        federwerk.native.Sys.enter()
+        defer {
+            federwerk.native.Sys.leave()
+            if federwerk.native.Sys.try_alone() == 1 {
+                federwerk.db.Db.trim()
+                federwerk.native.Sys.leave()
+            }
+        }
+        let origin = try { check_origin(req)? } catch { e => return .Reply(to_response(federwerk.web.error_reply(e))) }
+        if req.method() is .Options { return .Reply(cors(http.Response.empty(204), origin)) }
+        if !federwerk.web.path(req).starts_with("/api/") { return .Reply(cors(static_reply(req, static_root), origin)) }
+        match move (try federwerk.router.api(mut req, started_ms)) {
+            .Ok(.Reply(r)) => .Reply(cors(to_response(move r), origin)),
+            .Ok(.Events { client }) => {
+                let head = try {
+                    http.ResponseHead.sse()
+                        .with_header("Cache-Control", "no-store, no-transform")?
+                        .with_header(SUBSCRIBE, "${client.user}\t${client.share}\t${std.text.join(client.channels, ",")}\t${client.page}\t${client.session}")?
+                } catch { _ => return .Reply(http.Response.status(400)) }
+                .Sse { head, config: http.SseConfig { heartbeat_ms: 25_000 } }
+            },
+            .Ok(.Stream { id }) => federwerk.aichat.outcome(id),
+            .Err(e) => {
+                if e.status >= 500 { std.sys.Stdio.eprintln("[federwerk] FEHLER ${federwerk.web.path(req)}: ${e.message}") }
+                .Reply(cors(to_response(federwerk.web.error_reply(e)), origin))
+            },
+        }
+    }
+}
+
+pub layer Edge: http.Exchange needs { federwerk.events.Live, federwerk.aichat.Jobs, federwerk.native.Sys } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Post, "/api/ai/chat", CHAT_ROUTE, http.BodyPlan.Buffer { max_bytes: .Some(MAX_BODY) })?
+        // Andere Methoden derselben Adresse; ohne sie antwortet der Router selbst mit 405.
+        let id: u32 = CHAT_ROUTE + 1
+        for m in [http.Method.Get, .Put, .Patch, .Delete, .Options] {
+            b.add_with_plan(m, "/api/ai/chat", id, http.BodyPlan.Worker { max_bytes: .Some(MAX_BODY) })?
+            id += 1
+        }
+        id = 1
+        for m in [http.Method.Get, .Post, .Put, .Patch, .Delete, .Options] {
+            // Ohne Konto erreichbar: der Body darf den Speicher gar nicht erst belegen.
+            let small: Vec<(str, u64)> = [
+                ("/api/guest/join", 4096), ("/api/guest/events", 307_200),
+                ("/api/auth/login", 65_536), ("/api/auth/register", 65_536), ("/api/auth/logout", 65_536), ("/api/mobile/redeem", 1024),
+            ]
+            for r in small {
+                b.add_with_plan(m, r.0, id, http.BodyPlan.Worker { max_bytes: .Some(r.1) })?
+                id += 1
+            }
+            for p in ["/", "/*rest"] {
+                b.add_with_plan(m, p, id, http.BodyPlan.Worker { max_bytes: .Some(MAX_BODY) })?
+                id += 1
+            }
+        }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == CHAT_ROUTE { return federwerk.aichat.accept(mut req) }
+        .Reply(http.Response.status(meta.match_status))
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        let raw = head.headers.get(SUBSCRIBE) ?? return
+        head.headers.remove(SUBSCRIBE)
+        let parts = raw.split("\t")
+        if parts.len() != 5 { return }
+        federwerk.events.Live.add(federwerk.events.Client {
+            conn: meta.conn_id, user: parts[0].clone(), share: parts[1].clone(), channels: parts[2].split(","),
+            page: parts[3].clone(), session: parts[4].clone(),
+        })
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { federwerk.events.Live.drop(meta.conn_id) }
+}
+
+test "unveraenderliche Namen" {
+    assert immutable("/js/app.bundle.1a2b3c4d5e.js") && immutable("/x-0123456789.css")
+    assert !immutable("/js/app.js") && !immutable("/index.html") && !immutable("/a-12.js")
+}
+
+test "Pfade bleiben unter der Wurzel" {
+    assert safe_path("/a/../b") is .None && safe_path("/%2e%2e/x") is .None && safe_path("/a%5cb") is .None
+    assert safe_path("/") == .Some("/index.html")
+    assert etag_matches("\"a\", W/\"b\"", "W/\"b\"") && !etag_matches("", "W/\"b\"")
+}

@@ -1,0 +1,416 @@
+/// Gemeinsames der Kommandozeilen-Werkzeuge gc, backup und restore: Optionen,
+/// Pfade und Zahlen mit der Semantik von Node sowie Dateizugriffe, deren
+/// Fehlertexte denen von `node:fs` entsprechen.
+namespace federwerk.tools
+
+/// Ein Fehler, wie ihn Node wirft; `code` ist z. B. `ENOENT`.
+pub struct Fault { pub message: str, pub code: str = "" }
+
+pub fn fault(message: str) -> Fault { Fault { message: message.clone() } }
+pub fn sql(e: federwerk.db.SqlError) -> Fault { Fault { message: e.message.clone(), code: "ERR_SQLITE_ERROR" } }
+
+// Optionen
+
+/// `--name wert` oder `--name=wert`; sonst `fallback`.
+pub fn arg(argv: Vec<str>, name: str, fallback: str) -> str {
+    let flag = "--$name"
+    for i in 0..argv.len() {
+        if argv[i] != flag { continue }
+        if i + 1 < argv.len() && !argv[i + 1].is_empty() && !argv[i + 1].starts_with("--") { return argv[i + 1].clone() }
+        break
+    }
+    let prefix = "$flag="
+    for a in argv {
+        if a.starts_with(prefix) { return a[prefix.len()..].clone() }
+    }
+    fallback.clone()
+}
+
+// Pfade
+
+/// `path.posix.normalize`.
+pub fn normalize(p: str) -> str {
+    if p.is_empty() { return "." }
+    let absolute = p.starts_with("/")
+    let parts: Vec<str> = []
+    for seg in p.split("/") {
+        if seg.is_empty() || seg == "." { continue }
+        if seg == ".." {
+            let n = parts.len()
+            if n > 0 && parts[n - 1] != ".." {
+                let _ = parts.pop() ?? ""
+                continue
+            }
+            if absolute { continue }
+        }
+        parts.push(seg.clone())
+    }
+    let body = std.text.join(parts, "/")
+    if !body.is_empty() && p.ends_with("/") { body.push("/") }
+    if absolute { "/$body" } else if body.is_empty() { if p.ends_with("/") { "./" } else { "." } } else { body }
+}
+
+/// `path.join`.
+pub fn join(parts: Vec<str>) -> str {
+    let all: str = ""
+    for p in parts {
+        if p.is_empty() { continue }
+        if !all.is_empty() { all.push("/") }
+        all.push(p)
+    }
+    normalize(all)
+}
+
+/// `path.resolve(p)`.
+pub fn resolve(p: str) -> str needs { federwerk.native.Sys } fails { Fault } {
+    let full = p.clone()
+    if !p.starts_with("/") {
+        let buf = Vec.filled<u8>(4096, 0)
+        let n = check(federwerk.native.Sys.cwd(mut buf.items.slice_mut(0, 4096)), "uv_cwd")?
+        full = "${std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()])}/$p"
+    }
+    let r = normalize(full)
+    if r.len() > 1 && r.ends_with("/") { r[0..r.len() - 1].clone() } else { r }
+}
+
+/// `path.dirname` fuer normalisierte Pfade.
+pub fn dirname(p: str) -> str {
+    let i = p.len()
+    while i > 0 && p.byte(i - 1) != '/' { i -= 1 }
+    if i == 0 { "." } else if i == 1 { "/" } else { p[0..i - 1].clone() }
+}
+
+// Zahlen
+
+/// `String.prototype.trim`.
+pub fn js_trim(s: str) -> str {
+    let from = s.len()
+    let to: u64 = 0
+    let at: u64 = 0
+    for c in s.chars() {
+        let w: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        let space = (c >= 9 && c <= 13) || c == 32 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a)
+            || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+        if !space {
+            if at < from { from = at }
+            to = at + w
+        }
+        at += w
+    }
+    if from >= to { "" } else { s[from..to].clone() }
+}
+
+priv fn digits(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1 }
+    i - from
+}
+
+priv fn radix(s: str, base: u64) -> f64 {
+    let v: f64 = 0.0
+    if s.is_empty() { return std.f64.NAN }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 }
+            else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { 99 }
+        if d >= base { return std.f64.NAN }
+        v = v * base.to_f64() + d.to_f64()
+    }
+    v
+}
+
+/// `Number(text)`; Unlesbares wird NaN, nie eine geratene Zahl.
+pub fn number(text: str) -> f64 {
+    let t = js_trim(text)
+    if t.is_empty() { return 0.0 }
+    if t.starts_with("0x") || t.starts_with("0X") { return radix(t[2..], 16) }
+    if t.starts_with("0o") || t.starts_with("0O") { return radix(t[2..], 8) }
+    if t.starts_with("0b") || t.starts_with("0B") { return radix(t[2..], 2) }
+    let neg = t.starts_with("-")
+    let u: str = if neg || t.starts_with("+") { t[1..].clone() } else { t.clone() }
+    let sign: f64 = if neg { -1.0 } else { 1.0 }
+    if u == "Infinity" { return sign * std.f64.INFINITY }
+    let whole = digits(u, 0)
+    let at = whole
+    let frac: u64 = 0
+    if at < u.len() && u.byte(at) == '.' {
+        frac = digits(u, at + 1)
+        at += frac + 1
+    }
+    if whole + frac == 0 { return std.f64.NAN }
+    // Bloods Leser verlangt Ziffern auf beiden Seiten des Punkts.
+    let clean = "${if whole == 0 { "0" } else { u[0..whole] }}.${if frac == 0 { "0" } else { u[whole + 1..whole + 1 + frac] }}"
+    if at < u.len() {
+        if u.byte(at) != 'e' && u.byte(at) != 'E' { return std.f64.NAN }
+        let e = at + 1
+        if e < u.len() && (u.byte(e) == '+' || u.byte(e) == '-') { e += 1 }
+        let n = digits(u, e)
+        if n == 0 || e + n != u.len() { return std.f64.NAN }
+        clean.push(u[at..])
+    }
+    sign * (std.num.parse_f64(clean) ?? std.f64.NAN)
+}
+
+/// `String(x)` fuer eine Zahl.
+pub fn show(x: f64) -> str {
+    if x.is_nan() { return "NaN" }
+    if x == std.f64.INFINITY { return "Infinity" }
+    if x == -std.f64.INFINITY { return "-Infinity" }
+    if x == x.floor() && x > -9.0e18 && x < 9.0e18 { return "${x.to_i64()}" }
+    let s: str = ""
+    std.text.push_f64_shortest_compact(mut s, x)
+    if s.contains("e") && !s.contains("e-") { s.replace("e", "e+") } else { s }
+}
+
+pub fn json_num(x: f64) -> std.json.Value { .Number { value: std.json.Number { text: show(x) } } }
+
+/// `JSON.stringify(v, null, 2)`.
+pub fn pretty(v: std.json.Value) -> str {
+    let out: str = ""
+    push_pretty(mut out, v, 0)
+    out
+}
+priv fn indent(mut out: str, depth: u64) {
+    out.push("\n")
+    for _ in 0..depth { out.push("  ") }
+}
+priv fn push_pretty(mut out: str, v: std.json.Value, depth: u64) {
+    match v {
+        .List { items } if items.len() > 0 => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                indent(mut out, depth + 1)
+                push_pretty(mut out, items[i], depth + 1)
+            }
+            indent(mut out, depth)
+            out.push("]")
+        },
+        .Object { keys, values } if keys.len() > 0 => {
+            out.push("{")
+            for i in 0..keys.len() {
+                if i > 0 { out.push(",") }
+                indent(mut out, depth + 1)
+                out.push(federwerk.web.s(keys[i]).encode())
+                out.push(": ")
+                push_pretty(mut out, values[i], depth + 1)
+            }
+            indent(mut out, depth)
+            out.push("}")
+        },
+        _ => out.push(v.encode()),
+    }
+}
+
+// Dateien
+
+priv fn errno(rc: i64) -> (str, str) needs { federwerk.native.Sys } {
+    let buf = Vec.filled<u8>(200, 0)
+    let n = federwerk.native.Sys.errno_text((0 - rc).to_i32(), mut buf.items.slice_mut(0, 200))
+    let text = std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()])
+    let colon = text.find(":") ?? text.len()
+    let code = text[0..colon].clone()
+    (move code, move text)
+}
+/// `rc < 0` wird zum Fehler `CODE: text, what`.
+priv fn check(rc: i64, what: str) -> i64 needs { federwerk.native.Sys } fails { Fault } {
+    if rc >= 0 { return rc }
+    let (code, text) = errno(rc)
+    fail Fault { message: "$text, $what", code }
+}
+
+pub fn exists(path: str) -> bool needs { federwerk.native.Sys } { federwerk.native.Sys.fs_exists(path) != 0 }
+pub fn unlink(path: str) needs { federwerk.native.Sys } fails { Fault } {
+    let _ = check(federwerk.native.Sys.fs_op(0, path), "unlink '$path'")?
+}
+/// `fs.rmSync(path, { force: true })` fuer eine Datei.
+pub fn remove_file(path: str) needs { federwerk.native.Sys } fails { Fault } {
+    unlink(path) catch { e => if e.code != "ENOENT" { fail e } }
+}
+/// `fs.rmSync(path, { recursive: true, force: true })`; folgt keinen Links.
+pub fn remove_tree(path: str) needs { federwerk.native.Sys } fails { Fault } {
+    let _ = check(federwerk.native.Sys.fs_rm_tree(path), "rm '$path'")?
+}
+pub fn rename(from: str, to: str) needs { federwerk.native.Sys } fails { Fault } {
+    let _ = check(federwerk.native.Sys.fs_rename(from, to), "rename '$from' -> '$to'")?
+}
+pub fn make_dir(path: str) needs { federwerk.native.Sys } fails { Fault } {
+    let _ = check(federwerk.native.Sys.fs_op(2, path), "mkdir '$path'")?
+}
+/// `fs.mkdirSync(path, { recursive: true })`; Fehler nennen wie dort den ganzen Pfad.
+pub fn make_dirs(path: str) needs { federwerk.native.Sys } fails { Fault } { make_dirs_for(path, path)? }
+priv fn make_dirs_for(path: str, label: str) needs { federwerk.native.Sys } fails { Fault } {
+    let rc = federwerk.native.Sys.fs_op(2, path)
+    if rc < 0 && errno(rc).0 == "ENOENT" && dirname(path) != path {
+        make_dirs_for(dirname(path), label)?
+        rc = federwerk.native.Sys.fs_op(2, path)
+    }
+    if rc < 0 && errno(rc).0 == "EEXIST" && federwerk.native.Sys.fs_info(1, path) == 1 { return }
+    let _ = check(rc, "mkdir '$label'")?
+}
+pub fn size(path: str) -> i64 needs { federwerk.native.Sys } fails { Fault } {
+    check(federwerk.native.Sys.fs_info(0, path), "stat '$path'")?
+}
+/// Freie Bytes des Dateisystems.
+pub fn free_space(path: str) -> i64 needs { federwerk.native.Sys } fails { Fault } {
+    check(federwerk.native.Sys.fs_info(2, path), "statfs '$path'")?
+}
+pub fn write(path: str, text: str) needs { federwerk.native.Sys } fails { Fault } {
+    let _ = check(federwerk.native.Sys.fs_write(path, text), "open '$path'")?
+}
+pub fn copy(from: str, to: str) needs { federwerk.native.Sys } fails { Fault } {
+    let _ = check(federwerk.native.Sys.fs_copy(from, to), "copyfile '$from' -> '$to'")?
+}
+/// Schreibt die Datei bis auf den Datentraeger.
+pub fn flush(path: str) needs { federwerk.native.Sys } fails { Fault } {
+    let _ = check(federwerk.native.Sys.fs_op(3, path), "fsync '$path'")?
+}
+/// Beginnt die Datei mit genau diesen Bytes?
+pub fn has_head(path: str, head: [u8]) -> bool needs { federwerk.native.Sys } fails { Fault } {
+    let buf = Vec.filled<u8>(head.len(), 0)
+    let n = check(federwerk.native.Sys.fs_head(path, mut buf.items.slice_mut(0, head.len())), "open '$path'")?
+    n.to_u64() == head.len() && buf.view_of().eq(head)
+}
+pub fn wal_committed(path: str) -> i64 needs { federwerk.native.Sys } fails { Fault } {
+    check(federwerk.native.Sys.wal_committed(path), "open '$path'")?
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Dir, File, Other }
+pub struct Entry { pub name: str, pub kind: Kind }
+
+/// `fs.readdirSync(dir, { withFileTypes: true })`: sortiert, Links sind `Other`.
+pub fn list(dir: str) -> Vec<Entry> needs { federwerk.native.Sys } fails { Fault } {
+    let h = check(federwerk.native.Sys.fs_list(dir), "scandir '$dir'")?.to_u64()
+    let len = federwerk.native.Sys.buf_len(h).to_u64()
+    let buf = Vec.filled<u8>(len, 0)
+    let _ = federwerk.native.Sys.buf_take(h, mut buf.items.slice_mut(0, len))
+    let out: Vec<Entry> = []
+    let from: u64 = 0
+    for i in 0..len {
+        if buf[i] != 0 { continue }
+        let kind: Kind = if buf[from] == 'd' { .Dir } else if buf[from] == 'f' { .File } else { .Other }
+        out.push(Entry { name: std.text.from_utf8_lossy(buf.view_of()[from + 1..i]), kind })
+        from = i + 1
+    }
+    out
+}
+
+// Ausgabe. Ein geschlossenes Rohr darf nie mitten in einer Dateioperation abbrechen.
+
+pub fn out(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out_no_sigpipe("$line\n") catch { _ => {} } }
+pub fn err(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_err_bytes_no_sigpipe("$line\n") catch { _ => {} } }
+
+// Datierte Saetze von backup und restore
+
+@derive(Copy)
+pub enum SetKind { Complete, Incomplete }
+
+priv fn shape(s: str, pattern: str) -> bool {
+    if s.len() != pattern.len() { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let p = pattern.byte(i)
+        if p == '0' { if c < '0' || c > '9' { return false } } else if c != p { return false }
+    }
+    true
+}
+pub fn is_day(s: str) -> bool { shape(s, "0000-00-00") }
+pub fn is_stamp(s: str) -> bool { shape(s, "0000-00-00T000000Z") }
+
+/// Zeitstempel eines fertigen Satzes (`snapshot-…` bzw. `unvollstaendig-…`).
+pub fn set_stamp(name: str, kind: SetKind) -> Option<str> {
+    let prefix = match kind { .Complete => "snapshot-", .Incomplete => "unvollstaendig-" }
+    if !name.starts_with(prefix) { return .None }
+    let rest = name[prefix.len()..].clone()
+    if is_stamp(rest) { .Some(rest) } else { .None }
+}
+/// Zeitstempel eines unfertigen Ordners (`….partial`).
+pub fn partial_stamp(name: str) -> Option<str> {
+    if !name.ends_with(".partial") { return .None }
+    let base: str = name[0..name.len() - 8].clone()
+    if set_stamp(base, .Complete) is .Some(s) { return .Some(s.clone()) }
+    set_stamp(base, .Incomplete)
+}
+
+/// `Date.parse("JJJJ-MM-TT") / 86400000`; `.None` statt NaN.
+pub fn day_number(day: str) -> Option<i64> {
+    if !is_day(day) { return .None }
+    let y = std.num.parse_i64(day[0..4]) ?? 0
+    let m = std.num.parse_i64(day[5..7]) ?? 0
+    let d = std.num.parse_i64(day[8..10]) ?? 0
+    if m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    // Gregorianische Tageszaehlung, Jahr beginnt im Maerz; +400 Jahre gegen negative Teilung.
+    let yy = y + 400 - (if m <= 2 { 1 } else { 0 })
+    let mm = (m + 9) % 12
+    .Some(yy * 365 + yy / 4 - yy / 100 + yy / 400 + (mm * 153 + 2) / 5 + d - 1 - 719_468 - 146_097)
+}
+
+/// UTC-Zeitstempel `JJJJ-MM-TTThhmmssZ`.
+pub fn stamp(ms: i64) -> str {
+    let secs = ms / 1000
+    let days = secs / 86_400
+    let rest = secs % 86_400
+    let z = days + 719_468
+    let era = z / 146_097
+    let doe = z % 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    "${pad(y, 4)}-${pad(m, 2)}-${pad(d, 2)}T${pad(rest / 3600, 2)}${pad(rest / 60 % 60, 2)}${pad(rest % 60, 2)}Z"
+}
+priv fn pad(v: i64, width: u64) -> str {
+    let s = "$v"
+    while s.len() < width { s = "0$s" }
+    s
+}
+
+/// `<ordner>/snapshot.json`; `.None`, wenn sie fehlt oder unlesbar ist.
+pub fn manifest(dir: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read(join([dir.clone(), "snapshot.json"])) catch { _ => return .None }
+    let v = std.json.Value.parse(std.text.from_utf8_lossy(raw)) catch { _ => return .None }
+    .Some(v)
+}
+
+test "Pfade wie node:path" {
+    assert join(["/a/b", "users"]) == "/a/b/users"
+    assert join(["/a//b/", "../c", "", "d"]) == "/a/c/d"
+    assert join(["rel", "aa", "bb", "x.jpg"]) == "rel/aa/bb/x.jpg"
+    assert join(["../x", "..", "y"]) == "../y"
+    assert normalize("/../a/") == "/a/" && normalize("") == "." && normalize("a/..") == "."
+    assert dirname("/a") == "/" && dirname("/a/b") == "/a" && dirname("a") == "."
+}
+
+test "Number() wie JavaScript" {
+    assert number("90") == 90.0 && number(" 1e3 ") == 1000.0 && number(".5") == 0.5 && number("5.") == 5.0
+    assert number("0x1F") == 31.0 && number("") == 0.0 && number("-3") == -3.0 && number("+5") == 5.0
+    for bad in ["abc", "1_0", "1.2.3", "inf", "nan", "--5", "1e", ".", "0x", "12d", "Infinityx", "-0x10"] {
+        assert number(bad).is_nan()
+    }
+    assert show(number("Infinity")) == "Infinity" && show(number("x")) == "NaN" && show(1.5) == "1.5" && show(819200.0) == "819200"
+}
+
+test "Optionen" {
+    let a: Vec<str> = ["--data", "--json", "--data=/x", "--keep", "3"]
+    assert arg(a, "data", "f") == "/x" && arg(a, "keep", "f") == "3" && arg(a, "out", "f") == "f"
+}
+
+test "Tage und Zeitstempel" {
+    assert (day_number("1970-01-01") ?? -1i64) == 0
+    assert (day_number("2026-02-30") ?? -1i64) == 20514 && (day_number("2025-02-29") ?? -1i64) == 20148
+    assert (day_number("0000-01-01") ?? -1i64) == -719_528
+    assert day_number("2026-13-01") is .None && day_number("2026-01-32") is .None && day_number("2026-01-00") is .None
+    assert stamp(1_772_331_420_000) == "2026-03-01T021700Z"
+    assert set_stamp("snapshot-2025-01-01T000000Z-kopie", .Complete) is .None
+    assert set_stamp("snapshot-2025-01-01", .Complete) is .None
+    assert partial_stamp("unvollstaendig-2025-01-01T000000Z.partial") is .Some(_)
+    assert partial_stamp("snapshot-2025-01-01T000000Z") is .None
+}
+
+test "JSON wie JSON.stringify(v, null, 2)" {
+    let v = std.json.Value.parse(r#"{"a":[],"b":{},"c":[1,{"d":"ä\n\u007f\u0001"}]}"#)?
+    assert pretty(v) == "{\n  \"a\": [],\n  \"b\": {},\n  \"c\": [\n    1,\n    {\n      \"d\": \"ä\\n\u{7f}\\u0001\"\n    }\n  ]\n}"
+}

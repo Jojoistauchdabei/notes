@@ -1,0 +1,560 @@
+/// Ausschuss und Kalt-Ablage fuer Dateien, Port von `server/gc.js`.
+///
+///   fw-gc [--data DIR] [--delete] [--cold | --restore-cold]
+///         [--orphan-days N] [--cold-days N] [--json]
+///
+/// Standard ist reine Anzeige. Geloescht wird nur mit `--delete`, nur ohne jede
+/// Referenz seit `--orphan-days`, und nie, solange `file_refs` leer ist: eine leere
+/// Referenztabelle saehe sonst aus wie "alle Dateien sind verwaist".
+namespace federwerk.gc
+
+const DAY: f64 = 86400000.0
+/// Groesste Ganzzahl, die Node aus SQLite annimmt.
+const MAX_SAFE: i64 = 9_007_199_254_740_991
+
+struct Options {
+    data: str
+    orphan_days: f64
+    cold_days: f64
+    json: bool
+    delete: bool
+    cold: bool
+    restore: bool
+}
+
+struct Found { sha: str, size: f64, mime: str }
+@derive(Copy)
+struct Stray { size: f64 }
+struct Failure { sha: str, why: str }
+/// Ablagepfade in der Reihenfolge, in der sie bekannt wurden (wie im JSON von Node).
+struct Tiers { list: Vec<(str, str)> = [] }
+@derive(Copy)
+struct Index { files: i64, refs: i64, docs: i64 }
+
+struct Report {
+    user: str
+    tiers: Tiers
+    orphans: u64
+    orphan_bytes: f64
+    colds: u64
+    cold_bytes: f64
+    strays: u64
+    stray_bytes: f64
+    /// Ergebnisse der Aktion, z. B. `deleted`, in Ausgabereihenfolge.
+    done: Vec<(str, f64)> = []
+    failures: Option<Vec<Failure>> = .None
+}
+priv fn Report.did(r: Report, key: str) -> f64 {
+    for d in r.done { if d.0 == key { return d.1 } }
+    0.0
+}
+
+struct Summary {
+    users: Vec<Report> = []
+    errors: Vec<(str, str)> = []
+    blocked: Vec<(str, str)> = []
+    warnings: Vec<str> = []
+}
+
+/// Muss dieselbe Endung liefern wie der Server beim Ablegen.
+priv fn ext_from_mime(mime: str) -> str {
+    let semi = mime.find(";") ?? mime.len()
+    let head: str = mime[0..semi].clone()
+    match federwerk.tools.js_trim(std.text.ascii_lower_str(head)) {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "application/pdf" => "pdf",
+        "application/json" => "json",
+        _ => "bin",
+    }
+}
+
+/// `<base>/<sha[0:2]>/<sha[2:4]>/<sha>.<endung>` wie der Server.
+priv fn file_path(base: str, sha: str, mime: str) -> str {
+    let a = federwerk.web.slice16(sha, 2)
+    let b = federwerk.web.slice16(sha, 4)
+    federwerk.tools.join([base.clone(), a.clone(), b[a.len()..].clone(), "$sha.${ext_from_mime(mime)}"])
+}
+
+priv fn human(bytes: f64) -> str {
+    let units: [str; 5] = ["B", "KB", "MB", "GB", "TB"]
+    let i: u64 = 0
+    let n = bytes
+    while n >= 1024.0 && i < 4 {
+        n = n / 1024.0
+        i += 1
+    }
+    if i == 0 { return "${federwerk.tools.show(n)} B" }
+    // toFixed(1): exakt, weil n ein Vielfaches von 2^-40 ist.
+    let tenths = (n * 10.0 + 0.5).floor().to_i64()
+    "${tenths / 10}.${tenths % 10} ${units[i]}"
+}
+
+priv fn user_dbs(data: str) -> Vec<(str, str)> needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let dir = federwerk.tools.join([data.clone(), "users"])
+    let out: Vec<(str, str)> = []
+    if !federwerk.tools.exists(dir) { return out }
+    for e in federwerk.tools.list(dir)? {
+        if e.kind != .Dir { continue }
+        let db = federwerk.tools.join([dir.clone(), e.name.clone(), "docs.db"])
+        if federwerk.tools.exists(db) { out.push((e.name.clone(), move db)) }
+    }
+    out
+}
+
+/// Alle Zeilen; eine Zahl, die Node nicht darstellen koennte, ist auch hier ein Fehler.
+priv fn rows(db: federwerk.db.Handle, sql: str, params: Vec<federwerk.db.Val>) -> Vec<federwerk.db.Row>
+    needs { federwerk.native.Sys } fails { federwerk.tools.Fault }
+{
+    let all = db.all(sql, params) catch { e => fail federwerk.tools.sql(e) }
+    for r in all {
+        for i in 0..r.cols.len() {
+            if r.cols[i] is .Int(v) && (v > MAX_SAFE || v < 0 - MAX_SAFE) {
+                fail federwerk.tools.fault("Value is too large to be represented as a JavaScript number: $v")
+            }
+        }
+    }
+    all
+}
+priv fn count(db: federwerk.db.Handle, sql: str) -> i64 needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let all = rows(db, sql, [])?
+    // Ohne Zeile ist nichts belegt: lieber abbrechen als 0 annehmen.
+    if all.len() != 1 { fail federwerk.tools.fault("Unerwartetes Ergebnis: $sql") }
+    all[0].int(0)
+}
+priv fn exec(db: federwerk.db.Handle, sql: str, params: Vec<federwerk.db.Val>) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let _ = db.exec(sql, params) catch { e => fail federwerk.tools.sql(e) }
+}
+
+priv fn has_file_schema(db: federwerk.db.Handle) -> bool needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    count(db, "SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('files','file_refs','file_tiers')")? == 3
+}
+
+priv fn index_state(db: federwerk.db.Handle) -> Index needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    Index {
+        files: count(db, "SELECT count(*) AS n FROM files")?,
+        refs: count(db, "SELECT count(*) AS n FROM file_refs")?,
+        docs: count(db, "SELECT count(*) AS n FROM docs")?,
+    }
+}
+/// Die Verriegelung: Dateien vorhanden, aber keine einzige Referenz. Daraus laesst
+/// sich keine Verwaistheit ableiten, also darf nichts geloescht werden.
+priv fn Index.empty(st: Index) -> bool { st.files > 0 && st.refs == 0 }
+
+priv fn index_warning(user: str, st: Index) -> str {
+    std.text.join([
+        "$user: ${st.files} Dateien in der Ablage, aber 0 Referenzen (${st.docs} Dokumente vorhanden).",
+        "  Das heisst nicht \"alles verwaist\", sondern \"der Referenz-Index ist leer\".",
+        "  Ursache ist meist: es hat noch kein Dokument eine Datei benutzt. Das ist",
+        "  am Anfang normal. Solange das so ist, wird NICHTS geloescht - ein",
+        "  leerer Index sieht fuer den GC sonst aus wie \"alles verwaist\".",
+    ], "\n")
+}
+
+priv fn Tiers.get(t: Tiers, tier: str) -> str {
+    for e in t.list { if e.0 == tier { return e.1.clone() } }
+    ""
+}
+priv fn Tiers.set(mut t: Tiers, tier: str, path: str) {
+    for i in 0..t.list.len() {
+        if t.list[i].0 == tier {
+            t.list[i].1 = path.clone()
+            return
+        }
+    }
+    t.list.push((tier.clone(), path.clone()))
+}
+
+/// Muss dieselben Pfade liefern wie der Server: Umgebung vor Datenbank, kein
+/// stiller Default.
+priv fn read_tiers(db: federwerk.db.Handle) -> Tiers
+    needs { federwerk.native.Sys, federwerk.web.Vars } fails { federwerk.tools.Fault }
+{
+    let out = Tiers {}
+    for r in rows(db, "SELECT tier, path FROM file_tiers", [])? { out.set(r.text(0), r.text(1)) }
+    let hot = federwerk.web.env("FW_FILES_DIR")
+    let cold = federwerk.web.env("FW_ARCHIVE_DIR")
+    if !hot.is_empty() { out.set("hot", hot) }
+    if !cold.is_empty() { out.set("cold", cold) }
+    if out.get("hot").is_empty() {
+        fail federwerk.tools.fault("Keine heisse Ablage bekannt (weder FW_FILES_DIR noch file_tiers gesetzt). Ohne diesen Pfad waere jede Aussage des GC wertlos - es wuerde \"nichts gefunden\" melden.")
+    }
+    if out.get("cold").is_empty() { out.set("cold", out.get("hot")) }
+    out
+}
+
+priv fn found(all: Vec<federwerk.db.Row>) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for r in all { out.push(Found { sha: r.text(0), size: r.int(1).to_f64(), mime: r.text(2) }) }
+    out
+}
+priv fn bytes_of(all: Vec<Found>) -> f64 {
+    let sum: f64 = 0.0
+    for f in all { sum += f.size }
+    sum
+}
+
+/// Dateien ohne jede Referenz, aelter als `cutoff`. NaN bindet SQLite als NULL: kein Treffer.
+priv fn find_orphans(db: federwerk.db.Handle, cutoff: f64) -> Vec<Found> needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    found(rows(db, """
+        SELECT f.sha256, f.size, f.mime, f.tier, f.last_used_at, f.created_at
+        FROM files f
+        WHERE f.last_used_at < ?
+          AND NOT EXISTS (SELECT 1 FROM file_refs r WHERE r.sha256 = f.sha256)
+        ORDER BY f.last_used_at ASC
+        """, [.Real(cutoff)])?)
+}
+
+/// Heisse, weiterhin referenzierte Dateien ohne Lesezugriff seit `cutoff`.
+priv fn find_cold(db: federwerk.db.Handle, cutoff: f64) -> Vec<Found> needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    found(rows(db, """
+        SELECT f.sha256, f.size, f.mime, f.last_used_at
+        FROM files f
+        WHERE f.tier = 'hot' AND f.last_used_at < ?
+          AND EXISTS (SELECT 1 FROM file_refs r WHERE r.sha256 = f.sha256)
+        ORDER BY f.last_used_at ASC
+        """, [.Real(cutoff)])?)
+}
+
+/// `name` ohne Endung, falls das 64 kleine Hex-Ziffern sind.
+priv fn sha_of(name: str) -> Option<str> {
+    if name.len() < 64 { return .None }
+    for i in 0..64 {
+        let c = name.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return .None }
+    }
+    if name.len() > 64 {
+        if name.byte(64) != '.' || name.len() == 65 { return .None }
+        for i in 65..name.len() {
+            let c = name.byte(i)
+            if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { return .None }
+        }
+    }
+    .Some(name[0..64].clone())
+}
+
+priv fn walk(dir: str, known: Set<str>, mut out: Vec<Stray>) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let entries = federwerk.tools.list(dir) catch { _ => return }
+    for e in entries {
+        let full = federwerk.tools.join([dir.clone(), e.name.clone()])
+        if e.kind == .Dir {
+            walk(full, known, mut out)?
+            continue
+        }
+        if sha_of(e.name) is .Some(sha) && !known.contains(sha) {
+            out.push(Stray { size: federwerk.tools.size(full)?.to_f64() })
+        }
+    }
+}
+/// Dateien auf der Platte ohne DB-Eintrag. Nur melden, nie loeschen.
+priv fn find_strays(db: federwerk.db.Handle, tiers: Tiers) -> Vec<Stray> needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let known = Set.new<str>()
+    for r in rows(db, "SELECT sha256 FROM files", [])? { let _ = known.insert(r.text(0)) }
+    let out: Vec<Stray> = []
+    for tier in ["hot", "cold"] {
+        let base = tiers.get(tier)
+        if federwerk.tools.exists(base) { walk(base, known, mut out)? }
+    }
+    out
+}
+
+priv fn relocate(db: federwerk.db.Handle, from: str, to: str, sha: str, tier: str) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    federwerk.tools.make_dirs(federwerk.tools.dirname(to))?
+    federwerk.tools.rename(from, to)?
+    set_tier(db, sha, tier)?
+}
+priv fn set_tier(db: federwerk.db.Handle, sha: str, tier: str) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    exec(db, "UPDATE files SET tier = ? WHERE sha256 = ?", [.Text(tier.clone()), .Text(sha.clone())])?
+}
+
+priv fn move_cold(db: federwerk.db.Handle, tiers: Tiers, all: Vec<Found>, mut r: Report) needs { federwerk.native.Sys } {
+    let moved: f64 = 0.0
+    let bytes: f64 = 0.0
+    let failures: Vec<Failure> = []
+    for f in all {
+        let from = file_path(tiers.get("hot"), f.sha, f.mime)
+        let to = file_path(tiers.get("cold"), f.sha, f.mime)
+        try {
+            if !federwerk.tools.exists(from) {
+                // Datei fehlt schon - Tier trotzdem korrigieren, sonst sucht der
+                // Server sie endlos im heissen Pfad.
+                set_tier(db, f.sha, "cold")?
+                failures.push(Failure { sha: f.sha.clone(), why: "Quelle fehlt, nur DB-Eintrag korrigiert" })
+            } else {
+                relocate(db, from, to, f.sha, "cold")?
+                moved += 1.0
+                bytes += f.size
+            }
+        } catch { e => failures.push(Failure { sha: f.sha.clone(), why: e.message.clone() }) }
+    }
+    r.done.push(("coldMoved", moved))
+    r.done.push(("coldBytes", bytes))
+    r.failures = .Some(failures)
+}
+
+priv fn restore_cold(db: federwerk.db.Handle, tiers: Tiers, mut r: Report) needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let moved: f64 = 0.0
+    let failures: Vec<Failure> = []
+    for f in found(rows(db, "SELECT sha256, size, mime FROM files WHERE tier = 'cold'", [])?) {
+        let from = file_path(tiers.get("cold"), f.sha, f.mime)
+        let to = file_path(tiers.get("hot"), f.sha, f.mime)
+        if !federwerk.tools.exists(from) {
+            failures.push(Failure { sha: f.sha.clone(), why: "Quelle fehlt" })
+            continue
+        }
+        try {
+            relocate(db, from, to, f.sha, "hot")?
+            moved += 1.0
+        } catch { e => failures.push(Failure { sha: f.sha.clone(), why: e.message.clone() }) }
+    }
+    r.done.push(("restored", moved))
+    r.failures = .Some(failures)
+}
+
+/// Welche der Dateien stehen auch im Index eines anderen Nutzers? Laesst sich ein
+/// anderer Index nicht lesen, bricht der Fehler das Loeschen ab, bevor es beginnt.
+priv fn shared_with_others(data: str, current: str, all: Vec<Found>) -> Set<str> needs { federwerk.native.Sys } fails { federwerk.tools.Fault } {
+    let shared = Set.new<str>()
+    for u in user_dbs(data)? {
+        if u.1 == current { continue }
+        let other = federwerk.db.open_file(u.1, true) catch { e => fail federwerk.tools.sql(e) }
+        defer other.close()
+        if !has_file_schema(other)? { continue }
+        for f in all {
+            if rows(other, "SELECT 1 FROM files WHERE sha256 = ?", [.Text(f.sha.clone())])?.len() > 0 { let _ = shared.insert(f.sha.clone()) }
+        }
+    }
+    shared
+}
+
+priv fn delete_orphans(db: federwerk.db.Handle, data: str, current: str, tiers: Tiers, all: Vec<Found>, mut r: Report)
+    needs { federwerk.native.Sys } fails { federwerk.tools.Fault }
+{
+    let shared = shared_with_others(data, current, all)?
+    let freed: f64 = 0.0
+    let failures: Vec<Failure> = []
+    for f in all {
+        // Andere Nutzer brauchen dieselben Bytes noch: nur den eigenen Eintrag loesen.
+        let keep = shared.contains(f.sha)
+        if !keep {
+            for tier in ["hot", "cold"] {
+                let p = file_path(tiers.get(tier), f.sha, f.mime)
+                if !federwerk.tools.exists(p) { continue }
+                federwerk.tools.unlink(p) catch { e => failures.push(Failure { sha: f.sha.clone(), why: "unlink: ${e.message}" }) }
+            }
+        }
+        exec(db, "DELETE FROM file_refs WHERE sha256 = ?", [.Text(f.sha.clone())])?
+        exec(db, "DELETE FROM files WHERE sha256 = ?", [.Text(f.sha.clone())])?
+        if !keep { freed += f.size }
+    }
+    r.done.push(("deleted", all.len().to_f64()))
+    r.done.push(("freed", freed))
+    r.failures = .Some(failures)
+}
+
+priv fn log(o: Options, line: str) needs { std.sys.Stdio } { if !o.json { federwerk.tools.out(line) } }
+
+priv fn run_user(o: Options, now: f64, user: str, path: str, db: federwerk.db.Handle, mut sum: Summary)
+    needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Stdio } fails { federwerk.tools.Fault }
+{
+    if !has_file_schema(db)? {
+        log(o, "  $user: kein Datei-Schema (uebersprungen)")
+        return
+    }
+    let tiers = read_tiers(db) catch {
+        e => {
+            sum.errors.push((user.clone(), e.message.clone()))
+            return
+        },
+    }
+    let st = index_state(db)?
+    if st.empty() { sum.warnings.push(index_warning(user, st)) }
+
+    let orphans = find_orphans(db, now - o.orphan_days * DAY)?
+    let cold = find_cold(db, now - o.cold_days * DAY)?
+    let strays = find_strays(db, tiers)?
+    let stray_bytes: f64 = 0.0
+    for s in strays { stray_bytes += s.size }
+
+    let r = Report {
+        user: user.clone(),
+        tiers: tiers.clone(),
+        orphans: orphans.len(),
+        orphan_bytes: bytes_of(orphans),
+        colds: cold.len(),
+        cold_bytes: bytes_of(cold),
+        strays: strays.len(),
+        stray_bytes,
+    }
+    if o.restore {
+        restore_cold(db, tiers, mut r)?
+    } else if o.delete && orphans.len() > 0 && st.empty() {
+        // Hier greift die Verriegelung: es waere loeschbar, aber die Grundlage fehlt.
+        sum.blocked.push((user.clone(), index_warning(user, st)))
+        r.done.push(("deleteBlocked", orphans.len().to_f64()))
+    } else if o.delete && orphans.len() > 0 {
+        delete_orphans(db, o.data, path, tiers, orphans, mut r)?
+    } else if o.cold && cold.len() > 0 {
+        move_cold(db, tiers, cold, mut r)
+    }
+    print_report(o, r)
+    sum.users.push(move r)
+}
+
+priv fn print_report(o: Options, r: Report) needs { std.sys.Stdio } {
+    log(o, "\n-- ${r.user}")
+    log(o, "   verwaist seit >${federwerk.tools.show(o.orphan_days)}d : ${r.orphans} Dateien, ${human(r.orphan_bytes)}")
+    log(o, "   kalt-Kandidaten (>${federwerk.tools.show(o.cold_days)}d)  : ${r.colds} Dateien, ${human(r.cold_bytes)}")
+    log(o, "   ohne DB-Eintrag                 : ${r.strays} Dateien, ${human(r.stray_bytes)}")
+    let n = r.did("coldMoved")
+    if n > 0.0 { log(o, "   -> ${federwerk.tools.show(n)} in Kalt-Ablage verschoben (${human(r.did("coldBytes"))})") }
+    n = r.did("deleted")
+    if n > 0.0 { log(o, "   -> ${federwerk.tools.show(n)} geloescht, ${human(r.did("freed"))} frei") }
+    n = r.did("restored")
+    if n > 0.0 { log(o, "   -> ${federwerk.tools.show(n)} zurueck in die heisse Ablage") }
+    n = r.did("deleteBlocked")
+    if n > 0.0 { log(o, "   -> LOESCHEN blockiert (${federwerk.tools.show(n)} Datei(en), aber Index leer)") }
+    if r.failures is .Some(all) {
+        for i in 0..std.num.min(all.len(), 5) { log(o, "   !! ${federwerk.web.slice16(all[i].sha, 12)}: ${all[i].why}") }
+    }
+}
+
+priv fn summary_json(sum: Summary) -> str {
+    let users: Vec<std.json.Value> = []
+    for r in sum.users {
+        let tiers: Vec<(str, std.json.Value)> = []
+        for t in r.tiers.list { tiers.push((t.0.clone(), federwerk.web.s(t.1))) }
+        let f: Vec<(str, std.json.Value)> = [
+            ("user", federwerk.web.s(r.user)),
+            ("tierPaths", federwerk.web.obj(tiers)),
+            ("orphanCount", federwerk.web.n(r.orphans.to_i64())),
+            ("orphanBytes", federwerk.tools.json_num(r.orphan_bytes)),
+            ("coldCandidateCount", federwerk.web.n(r.colds.to_i64())),
+            ("coldCandidateBytes", federwerk.tools.json_num(r.cold_bytes)),
+            ("strayCount", federwerk.web.n(r.strays.to_i64())),
+            ("strayBytes", federwerk.tools.json_num(r.stray_bytes)),
+        ]
+        for d in r.done { f.push((d.0.clone(), federwerk.tools.json_num(d.1))) }
+        if r.failures is .Some(all) {
+            let list: Vec<std.json.Value> = []
+            for x in all { list.push(federwerk.web.obj([("sha", federwerk.web.s(x.sha)), ("why", federwerk.web.s(x.why))])) }
+            f.push(("failures", federwerk.web.list(list)))
+        }
+        users.push(federwerk.web.obj(f))
+    }
+    let warnings: Vec<std.json.Value> = []
+    for w in sum.warnings { warnings.push(federwerk.web.s(w)) }
+    federwerk.tools.pretty(federwerk.web.obj([
+        ("users", federwerk.web.list(users)),
+        ("errors", pairs(sum.errors, "error")),
+        ("blocked", pairs(sum.blocked, "reason")),
+        ("warnings", federwerk.web.list(warnings)),
+    ]))
+}
+priv fn pairs(all: Vec<(str, str)>, key: str) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for p in all { out.push(federwerk.web.obj([("user", federwerk.web.s(p.0)), (key.clone(), federwerk.web.s(p.1))])) }
+    federwerk.web.list(out)
+}
+
+priv fn print_summary(o: Options, sum: Summary) needs { std.sys.Stdio } {
+    if o.json {
+        federwerk.tools.out(summary_json(sum))
+        return
+    }
+    if sum.warnings.len() > 0 {
+        log(o, "\n=== Hinweis zum Referenzindex ===")
+        for w in sum.warnings { log(o, w) }
+    }
+    if sum.blocked.len() > 0 {
+        log(o, "\n=== LOESCHEN VERWEIGERT ===")
+        for b in sum.blocked { log(o, b.1) }
+    }
+    if sum.errors.len() > 0 {
+        log(o, "\n=== Fehler ===")
+        for e in sum.errors { log(o, "${e.0}: ${e.1}") }
+    }
+    let orphans: u64 = 0
+    let bytes: f64 = 0.0
+    let cold: u64 = 0
+    for r in sum.users {
+        orphans += r.orphans
+        bytes += r.orphan_bytes
+        cold += r.colds
+    }
+    log(o, "\n=== Summe: ${sum.users.len()} Nutzer, $orphans verwaist (${human(bytes)}), $cold kalt-Kandidaten ===")
+    if !o.delete && !o.cold && !o.restore { log(o, "Nur Bericht. Mit --delete wirklich loeschen, mit --cold kalt legen.") }
+}
+
+/// Abweichung von `gc.js`: dort zaehlt ein leerer Wert (`--orphan-days=$TAGE` mit leerer
+/// Variable) als 0 und loescht auch eben erst hochgeladene Dateien. Wer das will, schreibt 0.
+priv fn days(name: str, text: str, acts: bool) -> f64 fails { federwerk.tools.Fault } {
+    let n = federwerk.tools.number(text)
+    if acts && (federwerk.tools.js_trim(text).is_empty() || n < 0.0) {
+        fail federwerk.tools.fault("--$name braucht eine Zahl ab 0, nicht \"$text\". Nichts geaendert.")
+    }
+    n
+}
+
+priv fn run(argv: Vec<str>) needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, std.sys.Stdio } fails { federwerk.tools.Fault } {
+    let o = Options {
+        data: federwerk.tools.resolve(federwerk.tools.arg(argv, "data", federwerk.web.env_or("FW_DATA_DIR", "/srv/federwerk/data")))?,
+        orphan_days: days("orphan-days", federwerk.tools.arg(argv, "orphan-days", federwerk.web.env_or("FW_ORPHAN_DAYS", "90")), argv.contains("--delete"))?,
+        cold_days: days("cold-days", federwerk.tools.arg(argv, "cold-days", federwerk.web.env_or("FW_COLD_DAYS", "180")), argv.contains("--cold"))?,
+        json: argv.contains("--json"),
+        delete: argv.contains("--delete"),
+        cold: argv.contains("--cold"),
+        restore: argv.contains("--restore-cold"),
+    }
+    let now = federwerk.web.now_ms().to_f64()
+    let sum = Summary {}
+    for u in user_dbs(o.data)? {
+        // Wie in Node bricht eine nicht zu oeffnende Datenbank den ganzen Lauf ab.
+        let db = federwerk.db.open_file(u.1, false) catch { e => fail federwerk.tools.sql(e) }
+        defer db.close()
+        run_user(o, now, u.0, u.1, db, mut sum) catch {
+            e => {
+                sum.errors.push((u.0.clone(), e.message.clone()))
+                log(o, "\n-- ${u.0}: FEHLER ${e.message}")
+            },
+        }
+    }
+    print_summary(o, sum)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let vars = federwerk.web.read_vars()
+        provide { federwerk.web.Vars.Fixed(vars) } {
+            try {
+                run(std.os.args())?
+                0
+            } catch {
+                e => {
+                    federwerk.tools.err("Error: ${e.message}")
+                    1
+                },
+            }
+        }
+    }
+}
+
+test "Ablagepfad und Endung" {
+    assert file_path("/h", "abcdef", "image/JPEG; q=1") == "/h/ab/cd/abcdef.jpg"
+    assert file_path("/h", "a", "") == "/h/a/a.bin"
+    assert file_path("/h", "ääää", "text/plain") == "/h/ää/ää/ääää.bin"
+}
+
+test "Groessen wie toFixed(1)" {
+    assert human(0.0) == "0 B" && human(1023.0) == "1023 B" && human(1024.0) == "1.0 KB"
+    assert human(1280.0) == "1.3 KB" && human(819200.0) == "800.0 KB" && human(5242880.0) == "5.0 MB"
+    assert human(1048575.0) == "1024.0 KB"
+}
+
+test "Nur echte Hashnamen gelten als Fund" {
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert sha_of("$sha.JPG") is .Some(_) && sha_of(sha) is .Some(_)
+    assert sha_of("$sha.") is .None && sha_of("$sha.tar.gz") is .None && sha_of("${sha}0") is .None && sha_of("x") is .None
+}

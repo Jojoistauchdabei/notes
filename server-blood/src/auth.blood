@@ -1,0 +1,287 @@
+/// Konten und Sessions, Verhalten wie `server/auth.js`.
+namespace federwerk.auth
+
+pub const COOKIE: str = "fw_session"
+pub const SESSION_SECONDS: i64 = 7_776_000
+
+pub struct User { pub id: str, pub email: str, pub name: str }
+
+pub fn User.json(u: User) -> std.json.Value {
+    federwerk.web.obj([("id", federwerk.web.s(u.id)), ("email", federwerk.web.s(u.email)), ("name", federwerk.web.s(u.name))])
+}
+
+/// Prozessweiter Zustand der Anmeldung.
+pub shareable service Guard {
+    /// Verbleibende Sperrzeit der Schluessel in ms.
+    fn blocked_ms(keys: Vec<str>) -> i64
+    fn fail(keys: Vec<str>)
+    fn ok(keys: Vec<str>)
+}
+
+pub layer Guard.Memory(opts: federwerk.limiter.Options): Guard needs { std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let state: std.sync.Mutex<federwerk.limiter.Limiter> = federwerk.limiter.Limiter.new_locked(opts)?
+    defer federwerk.limiter.Limiter.drop_locked(move state)
+
+    fn blocked_ms(keys: Vec<str>) -> i64 {
+        let now = federwerk.web.now_ms()
+        state.with { mut l =>
+            let worst: i64 = 0
+            for k in keys { worst = std.num.max(worst, l.blocked_ms(k, now)) }
+            worst
+        }
+    }
+    fn fail(keys: Vec<str>) {
+        let now = federwerk.web.now_ms()
+        state.with { mut l => for k in keys { l.fail(k, now) } }
+    }
+    fn ok(keys: Vec<str>) {
+        state.with { mut l => for k in keys { l.ok(k) } }
+    }
+}
+
+priv fn norm_mail(v: str) -> str { std.text.ascii_lower_str(v.trim()) }
+
+/// Wie `/^[^\s@]+@[^\s@]+\.[^\s@]+$/`.
+pub fn valid_mail(e: str) -> bool {
+    if e.len() > 320 || std.text.count(e, "@") != 1 { return false }
+    for i in 0..e.len() { if e.byte(i) <= ' ' { return false } }
+    let at = e.find("@") ?? return false
+    let host = e[at + 1..e.len()].clone()
+    let dot = std.text.rfind(host, ".") ?? return false
+    at > 0 && dot > 0 && dot + 1 < host.len()
+}
+
+priv fn hash_password(password: str, salt: str) -> str needs { federwerk.native.Sys } {
+    federwerk.crypto.hex(federwerk.crypto.scrypt(password, salt, 64))
+}
+
+pub fn token_hash(token: str) -> str needs { federwerk.native.Sys } { federwerk.crypto.sha256_hex(token) }
+
+/// Zufallstoken als base64url ohne Fuellzeichen, wie `randomBytes(n).toString('base64url')`.
+pub fn random_token(n: u64) -> str needs { federwerk.native.Sys } { base64url(federwerk.crypto.random_bytes(n)) }
+
+pub fn base64url(data: [u8]) -> str {
+    let abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    let out: str = ""
+    let i: u64 = 0
+    while i < data.len() {
+        let left = data.len() - i
+        let a = data[i].to_u64()
+        let b: u64 = if left > 1 { data[i + 1].to_u64() } else { 0 }
+        let c: u64 = if left > 2 { data[i + 2].to_u64() } else { 0 }
+        let w = a * 65536 + b * 256 + c
+        out.push_byte(abc.byte(w / 262144))
+        out.push_byte(abc.byte(w / 4096 % 64))
+        if left > 1 { out.push_byte(abc.byte(w / 64 % 64)) }
+        if left > 2 { out.push_byte(abc.byte(w % 64)) }
+        i += 3
+    }
+    out
+}
+
+pub fn find(id: str) -> Option<User> needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    first("SELECT id, email, name FROM users WHERE id = ?", id)?
+}
+pub fn find_by_mail(email: str) -> Option<User> needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    first("SELECT id, email, name FROM users WHERE email = ?", norm_mail(email))?
+}
+priv fn first(sql: str, arg: str) -> Option<User> needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let row = try { federwerk.db.Db.auth()?.one(sql, [.Text(arg.clone())])? } catch { e => fail federwerk.web.sql(e) }
+    match row {
+        .Some(r) => .Some(User { id: r.text(0), email: r.text(1), name: r.text(2) }),
+        .None => .None,
+    }
+}
+
+priv fn insert_user(email: str, name: str, hash: str, salt: str, verified: bool = false) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.db.SqlError }
+{
+    let id = "u_${federwerk.crypto.random_hex(12)}"
+    let now = federwerk.web.now_ms()
+    let _ = federwerk.db.Db.auth()?.exec(
+        "INSERT INTO users (id, email, name, pass_hash, pass_salt, created_at, email_verified_at) VALUES (?,?,?,?,?,?,?)",
+        [.Text(id.clone()), .Text(email.clone()), .Text(federwerk.web.slice16(name, 128)), .Text(hash.clone()), .Text(salt.clone()), .Int(now), if verified { .Int(now) } else { .Null }])?
+    id
+}
+
+/// Legt ein Konto an; 409, wenn die Adresse vergeben ist.
+pub fn create_user(email: str, password: str, name: str) -> User
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let e = norm_mail(email)
+    if e.is_empty() || password.is_empty() { fail federwerk.web.err(400, "E-Mail und Passwort erforderlich.") }
+    let chars = federwerk.web.len16(password)
+    if chars < 8 { fail federwerk.web.err(400, "Passwort muss mindestens 8 Zeichen haben.") }
+    if chars > 512 { fail federwerk.web.err(400, "Passwort ist zu lang.") }
+    if !valid_mail(e) { fail federwerk.web.err(400, "Ungültige E-Mail-Adresse.") }
+    let taken = federwerk.web.err(409, "Diese E-Mail-Adresse ist bereits registriert.")
+    if find_by_mail(e)? is .Some(_) { fail taken }
+    let salt = federwerk.crypto.random_hex(16)
+    let hash = hash_password(password, salt)
+    let id = try { insert_user(e, name, hash, salt)? } catch {
+        // Zwei gleichzeitige Registrierungen: der UNIQUE-Index entscheidet.
+        x => fail if x.message.contains("UNIQUE") { taken } else { federwerk.web.sql(x) },
+    }
+    User { id, email: e, name: federwerk.web.slice16(name, 128) }
+}
+
+/// Konto zu einer Adresse, die der SSO-Anbieter bestaetigt hat.
+///
+/// Die Registrierung mit Passwort prueft die Adresse nicht: das Konto kann jemand
+/// anderes angelegt haben. Beim ersten SSO-Login verlieren deshalb alle bisherigen
+/// Zugaenge ihre Gueltigkeit.
+pub fn create_federated(email: str, name: str) -> User
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, federwerk.mobile.Codes, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let e = norm_mail(email)
+    if !valid_mail(e) { fail federwerk.web.err(400, "Ungültige E-Mail-Adresse.") }
+    // scrypt vorab: innerhalb von atomic() wuerde es alle anderen Anfragen aufhalten.
+    let salt = federwerk.crypto.random_hex(16)
+    let hash = hash_password(federwerk.crypto.random_hex(48), salt)
+    let id = federwerk.db.atomic() {
+        try {
+            let h = federwerk.db.Db.auth()?
+            match h.one("SELECT id, email_verified_at FROM users WHERE email = ?", [.Text(e.clone())])? {
+                .None => insert_user(e, name, hash, salt, true)?,
+                .Some(r) => {
+                    if r.int(1) == 0 { revoke_access(r.text(0), hash, salt)? }
+                    r.text(0)
+                },
+            }
+        } catch { x => fail federwerk.web.sql(x) }
+    }?
+    find(id)? ?? fail federwerk.web.err(500, "Konto nicht angelegt.")
+}
+
+/// `email_verified_at` kommt zuletzt: bricht vorher etwas ab, laeuft beim naechsten
+/// SSO-Login alles noch einmal.
+priv fn revoke_access(user: str, hash: str, salt: str)
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, federwerk.mobile.Codes, std.sys.Clock } fails { federwerk.db.SqlError }
+{
+    let now = federwerk.web.now_ms()
+    federwerk.shares.revoke_all(user)?
+    let h = federwerk.db.Db.auth()?
+    let _ = h.exec("UPDATE users SET pass_hash = ?, pass_salt = ? WHERE id = ?", [.Text(hash.clone()), .Text(salt.clone()), .Text(user.clone())])?
+    let _ = h.exec("DELETE FROM sessions WHERE user_id = ?", [.Text(user.clone())])?
+    federwerk.mobile.Codes.drop(user)
+    federwerk.events.Live.disconnect(user)
+    let _ = h.exec("UPDATE users SET email_verified_at = ? WHERE id = ?", [.Int(now), .Text(user.clone())])?
+}
+
+/// Prueft E-Mail und Passwort und legt eine Session an.
+pub fn login(email: str, password: str, agent: str) -> (str, User)
+    needs { federwerk.native.Sys, federwerk.db.Db, Guard, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let mail = norm_mail(email)
+    let keys: Vec<str> = ["login:mail:$mail"]
+    // Vor Datenbank und scrypt: gesperrte Versuche duerfen nichts kosten.
+    let wait = Guard.blocked_ms(keys)
+    if wait > 0 {
+        let min = std.num.max(1, (wait + 59_999) / 60_000)
+        fail federwerk.web.err(429, "Zu viele Fehlversuche - gesperrt. Bitte in $min Minute(n) erneut versuchen.")
+    }
+    let row = try { federwerk.db.Db.auth()?.one("SELECT id, pass_hash, pass_salt FROM users WHERE email = ?", [.Text(mail)])? } catch { e => fail federwerk.web.sql(e) }
+    // Auch bei unbekannter Adresse rechnen, sonst verraet die Antwortzeit das Konto.
+    let (id, want, salt): (str, str, str) = match row {
+        .Some(r) => (r.text(0), r.text(1), r.text(2)),
+        .None => ("", "", "dummy-salt-for-constant-time"),
+    }
+    let ok = federwerk.crypto.ct_eq(hash_password(password, salt), want)
+    if id.is_empty() || !ok {
+        Guard.fail(keys)
+        fail federwerk.web.err(401, "E-Mail oder Passwort falsch.")
+    }
+    Guard.ok(keys)
+    issue(id, agent)?
+}
+
+/// Neue Session: (Token, Nutzer).
+pub fn issue(user: str, agent: str) -> (str, User)
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let token = random_token(32)
+    let now = federwerk.web.now_ms()
+    try {
+        let _ = federwerk.db.Db.docs(user)?
+        let h = federwerk.db.Db.auth()?
+        let _ = h.exec("DELETE FROM sessions WHERE expires_at <= ?", [.Int(now)])?
+        let _ = h.exec("INSERT INTO sessions (token_hash, user_id, created_at, expires_at, user_agent) VALUES (?,?,?,?,?)",
+            [.Text(token_hash(token)), .Text(user.clone()), .Int(now), .Int(now + SESSION_SECONDS * 1000), .Text(federwerk.web.slice16(agent, 200))])?
+    } catch { e => fail federwerk.web.sql(e) }
+    (token, find(user)? ?? fail federwerk.web.err(500, "Konto fehlt."))
+}
+
+pub fn resolve(token: str) -> Option<User>
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    if token.is_empty() { return .None }
+    let row = try {
+        federwerk.db.Db.auth()?.one("SELECT u.id, u.email, u.name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?",
+            [.Text(token_hash(token)), .Int(federwerk.web.now_ms())])?
+    } catch { e => fail federwerk.web.sql(e) }
+    match row {
+        .Some(r) => .Some(User { id: r.text(0), email: r.text(1), name: r.text(2) }),
+        .None => .None,
+    }
+}
+
+pub fn logout(token: str) needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    try { let _ = federwerk.db.Db.auth()?.exec("DELETE FROM sessions WHERE token_hash = ?", [.Text(token_hash(token))])? } catch { e => fail federwerk.web.sql(e) }
+}
+
+/// Absender einer Aenderung, fuer `Live.notify_from`.
+pub fn sender(req: http.Request) -> federwerk.events.Sender needs { federwerk.native.Sys } {
+    federwerk.events.Sender {
+        page: federwerk.events.page_id(req.header("X-Federwerk-Client") ?? ""),
+        session: token_hash(session_token(req)),
+    }
+}
+
+pub fn session_token(req: http.Request) -> str { federwerk.web.cookie(req, COOKIE) ?? "" }
+
+/// Angemeldeter Nutzer; 401 ohne Session, 409 wenn der Client ein anderes Konto erwartet.
+pub fn require_user(req: http.Request) -> User
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let user = resolve(session_token(req))? ?? fail federwerk.web.err(401, "Nicht angemeldet.")
+    if req.header("X-Federwerk-Account") is .Some(want) && want != user.id { fail federwerk.web.err(409, "Konto gewechselt.") }
+    user
+}
+
+pub fn cookie_header(token: str, max_age: i64) -> str needs { federwerk.web.Vars } {
+    let secure = federwerk.web.env("FW_FORCE_SECURE") == "1" || !federwerk.web.env("FW_PUBLIC_URL").is_empty()
+    "$COOKIE=$token; Path=/; HttpOnly; SameSite=Lax; Max-Age=$max_age${if secure { "; Secure" } else { "" }}"
+}
+
+test "Konto, Login, Session, Abmelden" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwauth")?
+        defer tmp.close_quiet()
+        provide { federwerk.db.Db.Live(tmp.path()), Guard.Memory(federwerk.limiter.Options { limit: 2 }), http.SseHub.None, federwerk.events.Live.Memory, federwerk.mobile.Codes.Memory } {
+            let u = create_user(" A@b.de ", "passwort1", "Ä")?
+            assert u.email == "a@b.de"
+            assert (try create_user("a@b.de", "passwort1", "")) is .Err(_)
+            let (token, who) = login("a@B.de", "passwort1", "ua")?
+            assert token.len() == 43 && who.id == u.id
+            assert resolve(token)? is .Some(_)
+            logout(token)?
+            assert resolve(token)? is .None
+            for _ in 0..2 { assert (try login("a@b.de", "falsch", "")) is .Err(_) }
+            match (try login("a@b.de", "passwort1", "")) {
+                .Err(e) => assert e.status == 429,
+                .Ok(_) => assert false,
+            }
+            // SSO uebernimmt ein unbestaetigtes Konto: alte Sitzung und altes Passwort sind tot.
+            Guard.ok(["login:mail:a@b.de"])
+            let (old, _) = login("a@b.de", "passwort1", "ua")?
+            assert create_federated("a@b.de", "B")?.id == u.id
+            assert resolve(old)? is .None
+            assert (try login("a@b.de", "passwort1", "")) is .Err(_)
+            let (fresh, _) = issue(u.id, "ua")?
+            assert create_federated("a@b.de", "B")?.id == u.id
+            assert resolve(fresh)? is .Some(_)
+            assert create_federated("neu@b.de", "N")?.name == "N"
+            federwerk.db.Db.close_all()
+        }
+    }
+}

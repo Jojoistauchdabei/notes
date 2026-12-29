@@ -1,0 +1,22 @@
+namespace federapp
+
+/// Operationsnummern; `host/bridge.js` benutzt dieselben.
+pub fn dispatch(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
+    // Vor der Textwandlung: Tinte kommt als gepackte Fliesskommapuffer.
+    if op >= 200 && op < 300 { return federapp.inkops.run(op, input, mut out) }
+    let text = std.text.from_utf8_lossy(input)
+    match op {
+        1 => { out.push_str(federapp.html.strip(text)); true },
+        2 => { out.push_str(std.json.encode(federapp.html.tags(text))); true },
+        3 => {
+            let q = try { std.json.decode<federapp.index.Query>(text)? } catch { _ => return false }
+            out.push_str(std.json.encode(federapp.index.search(q)))
+            true
+        },
+        500 => federapp.ui.open(text, mut out),
+        501 => federapp.ui.step(text, mut out),
+        502 => federapp.ui.close(text),
+        n if n >= 400 && n < 500 => federapp.state.dispatch(n, input, mut out),
+        _ => false,
+    }
+}

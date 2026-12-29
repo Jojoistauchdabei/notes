@@ -1,0 +1,102 @@
+/// Statusanzeige der Synchronisierung auf der Startseite, Entscheidungen wie `js/sync-status.js`.
+namespace federapp.sync_status
+
+pub struct State {
+    online: bool = true,
+    pending: bool = false,
+    dirty: bool = false,
+    live_enabled: bool = false,
+    live_connected: bool = false,
+    /// Unbekannt, bis der Server geantwortet hat.
+    authed: Option<bool> = .None,
+    server_error: str = "",
+    /// Zustand des letzten Laufs: `success`, `error` oder leer.
+    last: str = "",
+    last_error: str = "",
+    last_time: str = "",
+}
+
+struct Shown { text: str, detail: str, mode: str }
+
+priv fn shown(s: State) -> Shown {
+    if !s.online { return say("Offline", "Keine Verbindung zum Server", "offline") }
+    if s.pending { return say("Synchronisierung läuft", "Änderungen werden übertragen", "pending") }
+    if s.last == "error" { return say("Sync fehlgeschlagen", if s.last_error.is_empty() { "Server-Sync mit Fehlern" } else { s.last_error.clone() }, "error") }
+    if !s.server_error.is_empty() { return say("Server nicht erreichbar", s.server_error, "error") }
+    match s.authed {
+        .Some(false) => return say("Nur auf diesem Gerät", "Nicht am Server angemeldet", "local"),
+        .None => return say("Sync-Status wird geprüft", "Noch kein bestätigter Server-Sync", "checking"),
+        .Some(true) => {},
+    }
+    if s.dirty { return say("Änderungen ausstehend", "Wartet auf Synchronisierung", "pending") }
+    if s.last == "success" {
+        if s.live_enabled && s.live_connected { return say("Live synchronisiert", "Live-Kanal verbunden · letzter Sync ${s.last_time}", "live") }
+        return say("Synchronisiert", "Zuletzt: ${s.last_time}", "success")
+    }
+    say("Am Server angemeldet", "Noch kein bestätigter Sync", "ready")
+}
+priv fn say(text: str, detail: str, mode: str) -> Shown { Shown { text: text.clone(), detail: detail.clone(), mode: mode.clone() } }
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "net" => s.online = e.flag("online"),
+            "local-change" => s.dirty = true,
+            "session" => {
+                s.server_error = e.text("error")
+                s.authed = if s.server_error.is_empty() { .Some(e.flag("authed")) } else { .None }
+                if s.authed != .Some(true) || e.flag("switched") { s.last = "" }
+            },
+            "account" => {
+                let online = s.online
+                s = State { online }
+                fx.push(federapp.ui.Fx { run: "session", args: .Null, reply: "session" })
+            },
+            "sync" => sync_event(mut s, e),
+            _ => {},
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        let v = shown(s)
+        let dot = match v.mode { "success" | "live" => "●", "error" => "!", _ => "○" }
+        federapp.dom.Elem {
+            tag: "div",
+            attrs: [("data-sync-state", v.mode), ("aria-label", "${v.text}. ${v.detail}"), ("title", v.detail.clone())],
+            kids: [
+                federapp.dom.el("span", [], [federapp.dom.text(dot)]),
+                federapp.dom.el("b", [], [federapp.dom.text(v.text)]),
+                federapp.dom.el("small", [], [federapp.dom.text(v.detail)]),
+            ],
+        }
+    }
+}
+
+priv fn sync_event(mut s: State, e: federapp.ui.Event) {
+    let state = e.text("state")
+    match state {
+        "changed" => s.dirty = true,
+        "pending" => { s.pending = true; s.dirty = false },
+        "success" | "error" => {
+            s.pending = false
+            s.last = state.clone()
+            s.last_error = e.text("error")
+            s.last_time = e.text("time")
+            if state == "success" { s.authed = .Some(true); s.server_error = "" }
+        },
+        "realtime" => {
+            s.live_enabled = e.flag("enabled")
+            s.live_connected = e.flag("connected")
+            if !s.live_connected { s.last = ""; s.pending = false }
+        },
+        _ => {},
+    }
+}
+
+test "Vorrang der Meldungen" {
+    assert shown(State {}).mode == "checking"
+    assert shown(State { authed: .Some(true) }).mode == "ready"
+    assert shown(State { online: false, pending: true }).mode == "offline"
+    assert shown(State { last: "error", server_error: "x" }).text == "Sync fehlgeschlagen"
+    assert shown(State { authed: .Some(true), last: "success", last_time: "10:00", live_enabled: true, live_connected: true }).mode == "live"
+}

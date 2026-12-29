@@ -1,0 +1,160 @@
+namespace federwerk.guests
+
+priv fn status<T>(r: Result<T, federwerk.web.HttpError>) -> u16 { match r { .Ok(_) => 200, .Err(e) => e.status } }
+priv fn parse(t: str) -> std.json.Value { std.json.Value.parse(t) ?? .Null }
+priv fn field(json: str, a: str, b: str = "") -> str {
+    let v = parse(json)
+    let x = v.get_view(a) ?? return ""
+    if b.is_empty() { federwerk.js.string(x) } else { federwerk.js.str_at(x, b) ?? "" }
+}
+priv fn terms(mode: str, expires: i64) -> Terms {
+    Terms { book: "b1", page: .Some("p1"), mode: .Some(mode.clone()), expires: expires.to_f64() }
+}
+priv fn invite(mode: str) -> (str, str)
+    needs { federwerk.native.Sys, federwerk.db.Db, Budget, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let made = "{${create("u_o", terms(mode, federwerk.web.now_ms() + 3_600_000), .None)?}}"
+    (field(made, "invitationToken"), field(made, "share", "shareId"))
+}
+
+const STROKE: str = r#"{"kind":"stroke-add","payload":{"pageId":"p1","stroke":{"id":"s1","points":[{"x":1,"y":2}],"updatedAt":99999999999999},"isOwner":true}}"#
+
+test "Kontingent: festes Fenster, volle Tabelle nimmt nichts Neues auf" {
+    provide { std.sys.Host } {
+        provide { std.sys.Clock.Test, Budget.Memory } {
+            for _ in 0..3 { assert Budget.take("a", 3, 1000) }
+            assert !Budget.take("a", 3, 1000)
+            assert Budget.take("b", 3, 1000)
+            std.sys.Clock.Test.advance(std.time.millis(1001))
+            assert Budget.take("a", 3, 1000)
+            for i in 0..9_999 { assert Budget.take("k$i", 1, 1000) }
+            assert !Budget.take("neu", 9, 1000)
+            assert Budget.take("a", 3, 1000)
+            std.sys.Clock.Test.advance(std.time.millis(1001))
+            assert Budget.take("neu", 9, 1000)
+        }
+    }
+}
+
+test "Einladung: Ablauf, Rechte, Hash statt Geheimnis" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwguests")?
+        defer tmp.close_quiet()
+        provide { federwerk.db.Db.Live(tmp.path()), Budget.Memory } {
+            let now = federwerk.web.now_ms()
+            assert status(try create("u_a", terms("edit", 0), .None)) == 400
+            assert status(try create("u_a", terms("edit", now - 1), .None)) == 400
+            assert status(try create("u_a", terms("edit", now + 8 * DAY_MS), .None)) == 400
+            assert status(try create("u_a", Terms { expires: std.f64.NAN, ..terms("edit", 0) }, .None)) == 400
+            assert status(try create("u_a", terms("admin", now + 60_000), .None)) == 400
+            assert status(try create("u_a", Terms { page: .None, ..terms("read", now + 60_000) }, .None)) == 400
+            // Fehlt das Buch, rollt die Transaktion alles zurueck.
+            assert status(try create("u_a", Terms { book: "", ..terms("read", now + 60_000) }, .None)) == 400
+            assert federwerk.shares.one("SELECT 1 FROM guest_invites", [])? is .None
+
+            let (read_token, read_share) = invite("read")?
+            let (edit_token, edit_share) = invite("edit")?
+            assert read_token.len() == 43 && read_token != edit_token
+            assert federwerk.shares.one("SELECT 1 FROM guest_invites WHERE token_hash = ?", [.Text(read_token.clone())])? is .None
+            assert federwerk.shares.one("SELECT 1 FROM guest_invites WHERE token_hash = ?", [.Text(federwerk.auth.token_hash(read_token))])? is .Some(_)
+            assert status(try join("A")) == 403 && status(try join("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")) == 403
+
+            let reader = field(join(read_token)?, "token")
+            let editor = field(join(edit_token)?, "token")
+            assert status(try resolve_token(read_token)) == 403
+            assert !resolve_token(reader)?.share.edit && resolve_token(editor)?.share.edit
+
+            assert status(try append(resolve_token(reader)?, parse(STROKE))) == 403
+            assert status(try append(resolve_token(editor)?, parse(STROKE))) == 200
+            let ev = federwerk.shares.one("SELECT payload, user_id, user_name FROM share_events", [])? ?? federwerk.db.Row { cols: [] }
+            let stored = parse(ev.text(0))
+            assert federwerk.js.string(stored.get_view("isOwner") ?? .Null) == "false"
+            assert !ev.text(0).contains("99999999999999") && ev.text(1).starts_with("g_") && ev.text(2).starts_with("Gast ")
+
+            // Kontofreigabe spaeter auf "edit": die Leseeinladung bleibt eine Leseeinladung.
+            let _ = federwerk.shares.exec("UPDATE shares SET mode = 'edit' WHERE share_id = ?", [.Text(read_share.clone())])?
+            assert status(try append(resolve_token(reader)?, parse(STROKE))) == 403
+            assert status(try append(resolve_token(reader)?, parse(std.text.replace(STROKE, "\"stroke-add\"", "[\"stroke-add\"]")))) == 400
+            // Herabstufung wirkt sofort auf die offene Sitzung.
+            let _ = federwerk.shares.exec("UPDATE shares SET mode = 'read' WHERE share_id = ?", [.Text(edit_share.clone())])?
+            assert status(try append(resolve_token(editor)?, parse(STROKE))) == 403
+
+            let _ = federwerk.shares.exec("UPDATE shares SET revoked = 1 WHERE share_id = ?", [.Text(edit_share.clone())])?
+            assert status(try resolve_token(editor)) == 403 && status(try join(edit_token)) == 403
+            let _ = federwerk.shares.exec("UPDATE guest_invites SET expires_at = ? WHERE share_id = ?", [.Int(now - 1), .Text(read_share.clone())])?
+            assert status(try resolve_token(reader)) == 403 && status(try join(read_token)) == 403
+
+            // Sitzung laeuft ab, waehrend die Einladung noch gilt.
+            let (token, _) = invite("read")?
+            let session = field(join(token)?, "token")
+            assert status(try resolve_token(session)) == 200
+            let _ = federwerk.shares.exec("UPDATE guest_sessions SET expires_at = ?", [.Int(now - 1)])?
+            assert status(try resolve_token(session)) == 403
+
+            // 30 Tausche je Einladung und Minute, oben ist einer verbraucht.
+            for _ in 0..29 { assert status(try join(token)) == 200 }
+            assert status(try join(token)) == 429
+            federwerk.db.Db.close_all()
+        }
+    }
+}
+
+test "Beitritte aller Gaeste zusammen: 120 je Minute" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwjoin")?
+        defer tmp.close_quiet()
+        provide { federwerk.db.Db.Live(tmp.path()), Budget.Memory } {
+            for _ in 0..120 { assert status(try join("x")) == 403 }
+            assert status(try join("x")) == 429
+            for _ in 0..20 { let _ = invite("read")? }
+            assert status(try invite("read")) == 429
+            federwerk.db.Db.close_all()
+        }
+    }
+}
+
+test "Gastereignisse werden auf Form und Seite geprueft" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwevent")?
+        defer tmp.close_quiet()
+        provide { federwerk.db.Db.Live(tmp.path()), Budget.Memory } {
+            let g = resolve_token(field(join(invite("edit")?.0)?, "token"))?
+            let bad: Vec<str> = [
+                r#"{"kind":"stroke-add","payload":{"pageId":"fremd","stroke":{"id":"s","points":[]}}}"#,
+                r#"{"kind":"stroke-add","payload":{"pageId":"p1","stroke":{"id":"s","points":[{"x":"1","y":2}]}}}"#,
+                r#"{"kind":"stroke-add","payload":{"pageId":"p1","stroke":{"id":"s","points":[null]}}}"#,
+                r#"{"kind":"stroke-add","payload":{"pageId":"p1","stroke":{"id":"s","points":[{"x":1e400,"y":2}]}}}"#,
+                r#"{"kind":"stroke-add","payload":{"pageId":"p1"}}"#,
+                r#"{"kind":"text-upsert","payload":{"pageId":"p1","text":{"id":"t"}}}"#,
+                r#"{"kind":"text-del","payload":{"pageId":"p1","ids":[1]}}"#,
+                r#"{"kind":"stroke-del","payload":{"pageId":"p1"}}"#,
+                r#"{"kind":"cursor","payload":[]}"#, r#"{"kind":"cursor","payload":"{"}"#, r#"{"kind":"cursor"}"#, r#"{"kind":"nein","payload":{}}"#, "null",
+            ]
+            for b in bad { assert status(try append(g, parse(b))) == 400 }
+            assert status(try append(g, parse(r#"{"kind":"sync-state","payload":{}}"#))) == 403
+            assert status(try append(g, parse(r#"{"kind":"cursor","payload":"{\"x\":1}"}"#))) == 200
+            assert status(try append(g, parse(r#"{"kind":"text-del","payload":{"pageId":"p1","ids":["a"]}}"#))) == 200
+            assert status(try web_content(g, true)) == 403
+            federwerk.db.Db.close_all()
+        }
+    }
+}
+
+test "Webseite: eingefrorene Lesekopie" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwweb")?
+        defer tmp.close_quiet()
+        provide { federwerk.db.Db.Live(tmp.path()), Budget.Memory } {
+            let at = federwerk.web.now_ms() + 3_600_000
+            let made = "{${create_web("u_o", parse("{\"bookId\":\"w\",\"title\":\"M\",\"revision\":4,\"source\":\"<p>\",\"mode\":\"edit\",\"expiresAt\":$at}"))?}}"
+            assert field(made, "kind") == "web" && field(made, "share", "mode") == "read"
+            let g = resolve_token(field(join(field(made, "invitationToken"))?, "token"))?
+            assert g.kind == .Web && !g.share.edit
+            assert web_content(g, true)? == "{\"title\":\"M\",\"revision\":4,\"expiresAt\":$at,\"source\":\"<p>\"}"
+            assert !web_content(g, false)?.contains("source")
+            assert status(try append(g, parse(r#"{"kind":"cursor","payload":{}}"#))) == 403
+            assert status(try create_web("u_o", parse("{\"bookId\":\"w\",\"revision\":1.5,\"source\":\"\",\"expiresAt\":$at}"))) == 400
+            federwerk.db.Db.close_all()
+        }
+    }
+}

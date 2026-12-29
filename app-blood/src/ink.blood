@@ -1,0 +1,235 @@
+/// Strichgeometrie: Glaettung, Druckbreite, laufender Strich, Stabilisator.
+/// Verhalten wie `js/inkdraw.js` und `js/pencil.js`, bis aufs letzte Bit.
+namespace federapp.ink
+
+@derive(Copy)
+pub struct Point { pub x: f64, pub y: f64, pub p: f64 }
+
+/// Druck 0..1; unbekannt, 0 oder unendlich gilt als 0.5.
+@inline
+pub fn pressure(p: f64) -> f64 {
+    if !p.is_finite() || p <= 0.0 { 0.5 } else if p > 1.0 { 1.0 } else { p }
+}
+
+@inline
+priv fn raw(b: [u8], i: u64) -> Point {
+    Point { x: federapp.inkbuf.at(b, i), y: federapp.inkbuf.at(b, i + 1), p: federapp.inkbuf.at(b, i + 2) }
+}
+
+@inline
+priv fn norm(q: Point) -> Point {
+    Point { x: federapp.inkbuf.or_zero(q.x), y: federapp.inkbuf.or_zero(q.y), p: pressure(q.p) }
+}
+
+/// Chaikin-Schnittpunkt zweier normalisierter Punkte.
+@inline
+priv fn cut(a: Point, b: Point, wa: f64, wb: f64) -> Point {
+    Point { x: a.x * wa + b.x * wb, y: a.y * wa + b.y * wb, p: pressure(a.p * wa + b.p * wb) }
+}
+
+@inline
+priv fn push_point(mut out: std.bytes.Bytes, q: Point) {
+    federapp.inkbuf.put(mut out, q.x)
+    federapp.inkbuf.put(mut out, q.y)
+    federapp.inkbuf.put(mut out, q.p)
+}
+
+priv fn read_points(b: [u8], from: u64) -> Vec<Point> {
+    let n = federapp.inkbuf.count(b)
+    let pts = Vec.with_capacity<Point>(n / 3 + 1)
+    let i = from
+    while i + 3 <= n {
+        pts.push(raw(b, i))
+        i += 3
+    }
+    pts
+}
+
+/// Haengt an `out` (Laenge `2n-1`) die Schnittpunkte fuer `src` an; `src[0]` ist der
+/// zuletzt verarbeitete Rohpunkt.
+priv fn extend(mut out: Vec<Point>, src: [Point]) {
+    if src.len() == 0 { return }
+    let a = norm(src[0])
+    for i in 1..src.len() {
+        let b = norm(src[i])
+        out.push(cut(a, b, 0.75, 0.25))
+        out.push(cut(a, b, 0.25, 0.75))
+        a = b
+    }
+    out.push(a)
+}
+
+priv fn smooth(src: Vec<Point>) -> Vec<Point> {
+    let out = Vec.with_capacity<Point>(src.len() * 2 + 1)
+    if src.len() < 3 {
+        for q in src { out.push(norm(q)) }
+        return out
+    }
+    out.push(norm(src[0]))
+    extend(mut out, src)
+    out
+}
+
+/// Eingabe `[x,y,p]*`, Ausgabe ebenso, geglaettet.
+pub fn chaikin(input: [u8], mut out: std.bytes.Bytes) {
+    for q in smooth(read_points(input, 0)) { push_point(mut out, q) }
+}
+
+/// Breite 0.35x..1.25x der Basis je nach Druck, nie unter 0.5x.
+@inline
+priv fn width(size: f64, p: f64) -> f64 { (size * 0.5).maximum(size * (0.35 + 0.9 * pressure(p))) }
+
+/// Zeichenbefehle ab Segment `from`, je `[Breite, Kontrollpunkt, Endpunkt]`. Segment 0 ist
+/// eine Gerade; sein "Kontrollpunkt" ist der Startpunkt.
+priv fn segments(pts: [Point], size: f64, from: u64, mut out: std.bytes.Bytes) {
+    if pts.len() < 2 { return }
+    for i in from..pts.len() - 1 {
+        let a = pts[i]
+        let b = pts[i + 1]
+        federapp.inkbuf.put(mut out, (width(size, a.p) + width(size, b.p)) / 2.0)
+        federapp.inkbuf.put(mut out, a.x)
+        federapp.inkbuf.put(mut out, a.y)
+        federapp.inkbuf.put(mut out, (a.x + b.x) / 2.0)
+        federapp.inkbuf.put(mut out, (a.y + b.y) / 2.0)
+    }
+}
+
+/// Offener Strich. Eingabe `[Flags, Groesse, (x,y,p)*]`, Flags: 1 = glaetten, 2 = Druck.
+/// Ausgabe `[Art, …]`: 0 Punkt `x,y,r`; 1 Strecke `w,x0,y0,x1,y1`; 2 Segmente mit Breite;
+/// 3 Kurve ohne Breite `x0,y0,mx,my,(cx,cy,ex,ey)*,x,y`; 4 = Huelle zeichnet Polygon.
+pub fn stroke(input: [u8], mut out: std.bytes.Bytes) {
+    let flags = federapp.inkbuf.index(input, 0, 3)
+    let size = federapp.inkbuf.at(input, 1)
+    let pts = read_points(input, 2)
+    let with_pressure = flags & 2 != 0
+    if flags & 1 != 0 && pts.len() >= 3 {
+        pts = smooth(pts)
+        with_pressure = true
+    }
+    let n = pts.len()
+    if n == 0 || (!with_pressure && n < 3) { federapp.inkbuf.put(mut out, 4.0); return }
+    let a = pts[0]
+    if with_pressure {
+        if n == 1 {
+            for v in [0.0f64, a.x, a.y, width(size, a.p) / 2.0] { federapp.inkbuf.put(mut out, v) }
+            return
+        }
+        if n == 2 {
+            let b = pts[1]
+            for v in [1.0f64, (width(size, a.p) + width(size, b.p)) / 2.0, a.x, a.y, b.x, b.y] { federapp.inkbuf.put(mut out, v) }
+            return
+        }
+        out.reserve(n * 40)
+        federapp.inkbuf.put(mut out, 2.0)
+        segments(pts, size, 0, mut out)
+        return
+    }
+    out.reserve(n * 32 + 32)
+    for v in [3.0f64, a.x, a.y, (a.x + pts[1].x) / 2.0, (a.y + pts[1].y) / 2.0] { federapp.inkbuf.put(mut out, v) }
+    for i in 1..n - 1 {
+        let q = pts[i]
+        let r = pts[i + 1]
+        for v in [q.x, q.y, (q.x + r.x) / 2.0, (q.y + r.y) / 2.0] { federapp.inkbuf.put(mut out, v) }
+    }
+    federapp.inkbuf.put(mut out, pts[n - 1].x)
+    federapp.inkbuf.put(mut out, pts[n - 1].y)
+}
+
+/// Laufender Strich: geglaettete Punkte und wie viele davon schon gezeichnet sind.
+priv struct Live { pts: Vec<Point>, dirty: u64, size: f64 }
+
+priv fn handle(input: [u8]) -> u64 { if input.len() < 8 { 0 } else { std.bytes.load_u64_le(input, 0) } }
+
+pub fn live_open(mut out: std.bytes.Bytes) -> bool {
+    match std.hot.try_box_new(Live { pts: [], dirty: 0, size: 0.0 }) {
+        .Ok(h) => { out.push_u64_le(h); true },
+        .Err(_) => false,
+    }
+}
+
+pub fn live_close(input: [u8]) -> bool { std.hot.try_box_drop<Live>(handle(input)) }
+
+/// Eingabe `[Handle, n, (x,y,p)*]`: `n` schon verarbeitete Rohpunkte (0 = Neuaufbau), die
+/// Liste beginnt beim letzten davon. Ausgabe `[ab, (x,y,p)*]`: neue Punkte ab Index `ab`.
+pub fn live_extend(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    let src = read_points(input, 2)
+    if src.len() == 0 { return false }
+    let n = federapp.inkbuf.index(input, 1, 0xFFFF_FFFF)
+    let done = std.hot.try_with_box_mut<Live, bool>(handle(input), { live =>
+        let from: u64 = 0
+        if n == 0 {
+            live.pts.clear()
+            live.pts.push(norm(src[0]))
+        } else {
+            // Der bisherige Endpunkt wird zum Schnittpunkt, alles davor bleibt.
+            from = 2 * n - 1
+            if from > live.pts.len() { return false }
+            live.pts.truncate(from)
+        }
+        extend(mut live.pts, src)
+        if from < live.dirty { live.dirty = from }
+        federapp.inkbuf.put(mut out, from.to_f64())
+        for i in from..live.pts.len() { push_point(mut out, live.pts[i]) }
+        true
+    })
+    done ?? false
+}
+
+/// Eingabe `[Handle, Groesse]`, Ausgabe `[ab, Segmente…]`: nur was sich seit dem letzten
+/// Aufruf geaendert hat. Segment `i` haengt an den Punkten `i` und `i+1`.
+pub fn live_draw(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    let size = federapp.inkbuf.at(input, 1)
+    let done = std.hot.try_with_box_mut<Live, bool>(handle(input), { live =>
+        if size.to_bits() != live.size.to_bits() { live.dirty = 0; live.size = size }
+        let from = if live.dirty > 0 { live.dirty - 1 } else { 0 }
+        federapp.inkbuf.put(mut out, from.to_f64())
+        segments(live.pts, size, from, mut out)
+        live.dirty = live.pts.len()
+        true
+    })
+    done ?? false
+}
+
+priv fn euro_alpha(cutoff: f64, freq: f64) -> f64 {
+    let te = 1.0 / freq
+    let tau = 1.0 / (2.0 * 3.141592653589793 * cutoff)
+    1.0 / (1.0 + tau / te)
+}
+
+@derive(Copy)
+priv struct Euro { last_x: f64, x: f64, d: f64 }
+
+/// Ein Schritt des One-Euro-Filters; `dt` in ms, `first` = noch kein Vorgaenger.
+priv fn euro(s: Euro, value: f64, first: bool, dt: f64, min_cutoff: f64, beta: f64, dcutoff: f64) -> Euro {
+    if first { return Euro { last_x: value, x: value, d: s.d } }
+    let f = 1000.0 / (1.0f64).maximum(dt)
+    let a = euro_alpha(dcutoff, f)
+    let d = a * ((value - s.last_x) * f) + (1.0 - a) * s.d
+    let b = euro_alpha(min_cutoff + beta * d.abs(), f)
+    Euro { last_x: value, x: b * value + (1.0 - b) * s.x, d }
+}
+
+/// Zustand des Stabilisators als 18 Werte, die die Huelle unbesehen zurueckgibt, danach
+/// `[x, y, p, t, t gesetzt]`. So gibt es kein Handle, das je Strich frei werden muss.
+/// 0-3 Parameter, 4 t gesetzt, 5 t, 6-14 Filter x/y/p, 15 Punkt vorhanden, 16-17 Punkt; 18 = Druck.
+pub fn stabilize(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    if federapp.inkbuf.count(input) != 24 { return false }
+    let v: [f64; 24] = [0.0; 24]
+    for i in 0..24u64 { v[i] = federapp.inkbuf.at(input, i) }
+    let q = norm(Point { x: v[19], y: v[20], p: v[21] })
+    let first = v[4] == 0.0
+    let dt = v[22] - v[5]
+    let fx = euro(Euro { last_x: v[6], x: v[7], d: v[8] }, q.x, first, dt, v[0], v[1], v[2])
+    let fy = euro(Euro { last_x: v[9], x: v[10], d: v[11] }, q.y, first, dt, v[0], v[1], v[2])
+    let fp = euro(Euro { last_x: v[12], x: v[13], d: v[14] }, q.p, first, dt, 0.9, 0.01, 1.0)
+    let last_p = v[18] + 0.4 * (fp.x - v[18])
+    let dx = fx.x - v[16]
+    let dy = fy.x - v[17]
+    let keep = v[15] == 0.0 || !(dx * dx + dy * dy < v[3] * v[3])
+    let state: [f64; 19] = [v[0], v[1], v[2], v[3], v[23], v[22], fx.last_x, fx.x, fx.d, fy.last_x, fy.x, fy.d, fp.last_x, fp.x, fp.d,
+        1.0, if keep { fx.x } else { v[16] }, if keep { fy.x } else { v[17] }, last_p]
+    for s in state { federapp.inkbuf.put(mut out, s) }
+    federapp.inkbuf.put(mut out, if keep { 1.0 } else { 0.0 })
+    federapp.inkbuf.put(mut out, pressure(last_p))
+    true
+}

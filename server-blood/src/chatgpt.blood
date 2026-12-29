@@ -1,0 +1,634 @@
+/// ChatGPT-Plannutzung (`/api/ai/chatgpt/*`), Verhalten wie `server/chatgpt.js`.
+///
+/// Dateien unter `<data>/chatgpt` sind mit dem Node-Server austauschbar: `host` und je
+/// Nutzer eine JSON-Datei, benannt nach dem Hash der Nutzer-ID.
+namespace federwerk.chatgpt
+
+const ISSUER: str = "https://auth.openai.com"
+const RESOURCE: str = "https://api.openai.com/v1"
+const DIRECT: str = "chatgpt.tokens.use.direct"
+const UNAVAILABLE: str = "ChatGPT-Plannutzung für diese Installation nicht konfiguriert. Bei öffentlich gehosteten Apps ist eine OpenAI-Freigabe erforderlich."
+const TIMEOUT_MS: i64 = 90_000
+const MAX_ANSWER: u64 = 8_388_608
+const PENDING_MS: i64 = 600_000
+
+// Laufende Anmeldungen
+
+pub struct Tx { state: str, nonce: str, verifier: str, redirect: str, session: str, mode: str, until: i64 }
+
+/// Prozessweiter Zustand: wer gerade beschaeftigt ist und welche Anmeldungen offen sind.
+pub shareable service Flow {
+    /// `false`, wenn fuer `user` schon eine Anfrage laeuft.
+    fn enter(user: str) -> bool
+    fn leave(user: str)
+    /// `false`, wenn zu viele Anmeldungen offen sind.
+    fn begin(user: str, move tx: Tx, now: i64) -> bool
+    /// Offene Anmeldung, wenn alles passt; sie ist damit verbraucht.
+    fn take(user: str, state: str, session: str, mode: str, now: i64) -> Option<Tx>
+}
+
+priv struct Book { busy: Vec<str> = [], open: Vec<(str, Tx)> = [] }
+priv fn book_new() -> std.sync.Mutex<Book> { std.sync.Mutex.new<Book>(Book {}) }
+priv fn book_drop(move m: std.sync.Mutex<Book>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+pub layer Flow.Memory: Flow {
+    let book: std.sync.Mutex<Book> = book_new()
+    defer book_drop(move book)
+
+    fn enter(user: str) -> bool {
+        book.with { mut b =>
+            if b.busy.contains(user) { return false }
+            b.busy.push(user.clone())
+            true
+        }
+    }
+    fn leave(user: str) { book.with { mut b => b.busy.retain { u => u != user } } }
+    fn begin(user: str, move tx: Tx, now: i64) -> bool {
+        book.with { mut b =>
+            b.open.retain { x => x.1.until >= now && x.0 != user }
+            if b.open.len() >= 1024 { return false }
+            b.open.push((user.clone(), move tx))
+            true
+        }
+    }
+    fn take(user: str, state: str, session: str, mode: str, now: i64) -> Option<Tx> {
+        book.with { mut b =>
+            for i in 0..b.open.len() {
+                if b.open[i].0 != user { continue }
+                let t = b.open[i].1.clone()
+                if t.mode != mode || t.state != state || t.session != session || t.until < now { return .None }
+                let _ = try b.open.remove(i)
+                return .Some(t)
+            }
+            .None
+        }
+    }
+}
+
+// Betriebsart
+
+priv fn one_of(v: str, list: [str]) -> bool {
+    for x in list { if x == v { return true } }
+    false
+}
+
+priv struct Mode { name: str = "disabled", can_start: Option<bool> = .None, reason: str = "", client: str = "", redirect: str = "" }
+
+priv fn issued_client(v: str) -> bool {
+    let rest = std.text.strip_prefix(v, "oaiapp_") ?? return false
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' { return false }
+    }
+    !rest.is_empty()
+}
+
+/// `origin` leer = Anfrage ohne `Origin`.
+priv fn mode_for(id: str, origin: str) -> Mode needs { federwerk.web.Vars } {
+    let off = Mode { reason: UNAVAILABLE }
+    let configured = federwerk.web.env("FW_CHATGPT_ORIGIN")
+    let mode = federwerk.web.env("FW_CHATGPT_MODE")
+    let loopback = federwerk.web.env("FW_HOST") == "127.0.0.1"
+    // Ein nur lokal erreichbarer Server darf die lokale Anmeldung voreinstellen. Eine
+    // gesetzte Herkunft muss trotzdem zum Browser passen.
+    if mode.is_empty() && loopback {
+        if federwerk.upstream.origin(origin) is .Some(o) && one_of(o.hostname, ["127.0.0.1", "localhost", "[::1]"]) {
+            mode = "local"
+            if configured.is_empty() { configured = origin.clone() }
+        }
+    }
+    let o = federwerk.upstream.origin(configured) ?? return off
+    if origin != configured { return off }
+    if mode == "local" && loopback && (o.hostname == "127.0.0.1" || o.hostname == "localhost") { return Mode { name: mode, can_start: .Some(true) } }
+    let secure = federwerk.web.env("FW_FORCE_SECURE") == "1" || federwerk.web.env("FW_PUBLIC_URL") == configured
+    if !secure || !o.https { return off }
+    if mode == "personal-vm" && id == federwerk.web.env("FW_CHATGPT_OWNER_ID") {
+        return Mode { name: mode, can_start: .Some(false), reason: "Persönliche VM: Registrierung zuerst lokal abschließen, danach über SSH als geschützte Datei übertragen." }
+    }
+    // Nur mit ausdruecklicher Freigabe von OpenAI fuer diesen gehosteten Client.
+    let client = federwerk.web.env("FW_CHATGPT_CLIENT_ID")
+    if mode == "approved" && federwerk.web.env("FW_CHATGPT_PLAN_APPROVED") == "1" && issued_client(client) {
+        return Mode { name: mode, can_start: .Some(true), client, redirect: "$configured/api/ai/chatgpt/callback" }
+    }
+    off
+}
+
+// Fehler: Status 0 steht fuer alles, was in Node keinen eigenen Status hat.
+
+priv fn no(message: str, status: u16 = 400) -> federwerk.web.HttpError { federwerk.web.err(status, message) }
+priv fn broken() -> federwerk.web.HttpError { federwerk.web.err(0, "") }
+
+// Dateien
+
+priv fn save(path: str, v: std.json.Value) needs { std.sys.Fs, federwerk.native.Sys } fails { federwerk.web.HttpError } {
+    let tmp = "$path.${federwerk.auth.random_token(32)}"
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), .CreateNew, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, v.encode())?
+        std.sys.Fs.rename(tmp, path)?
+    } catch { _ => fail broken() }
+}
+
+priv fn load(path: str) -> std.json.Value needs { std.sys.Fs } fails { federwerk.web.HttpError } {
+    if !(std.sys.Fs.exists(path) ?? false) { return federwerk.web.obj([]) }
+    try { std.json.Value.parse_bytes(std.sys.Fs.read(path)?)? } catch { _ => fail broken() }
+}
+
+priv fn prepare_dir(dir: str) needs { std.sys.Fs } fails { federwerk.web.HttpError } {
+    if std.sys.Fs.exists(dir) ?? false { return }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(dir) ?? "/")?
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+    } catch {
+        // Zwei gleichzeitige Anfragen: die andere war schneller.
+        _ => if !(std.sys.Fs.exists(dir) ?? false) { fail broken() },
+    }
+}
+
+/// `{...v, [key]: value}`
+priv fn with(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = []
+    let found = false
+    if v is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                found = true
+                out.push((key.clone(), value.clone()))
+            } else {
+                out.push((keys[i].clone(), v.get(keys[i]) ?? continue))
+            }
+        }
+    }
+    if !found { out.push((key.clone(), value.clone())) }
+    federwerk.web.obj(out)
+}
+
+/// Gespeicherte Registrierung ohne Verbindung.
+priv fn registration(client: str, sub: str) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = []
+    if !client.is_empty() { out.push(("client_id", federwerk.web.s(client))) }
+    if !sub.is_empty() { out.push(("sub", federwerk.web.s(sub))) }
+    federwerk.web.obj(out)
+}
+
+// Anfragen an OpenAI
+
+priv fn redirect(status: i32) -> bool { status == 301 || status == 302 || status == 303 || status == 307 || status == 308 }
+
+/// Uebersetzt eine Fehlerantwort; 2xx geht durch.
+priv fn check(status: i32, body: [u8]) fails { federwerk.web.HttpError } {
+    if status >= 200 && status < 300 { return }
+    if status == 0 || redirect(status) { fail broken() }
+    if status == 429 { fail no("ChatGPT-Limit erreicht. Bitte später erneut versuchen.", 429) }
+    let code: str = ""
+    if (try std.json.Value.parse_bytes(body)) is .Ok(v) && v.get_view("error") is .Some(e) {
+        let raw = e.as_str() ?? federwerk.web.text(e, "code")
+        let ok = raw.len() <= 100
+        for i in 0..raw.len() {
+            let c = raw.byte(i)
+            if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '_' { ok = false }
+        }
+        if ok { code = raw }
+    }
+    let (to, message): (u16, str) = if code == "subscription_sharing_user_not_eligible" {
+        (403, "Dieses ChatGPT-Konto oder der Workspace ist nicht für Plannutzung freigegeben.")
+    } else if status == 401 {
+        (401, "ChatGPT hat die Anmeldung nicht akzeptiert. Bitte Verbindung prüfen.")
+    } else if status == 403 {
+        (403, "ChatGPT hat den Zugriff verweigert. Freigabe und Konto prüfen.")
+    } else if status >= 500 {
+        (503, "ChatGPT ist vorübergehend nicht verfügbar.")
+    } else {
+        (422, "ChatGPT hat die Anfrage abgelehnt. Bitte Verbindung prüfen.")
+    }
+    fail federwerk.web.HttpError { status: to, message, code }
+}
+
+priv fn issuer_url() -> str needs { federwerk.web.Vars } { federwerk.upstream.base("FW_CHATGPT_TEST_URL", ISSUER) }
+priv fn resource_url() -> str needs { federwerk.web.Vars } {
+    let b = federwerk.upstream.base("FW_CHATGPT_TEST_URL", "")
+    if b.is_empty() { RESOURCE } else { "$b/v1" }
+}
+
+priv fn fetch(move r: federwerk.net.Request) -> std.json.Value needs { federwerk.native.Sys } fails { federwerk.web.HttpError } {
+    let res = federwerk.net.send(r) catch { _ => fail broken() }
+    check(res.status.to_i32(), res.body)?
+    res.json() ?? fail broken()
+}
+
+priv fn form(url: str, fields: Vec<(str, str)>) -> federwerk.net.Request {
+    federwerk.net.Request {
+        method: "POST", url: url.clone(), timeout_ms: TIMEOUT_MS,
+        headers: [("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")],
+        body: std.bytes.of_str(federwerk.upstream.encode(fields)),
+    }
+}
+
+priv fn token(move fields: Vec<(str, str)>) -> std.json.Value needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock } fails { federwerk.web.HttpError } {
+    fields.push(("resource", RESOURCE))
+    let v = fetch(form("${issuer_url()}/api/accounts/oauth/token", fields))?
+    let seconds = federwerk.web.number(v, "expires_in") ?? 0.0
+    if !federwerk.web.truthy(v, "access_token") || seconds <= 0.0 || seconds > 1.0e12 { fail no("ChatGPT hat keine gültigen Zugangsdaten zurückgegeben.") }
+    with(v, "expires", federwerk.web.n(federwerk.web.now_ms() + (seconds * 1000.0).to_i64()))
+}
+
+priv fn b64(s: str) -> Vec<u8> fails { federwerk.web.HttpError } {
+    std.enc.base64_decode_vec_with(s, .UrlNoPad, .Lenient) catch { _ => fail broken() }
+}
+priv fn b64_json(s: str) -> std.json.Value fails { federwerk.web.HttpError } {
+    std.json.Value.parse_bytes(b64(s)?) catch { _ => fail broken() }
+}
+priv fn is_text(v: std.json.Value, key: str, want: str) -> bool { v.get_view(key) is .Some(x) && x.as_str() == .Some(want.clone()) }
+
+/// Prueft das `id_token` (RS256 gegen die JWKS des Ausstellers) und liefert `sub`.
+priv fn identity(jwt: str, audience: str, nonce: str) -> str
+    needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let parts = jwt.split(".")
+    if parts.len() < 3 { fail broken() }
+    let head = b64_json(parts[0])?
+    let claims = b64_json(parts[1])?
+    let set = fetch(federwerk.net.Request { url: "${issuer_url()}/.well-known/jwks.json", timeout_ms: TIMEOUT_MS })?
+    let keys = set.get_view("keys") ?? fail broken()
+    if !keys.is_array() { fail broken() }
+    let bad = no("Ungültige ChatGPT-Identität.")
+    if !is_text(head, "alg", "RS256") { fail bad }
+    let kid = federwerk.web.text(head, "kid")
+    let signed = false
+    for i in 0..keys.len() {
+        let k = keys.at_view(i) ?? continue
+        if kid.is_empty() || !is_text(k, "kid", kid) || !is_text(k, "kty", "RSA") { continue }
+        let rc = federwerk.native.Sys.rs256(b64(federwerk.web.text(k, "n"))?, b64(federwerk.web.text(k, "e"))?, "${parts[0]}.${parts[1]}", b64(parts[2])?)
+        if rc < 0 { fail broken() }
+        signed = rc == 1
+        break
+    }
+    let for_us = match claims.get_view("aud") {
+        .None => false,
+        .Some(a) => {
+            let hit = a.as_str() == .Some(audience.clone())
+            if a.is_array() { for i in 0..a.len() { if a.at_view(i) is .Some(x) && x.as_str() == .Some(audience.clone()) { hit = true } } }
+            hit
+        },
+    }
+    let sub = federwerk.web.text(claims, "sub")
+    let azp_ok = !federwerk.web.truthy(claims, "azp") || is_text(claims, "azp", audience)
+    let live = (federwerk.web.number(claims, "exp") ?? 0.0) * 1000.0 > federwerk.web.now_ms().to_f64()
+    if !signed || !is_text(claims, "iss", ISSUER) || !for_us || !azp_ok || sub.is_empty() || !is_text(claims, "nonce", nonce) || !live { fail bad }
+    sub
+}
+
+/// Setzt die Textteile einer Responses-SSE zusammen.
+priv fn read_answer(stream: str) -> std.json.Value fails { federwerk.web.HttpError } {
+    let text: str = ""
+    for line in stream.split_views("\n") {
+        if !line.starts_with("data:") { continue }
+        let event = std.json.Value.parse(line[5..line.len()].trim()) catch { _ => fail broken() }
+        let kind = federwerk.web.text(event, "type")
+        if kind == "response.output_text.delta" { text.push(match event.get_view("delta") { .Some(d) => federwerk.web.to_string(d), .None => "undefined" }) }
+        if kind == "response.completed" && !text.is_empty() { return federwerk.web.obj([("text", federwerk.web.s(text))]) }
+        if kind == "error" || kind == "response.failed" || kind == "response.incomplete" {
+            if event.get_view("response") is .Some(r) && r.get_view("error") is .Some(e) && federwerk.web.text(e, "code").contains("usage_limit") {
+                fail no("ChatGPT-Limit erreicht.", 429)
+            }
+            break
+        }
+    }
+    fail no("ChatGPT hat die Antwort nicht abgeschlossen.", 422)
+}
+
+/// Ergebnis von `send`, sobald die Uebertragung beendet ist.
+pub fn finish_send(status: i32, rc: i32, body: Vec<u8>) -> std.json.Value fails { federwerk.web.HttpError } {
+    match (try answer_of(status, rc, body)) { .Ok(v) => v, .Err(e) => fail public_error(e) }
+}
+priv fn answer_of(status: i32, rc: i32, body: Vec<u8>) -> std.json.Value fails { federwerk.web.HttpError } {
+    check(status, body)?
+    if rc != 0 { fail broken() }
+    read_answer(std.text.from_utf8_lossy(body.view_of()))?
+}
+priv fn public_error(e: federwerk.web.HttpError) -> federwerk.web.HttpError {
+    if e.status == 0 { no("Verbindung zu ChatGPT fehlgeschlagen.", 502) } else { e.clone() }
+}
+
+// Aktionen
+
+/// Fertige Antwort oder Stream-Nummer.
+priv enum Done { Value(std.json.Value), Later(u64) }
+
+priv struct Call { action: str, user: str, id: str, cookie: str, body: std.json.Value, origin: str, web: bool }
+
+priv fn has_direct(grant: std.json.Value) -> bool { federwerk.web.text(grant, "scope").split(" ").contains(DIRECT) }
+
+priv fn offline(m: Mode, reason: str) -> Done {
+    let out: Vec<(str, std.json.Value)> = [("connected", federwerk.web.b(false)), ("mode", federwerk.web.s(m.name))]
+    if m.can_start is .Some(x) { out.push(("canStart", federwerk.web.b(x))) }
+    if !reason.is_empty() { out.push(("reason", federwerk.web.s(reason))) }
+    .Value(federwerk.web.obj(out))
+}
+
+priv fn begin(c: Call, m: Mode, client: str, declined: bool, dir: str) -> std.json.Value
+    needs { federwerk.native.Sys, Flow, std.sys.Fs, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let port: i64 = 0
+    if m.name == "local" {
+        if c.body.is_null() { fail broken() }
+        let given = match c.body.get_view("port") { .Some(p) if p.is_number() => p.as_f64() ?? 0.0, _ => 0.0 }
+        if given < 1024.0 || given > 65_535.0 || given.to_i64().to_f64() != given { fail no("Ungültiger Rückrufport.") }
+        port = given.to_i64()
+    }
+    let host = "$dir/host"
+    if !(std.sys.Fs.exists(host) ?? false) { save(host, federwerk.web.s("urn:uuid:${federwerk.upstream.uuid()}"))? }
+    let (state, nonce, verifier) = (federwerk.auth.random_token(32), federwerk.auth.random_token(32), federwerk.auth.random_token(32))
+    let back = if m.redirect.is_empty() { "http://127.0.0.1:$port/auth/callback" } else { m.redirect.clone() }
+    let now = federwerk.web.now_ms()
+    let tx = Tx { state: state.clone(), nonce: nonce.clone(), verifier: verifier.clone(), redirect: back.clone(), session: federwerk.upstream.digest(c.cookie), mode: m.name.clone(), until: now + PENDING_MS }
+    if !Flow.begin(c.user, move tx, now) { fail no("Zu viele ausstehende Anmeldungen.", 429) }
+    let q: Vec<(str, str)> = []
+    if !m.client.is_empty() {
+        q.push(("client_id", m.client.clone()))
+    } else if !client.is_empty() {
+        q.push(("client_id", client.clone()))
+    } else {
+        q.push(("client_id", "dynamic_agent_client"))
+        q.push(("agent_name_hint", "Federwerk"))
+    }
+    if declined { q.push(("prompt", "consent")) }
+    if m.name == "local" { q.push(("ext_agent_host_id", federwerk.web.to_string(load(host)?))) }
+    q.push(("response_type", "code"))
+    q.push(("redirect_uri", back))
+    q.push(("scope", "openid profile email offline_access resource.invoke $DIRECT"))
+    q.push(("resource", RESOURCE))
+    q.push(("state", state))
+    q.push(("nonce", nonce))
+    q.push(("code_challenge_method", "S256"))
+    q.push(("code_challenge", federwerk.upstream.digest(verifier)))
+    federwerk.web.obj([("url", federwerk.web.s("$ISSUER/api/accounts/authorize?${federwerk.upstream.encode(q)}"))])
+}
+
+priv fn finish(c: Call, m: Mode, client: str, sub: str, file: str) -> std.json.Value
+    needs { federwerk.native.Sys, federwerk.web.Vars, Flow, std.sys.Fs, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let state = match c.body.get_view("state") { .Some(s) => s.as_str() ?? "", .None => "" }
+    let tx = Flow.take(c.user, state, federwerk.upstream.digest(c.cookie), m.name, federwerk.web.now_ms()) ?? fail no("Anmeldung abgelaufen oder ungültig.")
+    let known = if m.client.is_empty() { client.clone() } else { m.client.clone() }
+    let issued = if federwerk.web.truthy(c.body, "client_id") { federwerk.web.text(c.body, "client_id") } else { known }
+    if federwerk.web.truthy(c.body, "error") { fail no("Anmeldung oder Freigabe abgebrochen.") }
+    if !federwerk.web.truthy(c.body, "code") || !issued_client(issued) || (!known.is_empty() && issued != known) { fail no("Anmeldung unvollständig.") }
+    // Registrierung behalten, auch wenn der einmalige Code nicht mehr gilt.
+    if client.is_empty() && m.name == "local" { save(file, registration(issued, ""))? }
+    let grant = token([("grant_type", "authorization_code"), ("client_id", issued.clone()), ("code", federwerk.web.text(c.body, "code")),
+        ("code_verifier", tx.verifier.clone()), ("redirect_uri", tx.redirect.clone())])?
+    let subject = identity(federwerk.web.text(grant, "id_token"), issued, tx.nonce)?
+    if !sub.is_empty() && subject != sub { fail no("Bitte dasselbe ChatGPT-Konto verwenden.") }
+    if !has_direct(grant) {
+        save(file, with(registration(issued, subject), "planDisabled", federwerk.web.b(true)))?
+        return federwerk.web.obj([("ok", federwerk.web.b(false)), ("reason", federwerk.web.s("ChatGPT-Plannutzung nicht freigegeben."))])
+    }
+    if !federwerk.web.truthy(grant, "refresh_token") { fail no("ChatGPT hat kein erneuerbares Login zurückgegeben.") }
+    let account = with(registration(issued, subject), "connection", federwerk.web.s(federwerk.auth.random_token(32)))
+    save(file, with(account, "grant", grant))?
+    federwerk.web.obj([("ok", federwerk.web.b(true))])
+}
+
+/// Anfrage an `/responses`.
+priv fn question(body: std.json.Value, list: Vec<federwerk.aichat.Message>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    if body.get_view("model") is .Some(m) {
+        out.push_str("\"model\":")
+        out.push_str(m.encode())
+        out.push_str(",")
+    }
+    out.push_str("\"store\":false,\"stream\":true,\"input\":[")
+    for i in 0..list.len() {
+        let m = list[i]
+        if i > 0 { out.push_str(",") }
+        out.push_str("{\"role\":\"${if m.role == "system" { "developer" } else { m.role }}\",\"content\":")
+        if m.images == 0 {
+            std.json.push_str(mut out, m.content)
+        } else {
+            out.push_str("[{\"type\":\"input_text\",\"text\":")
+            std.json.push_str(mut out, if m.content.is_empty() { "Siehe Bild." } else { m.content })
+            for j in 0..m.images {
+                // "high" deckelt ein Bild auf 2500 Patches - "auto" kann ein Vielfaches kosten.
+                out.push_str("},{\"type\":\"input_image\",\"image_url\":")
+                federwerk.aichat.push_image(mut out, body, m, j)
+                out.push_str(",\"detail\":\"high\"")
+            }
+            out.push_str("}]")
+        }
+        out.push_str("}")
+    }
+    out.push_str("]}")
+    out
+}
+
+const EXPIRED: [str; 6] = ["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"]
+
+/// `saved` ist die Verbindung, die auch nach einem Fehler trennbar bleiben muss.
+priv fn steps(c: Call, m: Mode, mut saved: str) -> Done
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, Flow, std.sys.Fs, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let dir = "${federwerk.db.Db.data_dir()}/chatgpt"
+    if m.name != "disabled" { prepare_dir(dir)? }
+    let file = "$dir/${c.user}"
+    let account = load(file)?
+    let (client, sub, connection) = (federwerk.web.text(account, "client_id"), federwerk.web.text(account, "sub"), federwerk.web.text(account, "connection"))
+    saved = connection.clone()
+    let online = !connection.is_empty()
+    let imported = account.get_view("importedForVm") is .Some(x) && x.as_bool() == .Some(true)
+    let compatible = (m.name != "approved" || client.is_empty() || client == m.client) && (m.name != "personal-vm" || !online || imported)
+    let reason = if compatible { m.reason.clone() } else if m.name == "personal-vm" { "Diese Verbindung wurde nicht als persönliche VM-Registrierung importiert." } else { "Gespeicherte Registrierung passt nicht zum freigegebenen OpenAI-Client. Bitte zuerst trennen." }
+    let refusal = no(if reason.is_empty() { UNAVAILABLE } else { reason }, 503)
+    if m.name == "disabled" || !compatible {
+        // Vorhandene Zugangsdaten bleiben liegen, werden aber nur noch zum Widerruf benutzt.
+        if c.action == "status" {
+            let out: Vec<(str, std.json.Value)> = [("connected", federwerk.web.b(online))]
+            if online { out.push(("connection", federwerk.web.s(connection))) }
+            out.push(("models", federwerk.web.list([])))
+            out.push(("mode", federwerk.web.s("disabled")))
+            out.push(("disabled", federwerk.web.b(true)))
+            out.push(("reason", federwerk.web.s(reason)))
+            return .Value(federwerk.web.obj(out))
+        }
+        if c.action != "disconnect" { fail refusal }
+    }
+    let declined = federwerk.web.truthy(account, "planDisabled")
+    if c.action == "status" && !online {
+        return offline(m, if declined { "ChatGPT-Plannutzung nicht freigegeben. Bitte erneut ausdrücklich autorisieren." } else { reason })
+    }
+    if c.action == "start" || c.action == "finish" {
+        if m.can_start != .Some(true) { fail refusal }
+        if c.action == "start" {
+            if online { fail no("Bitte zuerst die bestehende Verbindung trennen.") }
+            return .Value(begin(c, m, client, declined, dir)?)
+        }
+        if (m.name == "approved") != c.web { fail no("Ungültiger Rückrufweg.") }
+        return .Value(finish(c, m, client, sub, file)?)
+    }
+    if !online || (c.action != "status" && !is_text(c.body, "connection", connection)) { fail no("Bitte Chat neu öffnen.", 409) }
+    let grant = (account.get_view("grant") ?? fail broken()).clone()
+    if c.action == "disconnect" {
+        let r = form("${issuer_url()}/api/accounts/oauth/revoke", [("token", federwerk.web.text(grant, "refresh_token")), ("token_type_hint", "refresh_token"), ("client_id", client.clone())])
+        let res = federwerk.net.send(r) catch { _ => fail broken() }
+        check(res.status.to_i32(), res.body)?
+        save(file, registration(client, sub))?
+        return offline(m, m.reason)
+    }
+    if (federwerk.web.number(grant, "expires") ?? std.f64.INFINITY) < (federwerk.web.now_ms() + 60_000).to_f64() {
+        let fresh = match (try token([("grant_type", "refresh_token"), ("client_id", client.clone()), ("refresh_token", federwerk.web.text(grant, "refresh_token"))])) {
+            .Ok(v) => v,
+            .Err(e) => {
+                if one_of(e.code, EXPIRED) {
+                    save(file, registration(client, sub))?
+                    saved = ""
+                    if c.action == "status" { return offline(m, "ChatGPT-Verbindung abgelaufen. Bitte erneut anmelden.") }
+                }
+                fail e
+            },
+        }
+        if fresh is .Object { keys, .. } {
+            for i in 0..keys.len() { if fresh.get_view(keys[i]) is .Some(x) { grant = with(grant, keys[i], x) } }
+        }
+        if !has_direct(grant) {
+            save(file, with(registration(client, sub), "planDisabled", federwerk.web.b(true)))?
+            saved = ""
+            if c.action == "status" { return offline(m, "ChatGPT-Plannutzung nicht mehr freigegeben.") }
+            fail no("ChatGPT-Plannutzung nicht mehr freigegeben.", 403)
+        }
+        save(file, with(account, "grant", grant))?
+    }
+    if !has_direct(grant) { fail no("ChatGPT-Plannutzung fehlt.", 403) }
+    let bearer: (str, str) = ("Authorization", "Bearer ${federwerk.web.text(grant, "access_token")}")
+    if c.action == "status" {
+        let v = fetch(federwerk.net.Request { url: "${resource_url()}/models", timeout_ms: TIMEOUT_MS, headers: [bearer] })?
+        let models = v.get_view("models") ?? fail broken()
+        if !models.is_array() { fail broken() }
+        let out: Vec<std.json.Value> = []
+        for i in 0..models.len() {
+            let x = models.at_view(i) ?? continue
+            if x.is_null() { fail broken() }
+            if !is_text(x, "visibility", "list") { continue }
+            let row: Vec<(str, std.json.Value)> = []
+            for key in ["slug", "display_name"] { if x.get_view(key) is .Some(y) { row.push((key.clone(), y.to_owned())) } }
+            out.push(federwerk.web.obj(row))
+        }
+        return .Value(federwerk.web.obj([("connected", federwerk.web.b(true)), ("connection", federwerk.web.s(connection)), ("mode", federwerk.web.s(m.name)), ("models", federwerk.web.list(out))]))
+    }
+    // Die Antwort kann eine Minute dauern: nicht auf dem Worker abwarten.
+    let list = federwerk.aichat.messages(c.body)?
+    let id = federwerk.native.Sys.stream_new()
+    if id == 0 { fail no("ChatGPT ist noch beschäftigt.", 503) }
+    let up = federwerk.aichat.Upload {
+        url: "${resource_url()}/responses", headers: [bearer, ("Content-Type", "application/json")],
+        body: question(c.body, list), timeout_ms: TIMEOUT_MS, collect: MAX_ANSWER, tag: "gpt\t${c.user}\t${c.origin}",
+    }
+    if !federwerk.aichat.start(id, up) {
+        federwerk.native.Sys.stream_drop(id)
+        fail broken()
+    }
+    .Later(id)
+}
+
+priv fn call(c: Call) -> Done
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, Flow, std.sys.Fs, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let m = mode_for(c.id, c.origin)
+    if !Flow.enter(c.user) { fail no("ChatGPT ist noch beschäftigt.", 409) }
+    let saved: str = ""
+    let r = try steps(c, m, mut saved)
+    // Ein laufender Stream gibt erst an seinem Ende frei (`aichat.finish`).
+    if !(r is .Ok(.Later(_))) { Flow.leave(c.user) }
+    match r {
+        .Ok(d) => d.clone(),
+        .Err(e) => {
+            // Trennen muss auch moeglich bleiben, wenn Erneuerung oder Modellliste scheitern.
+            if c.action != "status" || saved.is_empty() { fail public_error(e) }
+            .Value(federwerk.web.obj([("connected", federwerk.web.b(true)), ("connection", federwerk.web.s(saved)), ("models", federwerk.web.list([])),
+                ("unavailable", federwerk.web.b(true)), ("mode", federwerk.web.s(m.name)),
+                ("reason", federwerk.web.s(if e.status == 0 { "ChatGPT-Verbindung fehlgeschlagen." } else { e.message }))]))
+        },
+    }
+}
+
+/// `/api/ai/chatgpt/{status,start,finish,disconnect,send}`
+pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, Flow, std.sys.Fs, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let action = std.text.strip_prefix(path, "/api/ai/chatgpt/") ?? return .None
+    if method != "POST" || !one_of(action, ["status", "start", "finish", "disconnect", "send"]) { return .None }
+    federwerk.web.require_json_type(req)?
+    let body = federwerk.web.body_json(req)?
+    if action == "send" { let _ = federwerk.aichat.messages(body)? }
+    let c = Call { action, user: federwerk.upstream.digest(user.id), id: user.id.clone(), cookie: federwerk.auth.session_token(req), body, origin: req.header("Origin") ?? "", web: false }
+    .Some(match call(c)? {
+        .Value(v) => .Reply(federwerk.web.json(200, v)),
+        .Later(id) => .Stream { id },
+    })
+}
+
+/// `GET /api/ai/chatgpt/callback` - leitet immer zurueck und verraet nie, woran es lag.
+pub fn callback(req: http.Request) -> federwerk.router.Answer
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, Flow, std.sys.Fs, std.sys.Clock }
+{
+    let result = try { finish_web(req)? } catch { _ => "failed" }
+    .Reply(federwerk.web.Reply { status: 303, content_type: "", headers: [("Location", "/#chatgpt-result=$result"), ("Referrer-Policy", "no-referrer")] })
+}
+
+priv fn finish_web(req: http.Request) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, Flow, std.sys.Fs, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let user = federwerk.auth.require_user(req)?
+    let configured = federwerk.web.env("FW_CHATGPT_ORIGIN")
+    let expected = federwerk.upstream.origin(configured) ?? fail broken()
+    if (req.header("Host") ?? "") != expected.host { fail broken() }
+    let fields: Vec<(str, std.json.Value)> = []
+    for key in ["state", "code", "client_id", "error"] {
+        // Mehrfach angegeben gilt der letzte Wert, wie bei `Object.fromEntries`.
+        let all = federwerk.workos.query_all(req, key)
+        if !all.is_empty() { fields.push((key.clone(), federwerk.web.s(all[all.len() - 1]))) }
+    }
+    let c = Call { action: "finish", user: federwerk.upstream.digest(user.id), id: user.id.clone(), cookie: federwerk.auth.session_token(req), body: federwerk.web.obj(fields), origin: configured, web: true }
+    match call(c)? {
+        .Value(v) => if federwerk.web.truthy(v, "ok") { "connected" } else { "declined" },
+        .Later(_) => fail broken(),
+    }
+}
+
+priv fn vars(kv: Vec<(str, str)>) -> Map<str, str> {
+    let m = Map.new<str, str>()
+    for x in kv { m.insert(x.0.clone(), x.1.clone()) }
+    m
+}
+
+test "Betriebsarten" {
+    provide { federwerk.web.Vars.Fixed(vars([("FW_HOST", "127.0.0.1")])) } {
+        assert mode_for("u", "http://127.0.0.1:8080").name == "local"
+        assert mode_for("u", "http://localhost:1").name == "local"
+        assert mode_for("u", "").name == "disabled" && mode_for("u", "https://a.example").name == "disabled"
+    }
+    provide { federwerk.web.Vars.Fixed(vars([("FW_HOST", "0.0.0.0")])) } { assert mode_for("u", "http://127.0.0.1:8080").name == "disabled" }
+    let hosted: Vec<(str, str)> = [("FW_CHATGPT_ORIGIN", "https://a.example"), ("FW_PUBLIC_URL", "https://a.example"), ("FW_CHATGPT_MODE", "approved"), ("FW_CHATGPT_CLIENT_ID", "oaiapp_x")]
+    provide { federwerk.web.Vars.Fixed(vars(hosted)) } { assert mode_for("u", "https://a.example").name == "disabled" }
+    hosted.push(("FW_CHATGPT_PLAN_APPROVED", "1"))
+    provide { federwerk.web.Vars.Fixed(vars(hosted)) } {
+        assert mode_for("u", "https://a.example").redirect == "https://a.example/api/ai/chatgpt/callback"
+        assert mode_for("u", "https://b.example").name == "disabled"
+    }
+}
+
+priv fn code(s: str) -> u16 { match (try finish_send(200, 0, std.bytes.of_str(s))) { .Ok(_) => 200, .Err(e) => e.status } }
+
+test "Antwort zusammensetzen" {
+    let ok = "event: x\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Ha\"}\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"llo\"}\ndata: {\"type\":\"response.completed\"}\n"
+    assert read_answer(ok)?.encode() == r#"{"text":"Hallo"}"#
+    assert code("data: {\"type\":\"response.completed\"}\n") == 422
+    assert code("data: [DONE]\n") == 502
+    assert code("data: {\"type\":\"error\",\"response\":{\"error\":{\"code\":\"usage_limit_reached\"}}}\n") == 429
+}
+
+test "Felder ersetzen behaelt die Reihenfolge" {
+    let v = std.json.Value.parse(r#"{"a":1,"b":2}"#)?
+    assert with(with(v, "a", federwerk.web.n(3)), "c", federwerk.web.n(4)).encode() == r#"{"a":3,"b":2,"c":4}"#
+}

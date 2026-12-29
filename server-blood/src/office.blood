@@ -1,0 +1,201 @@
+/// Gemeinsame Textkopien aus WordCraft, Verhalten wie `server/shared-office.js`.
+///
+/// Immer eine eigene Kopie, nie das Originaldokument. Mehrere Einladungen teilen sich
+/// eine Revision; bei einem Konflikt wird nichts ueberschrieben.
+namespace federwerk.office
+
+const MAX_TEXT: u64 = 524_288
+
+struct Copy { id: str, owner: str, book: str, title: str, text: str, revision: i64, updated: i64 }
+
+priv fn not_found() -> federwerk.web.HttpError { federwerk.web.err(404, "Gemeinsame Textkopie nicht gefunden.") }
+priv fn denied() -> federwerk.web.HttpError { federwerk.web.err(403, "Keine Bearbeitungsberechtigung.") }
+
+priv fn Copy.json(c: Copy, edit: bool) -> str {
+    "{\"id\":${federwerk.js.quote(c.id)},\"title\":${federwerk.js.quote(c.title)},\"text\":${federwerk.js.quote(c.text)},\"revision\":${c.revision},\"updatedAt\":${c.updated},\"mode\":\"${federwerk.shares.mode_name(edit)}\"}"
+}
+
+/// Pflichtfeld `text`.
+priv fn content(v: std.json.Value) -> str fails { federwerk.web.HttpError } {
+    let bad = federwerk.web.err(400, "Text maximal 512 KB.")
+    let t = federwerk.js.str_at(v, "text") ?? fail bad
+    if t.len() > MAX_TEXT { fail bad }
+    t
+}
+
+/// `ow_` + 32 Hex-Zeichen
+priv fn valid_id(id: str) -> bool {
+    if id.len() != 35 || !id.starts_with("ow_") { return false }
+    for i in 3..35 {
+        let c = id.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+priv fn read(id: str) -> Copy needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    if !valid_id(id) { fail not_found() }
+    let r = federwerk.shares.one("SELECT copy_id, owner_id, book_id, title, text_content, revision, updated_at FROM shared_office_documents WHERE copy_id=?", [.Text(id.clone())])? ?? fail not_found()
+    Copy { id: r.text(0), owner: r.text(1), book: r.text(2), title: r.text(3), text: r.take_text(4), revision: r.int(5), updated: r.int(6) }
+}
+
+/// Fremde Kopien sind nicht von unbekannten zu unterscheiden.
+priv fn read_own(owner: str, id: str) -> Copy needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let c = read(id)?
+    if c.owner != owner { fail not_found() }
+    c
+}
+
+priv fn read_guest(g: federwerk.guests.Guest) -> Copy needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    if g.kind != .Office { fail denied() }
+    let r = federwerk.shares.one("SELECT copy_id FROM shared_office_links WHERE share_id=?", [.Text(g.share.id.clone())])? ?? fail denied()
+    read(r.text(0))?
+}
+
+priv fn terms(book: str, title: str, v: std.json.Value) -> federwerk.guests.Terms {
+    federwerk.guests.Terms { book: book.clone(), title: title.clone(), page: .Some("wordcraft-text"), snapshot: "", ..federwerk.guests.Terms.from_json(v) }
+}
+
+/// Innerhalb von `db.atomic` aufrufen.
+priv fn create(owner: str, v: std.json.Value) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.guests.Budget, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let book = federwerk.js.str_at(v, "bookId") ?? ""
+    if book.is_empty() || federwerk.web.len16(book) > 64 { fail federwerk.web.err(400, "Dokument erforderlich.") }
+    let text = content(v)?
+    let given = federwerk.js.text(v, "title")
+    let title = federwerk.web.slice16(if given.is_empty() { "Gemeinsamer WordCraft-Text" } else { given }, 160)
+    let id = "ow_${federwerk.crypto.random_hex(16)}"
+    let invitation = federwerk.guests.create(owner, terms(book, title, v), .Office { copy: id.clone(), text: .Some(text) })?
+    "{\"copy\":${read_own(owner, id)?.json(true)},$invitation}"
+}
+
+priv fn list(owner: str, book: str) -> str needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let args: Vec<federwerk.db.Val> = [.Text(owner.clone())]
+    if !book.is_empty() { args.push(.Text(book.clone())) }
+    let rows = federwerk.shares.all("SELECT copy_id, book_id, title, revision, updated_at FROM shared_office_documents WHERE owner_id=? ${if book.is_empty() { "" } else { "AND book_id=?" }} ORDER BY updated_at DESC LIMIT 100", args)?
+    let items: Vec<str> = []
+    for r in rows {
+        items.push("{\"id\":${federwerk.js.quote(r.text(0))},\"bookId\":${federwerk.js.quote(r.text(1))},\"title\":${federwerk.js.quote(r.text(2))},\"revision\":${r.int(3)},\"updatedAt\":${r.int(4)}}")
+    }
+    "[${std.text.join(items, ",")}]"
+}
+
+/// Aktive Einladungen einer Kopie, ohne deren Geheimnisse.
+priv fn links(owner: str, id: str) -> str needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError } {
+    let _ = read_own(owner, id)?
+    let now = federwerk.web.now_ms()
+    let rows = federwerk.shares.all("SELECT s.share_id, s.mode, i.mode, s.expires_at, i.expires_at FROM shared_office_links l JOIN shares s ON l.share_id=s.share_id JOIN guest_invites i ON i.share_id=l.share_id WHERE l.copy_id=? AND s.revoked=0 AND i.expires_at>? AND (s.expires_at IS NULL OR s.expires_at>?) LIMIT 1000",
+        [.Text(id.clone()), .Int(now), .Int(now)])?
+    let items: Vec<str> = []
+    for r in rows {
+        let mode = federwerk.shares.mode_name(r.text(1) == "edit" && r.text(2) == "edit")
+        items.push("{\"shareId\":${federwerk.js.quote(r.text(0))},\"mode\":\"$mode\",\"expiresAt\":${federwerk.guests.earlier(r.int(4), r.opt_int(3))}}")
+    }
+    "[${std.text.join(items, ",")}]"
+}
+
+/// Recht des Gasts als Teil der Schreibanweisung: Widerruf, Herabstufung und Ablauf
+/// gelten damit auch im Augenblick des Schreibens.
+const GUEST_SCOPE: str = "EXISTS (SELECT 1 FROM shared_office_links l JOIN shares s ON s.share_id=l.share_id JOIN guest_invites i ON i.share_id=l.share_id JOIN guest_sessions gs ON gs.invite_hash=i.token_hash WHERE l.copy_id=shared_office_documents.copy_id AND l.share_id=? AND gs.guest_id=? AND s.revoked=0 AND s.mode='edit' AND i.mode='edit' AND gs.expires_at>? AND i.expires_at>? AND (s.expires_at IS NULL OR s.expires_at>?))"
+
+/// Speichert, wenn `baseRevision` noch aktuell ist (sonst 409). `scope` samt `args`
+/// begrenzt den Zugriff; `guest` unterscheidet fehlendes Recht von einem Konflikt.
+priv fn save(c: Copy, v: std.json.Value, scope: str, args: Vec<federwerk.db.Val>, guest: bool) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let text = content(v)?
+    let base = federwerk.js.strict_int(v.get_view("baseRevision")) ?? 0
+    if base < 1 { fail federwerk.web.err(400, "Basisrevision erforderlich.") }
+    let params: Vec<federwerk.db.Val> = [.Text(text), .Int(federwerk.web.now_ms()), .Text(c.id.clone()), .Int(base)]
+    let check: Vec<federwerk.db.Val> = [.Text(c.id.clone())]
+    for a in args {
+        params.push(a.clone())
+        check.push(a.clone())
+    }
+    if federwerk.shares.exec("UPDATE shared_office_documents SET text_content=?,revision=revision+1,updated_at=? WHERE copy_id=? AND revision=? AND $scope", params)? != 1 {
+        if guest && federwerk.shares.one("SELECT 1 FROM shared_office_documents WHERE copy_id=? AND $scope", check)? is .None { fail denied() }
+        fail federwerk.web.err(409, "Versionskonflikt. Der Text wurde nicht gespeichert.")
+    }
+    read(c.id)?.json(true)
+}
+
+priv fn save_guest(g: federwerk.guests.Guest, v: std.json.Value) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let c = read_guest(g)?
+    if !g.share.edit { fail denied() }
+    let now = federwerk.web.now_ms()
+    save(c, v, GUEST_SCOPE, [.Text(g.share.id.clone()), .Text(g.id.clone()), .Int(now), .Int(now), .Int(now)], true)?
+}
+
+// Routen
+
+/// Gastweg, laeuft vor der Kontopruefung.
+pub fn public_route(req: http.Request, path: str, method: str) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.guests.Budget, std.sys.Clock }
+    fails { federwerk.web.HttpError }
+{
+    if path != "/api/guest-office/content" { return .None }
+    if method == "GET" {
+        let copy = federwerk.db.atomic() {
+            let g = federwerk.guests.resolve(req)?
+            read_guest(g)?.json(g.share.edit)
+        }?
+        return federwerk.shares.reply(200, "{\"copy\":$copy}")
+    }
+    let _ = federwerk.db.atomic() { federwerk.guests.resolve(req)? }?
+    if method != "PUT" { fail federwerk.web.err(404, "Ungültiger Office-Gastpfad.") }
+    let v = federwerk.web.body_json(req)?
+    let copy = federwerk.db.atomic() { save_guest(federwerk.guests.resolve(req)?, v)? }?
+    federwerk.shares.reply(200, "{\"copy\":$copy}")
+}
+
+/// Verwaltung durch den Eigentuemer, nach der Kontopruefung.
+pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.guests.Budget, std.sys.Clock }
+    fails { federwerk.web.HttpError }
+{
+    if path == "/api/shared-office" && method == "GET" {
+        let items = federwerk.db.atomic() { list(user.id, federwerk.web.query(req, "bookId") ?? "")? }?
+        return federwerk.shares.reply(200, "{\"items\":$items}")
+    }
+    if path == "/api/shared-office" && method == "POST" {
+        let v = federwerk.web.body_json(req)?
+        let made = federwerk.db.atomic() {
+            federwerk.shares.confirm(req, user.id)?
+            create(user.id, v)?
+        }?
+        return federwerk.shares.reply(201, made)
+    }
+    let parts = path.split("/")
+    if !path.starts_with("/api/shared-office/") || parts.len() < 4 || parts.len() > 5 || !valid_id(parts[3]) { return .None }
+    let id = parts[3].clone()
+    let action = if parts.len() == 5 { parts[4].clone() } else { "" }
+    if parts.len() == 4 && method == "GET" {
+        let copy = federwerk.db.atomic() { read_own(user.id, id)?.json(true) }?
+        return federwerk.shares.reply(200, "{\"copy\":$copy}")
+    }
+    if parts.len() == 4 && method == "PUT" {
+        let v = federwerk.web.body_json(req)?
+        let copy = federwerk.db.atomic() {
+            federwerk.shares.confirm(req, user.id)?
+            save(read_own(user.id, id)?, v, "owner_id=?", [.Text(user.id.clone())], false)?
+        }?
+        return federwerk.shares.reply(200, "{\"copy\":$copy}")
+    }
+    if action == "invite" && method == "POST" {
+        let v = federwerk.web.body_json(req)?
+        let fields = federwerk.db.atomic() {
+            federwerk.shares.confirm(req, user.id)?
+            let c = read_own(user.id, id)?
+            federwerk.guests.create(user.id, terms(c.book, c.title, v), .Office { copy: id.clone(), text: .None })?
+        }?
+        return federwerk.shares.reply(201, "{$fields}")
+    }
+    if action == "links" && method == "GET" {
+        let items = federwerk.db.atomic() { links(user.id, id)? }?
+        return federwerk.shares.reply(200, "{\"items\":$items}")
+    }
+    .None
+}

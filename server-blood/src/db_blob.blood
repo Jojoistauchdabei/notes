@@ -1,0 +1,67 @@
+/// Grosse Textspalten ohne Zwischenkopien lesen, vergleichen und schreiben.
+namespace federwerk.db
+
+const CHUNK: u64 = 65_536
+
+priv fn blob_fail(h: Handle) -> SqlError needs { federwerk.native.Sys } { last_error(h.raw) }
+
+/// Ruft `each` mit aufeinanderfolgenden Stuecken der Textspalte auf, bis es `false` liefert.
+priv fn walk(h: Handle, table: str, column: str, rowid: i64, each: [u8] -> bool)
+    needs { federwerk.native.Sys } fails { SqlError }
+{
+    let b = federwerk.native.Sys.blob_open(h.raw, table, column, rowid)
+    if b == 0 { fail blob_fail(h) }
+    defer federwerk.native.Sys.blob_close(b)
+    let total = federwerk.native.Sys.blob_len(b).to_u64()
+    let buf = Vec.filled<u8>(std.num.min(total, CHUNK), 0)
+    let at: u64 = 0
+    while at < total {
+        let n = std.num.min(total - at, CHUNK)
+        if federwerk.native.Sys.blob_read(b, at.to_i64(), mut buf.items.slice_mut(0, n)) != 0 { fail blob_fail(h) }
+        if !each(buf.view_of()[0..n]) { return }
+        at += n
+    }
+}
+
+/// Haengt die Textspalte als JSON-Zeichenkette an `out` an.
+pub fn Handle.push_json_text(h: Handle, table: str, column: str, rowid: i64, mut out: std.bytes.Bytes)
+    needs { federwerk.native.Sys } fails { SqlError }
+{
+    out.push_byte('"')
+    walk(h, table, column, rowid, { part => federwerk.scan.push_escaped(mut out, part); true })?
+    out.push_byte('"')
+}
+
+/// Steht in der Textspalte genau `want`?
+pub fn Handle.text_equals(h: Handle, table: str, column: str, rowid: i64, want: [u8]) -> bool
+    needs { federwerk.native.Sys } fails { SqlError }
+{
+    let at: u64 = 0
+    let same = true
+    walk(h, table, column, rowid, { part =>
+        same = at + part.len() <= want.len() && std.slice.eq(part, want[at..at + part.len()])
+        at += part.len()
+        same
+    })?
+    same && at == want.len()
+}
+
+/// Wie `exec`; `big` wird ohne Kopie als letzter Parameter gebunden und muss gueltiges UTF-8 sein.
+pub fn Handle.exec_big(h: Handle, sql: str, params: Vec<Val>, big: [u8]) needs { federwerk.native.Sys } fails { SqlError } {
+    let st = federwerk.native.Sys.prepare(h.raw, sql)
+    if st == 0 { fail blob_fail(h) }
+    defer federwerk.native.Sys.finalize(st)
+    let at: i32 = 1
+    for p in params {
+        let rc = match p {
+            .Null => federwerk.native.Sys.bind_null(st, at),
+            .Int(v) => federwerk.native.Sys.bind_i64(st, at, v),
+            .Real(v) => federwerk.native.Sys.bind_f64(st, at, v),
+            .Text(s) => federwerk.native.Sys.bind_text(st, at, s),
+        }
+        if rc != 0 { fail blob_fail(h) }
+        at += 1
+    }
+    if federwerk.native.Sys.bind_text(st, at, big) != 0 { fail blob_fail(h) }
+    if federwerk.native.Sys.step(st) < 0 { fail blob_fail(h) }
+}

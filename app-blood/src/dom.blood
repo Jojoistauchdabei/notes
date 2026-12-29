@@ -1,0 +1,189 @@
+/// Oberflaeche als Wert: `view` beschreibt den Baum, `diff` liefert die kleinste noetige
+/// Aenderungsliste, `host/dom.js` wendet sie an. Text geht immer als Text hinueber, nie
+/// als HTML - fremder Inhalt kann so kein Markup einschleusen.
+namespace federapp.dom
+
+pub enum Node { Text(str), Elem(Elem) }
+
+pub struct Elem {
+    pub tag: str,
+    /// Wiedererkennung unter Geschwistern; leer = nach Position.
+    pub key: str = "",
+    pub attrs: Vec<(str, str)> = [],
+    /// Ereignisname -> Nachricht an `update`.
+    pub on: Vec<(str, str)> = [],
+    pub kids: Vec<Node> = [],
+}
+
+pub fn text(s: str) -> Node { .Text(s.clone()) }
+pub fn el(tag: str, move attrs: Vec<(str, str)>, move kids: Vec<Node>) -> Node { .Elem(Elem { tag: tag.clone(), attrs, kids }) }
+
+pub fn Node.key(move n: Node, key: str) -> Node {
+    match move n {
+        .Elem(e) => { e.key = key.clone(); .Elem(e) },
+        other => other,
+    }
+}
+pub fn Node.on(move n: Node, event: str, msg: str) -> Node {
+    match move n {
+        .Elem(e) => { e.on.push((event.clone(), msg.clone())); .Elem(e) },
+        other => other,
+    }
+}
+
+/// Aenderungsliste als JSON-Array; Aufbau der Eintraege siehe `host/dom.js`.
+pub struct Patch { out: str = "[", first: bool = true }
+
+priv fn Patch.open(mut p: Patch, op: str, path: Vec<u64>) {
+    if !p.first { p.out.push(",") }
+    p.first = false
+    p.out.push("[\"$op\",[")
+    for i in 0..path.len() {
+        if i > 0 { p.out.push(",") }
+        p.out.push_u64(path[i])
+    }
+    p.out.push("]")
+}
+priv fn Patch.arg(mut p: Patch, s: str) {
+    p.out.push(",")
+    p.out.push(std.json.encode(s))
+}
+priv fn Patch.num(mut p: Patch, n: u64) {
+    p.out.push(",")
+    p.out.push_u64(n)
+}
+priv fn Patch.end(mut p: Patch) { p.out.push("]") }
+pub fn Patch.finish(move p: Patch) -> str {
+    p.out.push("]")
+    p.out
+}
+
+priv fn push_pairs(mut out: str, pairs: Vec<(str, str)>) {
+    out.push("[")
+    for i in 0..pairs.len() {
+        if i > 0 { out.push(",") }
+        out.push("[${std.json.encode(pairs[i].0)},${std.json.encode(pairs[i].1)}]")
+    }
+    out.push("]")
+}
+/// Neuer Teilbaum: Text als String, Element als `[tag, attrs, on, kinder]`.
+priv fn push_node(mut out: str, n: Node) {
+    match n {
+        .Text(s) => out.push(std.json.encode(s)),
+        .Elem(e) => {
+            out.push("[${std.json.encode(e.tag)},")
+            push_pairs(mut out, e.attrs)
+            out.push(",")
+            push_pairs(mut out, e.on)
+            out.push(",[")
+            for i in 0..e.kids.len() {
+                if i > 0 { out.push(",") }
+                push_node(mut out, e.kids[i])
+            }
+            out.push("]]")
+        },
+    }
+}
+
+priv fn same(a: Node, b: Node) -> bool {
+    match (a, b) {
+        (.Text(_), .Text(_)) => true,
+        (.Elem(x), .Elem(y)) => x.tag == y.tag && x.key == y.key,
+        _ => false,
+    }
+}
+
+priv fn value_of(pairs: Vec<(str, str)>, name: str) -> Option<str> {
+    for p in pairs { if p.0 == name { return .Some(p.1.clone()) } }
+    .None
+}
+/// `set`/`del` sind die Operationsnamen fuer geaenderte bzw. entfallene Paare.
+priv fn diff_pairs(old: Vec<(str, str)>, new: Vec<(str, str)>, set: str, del: str, path: Vec<u64>, mut p: Patch) {
+    for n in new {
+        if value_of(old, n.0) is .Some(v) && v == n.1 { continue }
+        p.open(set, path)
+        p.arg(n.0)
+        p.arg(n.1)
+        p.end()
+    }
+    for o in old {
+        if value_of(new, o.0) is .Some(_) { continue }
+        p.open(del, path)
+        p.arg(o.0)
+        p.end()
+    }
+}
+
+priv fn diff_kids(old: Vec<Node>, new: Vec<Node>, mut path: Vec<u64>, mut p: Patch) {
+    // Welche alten Kinder gerade an welcher Stelle im DOM stehen.
+    let live: Vec<u64> = []
+    for i in 0..old.len() { live.push(i) }
+    for i in 0..new.len() {
+        let found = live.len()
+        for j in i..live.len() { if same(old[live[j]], new[i]) { found = j; break } }
+        if found == live.len() {
+            p.open("ins", path)
+            p.num(i)
+            p.out.push(",")
+            push_node(mut p.out, new[i])
+            p.end()
+            live.insert(i, std.u64.MAX) ?? ()
+            continue
+        }
+        if found != i {
+            p.open("mov", path)
+            p.num(found)
+            p.num(i)
+            p.end()
+            let moved = live.remove(found) ?? continue
+            live.insert(i, moved) ?? ()
+        }
+        path.push(i)
+        diff_node(old[live[i]], new[i], mut path, mut p)
+        let _ = path.pop() ?? 0
+    }
+    while live.len() > new.len() {
+        p.open("rem", path)
+        p.num(live.len() - 1)
+        p.end()
+        let _ = live.pop() ?? 0
+    }
+}
+
+priv fn diff_node(old: Node, new: Node, mut path: Vec<u64>, mut p: Patch) {
+    match (old, new) {
+        (.Text(a), .Text(b)) => {
+            if a != b {
+                p.open("txt", path)
+                p.arg(b)
+                p.end()
+            }
+        },
+        (.Elem(a), .Elem(b)) => {
+            diff_pairs(a.attrs, b.attrs, "set", "del", path, mut p)
+            diff_pairs(a.on, b.on, "on", "off", path, mut p)
+            diff_kids(a.kids, b.kids, mut path, mut p)
+        },
+        _ => {},
+    }
+}
+
+/// Wurzel ist das Mount-Element selbst: Attribute und Kinder, nie das Tag.
+pub fn diff(old: Elem, new: Elem) -> str {
+    let p = Patch {}
+    let path: Vec<u64> = []
+    diff_pairs(old.attrs, new.attrs, "set", "del", path, mut p)
+    diff_pairs(old.on, new.on, "on", "off", path, mut p)
+    diff_kids(old.kids, new.kids, mut path, mut p)
+    p.finish()
+}
+
+priv fn li(k: str, t: str) -> Node { el("li", [], [text(t)]).key(k) }
+
+test "nur Aenderungen gehen hinueber" {
+    let a = Elem { tag: "ul", kids: [li("a", "1"), li("b", "2"), li("c", "3")] }
+    let b = Elem { tag: "ul", attrs: [("class", "x")], kids: [li("c", "3"), li("a", "<b>")] }
+    assert diff(a, a) == "[]"
+    assert diff(a, b) == r#"[["set",[],"class","x"],["mov",[],2,0],["txt",[1,0],"<b>"],["rem",[],2]]"#
+    assert diff(Elem { tag: "p" }, Elem { tag: "p", kids: [text("ä\"")] }) == r#"[["ins",[],0,"ä\""]]"#
+}

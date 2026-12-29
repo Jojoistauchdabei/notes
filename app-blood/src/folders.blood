@@ -1,0 +1,133 @@
+/// Ordnerbaum der Bibliothek, Verhalten wie `js/folders.js`. Ordner sind Positionen in der
+/// Liste, IDs und Eltern Nummern aus `intern()` (gleiche Nummer = `===`).
+namespace federapp.folders
+
+struct Tree { ids: Vec<u64>, parents: Vec<u64>, first: Vec<u64> }
+
+/// Kein Elternteil, unbekannte Nummer.
+const NONE: u64 = 0xffff_ffff_ffff
+
+/// Liest `n` Paare (ID, Elternteil) ab Zahl `from`.
+priv fn read(input: [u8], from: u64, n: u64) -> Tree {
+    let t = Tree { ids: [], parents: [], first: [] }
+    for i in 0..n {
+        t.ids.push(federapp.wire.index(input, from + i * 2, NONE))
+        t.parents.push(federapp.wire.index(input, from + i * 2 + 1, NONE))
+    }
+    // Nummern sind fortlaufend, es gibt hoechstens zwei neue je Ordner.
+    t.first = Vec.filled<u64>(n * 2 + 1, NONE)
+    for i in 0..n {
+        let id = t.ids[i]
+        if id < t.first.len() && t.first[id] == NONE { t.first[id] = i }
+    }
+    t
+}
+/// Position des ersten Ordners mit dieser ID.
+priv fn find(t: Tree, id: u64) -> u64 { if id < t.first.len() { t.first[id] } else { NONE } }
+
+/// Eltern heilen: Geister und Selbstbezug weg, Zyklen am ersten Ordner aufgetrennt.
+pub fn heal(input: [u8], mut out: std.bytes.Bytes) {
+    let n = federapp.wire.count(input) / 2
+    let t = read(input, 0, n)
+    for i in 0..n { if find(t, t.parents[i]) == NONE || t.parents[i] == t.ids[i] { t.parents[i] = NONE } }
+    let seen: Vec<u64> = Vec.filled<u64>(n, NONE)
+    for i in 0..n {
+        // `find` statt `i`: bei doppelten IDs zaehlt der erste Ordner.
+        let own = find(t, t.ids[i])
+        if own != NONE { seen[own] = i }
+        let cur = find(t, t.parents[i])
+        while cur != NONE {
+            if seen[cur] == i { t.parents[i] = NONE; break }
+            seen[cur] = i
+            cur = find(t, t.parents[cur])
+        }
+    }
+    for i in 0..n { federapp.wire.put_flag(mut out, t.parents[i] != NONE) }
+}
+
+/// Alle Nachfahren von `input[0]`, Ebene fuer Ebene, als Positionen.
+pub fn descendants(input: [u8], mut out: std.bytes.Bytes) {
+    let n = (federapp.wire.count(input) + 1) / 2 - 1
+    let t = read(input, 1, n)
+    // Kinder je Elternnummer als verkettete Liste in Listenreihenfolge.
+    let slots = n * 2 + 2
+    let head: Vec<u64> = Vec.filled<u64>(slots, NONE)
+    let next: Vec<u64> = Vec.filled<u64>(n, NONE)
+    let i = n
+    while i > 0 {
+        i -= 1
+        let p = t.parents[i]
+        if p < slots && t.ids[i] != NONE { next[i] = head[p]; head[p] = i }
+    }
+    let seen: Vec<bool> = Vec.filled<bool>(slots, false)
+    let queue: Vec<u64> = [federapp.wire.index(input, 0, NONE)]
+    let at: u64 = 0
+    while at < queue.len() {
+        let id = queue[at]
+        at += 1
+        if id >= slots { continue }
+        let child = head[id]
+        if at == 1 { seen[id] = true }
+        while child != NONE {
+            let c = t.ids[child]
+            if c < slots && !seen[c] {
+                seen[c] = true
+                federapp.wire.put_index(mut out, child)
+                queue.push(c)
+            }
+            child = next[child]
+        }
+    }
+}
+
+/// Weg von Position `node` zur Wurzel, `node` zuerst.
+priv fn climb(t: Tree, node: u64) -> Vec<u64> {
+    let chain: Vec<u64> = []
+    let cur = node
+    while cur != NONE && !chain.contains(cur) {
+        chain.push(cur)
+        cur = find(t, t.parents[cur])
+    }
+    chain
+}
+
+/// Pfade Wurzel -> Ordner. Eingabe: Anzahl Ordner, Paare, gesuchte IDs; Ausgabe je Ziel Laenge und Positionen.
+pub fn paths(input: [u8], mut out: std.bytes.Bytes) {
+    let n = federapp.wire.index(input, 0, 0)
+    let total = federapp.wire.count(input)
+    if n * 2 + 1 > total { return }
+    let t = read(input, 1, n)
+    for q in n * 2 + 1..total {
+        let chain = climb(t, find(t, federapp.wire.index(input, q, NONE)))
+        federapp.wire.put_index(mut out, chain.len())
+        let i = chain.len()
+        while i > 0 { i -= 1; federapp.wire.put_index(mut out, chain[i]) }
+    }
+}
+
+/// Zaehler inklusive Teilbaum. Hinter den Paaren stehen (ID, Anzahl); Ausgabe je Ordner die Summe.
+pub fn totals(input: [u8], mut out: std.bytes.Bytes) {
+    let n = federapp.wire.index(input, 0, 0)
+    let count = federapp.wire.count(input)
+    if n * 2 + 1 > count { return }
+    let t = read(input, 1, n)
+    let sums: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    for q in 0..(count - n * 2 - 1) / 2 {
+        let at = n * 2 + 1 + q * 2
+        for p in climb(t, find(t, federapp.wire.index(input, at, NONE))) { sums[p] += federapp.wire.at(input, at + 1) }
+    }
+    for s in sums { federapp.wire.put(mut out, s) }
+}
+
+/// Zusammenfuehren mit dem Cloud-Spiegel, je Eintrag (lokal vorhanden, lokaler Stand,
+/// Art 0 leer / 1 geloescht / 2 Ordner, Stand der Cloud). Ausgabe: 0 lassen, 1 loeschen, 2 uebernehmen.
+pub fn merge(input: [u8], mut out: std.bytes.Bytes) {
+    for i in 0..federapp.wire.count(input) / 4 {
+        let k = i * 4
+        let kind = federapp.wire.at(input, k + 2)
+        let local = federapp.wire.truthy(federapp.wire.at(input, k + 1), 0.0)
+        let remote = federapp.wire.truthy(federapp.wire.at(input, k + 3), 0.0)
+        let take = !federapp.wire.flag(input, k) || remote >= local
+        out.push_byte(if kind == 1.0 { 1 } else if kind == 2.0 && take { 2 } else { 0 })
+    }
+}

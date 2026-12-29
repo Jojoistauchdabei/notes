@@ -1,0 +1,422 @@
+/// Kontolose Gastfreigaben, Verhalten wie `server/guest-shares.js`.
+///
+/// Ein Gast besitzt genau ein Recht auf genau eine Freigabe. Seine Kennung gelangt
+/// nie in die Wege fuer Dokumente, Dateien, MCP, KI oder den Live-Kanal.
+namespace federwerk.guests
+
+const DAY_MS: i64 = 86_400_000
+const MINUTE_MS: i64 = 60_000
+const SESSION_MS: i64 = 14_400_000
+const MAX_BUCKETS: u64 = 10_000
+const MAX_SOURCE: u64 = 524_288
+
+/// Anfragen je Schluessel in festen Zeitfenstern.
+pub shareable service Budget {
+    /// Zaehlt eine Anfrage; `false` = Kontingent erschoepft.
+    fn take(key: str, max: i64, window_ms: i64) -> bool
+}
+
+@derive(Copy)
+struct Bucket { n: i64, until: i64 }
+
+priv fn buckets_new() -> std.sync.Mutex<std.SecureMap<str, Bucket>> needs { std.sys.Random } fails { std.sys.IoError } {
+    std.sync.Mutex.new<std.SecureMap<str, Bucket>>(std.SecureMap.new<str, Bucket>()?)
+}
+priv fn buckets_drop(move m: std.sync.Mutex<std.SecureMap<str, Bucket>>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+pub layer Budget.Memory: Budget needs { std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let buckets: std.sync.Mutex<std.SecureMap<str, Bucket>> = buckets_new()?
+    defer buckets_drop(move buckets)
+
+    fn take(key: str, max: i64, window_ms: i64) -> bool {
+        let now = federwerk.web.now_ms()
+        buckets.with { mut m =>
+            if m.len() >= MAX_BUCKETS {
+                m.retain { _, b => b.until > now }
+                // Voll heisst zu: neue Schluessel duerfen laufende Zaehler nicht verdraengen.
+                if m.len() >= MAX_BUCKETS && !m.contains(key) { return false }
+            }
+            let b = m.get_cloned(key) ?? Bucket { n: 0, until: 0 }
+            if b.until <= now { b = Bucket { n: 0, until: now + window_ms } }
+            b.n += 1
+            m.insert(key.clone(), b)
+            b.n <= max
+        }
+    }
+}
+
+priv fn denied() -> federwerk.web.HttpError { federwerk.web.err(403, "Gastfreigabe ungültig oder abgelaufen.") }
+priv fn limited() -> federwerk.web.HttpError { federwerk.web.err(429, "Zu viele Anfragen. Bitte später erneut versuchen.") }
+
+priv fn limit(key: str, max: i64, window_ms: i64 = MINUTE_MS) needs { Budget } fails { federwerk.web.HttpError } {
+    if !Budget.take(key, max, window_ms) { fail limited() }
+}
+
+/// 43 Zeichen base64url, also 32 Zufallsbytes.
+priv fn valid_token(t: str) -> bool {
+    if t.len() != 43 { return false }
+    for i in 0..43 {
+        let c = t.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-') { return false }
+    }
+    true
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Notebook, Web, Office }
+
+priv fn Kind.name(k: Kind) -> str { match k { .Notebook => "notebook", .Web => "web", .Office => "office" } }
+
+const KIND_SQL: str = "CASE WHEN EXISTS (SELECT 1 FROM shared_office_links l WHERE l.share_id=s.share_id) THEN 2 WHEN EXISTS (SELECT 1 FROM guest_web_snapshots w WHERE w.share_id=s.share_id) THEN 1 ELSE 0 END"
+
+priv fn kind_from(n: i64) -> Kind { if n == 2 { .Office } else if n == 1 { .Web } else { .Notebook } }
+
+priv fn share_kind(id: str) -> Kind needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    match federwerk.shares.one("SELECT $KIND_SQL FROM shares s WHERE s.share_id=?", [.Text(id.clone())])? {
+        .Some(r) => kind_from(r.int(0)),
+        .None => .Notebook,
+    }
+}
+
+/// Eine Leseeinladung wird nie zum Bearbeiten aufgewertet, auch wenn der Eigentuemer
+/// die Freigabe spaeter umstellt. Herabstufungen gelten sofort.
+priv fn narrow(move s: federwerk.shares.Share, mode: str) -> federwerk.shares.Share {
+    s.edit = s.edit && mode == "edit"
+    s
+}
+
+// Einladung ausstellen
+
+/// Was zusaetzlich zur Freigabe entsteht.
+pub enum Extra {
+    None,
+    Web { source: str, revision: i64 },
+    /// `text` nur beim Anlegen der Kopie, sonst Verweis auf eine vorhandene.
+    Office { copy: str, text: Option<str> },
+}
+
+pub struct Terms {
+    pub book: str = "",
+    pub title: str = "",
+    pub owner_name: str = "",
+    /// `.None` = kein Text angegeben.
+    pub page: Option<str> = .None,
+    pub mode: Option<str> = .None,
+    pub expires: f64 = std.f64.NAN,
+    pub snapshot: str = "",
+}
+
+pub fn Terms.from_json(v: std.json.Value) -> Terms {
+    Terms {
+        book: federwerk.js.text(v, "bookId"), title: federwerk.js.text(v, "title"), owner_name: federwerk.js.text(v, "ownerName"),
+        page: federwerk.js.str_at(v, "pageId"), mode: federwerk.js.str_at(v, "mode"),
+        expires: federwerk.js.number(v.get_view("expiresAt")), snapshot: federwerk.js.text(v, "snapshot"),
+    }
+}
+
+/// Felder `share`, `invitationToken`, `kind` ohne umschliessende Klammern. Das
+/// Geheimnis verlaesst den Server nur hier; gespeichert wird sein Hash. Innerhalb von
+/// `db.atomic` aufrufen.
+pub fn create(owner: str, t: Terms, extra: Extra) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, Budget, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    limit("create:$owner", 20, DAY_MS)?
+    let now = federwerk.web.now_ms()
+    let bad_expiry = federwerk.web.err(400, "Gastfreigaben benötigen eine Ablaufzeit von höchstens sieben Tagen.")
+    let expires = federwerk.js.safe_int(t.expires) ?? fail bad_expiry
+    if expires <= now || expires > now + 7 * DAY_MS { fail bad_expiry }
+    let mode = t.mode.clone() ?? ""
+    let page = t.page.clone() ?? ""
+    if (mode != "read" && mode != "edit") || page.is_empty() || federwerk.web.len16(page) > 64 {
+        fail federwerk.web.err(400, "Seite und Leserechte/Bearbeitungsrechte sind erforderlich.")
+    }
+    let secret = federwerk.auth.random_token(32)
+    // Nur eine neue Freigabe wird kontolos zugaenglich, nie eine bestehende.
+    let share = try {
+        federwerk.db.Db.social()?.tx() { establish(owner, t, page, mode, expires, federwerk.auth.token_hash(secret), extra)? }?
+    } catch {
+        federwerk.db.SqlError { message } => fail federwerk.web.err(500, message),
+        e => fail e,
+    }
+    let kind: Kind = match extra { .None => .Notebook, .Web { .. } => .Web, .Office { .. } => .Office }
+    "\"share\":${share.json()},\"invitationToken\":\"$secret\",\"kind\":\"${kind.name()}\""
+}
+
+priv fn establish(owner: str, t: Terms, page: str, mode: str, expires: i64, secret_hash: str, extra: Extra) -> federwerk.shares.Share
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let share = federwerk.shares.create(owner, federwerk.shares.NewShare {
+        book: t.book.clone(), owner_name: t.owner_name.clone(), title: t.title.clone(), edit: mode == "edit",
+        page: page.clone(), expires: .Some(expires.to_f64()), snapshot: t.snapshot.clone(),
+    })?
+    let _ = federwerk.shares.exec("INSERT INTO guest_invites VALUES (?,?,?,?)", [.Text(secret_hash.clone()), .Text(share.id.clone()), .Text(mode.clone()), .Int(expires)])?
+    match extra {
+        .None => (),
+        .Web { source, revision } => {
+            let _ = federwerk.shares.exec("INSERT INTO guest_web_snapshots VALUES (?,?,?)", [.Text(share.id.clone()), .Text(source.clone()), .Int(revision)])?
+        },
+        .Office { copy, text } => {
+            if text is .Some(content) {
+                let n = federwerk.shares.one("SELECT COUNT(*) FROM shared_office_documents WHERE owner_id=?", [.Text(owner.clone())])?
+                if n is .Some(r) && r.int(0) >= 100 { fail federwerk.web.err(400, "Maximal 100 gemeinsame Textkopien pro Konto.") }
+                let _ = federwerk.shares.exec("INSERT INTO shared_office_documents VALUES (?,?,?,?,?,1,?)", [
+                    .Text(copy.clone()), .Text(owner.clone()), .Text(share.book.clone()), .Text(share.title.clone()), .Text(content.clone()), .Int(federwerk.web.now_ms())])?
+            }
+            let row = federwerk.shares.one("SELECT owner_id FROM shared_office_documents WHERE copy_id=?", [.Text(copy.clone())])? ?? fail denied()
+            if row.text(0) != owner { fail denied() }
+            let _ = federwerk.shares.exec("INSERT INTO shared_office_links VALUES (?,?)", [.Text(share.id.clone()), .Text(copy.clone())])?
+        },
+    }
+    share
+}
+
+/// Eingefrorene Lesekopie einer Webseite: nie das Buch, aeltere Fassungen oder Anhaenge.
+/// Innerhalb von `db.atomic` aufrufen.
+priv fn create_web(owner: str, v: std.json.Value) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, Budget, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let bad_source = federwerk.web.err(400, "HTML-Quelltext maximal 512 KB.")
+    let source = federwerk.js.str_at(v, "source") ?? fail bad_source
+    if source.len() > MAX_SOURCE { fail bad_source }
+    let book = federwerk.js.str_at(v, "bookId") ?? ""
+    let revision = federwerk.js.strict_int(v.get_view("revision")) ?? 0
+    if book.is_empty() || federwerk.web.len16(book) > 64 || revision < 1 { fail federwerk.web.err(400, "Dokument und Revision sind erforderlich.") }
+    let t = Terms { page: .Some("web"), mode: .Some("read"), snapshot: "", ..Terms.from_json(v) }
+    create(owner, t, .Web { source, revision })?
+}
+
+priv fn list_owned(owner: str) -> str needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError } {
+    let now = federwerk.web.now_ms()
+    let rows = federwerk.shares.all("SELECT s.share_id, s.book_id, s.title, i.mode, s.mode, i.expires_at, s.expires_at, $KIND_SQL FROM guest_invites i JOIN shares s ON s.share_id=i.share_id WHERE s.owner_id=? AND s.revoked=0 AND i.expires_at>? AND (s.expires_at IS NULL OR s.expires_at>?) ORDER BY s.created_at DESC LIMIT 1000",
+        [.Text(owner.clone()), .Int(now), .Int(now)])?
+    let items: Vec<str> = []
+    for r in rows {
+        let mode = federwerk.shares.mode_name(r.text(3) == "edit" && r.text(4) == "edit")
+        items.push("{\"shareId\":${federwerk.js.quote(r.text(0))},\"bookId\":${federwerk.js.quote(r.text(1))},\"title\":${federwerk.js.quote(r.text(2))},\"kind\":\"${kind_from(r.int(7)).name()}\",\"mode\":\"$mode\",\"expiresAt\":${earlier(r.int(5), r.opt_int(6))},\"revoked\":false}")
+    }
+    "[${std.text.join(items, ",")}]"
+}
+
+/// `Math.min(invite, share || invite)`
+pub fn earlier(invite: i64, share: Option<i64>) -> i64 {
+    match share { .Some(t) if t != 0 => std.num.min(invite, t), _ => invite }
+}
+
+// Beitreten und Sitzung
+
+/// Tauscht eine Einladung gegen eine hoechstens vier Stunden gueltige Gastsitzung.
+///
+/// Node zaehlt zusaetzlich je direkt verbundener Adresse (120/min). Hinter dem Tunnel ist
+/// das immer dieselbe, das Kontingent gilt also fuer alle zusammen. Blood kennt die Adresse
+/// nicht; der feste Schluessel ergibt dasselbe und ist ohne Tunnel strenger, nie schwaecher.
+pub fn join(token: str) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, Budget, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    limit("exchange:all", 300)?
+    limit("exchange:peer:tunnel", 120)?
+    if !valid_token(token) { fail denied() }
+    let hash = federwerk.auth.token_hash(token)
+    limit("exchange:invite:$hash", 30)?
+    let now = federwerk.web.now_ms()
+    let invite = federwerk.shares.one("SELECT share_id, mode, expires_at FROM guest_invites WHERE token_hash = ?", [.Text(hash.clone())])? ?? fail denied()
+    if invite.int(2) <= now { fail denied() }
+    let share = narrow(federwerk.shares.read(invite.text(0))?, invite.text(1))
+    let expiry = std.num.min(earlier(invite.int(2), share.expires), now + SESSION_MS)
+    if expiry <= now { fail denied() }
+    let _ = federwerk.shares.exec("DELETE FROM guest_sessions WHERE expires_at <= ?", [.Int(now)])?
+    let open = federwerk.shares.one("SELECT COUNT(*) FROM guest_sessions WHERE invite_hash = ?", [.Text(hash.clone())])?
+    if open is .Some(r) && r.int(0) >= 100 { fail limited() }
+    let session = federwerk.auth.random_token(32)
+    let id = "g_${federwerk.crypto.random_hex(16)}"
+    let name = "Gast ${id[id.len() - 6..id.len()]}"
+    let _ = federwerk.shares.exec("INSERT INTO guest_sessions VALUES (?,?,?,?,?)",
+        [.Text(federwerk.auth.token_hash(session)), .Text(hash.clone()), .Text(id.clone()), .Text(name.clone()), .Int(expiry)])?
+    "{\"token\":\"$session\",\"guest\":{\"id\":\"$id\",\"name\":\"$name\"},\"share\":${share.json()},\"expiresAt\":$expiry,\"kind\":\"${share_kind(share.id)?.name()}\"}"
+}
+
+pub struct Guest { pub id: str, pub name: str, pub share: federwerk.shares.Share, pub kind: Kind }
+
+/// Gast aus `Authorization: Bearer <token>`. Prueft bei jedem Aufruf Sitzung, Einladung,
+/// Widerruf und Ablauf neu.
+pub fn resolve(req: http.Request, snapshot: bool = false) -> Guest
+    needs { federwerk.native.Sys, federwerk.db.Db, Budget, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let header = req.header("Authorization") ?? ""
+    if !header.starts_with("Bearer ") { fail denied() }
+    resolve_token(header[7..header.len()].clone(), snapshot)?
+}
+
+pub fn resolve_token(token: str, snapshot: bool = false) -> Guest
+    needs { federwerk.native.Sys, federwerk.db.Db, Budget, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    if !valid_token(token) { fail denied() }
+    let hash = federwerk.auth.token_hash(token)
+    let r = federwerk.shares.one("SELECT s.guest_id, s.guest_name, s.expires_at, i.share_id, i.mode, i.expires_at FROM guest_sessions s JOIN guest_invites i ON i.token_hash=s.invite_hash WHERE s.token_hash=?", [.Text(hash.clone())])? ?? fail denied()
+    let now = federwerk.web.now_ms()
+    if r.int(2) <= now || r.int(5) <= now { fail denied() }
+    limit("session:$hash", 1200)?
+    let share = narrow(federwerk.shares.read(r.text(3), snapshot)?, r.text(4))
+    let kind = share_kind(share.id)?
+    Guest { id: r.text(0), name: r.text(1), share, kind }
+}
+
+// Ereignisse eines Gasts
+
+priv fn short_id(v: Option<str>) -> bool { v is .Some(t) && federwerk.web.len16(t) <= 128 }
+
+priv fn finite(v: std.json.Value, key: str) -> bool {
+    v.get_view(key) is .Some(x) && x.is_number() && std.f64.is_finite(federwerk.js.number(.Some(x)))
+}
+
+priv fn valid_stroke(payload: std.json.Value) -> bool {
+    let stroke = payload.get_view("stroke") ?? return false
+    if !short_id(federwerk.js.str_at(stroke, "id")) { return false }
+    let points = stroke.get_view("points") ?? return false
+    if !points.is_array() || points.len() > 20_000 { return false }
+    for i in 0..points.len() {
+        let p = points.at_view(i) ?? return false
+        if !finite(p, "x") || !finite(p, "y") { return false }
+    }
+    true
+}
+
+priv fn valid_text(payload: std.json.Value) -> bool {
+    let t = payload.get_view("text") ?? return false
+    short_id(federwerk.js.str_at(t, "id")) && federwerk.js.str_at(t, "html") is .Some(html) && federwerk.web.len16(html) <= 20_000
+}
+
+priv fn valid_ids(payload: std.json.Value) -> bool {
+    let ids = payload.get_view("ids") ?? return false
+    if !ids.is_array() || ids.len() > 1000 { return false }
+    for i in 0..ids.len() {
+        let id = ids.at_view(i) ?? return false
+        if !short_id(id.as_str()) { return false }
+    }
+    true
+}
+
+/// `payload` darf selbst JSON-Text sein.
+priv fn event_payload(body: std.json.Value) -> std.json.Value fails { federwerk.web.HttpError } {
+    let bad = federwerk.web.err(400, "Ungültiges Ereignis.")
+    let raw = body.get_view("payload") ?? fail bad
+    let v = match raw.as_str() {
+        .Some(t) => std.json.Value.parse(t) catch { _ => fail bad },
+        .None => raw.to_owned(),
+    }
+    if !v.is_object() { fail bad }
+    v
+}
+
+/// Schreibt ein Gastereignis; innerhalb von `db.atomic` direkt nach `resolve` aufrufen.
+pub fn append(g: Guest, body: std.json.Value) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    if g.kind != .Notebook { fail denied() }
+    let named = federwerk.js.str_at(body, "kind")
+    let kind = named.clone() ?? ""
+    let mutating = federwerk.shares.mutating(kind)
+    if federwerk.shares.owner_only(kind) || (mutating && !g.share.edit) { fail denied() }
+    let payload = event_payload(body)?
+    let page = g.share.page.clone() ?? ""
+    if mutating && federwerk.js.str_at(payload, "pageId") != .Some(page.clone()) { fail federwerk.web.err(400, "Ereignis gehört nicht zur freigegebenen Seite.") }
+    if kind == "stroke-add" && !valid_stroke(payload) { fail federwerk.web.err(400, "Ungültiger Strich.") }
+    if kind == "text-upsert" && !valid_text(payload) { fail federwerk.web.err(400, "Ungültiger Text.") }
+    if (kind == "stroke-del" || kind == "text-del") && !valid_ids(payload) { fail federwerk.web.err(400, "Ungültige Löschung.") }
+    // Die Ereignisart muss ein Text sein.
+    if named is .None { fail federwerk.web.err(400, "Unbekannte Ereignisart: ${federwerk.js.text(body, "kind")}") }
+    // Kennung, Rolle und Zeit setzt der Server: ein Zeitstempel aus der Zukunft
+    // wuerde sonst jede spaetere Aenderung derselben ID verhindern.
+    let over: Vec<(str, str)> = []
+    let item = if kind == "stroke-add" { "stroke" } else if kind == "text-upsert" { "text" } else { "" }
+    if payload.get_view(item) is .Some(v) && !item.is_empty() {
+        over.push((item, federwerk.js.stringify_with(v, [("updatedAt", "${federwerk.web.now_ms()}")])))
+    }
+    over.push(("pageId", federwerk.js.quote(page)))
+    over.push(("isOwner", "false"))
+    federwerk.shares.append_event(g.id, g.share.id, federwerk.shares.NewEvent {
+        kind, payload: federwerk.js.stringify_with(payload, over), user_name: g.name.clone(), user_color: "#4b728c",
+    })?
+}
+
+priv fn web_content(g: Guest, with_source: bool) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    if g.kind != .Web { fail denied() }
+    let column = if with_source { "source" } else { "NULL" }
+    let row = federwerk.shares.one("SELECT revision, $column FROM guest_web_snapshots WHERE share_id=?", [.Text(g.share.id.clone())])? ?? fail denied()
+    let source = if with_source { ",\"source\":${federwerk.js.quote(row.take_text(1))}" } else { "" }
+    "{\"title\":${federwerk.js.quote(g.share.title)},\"revision\":${row.int(0)},\"expiresAt\":${federwerk.js.int_or_null(g.share.expires)}$source}"
+}
+
+// Routen
+
+/// Gastwege. Laufen bewusst vor der Kontopruefung und ohne Kontorechte.
+pub fn public_route(req: http.Request, path: str, method: str) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, Budget, std.sys.Clock }
+    fails { federwerk.web.HttpError }
+{
+    if path == "/api/guest/join" && method == "POST" {
+        let v = federwerk.web.body_json(req, 4096)?
+        let token = federwerk.js.str_at(v, "invitationToken") ?? ""
+        let joined = federwerk.db.atomic() { join(token)? }?
+        return federwerk.shares.reply(200, joined)
+    }
+    if path == "/api/guest-web/content" || path == "/api/guest-web/status" {
+        let text = federwerk.db.atomic() {
+            let g = resolve(req)?
+            if method != "GET" { fail federwerk.web.err(403, "Nur Lesen erlaubt.") }
+            web_content(g, path == "/api/guest-web/content")?
+        }?
+        return federwerk.shares.reply(200, text)
+    }
+    if path != "/api/guest/share" && path != "/api/guest/events" { return .None }
+    let reading = method == "GET"
+    if reading {
+        let text = federwerk.db.atomic() {
+            let g = notebook(resolve(req, true)?)?
+            if path == "/api/guest/share" {
+                "{\"share\":${g.share.json()},\"guest\":{\"id\":${federwerk.js.quote(g.id)},\"name\":${federwerk.js.quote(g.name)}}}"
+            } else {
+                "{\"share\":${g.share.json()},\"items\":${federwerk.shares.events_json(req, g.share.id)?}}"
+            }
+        }?
+        return federwerk.shares.reply(200, text)
+    }
+    let _ = federwerk.db.atomic() { notebook(resolve(req)?)? }?
+    if path != "/api/guest/events" || method != "POST" { fail federwerk.web.err(404, "Ungültiger Gastpfad.") }
+    let body = federwerk.web.body_json(req, 307_200)?
+    // Zweite Pruefung im selben Abschnitt wie das Schreiben: dazwischen kann kein
+    // Widerruf liegen. Beide zaehlen auf das Sitzungskontingent, wie in Node.
+    let (share, guest, done) = federwerk.db.atomic() {
+        let g = resolve(req)?
+        let done = append(g, body)?
+        (g.share.id.clone(), g.id.clone(), done)
+    }?
+    federwerk.events.Live.notify_share(share, guest)
+    federwerk.shares.reply(201, done)
+}
+
+priv fn notebook(move g: Guest) -> Guest fails { federwerk.web.HttpError } {
+    if g.kind != .Notebook { fail federwerk.web.err(403, "Keine Notizbuchfreigabe.") }
+    g
+}
+
+/// Verwaltung durch den Eigentuemer, nach der Kontopruefung.
+pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, Budget, std.sys.Clock }
+    fails { federwerk.web.HttpError }
+{
+    if path == "/api/guest-shares" && method == "GET" {
+        let items = federwerk.db.atomic() { list_owned(user.id)? }?
+        return federwerk.shares.reply(200, "{\"items\":$items}")
+    }
+    let web = path == "/api/guest-web-shares"
+    if method != "POST" || (path != "/api/guest-shares" && !web) { return .None }
+    let v = federwerk.web.body_json(req)?
+    let fields = federwerk.db.atomic() {
+        federwerk.shares.confirm(req, user.id)?
+        if web { create_web(user.id, v)? } else { create(user.id, Terms.from_json(v), .None)? }
+    }?
+    federwerk.events.Live.notify(user.id, "shares", "")
+    federwerk.shares.reply(201, "{$fields}")
+}

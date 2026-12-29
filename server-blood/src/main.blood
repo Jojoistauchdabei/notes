@@ -1,0 +1,98 @@
+namespace federwerk
+
+/// Ausgehende Aufrufe (Schulserver, KI) blockieren ihren Worker; genug Reserve, damit
+/// ein haengender Fremdserver nicht den ganzen Dienst aufhaelt.
+const WORKERS: u64 = 16
+
+struct Stop { message: str }
+
+priv fn parse_addr(host: str) -> u32 fails { Stop } {
+    if host == "0.0.0.0" { return http.ANY_ADDR }
+    if host == "127.0.0.1" || host == "localhost" { return http.LOOPBACK }
+    fail Stop { message: "FW_HOST muss 0.0.0.0 oder 127.0.0.1 sein, nicht $host" }
+}
+
+priv fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[federwerk] $line") }
+
+priv fn serve(move srv: http.BoundServer, pool: http.WorkerPool, signals: std.sys.SignalWatcher)
+    needs { http.WorkerHandler, http.Exchange, http.SseHub, federwerk.aichat.Jobs, federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, federwerk.chatgpt.Flow, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks }
+    fails { Stop }
+{
+    let fault: str = scope {
+        let workers = fork { pool.run() }
+        defer pool.close()
+        let helper = fork { federwerk.aichat.run() }
+        defer federwerk.aichat.Jobs.close()
+        let ended: str = provide { http.WorkerLane.FromPool(pool), http.Ticker.None, federwerk.aichat.Lane } {
+            try { srv.run_on_signals(signals)?; "" } catch {
+                std.sys.IoError { kind, .. } => "$kind",
+                _ => "Routen widersprechen sich",
+            }
+        }
+        pool.close()
+        workers.join_ok()
+        federwerk.aichat.Jobs.close()
+        helper.join_ok()
+        federwerk.native.Sys.stream_stop()
+        ended
+    }
+    if !fault.is_empty() { fail Stop { message: fault } }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, federwerk.native.Sys, std.tasks.PoolTasks } {
+        let vars = federwerk.web.read_vars()
+        provide { federwerk.web.Vars.Fixed(vars) } {
+            try { run()?; 0 } catch {
+                Stop { message } => { log("Abbruch: $message"); 1 },
+                std.sys.IoError { kind, .. } => { log("Abbruch: $kind"); 1 },
+            }
+        }
+    }
+}
+
+priv fn run() needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { Stop, std.sys.IoError }
+{
+    let addr = parse_addr(federwerk.web.env_or("FW_HOST", "0.0.0.0"))?
+    let port = std.num.parse_u64(federwerk.web.env_or("FW_PORT", "8080")) ?? 8080
+    let data = federwerk.web.env_or("FW_DATA_DIR", "/srv/federwerk/data")
+    let root = "${federwerk.web.env_or("FW_APP_DIR", "/srv/federwerk/app")}/dist"
+    let fails = (std.num.parse_i64(federwerk.web.env("FW_LOGIN_MAX_FAILS")) ?? 5)
+    let lock_ms = (std.num.parse_i64(federwerk.web.env("FW_LOGIN_LOCK_MS")) ?? 60_000)
+    if federwerk.web.env("FW_FILES_DIR").is_empty() { log("WARNUNG: FW_FILES_DIR nicht gesetzt - Datei-Uploads schlagen fehl.") }
+    if federwerk.web.env("FW_SESSION_SECRET").is_empty() { log("WARNUNG: FW_SESSION_SECRET nicht gesetzt.") }
+
+    let config = http.ServerConfig {
+        addr, port: port.to_u16(),
+        max_conns: 1024,
+        // Grosse Sync-Pakete duerfen beliebig lange brauchen, solange Daten fliessen.
+        config: http.Config { max_body: 68_157_440, max_head: 32_768, max_headers: 100, idle_ms: 3_600_000, read_progress_ms: 120_000, write_ms: 120_000 },
+    }
+    let pool = http.WorkerPool.new(http.WorkerConfig { workers: std.num.min(WORKERS, http.WorkerPool.max_workers()), max_response_bytes: 1_073_741_824, offload: http.OffloadOptions { max_in_flight: 256 } }) catch { e => fail Stop { message: "$e" } }
+    defer pool.release()
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    provide {
+        federwerk.db.Db.Live(data),
+        federwerk.auth.Guard.Memory(federwerk.limiter.Options { limit: fails, base_ms: lock_ms }),
+        federwerk.guests.Budget.Memory,
+        http.SseHub.Memory(http.SseHubConfig {}),
+        federwerk.events.Live.Memory,
+        federwerk.mobile.Codes.Memory,
+        federwerk.p2p.Tickets.Memory,
+        federwerk.webuntis.Upstream.Live(data),
+        federwerk.aichat.Jobs.Queue,
+        federwerk.chatgpt.Flow.Memory,
+        federwerk.workos.Logins.Memory,
+        federwerk.server.Worker(root, federwerk.web.now_ms()),
+        federwerk.server.Edge,
+    } {
+        // Erst binden, wenn alles andere steht: ab hier kann nur noch serve() scheitern.
+        let (srv, handle) = http.BoundServer.bind(config)?
+        defer handle.release()
+        log("lauscht auf Port ${handle.port()}")
+        serve(move srv, pool, signals)?
+        federwerk.db.Db.close_all()
+    }
+}

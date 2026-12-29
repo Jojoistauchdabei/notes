@@ -1,0 +1,26 @@
+namespace federwerk.db
+
+/// Oeffnet genau diese Datei fuer die Werkzeuge (gc, backup, restore): kein Schema,
+/// kein Journalwechsel, kein Pool. Mit `Handle.close` schliessen.
+pub fn open_file(path: str, read_only: bool) -> Handle needs { federwerk.native.Sys } fails { SqlError } {
+    let raw = federwerk.native.Sys.db_open_file(path, if read_only { 0 } else { 1 })
+    if raw == 0 { fail SqlError { message: "unable to open database file" } }
+    if federwerk.native.Sys.db_errcode(raw) != 0 {
+        let e = last_error(raw)
+        federwerk.native.Sys.db_close(raw)
+        fail move e
+    }
+    Handle { raw }
+}
+
+/// Nur fuer Handles aus `open_file`; die aus dem Dienst `Db` gehoeren dem Pool.
+pub fn Handle.close(h: Handle) needs { federwerk.native.Sys } { federwerk.native.Sys.db_close(h.raw) }
+
+/// Konsistente Kopie ueber die Online-Backup-API von SQLite.
+pub fn Handle.backup(h: Handle, dest: str) needs { federwerk.native.Sys } fails { SqlError } {
+    let err = Vec.filled<u8>(400, 0)
+    let n = federwerk.native.Sys.db_backup(h.raw, dest, mut err.items.slice_mut(0, 400))
+    if n == 0 { return }
+    let message = if n > 0 { std.text.from_utf8_lossy(err.view_of()[0..n.to_u64()]) } else { "Sicherung fehlgeschlagen" }
+    fail SqlError { message }
+}

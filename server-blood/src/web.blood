@@ -1,0 +1,239 @@
+/// Gemeinsame Bausteine der HTTP-Module: Fehler, Antworten, Anfragezugriff und
+/// die JavaScript-Umwandlungen (`String(x || '')`, `Number(x)`), auf die sich der
+/// Client verlaesst.
+namespace federwerk.web
+
+/// Fachlicher Fehler mit HTTP-Status; `message` geht an den Client.
+pub struct HttpError { pub status: u16, pub message: str, pub code: str = "" }
+
+pub fn err(status: u16, message: str) -> HttpError { HttpError { status, message: message.clone() } }
+
+pub fn sql(e: federwerk.db.SqlError) -> HttpError { HttpError { status: 500, message: e.message.clone() } }
+
+pub struct Reply {
+    pub status: u16 = 200,
+    pub content_type: str = "application/json; charset=utf-8",
+    pub body: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Weitere Kopfzeilen; ersetzt `Cache-Control: no-store`, falls angegeben.
+    pub headers: Vec<(str, str)> = [],
+}
+
+pub fn json(status: u16, v: std.json.Value) -> Reply {
+    Reply { status, body: std.text.into_bytes(v.encode()) }
+}
+/// Bereits fertiger JSON-Text - fuer grosse Antworten ohne Zwischenbaum.
+pub fn json_text(status: u16, move text: str) -> Reply { Reply { status, body: std.text.into_bytes(move text) } }
+
+pub fn Reply.with(move r: Reply, name: str, value: str) -> Reply {
+    r.headers.push((name.clone(), value.clone()))
+    r
+}
+
+pub fn error_reply(e: HttpError) -> Reply { json(e.status, obj([("error", s(e.message))])) }
+
+// JSON bauen
+
+pub fn s(v: str) -> std.json.Value { .Str { value: v.clone() } }
+pub fn n(v: i64) -> std.json.Value { std.json.Value.from_i64(v) }
+pub fn b(v: bool) -> std.json.Value { .Bool { value: v } }
+pub fn null() -> std.json.Value { .Null }
+/// Leerer Text wird `null`, wie `x || null`.
+pub fn s_or_null(v: str) -> std.json.Value { if v.is_empty() { .Null } else { s(v) } }
+/// `0`/fehlend wird `null`, wie `x || null`.
+pub fn n_or_null(v: Option<i64>) -> std.json.Value {
+    match v { .Some(x) if x != 0 => n(x), _ => .Null }
+}
+pub fn obj(move fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let keys: Vec<str> = []
+    let values: Vec<std.json.Value> = []
+    for f in fields {
+        keys.push(f.0.clone())
+        values.push(f.1.clone())
+    }
+    .Object { keys: keys.items, values: values.items }
+}
+pub fn list(move items: Vec<std.json.Value>) -> std.json.Value {
+    .List { items: items.items }
+}
+
+// JavaScript-Umwandlungen
+
+/// `Boolean(v[key])`.
+pub fn truthy(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .None => false,
+        .Some(x) => match x {
+            .Null => false,
+            .Bool { value } => value,
+            // `1e400` ist in JS Infinity und damit wahr; as_f64 liefert dafuer nichts.
+            .Number { .. } => (x.as_f64() ?? 1.0) != 0.0,
+            .Str { value } => !value.is_empty(),
+            _ => true,
+        },
+    }
+}
+/// `v[key] !== undefined`.
+pub fn has(v: std.json.Value, key: str) -> bool { v.get_view(key) is .Some(_) }
+
+/// `String(v[key] || '')`.
+pub fn text(v: std.json.Value, key: str) -> str {
+    if !truthy(v, key) { return "" }
+    match v.get_view(key) { .Some(x) => to_string(x), .None => "" }
+}
+/// `String(v)`.
+pub fn to_string(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Str { value } => value.clone(),
+        .Object { .. } => "[object Object]",
+        _ => v.encode(),
+    }
+}
+/// `Number(v[key])`, wobei NaN zu `.None` wird.
+pub fn number(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(x) => match x {
+            .Null => .Some(0.0),
+            .Bool { value } => .Some(if value { 1.0 } else { 0.0 }),
+            .Str { value } => parse_number(value),
+            .Number { .. } => x.as_f64(),
+            _ => .None,
+        },
+    }
+}
+/// `Number(text)`.
+pub fn parse_number(t: str) -> Option<f64> {
+    let x = t.trim()
+    if x.is_empty() { return .Some(0.0) }
+    try { .Some(std.num.parse_f64(x)?) } catch { _ => .None }
+}
+/// `Number(v[key]) || fallback` als Ganzzahl.
+pub fn int_or(v: std.json.Value, key: str, fallback: i64) -> i64 {
+    match number(v, key) { .Some(x) if x != 0.0 => x.to_i64(), _ => fallback }
+}
+/// `s.slice(0, max)`: `max` zaehlt UTF-16-Einheiten; ein halbes Paar faellt weg.
+pub fn slice16(t: str, max: u64) -> str {
+    if t.len() <= max { return t.clone() }
+    let units: u64 = 0
+    let at: u64 = 0
+    while at < t.len() {
+        let c = t.byte(at)
+        let w: u64 = if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+        let u: u64 = if w == 4 { 2 } else { 1 }
+        if units + u > max { break }
+        units += u
+        at += w
+    }
+    t[0..at].clone()
+}
+/// `s.length` in UTF-16-Einheiten.
+pub fn len16(t: str) -> u64 {
+    let units: u64 = 0
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c < 0x80 || c >= 0xc0 { units += if c >= 0xf0 { 2 } else { 1 } }
+    }
+    units
+}
+
+// Anfrage
+
+pub fn path(req: http.Request) -> str { std.text.from_utf8_lossy(req.path()) }
+
+/// Erster Wert von `name` in der Query, dekodiert wie `URLSearchParams`.
+pub fn query(req: http.Request, name: str) -> Option<str> {
+    for part in std.text.from_utf8_lossy(req.query()).split("&") {
+        let eq = part.find("=") ?? part.len()
+        let key: str = ""
+        std.enc.push_percent_decode_form_lossy(mut key, part[0..eq])
+        if key != name { continue }
+        let val: str = ""
+        if eq < part.len() { std.enc.push_percent_decode_form_lossy(mut val, part[eq + 1..part.len()]) }
+        return .Some(val)
+    }
+    .None
+}
+
+/// JSON-Koerper; leer ergibt `{}`. `max` in Bytes (413 darueber).
+/// Hoechstzahl an JSON-Werten je Anfrage. Ein Wert belegt im Speicher ein Vielfaches
+/// seiner Textlaenge: 50 MB aus lauter `0,` wuerden sonst 1,4 GB kosten. Lange Texte
+/// (Schnappschuesse, Bilder) zaehlen als ein Wert und bleiben unberuehrt.
+const MAX_VALUES: u64 = 500_000
+
+priv fn too_many_values(raw: [u8]) -> bool {
+    let n: u64 = 0
+    let quoted = false
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw[i]
+        if quoted {
+            if c == '\\' { i += 1 } else if c == '"' { quoted = false }
+        } else if c == '"' {
+            quoted = true
+        } else if c == ',' || c == '[' || c == '{' {
+            n += 1
+            if n > MAX_VALUES { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+pub fn body_json(req: http.Request, max: u64 = 67_108_864) -> std.json.Value fails { HttpError } {
+    let raw = req.body_bytes()
+    if raw.len() > max { fail err(413, "Payload zu gross.") }
+    if raw.len() == 0 { return obj([]) }
+    if raw.len() > MAX_VALUES && too_many_values(raw) { fail err(413, "Payload zu gross.") }
+    // Node ersetzt ungueltiges UTF-8 vor dem Parsen durch U+FFFD.
+    let text = federwerk.scan.repaired(raw) ?? std.bytes.Bytes.new()
+    std.json.Value.parse_bytes(if text.is_empty() { raw } else { text.view_of() }) catch { _ => fail err(400, "Ungültiges JSON.") }
+}
+/// Der Koerper muss ein JSON-Objekt sein, sonst 415/400.
+pub fn require_json_type(req: http.Request) fails { HttpError } {
+    let t = std.text.ascii_lower_str(req.header("Content-Type") ?? "")
+    if t != "application/json" && !t.starts_with("application/json;") { fail err(415, "JSON erforderlich.") }
+}
+
+pub fn cookie(req: http.Request, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for part in (req.header("Cookie") ?? "").split(";") {
+        let eq = part.find("=") ?? continue
+        if part[0..eq].trim() != name { continue }
+        let val: str = ""
+        std.enc.push_percent_decode_lossy(mut val, part[eq + 1..part.len()].trim())
+        found = .Some(val)
+    }
+    found
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// Umgebungsvariablen, beim Start eingelesen. `std.sys.Env` ist nicht `shareable`
+/// und steht Workern deshalb nicht zur Verfuegung.
+pub shareable service Vars { fn get(name: str) -> str }
+
+pub layer Vars.Fixed(vars: Map<str, str>): Vars {
+    fn get(name: str) -> str { vars.get_cloned(name) ?? "" }
+}
+pub fn read_vars() -> Map<str, str> needs { std.sys.Env } {
+    let m = Map.new<str, str>()
+    for kv in std.sys.Env.vars() { m.insert(kv.0.clone(), kv.1.clone()) }
+    m
+}
+
+pub fn env(name: str) -> str needs { Vars } { Vars.get(name) }
+pub fn env_or(name: str, fallback: str) -> str needs { Vars } {
+    let v = env(name)
+    if v.is_empty() { fallback.clone() } else { v }
+}
+
+test "JavaScript-Umwandlungen" {
+    let v = std.json.Value.parse(r#"{"a":"","b":0,"c":"12","d":1.5,"e":null,"f":"😀x"}"#)?
+    assert text(v, "a") == "" && text(v, "b") == "" && text(v, "zz") == ""
+    assert text(v, "d") == "1.5"
+    assert int_or(v, "c", 7) == 12 && int_or(v, "b", 7) == 7 && int_or(v, "zz", 7) == 7
+    assert truthy(std.json.Value.parse(r#"{"x":1e400}"#)?, "x")
+    assert !truthy(v, "e") && has(v, "e")
+    assert slice16("😀x", 1) == "" && slice16("😀x", 2) == "😀" && len16("😀xä") == 4
+}

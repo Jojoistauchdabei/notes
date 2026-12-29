@@ -1,0 +1,59 @@
+/// Lernmissionen: Punkte, Stufen, Aufgabenauswahl. Verhalten wie `js/learn.js`.
+namespace federapp.learn
+
+const TITLES: [str; 7] = ["Starter", "Anfaenger", "Sicher", "Fortgeschritten", "Experte", "Meister", "Legende"]
+
+/// Stufe l beginnt bei 100 * (l - 1)^2 Punkten, hoechstens 60.
+pub fn level(xp: f64) -> f64 {
+    federapp.wire.min(60.0, 1.0 + std.f64.floor(std.f64.sqrt(federapp.wire.max(0.0, federapp.wire.truthy(xp, 0.0)) / 100.0)))
+}
+pub fn title(level: f64) -> str {
+    let i = federapp.wire.max(0.0, federapp.wire.min(6.0, federapp.wire.truthy(level, 1.0) - 1.0))
+    TITLES[std.f64.floor(i).to_u64()].clone()
+}
+/// Stufe, Punkte in der Stufe, Breite der Stufe, Prozent.
+pub fn progress(xp: f64, mut out: std.bytes.Bytes) {
+    let l = level(xp)
+    let from = 100.0 * (l - 1.0) * (l - 1.0)
+    let into = federapp.wire.truthy(xp, 0.0) - from
+    let span = federapp.wire.max(1.0, 100.0 * l * l - from)
+    for x in [l, into, span, federapp.wire.round(into / span * 100.0)] { federapp.wire.put(mut out, x) }
+}
+
+/// Mission verbuchen: letzter Lerntag (0 heute, 1 gestern, 2 frueher), Serie, dann je Paar
+/// (bisher, dazu): Punkte, Missionen, richtig, beantwortet -> Serie, vier Summen, Stufe.
+pub fn complete(input: [u8], mut out: std.bytes.Bytes) {
+    let day = federapp.wire.at(input, 0)
+    let streak = federapp.wire.truthy(federapp.wire.at(input, 1), 0.0)
+    federapp.wire.put(mut out, if day == 0.0 { streak } else if day == 1.0 { streak + 1.0 } else { 1.0 })
+    for i in 0..4 { federapp.wire.put(mut out, sum(input, i)) }
+    federapp.wire.put(mut out, level(sum(input, 0)))
+}
+priv fn sum(input: [u8], i: u64) -> f64 {
+    federapp.wire.truthy(federapp.wire.at(input, 2 + i * 2), 0.0) + federapp.wire.truthy(federapp.wire.at(input, 3 + i * 2), 0.0)
+}
+
+/// Fisher-Yates: Laenge, gewuenschte Anzahl, `n - 1` Zufallszahlen -> gewaehlte Positionen.
+pub fn pick(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    let n = federapp.wire.index(input, 0, 0)
+    if n > 0 && federapp.wire.count(input) < n + 1 { return false }
+    let order: Vec<u64> = []
+    for i in 0..n { order.push(i) }
+    for step in 0..n {
+        let i = n - 1 - step
+        if i == 0 { break }
+        let j = std.f64.floor(federapp.wire.at(input, 2 + step) * (i + 1).to_f64())
+        if !(j >= 0.0 && j <= i.to_f64()) { return false }
+        let k = j.to_u64()
+        let kept = order[i]
+        order[i] = order[k]
+        order[k] = kept
+    }
+    for i in 0..std.num.min(n, federapp.wire.index(input, 1, 0)) { federapp.wire.put_index(mut out, order[i]) }
+    true
+}
+
+test "Stufen" {
+    assert level(0.0) == 1.0 && level(100.0) == 2.0 && level(399.0) == 2.0 && level(std.f64.NAN) == 1.0 && level(1e9) == 60.0
+    assert title(1.0) == "Starter" && title(60.0) == "Legende"
+}

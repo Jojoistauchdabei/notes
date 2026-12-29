@@ -1,0 +1,180 @@
+/// Datum, Zeitzone und Aufbereitung der Stunden.
+namespace federwerk.webuntis
+
+const MAX_LESSONS: u64 = 2000
+pub const MAX_RANGE_DAYS: i64 = 14
+
+priv fn all_digits(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    !s.is_empty()
+}
+
+/// Tage seit 1970 fuer ein gueltiges `JJJJ-MM-TT`.
+pub fn day_number(s: str) -> Option<i64> {
+    if s.len() != 10 || s.byte(4) != '-' || s.byte(7) != '-' { return .None }
+    let digits = s.replace("-", "")
+    if digits.len() != 8 || !all_digits(digits) { return .None }
+    let ymd = std.num.parse_i64(digits) ?? return .None
+    let (y, m, d) = (ymd / 10_000, ymd / 100 % 100, ymd % 100)
+    if m < 1 || m > 12 || d < 1 { return .None }
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    let longest: i64 = if m == 2 { if leap { 29 } else { 28 } } else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+    if d > longest { return .None }
+    .Some(civil_day(y, m, d))
+}
+
+/// Gregorianisch, ab Jahr 0.
+priv fn civil_day(year: i64, m: i64, d: i64) -> i64 {
+    // Um 400 Jahre verschoben, damit die Division nie negativ wird.
+    let y = year + 400 - (if m <= 2 { 1 } else { 0 })
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    y * 365 + y / 4 - y / 100 + y / 400 + doy - 719_468 - 146_097
+}
+
+/// `JJJJMMTT` oder `JJJJ-MM-TT`; leer, wenn ungueltig.
+pub fn lesson_date(raw: str) -> str {
+    let s = if raw.len() == 8 && all_digits(raw) { "${raw[0..4]}-${raw[4..6]}-${raw[6..8]}" } else { raw.clone() }
+    if day_number(s) is .Some(_) { s } else { "" }
+}
+
+/// Minuten seit Mitternacht fuer `HMM`-Angaben wie `800` oder `1345`.
+priv fn lesson_minute(raw: str) -> Option<u64> {
+    if raw.len() > 4 || !all_digits(raw) { return .None }
+    let t = std.num.parse_u64(raw) ?? return .None
+    if t / 100 > 23 || t % 100 > 59 { return .None }
+    .Some(t / 100 * 60 + t % 100)
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub struct Lesson {
+    pub date: str, pub start: str, pub end: str, pub start_minute: u64, pub end_minute: u64, pub id: str, pub subject: str,
+    pub teachers: str, pub rooms: str, pub classes: str, pub group: str, pub note: str, pub code: str,
+}
+
+/// Stunden aus der WebUntis-Antwort zwischen `from` und `to`, sortiert.
+pub fn lessons(raw: std.json.Value, from: str, to: str) -> Vec<Lesson> {
+    let out: Vec<Lesson> = []
+    for i in 0..raw.len() {
+        if out.len() >= MAX_LESSONS { break }
+        let v = raw.at_view(i) ?? break
+        if !v.is_object() { continue }
+        let date = lesson_date(trimmed(v, "date"))
+        if date.is_empty() || date < from || date > to { continue }
+        let (a, b) = (lesson_minute(trimmed(v, "startTime")) ?? continue, lesson_minute(trimmed(v, "endTime")) ?? continue)
+        let (sh, sm, eh, em) = (two(a / 60), two(a % 60), two(b / 60), two(b % 60))
+        let subject = clean_text(v, "su", 300)
+        let note = clean_text(v, "substText", 400)
+        let info = clean_text(v, "info", 400)
+        if !info.is_empty() && info != note {
+            if !note.is_empty() { note.push(" · ") }
+            note.push(info)
+        }
+        let id = federwerk.web.slice16(trimmed(v, "id"), 80)
+        out.push(Lesson {
+            id: if id.is_empty() { "$date-$sh$sm-$eh$em-${out.len()}" } else { id },
+            date, start: "$sh:$sm", end: "$eh:$em", start_minute: a, end_minute: b,
+            subject: if subject.is_empty() { "Unterricht" } else { subject },
+            teachers: clean_text(v, "te", 300), rooms: clean_text(v, "ro", 300), classes: clean_text(v, "kl", 300),
+            group: clean_text(v, "sg", 300), note: federwerk.web.slice16(note, 600), code: std.text.lower(clean_text(v, "code", 40)),
+        })
+    }
+    out.sort_by { x, y =>
+        let c = x.date.cmp(y.date)
+        let c = if c is .Equal { x.start_minute.cmp(y.start_minute) } else { c }
+        let c = if c is .Equal { x.end_minute.cmp(y.end_minute) } else { c }
+        if c is .Equal { locale_cmp(federwerk.web.slice16(x.subject, 200), federwerk.web.slice16(y.subject, 200)) } else { c }
+    }
+    out
+}
+
+priv fn put(mut b: std.bytes.Bytes, key: str, value: str) {
+    b.push_str(",\"$key\":")
+    std.json.push_str(mut b, value)
+}
+
+/// Fertiges JSON-Feld fuer Cache und Antwort.
+pub fn lessons_json(items: Vec<Lesson>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("[")
+    for l in items {
+        if b.len() > 1 { b.push_str(",") }
+        b.push_str("{\"uid\":")
+        std.json.push_str(mut b, "${l.date}|${l.start}|${l.end}|${l.id}|${l.subject}")
+        put(mut b, "id", l.id)
+        put(mut b, "date", l.date)
+        put(mut b, "start", l.start)
+        put(mut b, "end", l.end)
+        b.push_str(",\"startMinute\":${l.start_minute},\"endMinute\":${l.end_minute}")
+        put(mut b, "subject", federwerk.web.slice16(l.subject, 200))
+        put(mut b, "teachers", l.teachers)
+        put(mut b, "rooms", l.rooms)
+        put(mut b, "classes", l.classes)
+        put(mut b, "studentGroup", l.group)
+        put(mut b, "note", l.note)
+        put(mut b, "code", l.code)
+        b.push_str(",\"cancelled\":${l.code.contains("cancel")},\"irregular\":${l.code.contains("irregular")}}")
+    }
+    b.push_str("]")
+    b.to_str() ?? "[]"
+}
+
+// Zeitzone
+
+/// Letzter Sonntag eines Monats mit 31 Tagen, 01:00 UTC, in Sekunden.
+priv fn last_sunday(year: i64, month: i64) -> i64 {
+    let last = civil_day(year, month, 31)
+    // 1970-01-01 war ein Donnerstag.
+    (last - (last + 4) % 7) * 86_400 + 3600
+}
+
+/// Mitteleuropaeische Zeit nach der seit 1996 geltenden EU-Regel. Fest eingebaut, weil ein
+/// minimaler Container kein `/usr/share/zoneinfo` haben muss.
+priv fn berlin_offset(unix: i64) -> i64 {
+    let year = std.time.utc(std.time.Timestamp { ns: unix * 1_000_000_000 }).date.year.to_i64()
+    if unix >= last_sunday(year, 3) && unix < last_sunday(year, 10) { 7200 } else { 3600 }
+}
+
+/// Heutiges Datum in `zone`.
+pub fn date_in_zone(now_ms: i64, zone: str) -> str needs { std.sys.Fs } fails { federwerk.web.HttpError } {
+    let unix = now_ms / 1000
+    let offset = if std.text.eq_ignore_ascii_case(zone, "Europe/Berlin") { berlin_offset(unix) } else if std.text.eq_ignore_ascii_case(zone, "UTC") { 0 } else {
+        let tz = time.load_system(zone) catch { _ => fail federwerk.web.err(500, "Invalid time zone specified: $zone") }
+        tz.offset_at(unix).offset_secs.to_i64()
+    }
+    std.time.format_date(std.time.at_offset(std.time.Timestamp { ns: unix * 1_000_000_000 }, offset).date)
+}
+
+test "Datum, Uhrzeit und Schaltjahre" {
+    assert lesson_date("20260105") == "2026-01-05" && lesson_date("2024-02-29") == "2024-02-29"
+    for bad in ["2026-02-29", "2026-1-5", "20261301", "", "2026-00-10", "2026/01/05", "1900-02-29", "2026-01-32", "äääää"] { assert lesson_date(bad) == "" }
+    assert day_number("1970-01-01") is .Some(0) && day_number("2026-01-19") is .Some(20472) && day_number("0000-01-01") is .Some(-719528)
+    assert lesson_minute("800") is .Some(480) && lesson_minute("0") is .Some(0) && lesson_minute("2400") is .None && lesson_minute("1260") is .None && lesson_minute("08:00") is .None
+}
+
+test "Berlin mit Sommerzeit" {
+    provide { std.sys.Host } {
+        // Wechsel laut Intl.DateTimeFormat (Node): Sekunden der Umstellung in UTC.
+        let shifts: Vec<(i64, i64)> = [(1774746000, 7200), (1792890000, 3600), (1806195600, 7200), (1824944400, 3600), (1711846800, 7200), (1729990800, 3600)]
+        for t in shifts {
+            assert berlin_offset(t.0) == t.1 && berlin_offset(t.0 - 1) == 10_800 - t.1
+        }
+        // 22:30 UTC ist im Sommer schon der naechste Tag, im Winter erst ab 23:00.
+        assert date_in_zone(1782858600000, "Europe/Berlin")? == "2026-07-01"
+        assert date_in_zone(1767220200000, "Europe/Berlin")? == "2025-12-31"
+        assert date_in_zone(1767222000000, "Europe/Berlin")? == "2026-01-01" && date_in_zone(1767222000000, "UTC")? == "2025-12-31"
+        assert (try date_in_zone(0, "../../etc/passwd")) is .Err(_)
+    }
+}
+
+test "Stunden aufbereiten" {
+    let raw = std.json.Value.parse(r#"[
+        {"date":20260105,"startTime":1300,"endTime":1500,"su":"Physik","code":"CANCELLED","id":7},
+        {"date":"20260105","startTime":"900","endTime":1030,"su":[{"name":"M","longname":"Mathe"}],"te":[{"name":"Mü"},{"name":"X"}],"substText":"A","info":"B"},
+        {"date":20260107,"startTime":900,"endTime":1000}, {"date":20260105,"startTime":2500,"endTime":2600}, null, 5, []
+    ]"#)?
+    let l = lessons(raw, "2026-01-05", "2026-01-06")
+    assert l.len() == 2 && l[0].subject == "Mathe" && l[0].teachers == "Mü, X" && l[0].note == "A · B" && l[0].id == "2026-01-05-0900-1030-1"
+    let j = std.json.Value.parse(lessons_json(l))?
+    assert j.at_view(1) is .Some(x) && federwerk.web.truthy(x, "cancelled") && federwerk.web.text(x, "uid") == "2026-01-05|13:00|15:00|7|Physik"
+}

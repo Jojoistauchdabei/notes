@@ -1,0 +1,503 @@
+/// Dokumente und Ordner, Verhalten wie `server/docs.js`.
+///
+/// Dokumente sind bis 64 MB gross. Der Inhalt liegt deshalb nie als eigener Text im
+/// Speicher: beim Speichern wird er im Empfangspuffer entschluesselt und von dort
+/// gebunden, beim Lesen stueckweise aus SQLite in den Antwortpuffer geschrieben.
+namespace federwerk.docs
+
+const MAX_CONTENT: u64 = 67_108_864
+const META: str = "rowid, id, title, folder_id, created_at, updated_at, deleted_at"
+
+priv fn bad_id() -> federwerk.web.HttpError { federwerk.web.err(400, "Ungültige ID.") }
+
+/// Wie `/^[A-Za-z0-9_.:-]{1,64}$/`.
+pub fn check_id(id: str) fails { federwerk.web.HttpError } {
+    if id.is_empty() || id.len() > 64 { fail bad_id() }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '_' || c == '.' || c == ':' || c == '-') { fail bad_id() }
+    }
+}
+
+priv fn handle(user: str) -> federwerk.db.Handle needs { federwerk.db.Db } fails { federwerk.web.HttpError } {
+    federwerk.db.Db.docs(user) catch { e => fail federwerk.web.sql(e) }
+}
+priv fn all(h: federwerk.db.Handle, sql: str, params: Vec<federwerk.db.Val>) -> Vec<federwerk.db.Row>
+    needs { federwerk.native.Sys } fails { federwerk.web.HttpError }
+{
+    h.all(sql, params) catch { e => fail federwerk.web.sql(e) }
+}
+priv fn one(h: federwerk.db.Handle, sql: str, params: Vec<federwerk.db.Val>) -> Option<federwerk.db.Row>
+    needs { federwerk.native.Sys } fails { federwerk.web.HttpError }
+{
+    h.one(sql, params) catch { e => fail federwerk.web.sql(e) }
+}
+
+// Ausgabe
+
+priv fn push_field(mut out: std.bytes.Bytes, name: str, v: str) {
+    out.push_str(name)
+    std.json.push_str(mut out, v)
+}
+priv fn push_or_null(mut out: std.bytes.Bytes, name: str, v: str) {
+    out.push_str(name)
+    if v.is_empty() { out.push_str("null") } else { std.json.push_str(mut out, v) }
+}
+priv fn push_times(mut out: std.bytes.Bytes, r: federwerk.db.Row, at: u64) {
+    out.push_str(",\"createdAt\":")
+    out.push_i64(r.int(at))
+    out.push_str(",\"updatedAt\":")
+    out.push_i64(r.int(at + 1))
+    out.push_str(",\"deletedAt\":")
+    if r.int(at + 2) == 0 { out.push_str("null") } else { out.push_i64(r.int(at + 2)) }
+}
+
+/// Eine Zeile aus `META` als JSON, mit oder ohne Inhalt.
+priv fn push_doc(h: federwerk.db.Handle, r: federwerk.db.Row, content: bool, mut out: std.bytes.Bytes)
+    needs { federwerk.native.Sys } fails { federwerk.web.HttpError }
+{
+    push_field(mut out, "{\"id\":", r.text(1))
+    push_field(mut out, ",\"title\":", r.text(2))
+    push_or_null(mut out, ",\"folderId\":", r.text(3))
+    push_times(mut out, r, 4)
+    if content {
+        out.push_str(",\"content\":")
+        h.push_json_text("docs", "content", r.int(0), mut out) catch { e => fail federwerk.web.sql(e) }
+    }
+    out.push_byte('}')
+}
+
+/// Eine Ordnerzeile (id, name, parent_id, created_at, updated_at, deleted_at) als JSON.
+priv fn push_folder(r: federwerk.db.Row, mut out: std.bytes.Bytes) {
+    push_field(mut out, "{\"id\":", r.text(0))
+    push_field(mut out, ",\"name\":", r.text(1))
+    push_or_null(mut out, ",\"parentId\":", r.text(2))
+    push_times(mut out, r, 3)
+    out.push_byte('}')
+}
+
+/// `{"doc":...}`; ein unbekanntes Dokument ergibt `null`.
+pub fn get(user: str, id: str) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    check_id(id)?
+    let h = handle(user)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"doc\":")
+    federwerk.db.atomic() {
+        match one(h, "SELECT $META FROM docs WHERE id = ?", [.Text(id.clone())])? {
+            .Some(r) => push_doc(h, r, true, mut out)?,
+            .None => out.push_str("null"),
+        }
+    }?
+    out.push_byte('}')
+    out
+}
+
+pub struct PageQuery { pub since: str = "", pub limit: str = "", pub after: str = "", pub metadata: bool = false }
+
+/// Dokumente seit einem Zeitpunkt, seitenweise nach `id`; passt alles in eine Antwort, ist sie
+/// nach Aktualitaet sortiert und `next` ist `null`.
+pub fn page(user: str, q: PageQuery) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    let h = handle(user)?
+    let from: f64 = federwerk.web.parse_number(q.since) ?? 0.0
+    if !std.f64.is_finite(from) { from = 0.0 }
+    let limit: f64 = federwerk.web.parse_number(q.limit) ?? 0.0
+    limit = if std.f64.is_nan(limit) { 0.0 } else { std.f64.floor(limit) }
+    if limit == 0.0 { limit = 200.0 }
+    let lim: i64 = if limit < 1.0 { 1 } else if limit > 1000.0 { 1000 } else { limit.to_i64() }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"items\":[")
+    // Kein Schreiber dazwischen: Seite, Inhalte und Cursor gehoeren zum selben Stand.
+    federwerk.db.atomic() {
+        if q.after.is_empty() {
+            let n = match one(h, "SELECT count(*) FROM docs WHERE updated_at > ?", [.Real(from)])? { .Some(r) => r.int(0), .None => 0 }
+            if n <= lim {
+                push_docs(h, all(h, "SELECT $META FROM docs WHERE updated_at > ? ORDER BY updated_at ASC, id ASC", [.Real(from)])?, !q.metadata, mut out)?
+                out.push_str("],\"next\":null}")
+                return
+            }
+        }
+        let start: str = ""
+        if !q.after.is_empty() {
+            start = std.text.from_utf8(std.enc.base64_decode_vec_with(q.after, .UrlNoPad, .Lenient) catch { _ => fail bad_id() }) catch { _ => fail bad_id() }
+            check_id(start)?
+        }
+        let rows = all(h, "SELECT $META FROM docs WHERE updated_at > ? AND id > ? ORDER BY id ASC LIMIT ?", [.Real(from), .Text(start), .Int(lim)])?
+        push_docs(h, rows, !q.metadata, mut out)?
+        out.push_str("],\"next\":")
+        let last: str = if rows.is_empty() { "" } else { rows[rows.len() - 1].text(1) }
+        let more = !last.is_empty() && one(h, "SELECT 1 FROM docs WHERE updated_at > ? AND id > ? LIMIT 1", [.Real(from), .Text(last.clone())])? is .Some(_)
+        push_or_null(mut out, "", if more { federwerk.auth.base64url(last) } else { "" })
+        out.push_byte('}')
+    }?
+    out
+}
+
+priv fn push_docs(h: federwerk.db.Handle, rows: Vec<federwerk.db.Row>, content: bool, mut out: std.bytes.Bytes)
+    needs { federwerk.native.Sys } fails { federwerk.web.HttpError }
+{
+    for i in 0..rows.len() {
+        if i > 0 { out.push_byte(',') }
+        push_doc(h, rows[i], content, mut out)?
+    }
+}
+
+// Schreiben
+
+/// Die kleinen Felder einer Anfrage als Objekt, Zahlen in JavaScript-Schreibweise.
+priv fn small(src: [u8], names: Vec<str>, spans: Vec<federwerk.scan.Span>) -> std.json.Value fails { federwerk.web.HttpError } {
+    let o = std.json.object()
+    for i in 0..names.len() {
+        if spans[i].found() { o.push(names[i], federwerk.scan.value(src, spans[i]) catch { _ => fail bad_json() }) }
+    }
+    o.finish()
+}
+priv fn bad_json() -> federwerk.web.HttpError { federwerk.web.err(400, "Ungültiges JSON.") }
+
+/// `String(v || '').slice(0, max)`, wie SQLite es speichert: ein halbes Zeichenpaar am
+/// Ende wird zum Ersatzzeichen.
+priv fn cut(v: std.json.Value, key: str, max: u64) -> str {
+    let full = federwerk.scan.text(v, key)
+    let out = federwerk.web.slice16(full, max)
+    if out.len() < full.len() && federwerk.web.len16(out) < max { out.push("\u{fffd}") }
+    out
+}
+
+/// `folderId`/`parentId`: leer wird NULL, sonst muss es eine gueltige ID sein.
+priv fn parent(v: std.json.Value, key: str) -> federwerk.db.Val fails { federwerk.web.HttpError } {
+    if !federwerk.web.truthy(v, key) { return .Null }
+    let id = federwerk.scan.text(v, key)
+    check_id(id)?
+    .Text(id)
+}
+
+/// `Number(v) || fallback`.
+priv fn num_or(v: std.json.Value, key: str, fallback: f64) -> f64 {
+    match federwerk.web.number(v, key) { .Some(x) if x != 0.0 && !std.f64.is_nan(x) => x, _ => fallback }
+}
+
+/// Grabstein-Zeit oder NULL.
+priv fn deleted(v: std.json.Value, now: f64) -> federwerk.db.Val {
+    if federwerk.web.truthy(v, "deletedAt") { .Real(num_or(v, "deletedAt", now)) } else { .Null }
+}
+
+/// Aelter als der gespeicherte Stand (nur mit eigenem Zeitstempel)?
+priv fn stale(v: std.json.Value, stored: i64) -> bool {
+    if !federwerk.web.truthy(v, "updatedAt") { return false }
+    match federwerk.web.number(v, "updatedAt") { .Some(x) => x < stored.to_f64(), .None => false }
+}
+
+/// Ist der gespeicherte Stand genau das, was der Client schreiben will?
+priv fn identical(h: federwerk.db.Handle, r: federwerk.db.Row, v: std.json.Value, content: [u8]) -> bool
+    needs { federwerk.native.Sys } fails { federwerk.db.SqlError }
+{
+    if federwerk.web.truthy(v, "deletedAt") != (r.int(6) != 0) { return false }
+    if !(v.get_view("title") is .Some(.Str { value }) && value == r.text(2)) { return false }
+    if federwerk.web.truthy(v, "folderId") {
+        if !(v.get_view("folderId") is .Some(.Str { value }) && value == r.text(3)) { return false }
+    } else if !r.text(3).is_empty() { return false }
+    h.text_equals("docs", "content", r.int(0), content)?
+}
+
+/// Schreibt das Dokument oder laesst den gespeicherten Stand stehen. Innerhalb von `atomic`.
+priv fn store(h: federwerk.db.Handle, id: str, v: std.json.Value, content: [u8])
+    needs { federwerk.native.Sys, std.sys.Clock } fails { federwerk.db.SqlError, federwerk.web.HttpError }
+{
+    let now = num_or(v, "updatedAt", federwerk.web.now_ms().to_f64())
+    let prev = h.one("SELECT $META FROM docs WHERE id = ?", [.Text(id.clone())])?
+    let (known, created, stored): (bool, i64, i64) = match prev { .Some(r) => (true, r.int(4), r.int(5)), .None => (false, 0, 0) }
+
+    if v.get_view("expectedUpdatedAt") is .Some(expected) {
+        // Ein identischer Retry ist bereits gespeichert.
+        if prev is .Some(r) { if identical(h, r, v, content)? { return } }
+        let same = expected is .Number { .. } && expected.as_f64() == .Some(stored.to_f64())
+        if !same { fail federwerk.web.err(409, "Dokument wurde parallel geändert. Erneut synchronisieren.") }
+        now = std.num.max(now, stored.to_f64() + 1.0)
+    } else if known && stale(v, stored) {
+        // Last-Write-Wins vollstaendig oder gar nicht: nie neue Zeit mit altem Inhalt.
+        return
+    }
+
+    let created_at: federwerk.db.Val = if known { .Int(created) } else { .Real(now) }
+    let params: Vec<federwerk.db.Val> = [.Text(id.clone()), .Text(cut(v, "title", 500)), parent(v, "folderId")?, created_at, .Real(now), deleted(v, now)]
+    let refs = federwerk.files.hashes(content)
+    // Dokument und Referenzindex gemeinsam oder gar nicht, sonst haelt der GC benutzte
+    // Bilder nach einem halben Schreiben fuer verwaist.
+    h.tx() {
+        h.exec_big("""
+            INSERT INTO docs (id, title, folder_id, created_at, updated_at, deleted_at, content)
+            VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+              title      = excluded.title,
+              folder_id  = excluded.folder_id,
+              content    = excluded.content,
+              updated_at = excluded.updated_at,
+              deleted_at = excluded.deleted_at
+            """, params, content)?
+        if known || !refs.is_empty() { federwerk.files.set_refs(h, id, refs)? }
+    }?
+}
+
+/// Speichert das Dokument, dessen JSON in `raw[from..to]` steht, und liefert `{"doc":...}`.
+/// `raw` dient als Arbeitspuffer und ist danach unbrauchbar.
+pub fn upsert(user: str, mut raw: std.bytes.Bytes, from: u64, to: u64, gate: str = "") -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let names: Vec<str> = ["id", "title", "folderId", "updatedAt", "expectedUpdatedAt", "deletedAt", "content"]
+    let spans = federwerk.scan.fields(raw.view_range(from, to), names) catch { _ => fail bad_json() }
+    let big = spans[6]
+    spans.truncate(6)
+    names.truncate(6)
+    let v = small(raw.view_range(from, to), names, spans)?
+    let id = federwerk.scan.text(v, "id")
+    check_id(id)?
+
+    let other = std.bytes.Bytes.new()
+    let (at, end): (u64, u64) = (0, 0)
+    let inside = big.found() && raw.byte(from + big.at) == '"'
+    if inside {
+        at = from + big.at + 1
+        end = at + federwerk.scan.unescape(mut raw.slice_mut(at, from + big.end - 1))
+    } else if big.found() {
+        // Kein Text: `String(content || '')`.
+        let o = small(raw.view_range(from, to), ["content"], [big])?
+        other.push_str(federwerk.scan.text(o, "content"))
+    }
+    let content: [u8] = if inside { raw.view_range(at, end) } else { other.view_of() }
+    if content.len() > MAX_CONTENT { fail federwerk.web.err(413, "Dokument zu gross (max. $MAX_CONTENT Bytes).") }
+
+    let h = handle(user)?
+    federwerk.db.atomic() {
+        // Das Einlesen grosser Koerper dauert; eine Abmeldung in dieser Zeit muss gelten.
+        if !gate.is_empty() {
+            let still = federwerk.auth.resolve(gate)? ?? fail federwerk.web.err(401, "Nicht angemeldet.")
+            if still.id != user { fail federwerk.web.err(401, "Nicht angemeldet.") }
+        }
+        try { store(h, id, v, content)? } catch {
+            federwerk.db.SqlError { message } => fail federwerk.web.err(500, message),
+            _ => ?,
+        }
+        get(user, id)?
+    }?
+}
+
+/// Grabstein setzen; auch fuer unbekannte IDs, sonst braechte sie ein anderes Geraet zurueck.
+pub fn remove(user: str, id: str) -> std.json.Value
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    bury(user, id, "docs")?
+}
+pub fn remove_folder(user: str, id: str) -> std.json.Value
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    bury(user, id, "folders")?
+}
+
+priv fn bury(user: str, id: str, table: str) -> std.json.Value
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    check_id(id)?
+    let h = handle(user)?
+    let now = federwerk.web.now_ms()
+    federwerk.db.atomic() {
+        try {
+            h.tx() {
+                let _ = h.exec("INSERT INTO $table (id, created_at, updated_at, deleted_at) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at, updated_at = excluded.updated_at",
+                    [.Text(id.clone()), .Int(now), .Int(now), .Int(now)])?
+                if table == "docs" { let _ = h.exec("DELETE FROM file_refs WHERE doc_id = ?", [.Text(id.clone())])? }
+            }?
+        } catch { e => fail federwerk.web.sql(e) }
+    }?
+    federwerk.web.obj([("id", federwerk.web.s(id)), ("deletedAt", federwerk.web.n(now))])
+}
+
+pub fn upsert_folder(user: str, src: [u8]) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let names: Vec<str> = ["id", "name", "parentId", "updatedAt", "deletedAt"]
+    let v = small(src, names, federwerk.scan.fields(src, names) catch { _ => fail bad_json() })?
+    let id = federwerk.scan.text(v, "id")
+    check_id(id)?
+    let h = handle(user)?
+    let now = num_or(v, "updatedAt", federwerk.web.now_ms().to_f64())
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"folder\":")
+    federwerk.db.atomic() {
+        let created: federwerk.db.Val = .Real(now)
+        if one(h, "SELECT created_at, updated_at FROM folders WHERE id = ?", [.Text(id.clone())])? is .Some(prev) {
+            if stale(v, prev.int(1)) {
+                // Node antwortet hier nur mit den Zeiten des gespeicherten Ordners.
+                out.push_str("{\"name\":\"\",\"parentId\":null,\"createdAt\":${prev.int(0)},\"updatedAt\":${prev.int(1)},\"deletedAt\":null}")
+                return
+            }
+            created = .Int(prev.int(0))
+        }
+        let _ = one(h, """
+            INSERT INTO folders (id, name, parent_id, created_at, updated_at, deleted_at)
+            VALUES (?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+              name       = excluded.name,
+              parent_id  = excluded.parent_id,
+              updated_at = excluded.updated_at,
+              deleted_at = excluded.deleted_at
+            """, [.Text(id.clone()), .Text(cut(v, "name", 300)), parent(v, "parentId")?, created, .Real(now), deleted(v, now)])?
+        if one(h, "SELECT id, name, parent_id, created_at, updated_at, deleted_at FROM folders WHERE id = ?", [.Text(id.clone())])? is .Some(r) { push_folder(r, mut out) }
+    }?
+    out.push_byte('}')
+    out
+}
+
+pub fn all_folders(user: str) -> std.bytes.Bytes needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let rows = all(handle(user)?, "SELECT id, name, parent_id, created_at, updated_at, deleted_at FROM folders ORDER BY updated_at ASC, id ASC", [])?
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"items\":[")
+    for i in 0..rows.len() {
+        if i > 0 { out.push_byte(',') }
+        push_folder(rows[i], mut out)
+    }
+    out.push_str("]}")
+    out
+}
+
+// Routen
+
+/// `/api/<name>/<segment>` ohne weiteren Schraegstrich.
+pub fn segment(path: str, prefix: str) -> Option<str> {
+    if !path.starts_with(prefix) || path.len() == prefix.len() { return .None }
+    let rest = path[prefix.len()..path.len()].clone()
+    if rest.contains("/") { .None } else { .Some(rest) }
+}
+
+priv fn reply(move body: std.bytes.Bytes) -> Option<federwerk.router.Answer> { .Some(.Reply(federwerk.web.Reply { body })) }
+
+/// Einzige Stelle, die andere Geraete benachrichtigt.
+priv fn announce(req: http.Request, user: federwerk.auth.User, channel: str) needs { federwerk.native.Sys, federwerk.events.Live } {
+    federwerk.events.Live.notify_from(user.id, channel, federwerk.auth.sender(req))
+}
+
+priv fn too_large(req: http.Request) fails { federwerk.web.HttpError } {
+    if req.body_bytes().len() > 67_108_864 { fail federwerk.web.err(413, "Payload zu gross.") }
+}
+
+/// Lage des Koerpers im Empfangspuffer; ein leerer Koerper gilt als `{}`.
+priv fn save(user: str, mut req: http.Request) -> std.bytes.Bytes
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let gate = federwerk.auth.session_token(req)
+    let len = req.body_bytes().len()
+    if len == 0 { fail bad_id() }
+    if federwerk.scan.repaired(req.body_bytes()) is .Some(fixed) {
+        let copy = fixed.clone()
+        let n = copy.len()
+        return upsert(user, mut copy, 0, n, gate)?
+    }
+    let from = req.body_span.off.to_u64()
+    upsert(user, mut req.rx, from, from + len, gate)?
+}
+
+/// `/api/docs*` und `/api/folders*`. `mut`, weil der Dokumentinhalt im Empfangspuffer
+/// entschluesselt wird; Pfad und Kopfzeilen bleiben gueltig, der Koerper nicht.
+pub fn route(mut req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    if path == "/api/docs" && method == "GET" {
+        return reply(page(user.id, PageQuery {
+            since: federwerk.web.query(req, "since") ?? "",
+            limit: federwerk.web.query(req, "limit") ?? "",
+            after: federwerk.web.query(req, "after") ?? "",
+            metadata: (federwerk.web.query(req, "metadata") ?? "") == "1",
+        })?)
+    }
+    if path == "/api/docs" && method == "PUT" {
+        too_large(req)?
+        let body = save(user.id, mut req)?
+        announce(req, user, "docs")
+        return reply(move body)
+    }
+    if segment(path, "/api/docs/") is .Some(id) {
+        if method == "GET" { return reply(get(user.id, id)?) }
+        if method == "DELETE" {
+            let v = remove(user.id, id)?
+            announce(req, user, "docs")
+            return .Some(.Reply(federwerk.web.json(200, v)))
+        }
+    }
+    if path == "/api/folders" && method == "GET" { return reply(all_folders(user.id)?) }
+    if path == "/api/folders" && method == "PUT" {
+        too_large(req)?
+        let raw = req.body_bytes()
+        if raw.len() == 0 { fail bad_id() }
+        let body = match federwerk.scan.repaired(raw) {
+            .Some(fixed) => upsert_folder(user.id, fixed.view_of())?,
+            .None => upsert_folder(user.id, raw)?,
+        }
+        announce(req, user, "folders")
+        return reply(move body)
+    }
+    if method == "DELETE" {
+        if segment(path, "/api/folders/") is .Some(id) {
+            let v = remove_folder(user.id, id)?
+            announce(req, user, "folders")
+            return .Some(.Reply(federwerk.web.json(200, v)))
+        }
+    }
+    .None
+}
+
+priv fn put_text(user: str, json: str) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let raw = std.bytes.Bytes.from_vec(std.bytes.of_str(json))
+    let n = raw.len()
+    upsert(user, mut raw, 0, n)?.to_str() ?? ""
+}
+
+test "Konflikt, Retry, LWW, Grabstein und Seiten" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwdocs")?
+        defer tmp.close_quiet()
+        provide { federwerk.db.Db.Live(tmp.path()) } {
+            let first = put_text("u", r#"{"id":"a","title":"T","content":"x\"\u00e4","updatedAt":100,"expectedUpdatedAt":0}"#)?
+            assert first == r#"{"doc":{"id":"a","title":"T","folderId":null,"createdAt":100,"updatedAt":100,"deletedAt":null,"content":"x\"ä"}}"#
+            assert put_text("u", r#"{"id":"a","title":"T","content":"x\"ä","updatedAt":999,"expectedUpdatedAt":0}"#)? == first
+            match (try put_text("u", r#"{"id":"a","title":"T","content":"y","expectedUpdatedAt":0}"#)) {
+                .Err(e) => assert e.status == 409,
+                .Ok(_) => assert false,
+            }
+            assert put_text("u", r#"{"id":"a","title":"alt","content":"y","updatedAt":99}"#)? == first
+            assert get("u", "a")?.to_str()? == first
+            let _ = remove("u", "b")?
+            assert get("u", "b")?.to_str()?.contains("\"content\":\"\"")
+            let p = page("u", PageQuery { limit: "1", metadata: true })?.to_str()?
+            assert p.contains("\"id\":\"a\"") && p.ends_with("\"next\":\"YQ\"}")
+            let q = page("u", PageQuery { limit: "1", after: "YQ" })?.to_str()?
+            assert q.contains("\"id\":\"b\"") && q.ends_with("\"next\":null}")
+            federwerk.db.Db.close_all()
+        }
+    }
+}
+
+test "Dokument und Referenzen: gemeinsam oder gar nicht" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwtx")?
+        defer tmp.close_quiet()
+        provide { federwerk.db.Db.Live(tmp.path()) } {
+            let a = std.text.repeat("a", 64)
+            let b = std.text.repeat("b", 64)
+            let before = put_text("u", "{\"id\":\"d\",\"content\":\"awfile:$a\",\"updatedAt\":100}")?
+            let h = federwerk.db.Db.docs("u")?
+            h.script("CREATE TRIGGER kaputt BEFORE INSERT ON file_refs WHEN NEW.sha256 = '$b' BEGIN SELECT RAISE(ABORT, 'Index kaputt'); END")?
+            let next = "{\"id\":\"d\",\"content\":\"awfile:$a awfile:$b\",\"updatedAt\":200,\"expectedUpdatedAt\":100}"
+            assert (try put_text("u", next)) is .Err(_)
+            assert get("u", "d")?.to_str()? == before
+            assert h.all("SELECT sha256 FROM file_refs WHERE doc_id = 'd'", [])?.len() == 1
+            h.script("DROP TRIGGER kaputt")?
+            let _ = put_text("u", next)?
+            assert h.all("SELECT sha256 FROM file_refs WHERE doc_id = 'd'", [])?.len() == 2
+            federwerk.db.Db.close_all()
+        }
+    }
+}

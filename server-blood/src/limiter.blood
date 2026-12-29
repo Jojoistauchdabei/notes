@@ -1,0 +1,85 @@
+/// Fehlversuchs-Sperre, Verhalten wie `server/ratelimit.js`.
+namespace federwerk.limiter
+
+@derive(Copy)
+pub struct Options { limit: i64 = 5, base_ms: i64 = 60_000, max_ms: i64 = 900_000, max_entries: u64 = 10_000, idle_ms: i64 = 1_800_000 }
+
+@derive(Copy)
+struct Entry { count: i64 = 0, blocked_until: i64 = 0, penalties: i64 = 0, last_seen: i64 = 0 }
+
+/// Schluessel stammen von aussen (E-Mail, IP), deshalb die geseedete Map.
+pub struct Limiter { priv opts: Options, priv entries: std.SecureMap<str, Entry> }
+
+pub fn Limiter.new(opts: Options) -> Limiter needs { std.sys.Random } fails { std.sys.IoError } {
+    Limiter { opts, entries: std.SecureMap.new<str, Entry>()? }
+}
+
+pub fn Limiter.new_locked(opts: Options) -> std.sync.Mutex<Limiter> needs { std.sys.Random } fails { std.sys.IoError } {
+    std.sync.Mutex.new<Limiter>(Limiter.new(opts)?)
+}
+pub fn Limiter.drop_locked(move m: std.sync.Mutex<Limiter>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+/// Verbleibende Sperrzeit in ms, 0 = frei. Zaehlt nicht.
+pub fn Limiter.blocked_ms(mut l: Limiter, key: str, now: i64) -> i64 {
+    let e = l.entries.get_cloned(key) ?? return 0
+    e.last_seen = now
+    l.entries.insert(key.clone(), e)
+    if e.blocked_until > now { e.blocked_until - now } else { 0 }
+}
+
+pub fn Limiter.fail(mut l: Limiter, key: str, now: i64) {
+    let e = l.entries.get_cloned(key) ?? Entry {}
+    e.last_seen = now
+    if e.blocked_until <= now {
+        e.count += 1
+        if e.count >= l.opts.limit {
+            let wait = l.opts.base_ms
+            for _ in 0..e.penalties { if wait < l.opts.max_ms { wait *= 2 } }
+            e.blocked_until = now + std.num.min(wait, l.opts.max_ms)
+            e.penalties += 1
+        }
+    }
+    l.entries.insert(key.clone(), e)
+    if l.entries.len() > l.opts.max_entries { l.sweep(now) }
+}
+
+pub fn Limiter.ok(mut l: Limiter, key: str) { let _ = l.entries.remove(key) }
+pub fn Limiter.len(l: Limiter) -> u64 { l.entries.len() }
+
+/// Entfernt Abgelaufenes, danach die aeltesten Eintraege bis zur Obergrenze.
+priv fn Limiter.sweep(mut l: Limiter, now: i64) {
+    let ages: Vec<(i64, str)> = []
+    let dead: Vec<str> = []
+    let idle = l.opts.idle_ms
+    l.entries.for_each { k, e =>
+        if e.blocked_until <= now && now - e.last_seen > idle { dead.push(k.clone()) } else { ages.push((e.last_seen, k.clone())) }
+    }
+    for k in dead { let _ = l.entries.remove(k) }
+    if l.entries.len() <= l.opts.max_entries { return }
+    // Mit etwas Luft kuerzen, sonst sortiert jeder weitere Eintrag erneut.
+    let target = l.opts.max_entries - l.opts.max_entries / 10
+    ages.sort_by { a, b => a.0.cmp(b.0) }
+    for a in ages {
+        if l.entries.len() <= target { break }
+        let _ = l.entries.remove(a.1)
+    }
+}
+
+test "sperrt nach N Fehlern, verdoppelt und vergisst bei Erfolg" {
+    provide { std.sys.Host } {
+        let l = Limiter.new(Options { limit: 3, max_entries: 20 })?
+        l.fail("a", 0)
+        l.fail("a", 0)
+        assert l.blocked_ms("a", 0) == 0
+        l.fail("a", 0)
+        assert l.blocked_ms("a", 0) == 60_000
+        l.fail("a", 1)
+        assert l.blocked_ms("a", 1) == 59_999
+        l.fail("a", 60_001)
+        assert l.blocked_ms("a", 60_001) == 120_000
+        l.ok("a")
+        assert l.blocked_ms("a", 60_001) == 0
+        for i in 0..50 { l.fail("k$i", i.to_i64()) }
+        assert l.len() <= 20
+    }
+}

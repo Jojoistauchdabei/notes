@@ -1,0 +1,25 @@
+/// Federwerk-Server: nativer Port von ../server (Node).
+Package {
+    name: "federwerk"
+    version: "0.1.0"
+    src: "src"
+    entry: "federwerk.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["fw_*"]
+        linux: Link {
+            c_sources: ["native/fw_native.c"]
+            c_flags: ["-std=gnu11", "-Wall", "-Wextra", "-O2"]
+            libs: ["sqlite3", "crypto", "curl"]
+        }
+    }
+}

@@ -1,0 +1,76 @@
+/// Operationen 400-499: Bibliothek, Lernen, Stundenplan, Abgleich.
+namespace federapp.state
+
+fn first(input: [u8]) -> f64 { federapp.wire.at(input, 0) }
+priv fn say(mut out: std.bytes.Bytes, s: str) -> bool { out.push_str(s); true }
+
+/// Zahlen vorn, Text dahinter.
+priv fn tail(input: [u8], numbers: u64) -> str {
+    let from = std.num.min(numbers * 8, input.len())
+    std.text.from_utf8_lossy(input[from..input.len()])
+}
+
+pub fn dispatch(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
+    match op {
+        400 => { federapp.folders.heal(input, mut out); true },
+        401 => { federapp.folders.descendants(input, mut out); true },
+        402 => { federapp.folders.paths(input, mut out); true },
+        403 => { federapp.folders.totals(input, mut out); true },
+        404 => { federapp.folders.merge(input, mut out); true },
+        410 => { federapp.cards.heal(input, mut out); true },
+        411 => { federapp.cards.grade(input, mut out); true },
+        412 => { federapp.cards.preview(input, mut out); true },
+        413 => { federapp.wire.put(mut out, federapp.cards.ease_after(first(input), federapp.wire.at(input, 1))); true },
+        414 => say(mut out, federapp.cards.interval_label(first(input), tail(input, 1))),
+        415 => say(mut out, federapp.cards.due_label(first(input), federapp.wire.at(input, 1), federapp.wire.at(input, 2))),
+        416 => { federapp.cards.queue(input, mut out); true },
+        418 => { federapp.cards.stats(input, mut out); true },
+        419 => { federapp.cards.activity(input, mut out); true },
+        420 => { federapp.wire.put(mut out, federapp.cards.streak(input, 1, 1, first(input))); true },
+        421 => { federapp.cards.leeches(input, mut out); true },
+        422 => say(mut out, federapp.csv.strip(tail(input, 0))),
+        423 => say(mut out, std.json.encode(federapp.csv.parse(tail(input, 0)))),
+        424 => say(mut out, federapp.csv.cell(tail(input, 0))),
+        425 => { federapp.cards.heal_log(input, mut out); true },
+        426 => { federapp.cards.limits(input, mut out); true },
+        430 => { federapp.timer.look(input, mut out); true },
+        431 => { federapp.wire.put_flag(mut out, federapp.timer.valid(input)); true },
+        432 => say(mut out, federapp.timer.clock(first(input))),
+        433 => { federapp.wire.put_flag(mut out, federapp.timer.countdown_ok(first(input))); true },
+        440 => { federapp.order.reorder(input, mut out); true },
+        441 => { federapp.order.before(input, mut out); true },
+        442 => federapp.order.apply(input, mut out),
+        450 => say(mut out, federapp.timetable.remaining(first(input))),
+        451 => { federapp.timetable.state(input, mut out); true },
+        452 => say(mut out, federapp.timetable.shift(tail(input, 1), first(input))),
+        453 => say(mut out, federapp.timetable.label(tail(input, 0))),
+        454 => { federapp.wire.put_flag(mut out, federapp.timetable.valid(tail(input, 0))); true },
+        455 => { federapp.wire.put(mut out, federapp.timetable.minutes(tail(input, 0))); true },
+        456 => {
+            let l = try { std.json.decode<federapp.timetable.Lesson>(tail(input, 0))? } catch { std.json.Bad { .. } => return false }
+            say(mut out, federapp.timetable.meta(l))
+        },
+        457 => {
+            let all = try { std.json.decode<Vec<federapp.timetable.Lesson>>(tail(input, 0))? } catch { std.json.Bad { .. } => return false }
+            for l in all { out.push_str(federapp.timetable.card(l)) }
+            true
+        },
+        460 => { federapp.wire.put(mut out, federapp.learn.level(first(input))); true },
+        461 => say(mut out, federapp.learn.title(first(input))),
+        462 => { federapp.learn.progress(first(input), mut out); true },
+        463 => { federapp.learn.complete(input, mut out); true },
+        464 => federapp.learn.pick(input, mut out),
+        470 => { federapp.wire.put(mut out, federapp.transport.retry(first(input), federapp.wire.flag(input, 1), federapp.wire.at(input, 2))); true },
+        471 => { federapp.wire.put_index(mut out, federapp.transport.page(federapp.wire.index(input, 0, 0)).to_u64()); true },
+        475 => { federapp.wire.put_index(mut out, federapp.transport.newest(input).to_u64()); true },
+        480 => { federapp.sync.plan(input, mut out); true },
+        481 => { federapp.sync.confirm(input, mut out); true },
+        482 => say(mut out, federapp.sync.row_id(tail(input, 0))),
+        483 => { federapp.wire.put_flag(mut out, federapp.sync.conflict_title(tail(input, 0))); true },
+        484 => { federapp.sync.merge(input, mut out); true },
+        485 => { federapp.wire.put_index(mut out, federapp.sync.envelope(federapp.wire.index(input, 0, 0)).to_u64()); true },
+        486 => { federapp.sync.settled(input, mut out); true },
+        487 => { federapp.sync.folder_pull(input, mut out); true },
+        _ => false,
+    }
+}

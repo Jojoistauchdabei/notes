@@ -1,0 +1,96 @@
+namespace federwerk.shares
+
+priv fn status<T>(r: Result<T, federwerk.web.HttpError>) -> u16 { match r { .Ok(_) => 200, .Err(e) => e.status } }
+priv fn event(kind: str) -> NewEvent { NewEvent { kind: kind.clone(), payload: "{}" } }
+priv fn parse(t: str) -> std.json.Value { std.json.Value.parse(t) ?? .Null }
+
+test "Freigabe-Code hat die Form, die der Client verlangt" {
+    provide { federwerk.native.Sys } {
+        for _ in 0..200 {
+            let c = share_code()
+            assert c.len() == 12 && c.starts_with("s")
+            for i in 0..12 { assert (c.byte(i) >= 'a' && c.byte(i) <= 'z') || (c.byte(i) >= '0' && c.byte(i) <= '9') }
+        }
+    }
+}
+
+test "genau die elf Ereignisarten des Clients" {
+    for k in ["hello", "heartbeat", "bye", "cursor", "stroke-add", "stroke-del", "text-upsert", "text-del", "sync-request", "sync-state", "sync-chunk"] { assert known(k) }
+    for k in ["stroke", "text", "sync", "join", "leave", "page", "undo", "redo", "", "boese"] { assert !known(k) }
+}
+
+test "Rechte: Eigentuemer, Modus, Ablauf, Widerruf" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwshares")?
+        defer tmp.close_quiet()
+        provide { federwerk.db.Db.Live(tmp.path()) } {
+            let s = create("u_o", NewShare.from_json(parse(r#"{"bookId":"b1","title":"Geteilt","ownerName":"J"}"#)))?
+            assert !s.edit && s.owner == "u_o" && read(s.id)?.title == "Geteilt"
+            assert status(try read("sgibtesnicht")) == 404
+            assert status(try create("u_o", NewShare {})) == 400
+            assert status(try patch("u_g", s.id, parse(r#"{"mode":"edit"}"#))) == 403
+            assert status(try revoke("u_g", s.id)) == 403
+
+            // Lese-Gast: Anwesenheit ja, Dokument und Schnappschuss nein.
+            for k in ["stroke-add", "stroke-del", "text-upsert", "text-del", "sync-state", "sync-chunk"] { assert status(try append_event("u_g", s.id, event(k))) == 403 }
+            for k in ["hello", "cursor", "sync-request"] { assert status(try append_event("u_g", s.id, event(k))) == 200 }
+            assert status(try append_event("u_g", s.id, event("exfiltrate"))) == 400
+            assert status(try append_event("u_g", "sgibtesnicht", event("cursor"))) == 404
+            assert patch("u_o", s.id, parse(r#"{"mode":"edit"}"#))?.edit
+            assert status(try append_event("u_g", s.id, event("stroke-add"))) == 200
+            assert status(try append_event("u_g", s.id, event("sync-state"))) == 403
+            assert status(try append_event("u_o", s.id, event("sync-state"))) == 200
+            let _ = patch("u_o", s.id, parse(r#"{"mode":"read"}"#))?
+            assert status(try append_event("u_g", s.id, event("stroke-add"))) == 403
+
+            // Groessengrenze genau am Rand.
+            let big = std.text.from_utf8(Vec.filled<u8>(262_144, 'x'))?
+            assert status(try append_event("u_o", s.id, NewEvent { kind: "cursor", payload: big.clone() })) == 200
+            assert status(try append_event("u_o", s.id, NewEvent { kind: "cursor", payload: "${big}x" })) == 400
+
+            // Widerruf: gespeichert, aber die Antwort ist schon 403.
+            assert status(try patch("u_o", s.id, parse(r#"{"revoked":true}"#))) == 403
+            assert status(try read(s.id)) == 403
+            assert status(try append_event("u_o", s.id, event("cursor"))) == 403
+            assert status(try patch("u_o", s.id, parse(r#"{"revoked":false}"#))) == 403
+
+            let late = create("u_o", NewShare { book: "b1", expires: .Some((federwerk.web.now_ms() + 60_000).to_f64()) })?
+            assert status(try read(late.id)) == 200
+            let _ = exec("UPDATE shares SET expires_at = ? WHERE share_id = ?", [.Int(federwerk.web.now_ms() - 1), .Text(late.id.clone())])?
+            assert status(try read(late.id)) == 403
+
+            // Nur gueltige Zahlen: Unendlich darf nicht zu "laeuft nie ab" werden.
+            assert status(try create("u_o", NewShare.from_json(parse(r#"{"bookId":"b","expiresAt":1e400}"#)))) == 500
+
+            let mine = create("u_o", NewShare { book: "b2" })?
+            let other = create("u_x", NewShare { book: "b2" })?
+            revoke_all("u_o")?
+            assert status(try read(mine.id)) == 403 && status(try read(other.id)) == 200
+            federwerk.db.Db.close_all()
+        }
+    }
+}
+
+test "Ringpuffer haelt die Tabelle klein" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwring")?
+        defer tmp.close_quiet()
+        provide { federwerk.db.Db.Live(tmp.path()) } {
+            let s = create("u_o", NewShare { book: "b1" })?
+            let _ = append_event("u_o", s.id, event("cursor"))?
+            let _ = exec("INSERT INTO share_events (seq, share_id, user_id, kind, created_at) VALUES (20050, ?, 'u_o', 'cursor', 1)", [.Text(s.id.clone())])?
+            let _ = append_event("u_o", s.id, event("cursor"))?
+            let left = one("SELECT COUNT(*) FROM share_events WHERE share_id = ?", [.Text(s.id.clone())])?
+            assert left is .Some(r) && r.int(0) == 2
+            federwerk.db.Db.close_all()
+        }
+    }
+}
+
+test "Payload wird wie von JSON.stringify gespeichert" {
+    let e = NewEvent.from_json(parse(r#"{"kind":"cursor","payload":{"x":1.0,"x":2.50},"userName":7}"#))
+    assert e.payload == r#"{"x":2.5}"# && e.user_name == "7"
+    assert NewEvent.from_json(parse(r#"{"payload":null}"#)).payload == "{}"
+    assert NewEvent.from_json(parse(r#"{"payload":"roh"}"#)).payload == "roh"
+    assert NewEvent.from_json(.Null).kind == ""
+}

@@ -1,0 +1,128 @@
+/// Schemata, unveraendert aus `server/db.js` und `server/schema.sql`.
+namespace federwerk.db
+
+pub const DOCS_SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS docs (
+  id         TEXT PRIMARY KEY,
+  title      TEXT NOT NULL DEFAULT '',
+  folder_id  TEXT,
+  content    TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_docs_updated  ON docs (updated_at);
+
+CREATE TABLE IF NOT EXISTS folders (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL DEFAULT '',
+  parent_id  TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_folders_updated ON folders (updated_at);
+CREATE TABLE IF NOT EXISTS files (
+  sha256        TEXT PRIMARY KEY,
+  size          INTEGER NOT NULL,
+  mime          TEXT,
+  tier          TEXT NOT NULL DEFAULT 'hot' CHECK (tier IN ('hot','cold')),
+  created_at    INTEGER NOT NULL,
+  last_used_at  INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS file_tiers (
+  tier   TEXT PRIMARY KEY,
+  path   TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS file_refs (
+  sha256 TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  PRIMARY KEY (sha256, doc_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_files_hot_last_used
+  ON files (last_used_at) WHERE tier = 'hot';
+CREATE INDEX IF NOT EXISTS idx_file_refs_doc ON file_refs (doc_id);
+"""
+
+pub const AUTH_SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS users (
+  id         TEXT PRIMARY KEY,
+  email      TEXT NOT NULL UNIQUE,
+  name       TEXT NOT NULL DEFAULT '',
+  pass_hash  TEXT NOT NULL,
+  pass_salt  TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  email_verified_at INTEGER
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  user_agent TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
+
+CREATE TABLE IF NOT EXISTS account_deletion_requests (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  requested_at INTEGER NOT NULL
+) STRICT;
+"""
+
+pub const SOCIAL_SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS shares (
+  share_id   TEXT PRIMARY KEY,
+  book_id    TEXT NOT NULL,
+  owner_id   TEXT NOT NULL,
+  owner_name TEXT NOT NULL DEFAULT '',
+  title      TEXT NOT NULL DEFAULT '',
+  mode       TEXT NOT NULL CHECK (mode IN ('read','edit')),
+  page_id    TEXT,
+  expires_at INTEGER,
+  revoked    INTEGER NOT NULL DEFAULT 0,
+  snapshot   TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_shares_owner ON shares (owner_id);
+CREATE TABLE IF NOT EXISTS guest_invites (
+  token_hash TEXT PRIMARY KEY,
+  share_id TEXT NOT NULL UNIQUE,
+  mode TEXT NOT NULL CHECK (mode IN ('read','edit')),
+  expires_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS guest_sessions (
+  token_hash TEXT PRIMARY KEY,
+  invite_hash TEXT NOT NULL,
+  guest_id TEXT NOT NULL UNIQUE,
+  guest_name TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_guest_sessions_invite ON guest_sessions (invite_hash);
+CREATE INDEX IF NOT EXISTS idx_guest_sessions_expiry ON guest_sessions (expires_at);
+CREATE TABLE IF NOT EXISTS shared_office_documents (
+  copy_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, book_id TEXT NOT NULL, title TEXT NOT NULL,
+  text_content TEXT NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_shared_office_owner ON shared_office_documents(owner_id, book_id);
+CREATE TABLE IF NOT EXISTS shared_office_links (share_id TEXT PRIMARY KEY, copy_id TEXT NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS idx_shared_office_links_copy ON shared_office_links(copy_id);
+CREATE TABLE IF NOT EXISTS guest_web_snapshots (
+  share_id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  revision INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS share_events (
+  seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+  share_id   TEXT NOT NULL,
+  user_id    TEXT NOT NULL,
+  user_name  TEXT NOT NULL DEFAULT '',
+  user_color TEXT NOT NULL DEFAULT '',
+  kind       TEXT NOT NULL,
+  payload    TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_share_events_share ON share_events (share_id, seq);
+"""
+

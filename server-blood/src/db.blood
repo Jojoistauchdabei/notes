@@ -1,0 +1,145 @@
+/// SQLite-Zugriff: `auth.db`, `social.db` und je Nutzer `users/<id>/docs.db`.
+///
+/// Dieselben Dateien und Schemata wie der Node-Server (`server/db.js`), damit ein
+/// Wechsel in beide Richtungen ohne Migration moeglich ist.
+namespace federwerk.db
+
+/// Ein Bindewert oder eine gelesene Spalte.
+pub enum Val { Null, Int(i64), Real(f64), Text(str) }
+
+pub fn Val.opt(move s: Option<str>) -> Val { match move s { .Some(t) => .Text(t), .None => .Null } }
+pub fn Val.opt_int(s: Option<i64>) -> Val { match s { .Some(t) => .Int(t), .None => .Null } }
+
+pub struct SqlError { pub message: str }
+
+/// Eine Ergebniszeile; Spalten in SELECT-Reihenfolge.
+pub struct Row { pub cols: Vec<Val> }
+
+pub fn Row.int(r: Row, i: u64) -> i64 {
+    match r.cols[i] { .Int(v) => v, .Real(f) => f.to_i64(), _ => 0 }
+}
+pub fn Row.opt_int(r: Row, i: u64) -> Option<i64> {
+    match r.cols[i] { .Int(v) => .Some(v), _ => .None }
+}
+pub fn Row.is_null(r: Row, i: u64) -> bool { r.cols[i] is .Null }
+pub fn Row.text(r: Row, i: u64) -> str {
+    match r.cols[i] { .Text(s) => s.clone(), .Int(v) => "$v", _ => "" }
+}
+pub fn Row.opt_text(r: Row, i: u64) -> Option<str> {
+    match r.cols[i] { .Text(s) => .Some(s.clone()), _ => .None }
+}
+/// Nimmt den Text ohne Kopie heraus (grosse Dokumente).
+pub fn Row.take_text(mut r: Row, i: u64) -> str {
+    match std.mem.replace<Val>(mut r.cols[i], .Null) { .Text(s) => s, _ => "" }
+}
+
+/// Offene Datenbank. Nur ueber den Dienst `Db` beziehen.
+@derive(Copy)
+pub struct Handle { priv raw: u64 }
+
+priv fn last_error(h: u64) -> SqlError needs { federwerk.native.Sys } {
+    let out = Vec.filled<u8>(400, 0)
+    let n = federwerk.native.Sys.db_errmsg(h, mut out.items.slice_mut(0, 400))
+    SqlError { message: std.text.from_utf8_lossy(out.view_of()[0..n.to_u64()]) }
+}
+
+/// Mehrere Anweisungen ohne Parameter.
+pub fn Handle.script(h: Handle, sql: str) needs { federwerk.native.Sys } fails { SqlError } {
+    if federwerk.native.Sys.db_script(h.raw, sql) != 0 { fail last_error(h.raw) }
+}
+
+priv fn read_row(st: u64) -> Row needs { federwerk.native.Sys } {
+    let n = federwerk.native.Sys.col_count(st)
+    let cols = Vec.with_capacity<Val>(n.to_u64())
+    for i in 0..n {
+        match federwerk.native.Sys.col_type(st, i) {
+            1 => cols.push(.Int(federwerk.native.Sys.col_i64(st, i))),
+            2 => cols.push(.Real(federwerk.native.Sys.col_f64(st, i))),
+            5 => cols.push(.Null),
+            _ => {
+                let len = federwerk.native.Sys.col_len(st, i).to_u64()
+                let buf = Vec.filled<u8>(len, 0)
+                let _ = federwerk.native.Sys.col_copy(st, i, mut buf.items.slice_mut(0, len))
+                cols.push(.Text(std.text.from_utf8(buf) ?? std.text.from_utf8_lossy(buf.view_of())))
+            },
+        }
+    }
+    Row { cols }
+}
+
+/// Fuehrt `sql` mit `params` aus und liefert hoechstens `limit` Zeilen.
+priv fn run(h: Handle, sql: str, params: Vec<Val>, limit: u64) -> Vec<Row>
+    needs { federwerk.native.Sys } fails { SqlError }
+{
+    let st = federwerk.native.Sys.prepare(h.raw, sql)
+    if st == 0 { fail last_error(h.raw) }
+    // `params` lebt bis nach dem finalize: bind_text kopiert nicht.
+    defer federwerk.native.Sys.finalize(st)
+    let at: i32 = 1
+    for p in params {
+        let rc = match p {
+            .Null => federwerk.native.Sys.bind_null(st, at),
+            .Int(v) => federwerk.native.Sys.bind_i64(st, at, v),
+            .Real(v) => federwerk.native.Sys.bind_f64(st, at, v),
+            .Text(s) => federwerk.native.Sys.bind_text(st, at, s),
+        }
+        if rc != 0 { fail last_error(h.raw) }
+        at += 1
+    }
+    let rows: Vec<Row> = []
+    loop {
+        let rc = federwerk.native.Sys.step(st)
+        if rc < 0 { fail last_error(h.raw) }
+        if rc == 0 { break }
+        rows.push(read_row(st))
+        if rows.len() >= limit { break }
+    }
+    rows
+}
+
+pub fn Handle.all(h: Handle, sql: str, params: Vec<Val>) -> Vec<Row> needs { federwerk.native.Sys } fails { SqlError } {
+    run(h, sql, params, std.u64.MAX)?
+}
+
+pub fn Handle.one(h: Handle, sql: str, params: Vec<Val>) -> Option<Row> needs { federwerk.native.Sys } fails { SqlError } {
+    let rows = run(h, sql, params, 1)?
+    try { .Some(rows.pop()?) } catch { std.NotFound { .. } => .None }
+}
+
+/// Schreibende Anweisung; liefert die Zahl geaenderter Zeilen.
+pub fn Handle.exec(h: Handle, sql: str, params: Vec<Val>) -> i64 needs { federwerk.native.Sys } fails { SqlError } {
+    let _ = run(h, sql, params, std.u64.MAX)?
+    federwerk.native.Sys.db_changes(h.raw)
+}
+
+pub fn Handle.last_id(h: Handle) -> i64 needs { federwerk.native.Sys } { federwerk.native.Sys.db_last_id(h.raw) }
+
+/// Fuehrt `body` in einer Transaktion aus; ein Fehler rollt zurueck.
+pub fn Handle.tx<R>(h: Handle, body: || -> R from { body } fails E) -> R needs { federwerk.native.Sys } fails { SqlError, E } {
+    h.script("BEGIN IMMEDIATE")?
+    errdefer { h.script("ROLLBACK") ?? () }
+    let r = body()?
+    h.script("COMMIT")?
+    r
+}
+
+/// Haelt die prozessweite Reihenfolge, solange `body` laeuft - wie ein synchroner
+/// Abschnitt in Node. Wiedereintritt ist erlaubt. Nie um Netzwerk oder scrypt legen.
+pub fn atomic<R>(body: || -> R from { body } fails E) -> R needs { federwerk.native.Sys } fails E {
+    federwerk.native.Sys.lock()
+    defer federwerk.native.Sys.unlock()
+    body()?
+}
+
+/// Oeffnet und haelt die Datenbanken.
+pub shareable service Db {
+    fn auth() -> Handle fails { SqlError }
+    fn social() -> Handle fails { SqlError }
+    /// Dokument-DB eines Nutzers; legt Verzeichnis, `.secret` und Schema bei Bedarf an.
+    fn docs(user: str) -> Handle fails { SqlError }
+    fn data_dir() -> str
+    /// Schliesst die am laengsten unbenutzten Nutzer-DBs. Nur aufrufen, wenn keine
+    /// Anfrage laeuft: ausgegebene Handles werden sonst ungueltig.
+    fn trim()
+    fn close_all()
+}

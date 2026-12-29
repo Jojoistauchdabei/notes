@@ -1,0 +1,212 @@
+/// Ablage je Nutzer unter `<data>/webuntis`: Zugang AES-256-GCM-verschluesselt,
+/// Einstellungen im Klartext. Format, Dateinamen und Rechte wie `server/webuntis.js`.
+namespace federwerk.webuntis
+
+pub struct Config { pub server: str, pub school: str, pub username: str, pub password: str, pub updated_at: i64 = 0 }
+
+pub struct Prefs { pub enabled: bool = true, pub lesson_timer: bool = false, pub gong_enabled: bool = false, pub gong_design: str = "auto" }
+
+const GONG_DESIGNS: [str; 10] = ["auto", "hell", "dunkel", "schwarz", "mitternacht", "ozean", "wald", "abendrot", "glas", "eigen"]
+
+priv fn known_design(v: str) -> bool {
+    for d in GONG_DESIGNS { if d == v { return true } }
+    false
+}
+
+priv fn io_error(e: std.sys.IoError) -> federwerk.web.HttpError {
+    federwerk.web.err(500, "WebUntis-Ablage: ${e.kind}")
+}
+
+priv fn store_file(dir: str, user: str, suffix: str) -> str needs { federwerk.native.Sys } {
+    "$dir/${federwerk.crypto.sha256_hex(user)}$suffix"
+}
+
+priv fn make_store(dir: str) needs { std.sys.Fs } fails { federwerk.web.HttpError } {
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch {
+        std.sys.IoError { kind, .. } if kind is .Exists => (),
+        e => fail io_error(e),
+    }
+}
+
+/// Legt `path` neu an (0600); scheitert, wenn es ihn schon gibt.
+priv fn create_private(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+    let wrote = try std.sys.Fs.write_all(fd, data)
+    std.sys.Fs.close(move fd)?
+    wrote?
+}
+
+priv fn write_private(dir: str, path: str, data: str) needs { federwerk.native.Sys, std.sys.Fs } fails { federwerk.web.HttpError } {
+    make_store(dir)?
+    let temp = "$path.${federwerk.crypto.random_hex(8)}"
+    try {
+        create_private(temp, data)?
+        std.sys.Fs.rename(temp, path)?
+    } catch {
+        e => {
+            std.sys.Fs.remove(temp) ?? ()
+            fail io_error(e)
+        },
+    }
+}
+
+/// Dateiinhalt; `.None`, wenn es die Datei nicht gibt.
+priv fn read_optional(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { federwerk.web.HttpError } {
+    try { .Some(std.sys.Fs.read(path)?) } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => .None,
+        e => fail io_error(e),
+    }
+}
+
+/// scrypt-Schluessel aus FW_SESSION_SECRET, sonst aus der Datei `.key`.
+pub fn derive_key(dir: str, secret: str) -> Vec<u8> needs { federwerk.native.Sys, std.sys.Fs } fails { federwerk.web.HttpError } {
+    let material = if secret.is_empty() { key_file(dir)? } else { std.bytes.of_str(secret) }
+    let out = Vec.filled<u8>(32, 0)
+    let rc = federwerk.native.Sys.scrypt(material, "federwerk-webuntis-v1", mut out.items.slice_mut(0, 32))
+    if rc != 0 { fail federwerk.web.err(500, "WebUntis-Schlüssel konnte nicht angelegt werden.") }
+    out
+}
+
+priv fn key_file(dir: str) -> Vec<u8> needs { federwerk.native.Sys, std.sys.Fs } fails { federwerk.web.HttpError } {
+    make_store(dir)?
+    let path = "$dir/.key"
+    if (try std.sys.Fs.read(path)) is .Ok(k) { return k.clone() }
+    let fresh = federwerk.crypto.random_bytes(32)
+    if (try create_private(path, fresh)) is .Ok(_) { return fresh }
+    // Ein anderer Prozess war schneller: dessen Schluessel gilt.
+    std.sys.Fs.read(path) catch { _ => fail federwerk.web.err(500, "WebUntis-Schlüssel konnte nicht angelegt werden.") }
+}
+
+pub fn encrypt(key: [u8], c: Config) -> str needs { federwerk.native.Sys } fails { federwerk.web.HttpError } {
+    let plain = federwerk.web.obj([
+        ("server", federwerk.web.s(c.server)), ("school", federwerk.web.s(c.school)),
+        ("username", federwerk.web.s(c.username)), ("password", federwerk.web.s(c.password)),
+        ("updatedAt", federwerk.web.n(c.updated_at)),
+    ]).encode()
+    let iv = federwerk.crypto.random_bytes(12)
+    let tag = Vec.filled<u8>(16, 0)
+    let data = Vec.filled<u8>(plain.len(), 0)
+    let rc = federwerk.native.Sys.gcm(1, key, iv, plain, mut tag.items.slice_mut(0, 16), mut data.items.slice_mut(0, plain.len()))
+    if rc != 0 { fail federwerk.web.err(500, "WebUntis-Zugang konnte nicht verschlüsselt werden.") }
+    "{\"v\":1,\"iv\":\"${b64(iv)}\",\"tag\":\"${b64(tag)}\",\"data\":\"${b64(data)}\"}"
+}
+
+priv fn b64(d: [u8]) -> str { std.enc.base64_str(d, .Standard) }
+priv fn unb64(v: std.json.Value, key: str) -> Vec<u8> {
+    let raw = match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+    std.enc.base64_decode_vec_with(raw, .Standard, .Lenient) catch { std.Malformed { .. } => [] }
+}
+
+/// `.None` bei falschem Schluessel, kaputter oder manipulierter Datei: gilt als
+/// "nicht eingerichtet", damit sich die Verbindung neu einrichten laesst.
+pub fn decrypt(key: [u8], envelope: [u8]) -> Option<Config> needs { federwerk.native.Sys } {
+    let v = std.json.Value.parse_bytes(envelope) catch { std.json.Bad { .. } => return .None }
+    let version = match v.get_view("v") { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 }
+    if version != 1.0 { return .None }
+    let (iv, tag, data) = (unb64(v, "iv"), unb64(v, "tag"), unb64(v, "data"))
+    if iv.len() != 12 || tag.len() != 16 || data.is_empty() { return .None }
+    let n = data.len()
+    let plain = Vec.filled<u8>(n, 0)
+    if federwerk.native.Sys.gcm(0, key, iv, data, mut tag.items.slice_mut(0, 16), mut plain.items.slice_mut(0, n)) != 0 { return .None }
+    let o = std.json.Value.parse_bytes(plain) catch { std.json.Bad { .. } => return .None }
+    .Some(Config {
+        server: plain_text(o, "server")?, school: plain_text(o, "school")?,
+        username: plain_text(o, "username")?, password: plain_text(o, "password")?,
+        updated_at: federwerk.web.int_or(o, "updatedAt", 0),
+    })
+}
+priv fn plain_text(o: std.json.Value, key: str) -> Option<str> {
+    match o.get_view(key) { .Some(x) => x.as_str(), .None => .None }
+}
+
+pub fn load_config(dir: str, key: [u8], user: str) -> Option<Config> needs { federwerk.native.Sys, std.sys.Fs } fails { federwerk.web.HttpError } {
+    match read_optional(store_file(dir, user, ".json"))? {
+        .Some(raw) => decrypt(key, raw),
+        .None => .None,
+    }
+}
+pub fn save_config_file(dir: str, key: [u8], user: str, c: Config) needs { federwerk.native.Sys, std.sys.Fs } fails { federwerk.web.HttpError } {
+    write_private(dir, store_file(dir, user, ".json"), encrypt(key, c)?)?
+}
+pub fn remove_config_file(dir: str, user: str) needs { federwerk.native.Sys, std.sys.Fs } {
+    std.sys.Fs.remove(store_file(dir, user, ".json")) ?? ()
+}
+
+pub fn load_prefs(dir: str, user: str) -> Prefs needs { federwerk.native.Sys, std.sys.Fs } fails { federwerk.web.HttpError } {
+    let raw = read_optional(store_file(dir, user, ".prefs.json"))? ?? return Prefs {}
+    let v = std.json.Value.parse_bytes(raw) catch { std.json.Bad { .. } => return Prefs {} }
+    let design = match v.get_view("gongDesign") { .Some(x) => x.as_str() ?? "", .None => "" }
+    Prefs {
+        enabled: flag(v, "enabled") ?? true,
+        lesson_timer: flag(v, "lessonTimer") ?? false,
+        gong_enabled: flag(v, "gongEnabled") ?? false,
+        gong_design: if known_design(design) { design } else { "auto" },
+    }
+}
+priv fn flag(v: std.json.Value, key: str) -> Option<bool> {
+    match v.get_view(key) { .Some(x) => x.as_bool(), .None => .None }
+}
+
+priv fn Prefs.fields(p: Prefs) -> Vec<(str, std.json.Value)> {
+    [("enabled", federwerk.web.b(p.enabled)), ("lessonTimer", federwerk.web.b(p.lesson_timer)),
+        ("gongEnabled", federwerk.web.b(p.gong_enabled)), ("gongDesign", federwerk.web.s(p.gong_design))]
+}
+
+/// Uebernimmt die angegebenen Felder; `input` stammt vom Client.
+pub fn save_prefs(dir: str, user: str, input: std.json.Value) -> Prefs needs { federwerk.native.Sys, std.sys.Fs } fails { federwerk.web.HttpError } {
+    if !input.is_object() { fail federwerk.web.err(400, "Ungültige Einstellungen für den Stundenplan.") }
+    federwerk.db.atomic() {
+        let next = load_prefs(dir, user)?
+        next.enabled = change(input, "enabled", "die Stundenplan-Aktivierung", next.enabled)?
+        next.lesson_timer = change(input, "lessonTimer", "den Stundentimer", next.lesson_timer)?
+        next.gong_enabled = change(input, "gongEnabled", "die Gong-Ansichten", next.gong_enabled)?
+        if input.get_view("gongDesign") is .Some(d) {
+            let name = d.as_str() ?? ""
+            if !known_design(name) { fail federwerk.web.err(400, "Ungültiges Gong-Design.") }
+            next.gong_design = name
+        }
+        write_private(dir, store_file(dir, user, ".prefs.json"), federwerk.web.obj(next.fields()).encode())?
+        next
+    }?
+}
+priv fn change(input: std.json.Value, key: str, label: str, old: bool) -> bool fails { federwerk.web.HttpError } {
+    if !federwerk.web.has(input, key) { return old }
+    flag(input, key) ?? fail federwerk.web.err(400, "Ungültiger Wert für $label.")
+}
+
+/// Was der Client sehen darf: nie das Passwort.
+pub fn public_view(c: Option<Config>, p: Prefs) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = [("configured", federwerk.web.b(c is .Some(_)))]
+    out.append_cloned(p.fields())
+    if c is .Some(x) {
+        out.push(("server", federwerk.web.s(x.server)))
+        out.push(("school", federwerk.web.s(x.school)))
+        out.push(("username", federwerk.web.s(x.username)))
+        out.push(("updatedAt", federwerk.web.n_or_null(.Some(x.updated_at))))
+    }
+    federwerk.web.obj(out)
+}
+
+test "Ablage: verschluesselt, 0600, falscher Schluessel gilt als leer" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwuntis")?
+        defer tmp.close_quiet()
+        let dir = "${tmp.path()}/webuntis"
+        let key = derive_key(dir, "")?
+        assert derive_key(dir, "")? == key && derive_key(dir, "anders")? != key
+        let c = Config { server: "https://a.b", school: "s", username: "ü", password: "geheim", updated_at: 5 }
+        assert load_config(dir, key, "u")? is .None
+        save_config_file(dir, key, "u", c)?
+        assert load_config(dir, key, "u")? is .Some(x) && x.password == "geheim" && x.username == "ü" && x.updated_at == 5
+        assert load_config(dir, derive_key(dir, "anders")?, "u")? is .None
+        let _ = save_prefs(dir, "u", std.json.Value.parse(r#"{"gongDesign":"hell"}"#)?)?
+        assert load_prefs(dir, "u")?.gong_design == "hell"
+        assert (try save_prefs(dir, "u", std.json.Value.parse(r#"{"enabled":null}"#)?)) is .Err(_)
+        for f in std.sys.Fs.list(dir)? {
+            assert std.sys.Fs.stat("$dir/${f.name}")?.mode % 512 == 0o600
+            assert !std.text.from_utf8_lossy(std.sys.Fs.read("$dir/${f.name}")?).contains("geheim")
+        }
+        assert std.sys.Fs.list(dir)?.len() == 3
+        assert std.sys.Fs.stat(dir)?.mode % 512 == 0o700
+    }
+}

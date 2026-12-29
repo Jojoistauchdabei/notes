@@ -1,0 +1,107 @@
+/// Ausgehende Verbindungen ueber libcurl (HTTP/HTTPS/SMTP) mit Zertifikatspruefung.
+/// Weiterleitungen werden nie automatisch verfolgt.
+namespace federwerk.net
+
+/// Warum keine Antwort kam.
+pub enum NetError { Dns, Timeout, TooLarge, Tls, Failed(i32) }
+
+pub struct Response { pub status: u16, pub headers: Vec<(str, str)>, pub body: Vec<u8> }
+
+pub fn Response.ok(r: Response) -> bool { r.status >= 200 && r.status < 300 }
+/// Erster Header `name`, ohne Gross-/Kleinschreibung.
+pub fn Response.header(r: Response, name: str) -> Option<str> {
+    for h in r.headers { if std.text.eq_ignore_ascii_case(h.0, name) { return .Some(h.1.clone()) } }
+    .None
+}
+/// Alle Header `name` (z.B. `Set-Cookie`).
+pub fn Response.header_all(r: Response, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in r.headers { if std.text.eq_ignore_ascii_case(h.0, name) { out.push(h.1.clone()) } }
+    out
+}
+pub fn Response.text(r: Response) -> str { std.text.from_utf8_lossy(r.body.view_of()) }
+pub fn Response.json(r: Response) -> Option<std.json.Value> {
+    try { .Some(std.json.Value.parse_bytes(r.body.view_of())?) } catch { _ => .None }
+}
+
+pub struct Request {
+    pub method: str = "GET",
+    pub url: str,
+    pub headers: Vec<(str, str)> = [],
+    pub body: Vec<u8> = [],
+    pub timeout_ms: i64 = 15_000,
+    /// Antwortkoerper darueber: `TooLarge`.
+    pub limit: u64 = 8_388_608,
+    /// `host:port:ip` aus `pin`: verbindet nur mit der bereits geprueften Adresse.
+    pub pin: str = "",
+}
+
+priv fn to_error(rc: i32) -> NetError {
+    match -rc {
+        6 => .Dns,
+        28 => .Timeout,
+        1000 => .TooLarge,
+        35 | 51 | 53 | 54 | 58 | 59 | 60 | 77 | 83 | 90 | 91 => .Tls,
+        code => .Failed(code),
+    }
+}
+
+priv fn parse_head(raw: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in raw.lines() {
+        let at = line.find(":") ?? continue
+        out.push((line[0..at].trim(), line[at + 1..line.len()].trim()))
+    }
+    out
+}
+
+/// Blockiert den aufrufenden Worker. Nie innerhalb von `federwerk.db.atomic`.
+pub fn send(r: Request) -> Response needs { federwerk.native.Sys } fails { NetError } {
+    let h = federwerk.native.Sys.req_new(r.url, r.timeout_ms, r.limit)
+    if h == 0 { fail .Failed(0) }
+    defer federwerk.native.Sys.req_free(h)
+    for x in r.headers { if federwerk.native.Sys.req_header(h, "${x.0}: ${x.1}") != 0 { fail .Failed(-1) } }
+    if !r.pin.is_empty() { let _ = federwerk.native.Sys.req_resolve(h, r.pin) }
+    let rc = federwerk.native.Sys.req_run(h, r.method, r.body)
+    if rc != 0 { fail to_error(rc) }
+    let n = federwerk.native.Sys.req_body_len(h).to_u64()
+    let body = Vec.filled<u8>(n, 0)
+    let _ = federwerk.native.Sys.req_body(h, mut body.items.slice_mut(0, n))
+    let hn = federwerk.native.Sys.req_head_len(h).to_u64()
+    let head = Vec.filled<u8>(hn, 0)
+    let _ = federwerk.native.Sys.req_head(h, mut head.items.slice_mut(0, hn))
+    Response { status: federwerk.native.Sys.req_status(h).to_u16(), headers: parse_head(std.text.from_utf8_lossy(head.view_of())), body }
+}
+
+pub struct Mail { pub url: str, pub user: str, pub password: str, pub from: str, pub to: Vec<str>, pub message: Vec<u8>, pub pin: str = "" }
+
+/// Versendet eine fertige MIME-Nachricht; `url` ist `smtps://host:465` oder `smtp://host:587` (STARTTLS erzwungen).
+pub fn send_mail(m: Mail) needs { federwerk.native.Sys } fails { NetError } {
+    let h = federwerk.native.Sys.req_new(m.url, 20_000, 65_536)
+    if h == 0 { fail .Failed(0) }
+    defer federwerk.native.Sys.req_free(h)
+    if federwerk.native.Sys.req_smtp(h, m.from, m.user, m.password) != 0 { fail .Failed(-1) }
+    for t in m.to { if federwerk.native.Sys.req_rcpt(h, t) != 0 { fail .Failed(-1) } }
+    if !m.pin.is_empty() { let _ = federwerk.native.Sys.req_resolve(h, m.pin) }
+    let rc = federwerk.native.Sys.req_run(h, "SEND", m.message)
+    if rc != 0 { fail to_error(rc) }
+}
+
+/// Alle Adressen eines Hostnamens.
+pub fn lookup(host: str) -> Vec<str> needs { federwerk.native.Sys } fails { NetError } {
+    let out = Vec.filled<u8>(4096, 0)
+    let n = federwerk.native.Sys.resolve(host, mut out.items.slice_mut(0, 4096))
+    if n <= 0 { fail .Dns }
+    std.text.from_utf8_lossy(out.view_of()[0..n.to_u64()]).trim().split("\n")
+}
+
+test "Antwortkopf und Aufloesung" {
+    provide { federwerk.native.Sys } {
+        let h = parse_head("HTTP/1.1 200 OK\r\nSet-Cookie: a=b; Path=/\r\nX: 1:2\r\n\r\n")
+        assert h.len() == 2 && h[1].1 == "1:2"
+        assert lookup("127.0.0.1")? == ["127.0.0.1"]
+        assert (try lookup("gibt-es-nicht.invalid")) is .Err(_)
+        assert (try send(Request { url: "http://127.0.0.1:1/" })) is .Err(_)
+        assert (try send(Request { url: "file:///etc/passwd" })) is .Err(_)
+    }
+}

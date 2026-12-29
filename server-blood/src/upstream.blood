@@ -1,0 +1,121 @@
+/// Bausteine fuer Anmeldungen bei fremden Diensten: Query-Kodierung, Herkunftspruefung,
+/// umbiegbare Basis-URL fuer Tests.
+namespace federwerk.upstream
+
+/// Zeichen, die `URLSearchParams` stehen laesst (neben Buchstaben und Ziffern).
+pub const FORM: str = "*-._"
+
+/// `real`, ausser `name` nennt eine Loopback-Adresse (`http://127.0.0.1:PORT`).
+/// Jeder andere Wert wird ignoriert: Zugangsdaten sollen nie woanders hingehen.
+pub fn base(name: str, real: str) -> str needs { federwerk.web.Vars } {
+    let v = federwerk.web.env(name)
+    let port = std.text.strip_prefix(v, "http://127.0.0.1:") ?? return real.clone()
+    if valid_port(port) { v } else { real.clone() }
+}
+
+priv fn valid_port(p: str) -> bool {
+    if p.is_empty() || p.len() > 5 || p.byte(0) == '0' { return false }
+    for i in 0..p.len() { if p.byte(i) < '0' || p.byte(i) > '9' { return false } }
+    (std.num.parse_u64(p) ?? 0) <= 65_535
+}
+
+/// Formular-/Query-Kodierung: Leerzeichen als `+`, alles ausser Buchstaben, Ziffern
+/// und `keep` als `%XX`.
+pub fn encode(fields: Vec<(str, str)>, keep: str = FORM) -> str {
+    let out: str = ""
+    for f in fields {
+        if !out.is_empty() { out.push("&") }
+        push(mut out, f.0, keep)
+        out.push("=")
+        push(mut out, f.1, keep)
+    }
+    out
+}
+
+priv fn push(mut out: str, v: str, keep: str) {
+    let digits = "0123456789ABCDEF"
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if std.text.is_ascii_alnum(c) || keeps(keep, c) {
+            out.push_byte(c)
+        } else if c == ' ' {
+            out.push("+")
+        } else {
+            out.push("%")
+            out.push_byte(digits.byte((c >> 4).to_u64()))
+            out.push_byte(digits.byte((c & 15).to_u64()))
+        }
+    }
+}
+
+priv fn keeps(keep: str, c: u8) -> bool {
+    for i in 0..keep.len() { if keep.byte(i) == c { return true } }
+    false
+}
+
+/// Bestandteile einer Herkunft in Normalform.
+pub struct Origin { pub https: bool, pub hostname: str, pub host: str }
+
+/// `.Some`, wenn `new URL(v).origin === v` fuer http(s) gilt: kein Pfad, Kleinschreibung,
+/// kein Standardport.
+pub fn origin(v: str) -> Option<Origin> {
+    let https = v.starts_with("https://")
+    if !https && !v.starts_with("http://") { return .None }
+    let host = v[(if https { 8 } else { 7 })..v.len()].clone()
+    if host.is_empty() { return .None }
+    let name_end = if host.byte(0) == '[' { (host.find("]") ?? return .None) + 1 } else { host.find(":") ?? host.len() }
+    let hostname = host[0..name_end].clone()
+    if hostname.is_empty() { return .None }
+    for i in 0..hostname.len() {
+        let c = hostname.byte(i)
+        let bracket = host.byte(0) == '[' && (c == '[' || c == ']' || c == ':')
+        if !bracket && c != '.' && c != '-' && c != '_' && !std.text.is_ascii_digit(c) && !std.text.is_ascii_lower(c) { return .None }
+    }
+    if name_end < host.len() {
+        let port = host[name_end + 1..host.len()].clone()
+        if host.byte(name_end) != ':' || !valid_port(port) || port == (if https { "443" } else { "80" }) { return .None }
+    }
+    .Some(Origin { https, hostname, host })
+}
+
+/// Zufaellige UUID (Version 4).
+pub fn uuid() -> str needs { federwerk.native.Sys } {
+    let b = federwerk.crypto.random_bytes(16)
+    b[6] = (b[6] & 15) | 64
+    b[8] = (b[8] & 63) | 128
+    let h = federwerk.crypto.hex(b)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+/// SHA-256 als base64url.
+pub fn digest(v: str) -> str needs { federwerk.native.Sys } { federwerk.auth.base64url(federwerk.crypto.sha256(v)) }
+
+test "Kodierung und Herkunft" {
+    assert encode([("a b", "x+y&ä*~"), ("s", "http://h:1/p")]) == "a+b=x%2By%26%C3%A4*%7E&s=http%3A%2F%2Fh%3A1%2Fp"
+    assert encode([("a", "!'()*~ ")], "-_.~()") == "a=%21%27()%2A~+"
+    match origin("https://a.example:8443") {
+        .Some(o) => assert o.https && o.hostname == "a.example" && o.host == "a.example:8443",
+        .None => assert false,
+    }
+    assert origin("http://[::1]:80") is .None && origin("http://[::1]:81") is .Some(_)
+    for bad in ["", "https://", "https://a/", "https://A.example", "https://a:443", "ftp://a", "https://a@b", "https://a:", "https://:1", "a.example"] {
+        assert origin(bad) is .None
+    }
+}
+
+test "Basis-URL nur auf Loopback umbiegbar" {
+    for (v, want) in [("http://127.0.0.1:81", "http://127.0.0.1:81"), ("", "r"), ("http://127.0.0.1", "r"), ("http://127.0.0.1:81@evil.example", "r"),
+        ("http://127.0.0.1:81/x", "r"), ("https://evil.example", "r"), ("http://127.0.0.1:99999", "r")] {
+        let m = Map.new<str, str>()
+        m.insert("X", v.clone())
+        provide { federwerk.web.Vars.Fixed(m) } { assert base("X", "r") == want }
+    }
+}
+
+test "UUID und Digest" {
+    provide { federwerk.native.Sys } {
+        let u = uuid()
+        assert u.len() == 36 && u.byte(14) == '4'
+        assert digest("abc") == "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0"
+    }
+}

@@ -1,0 +1,437 @@
+/// JSON so lesen und schreiben, wie es `JSON.parse` und `JSON.stringify` tun - ohne
+/// vollstaendigen Baum im Speicher.
+namespace federwerk.scan
+
+/// Lage eines Wertes in der Quelle; `end == 0` heisst: nicht vorhanden.
+@derive(Copy)
+pub struct Span { pub at: u64 = 0, pub end: u64 = 0 }
+
+pub fn Span.found(s: Span) -> bool { s.end > 0 }
+
+/// `Buffer.toString('utf8')`: Kopie mit Ersatzzeichen, aber nur wenn `raw` kein gueltiges UTF-8 ist.
+pub fn repaired(raw: [u8]) -> Option<std.bytes.Bytes> {
+    if std.bytes.is_valid_utf8(raw) { return .None }
+    .Some(std.text.into_bytes(std.text.from_utf8_lossy(raw)))
+}
+
+/// Prueft den ganzen Text und merkt sich, wo die Werte zu `names` stehen (der letzte gewinnt).
+/// Ist die Wurzel kein Objekt, fehlen alle.
+pub fn fields(src: [u8], names: Vec<str>) -> Vec<Span> fails { std.json.Bad } {
+    let out = Vec.filled<Span>(names.len(), Span {})
+    let p = std.json.Pull.new(src)
+    if !(p.peek_kind()? is .Object) {
+        p.skip_value()?
+    } else {
+        p.enter_object()?
+        while p.next_field_key()? is .Some(key) {
+            let hit = names.len()
+            for i in 0..names.len() { if std.json.key_eq(key, names[i]) { hit = i } }
+            if hit == names.len() {
+                p.skip_value()?
+            } else {
+                let n = p.read_raw()?.len()
+                out[hit] = Span { at: p.offset() - n, end: p.offset() }
+            }
+        }
+    }
+    // Hinter der Wurzel darf nichts mehr stehen.
+    if !p.at_end() { fail std.json.Bad { at: p.offset(), expected: "the end", found: .Other } }
+    out
+}
+
+/// Haengt `part` mit JSON-Maskierung an, ohne Anfuehrungszeichen.
+pub fn push_escaped(mut out: std.bytes.Bytes, part: [u8]) {
+    let from: u64 = 0
+    while from < part.len() {
+        let stop = std.json.find_escape(part, from)
+        if stop > from { out.push_bytes(part[from..stop]) }
+        if stop >= part.len() { return }
+        std.json.push_escape_byte(mut out, part[stop])
+        from = stop + 1
+    }
+}
+
+priv fn hex4(b: [u8], at: u64) -> u32 {
+    let v: u32 = 0
+    for i in at..at + 4 {
+        let c = b[i]
+        let d: u8 = if c <= '9' { c - '0' } else if c <= 'F' { c - 'A' + 10 } else { c - 'a' + 10 }
+        v = v * 16 + d.to_u32()
+    }
+    v
+}
+
+/// Loest die Maskierungen eines bereits geprueften JSON-Strings an Ort und Stelle auf und
+/// liefert die neue Laenge. Das Ergebnis ist nie laenger als die Quelle.
+pub fn unescape(mut b: [u8]) -> u64 {
+    let n = b.len()
+    let r = std.bytes.find_byte(b, 0, n, '\\')
+    let w = r
+    while r < n {
+        let c = b[r]
+        if c != '\\' {
+            b[w] = c
+            r += 1
+            w += 1
+            continue
+        }
+        let e = b[r + 1]
+        r += 2
+        if e != 'u' {
+            b[w] = match e { 'n' => 10, 't' => 9, 'r' => 13, 'b' => 8, 'f' => 12, _ => e }
+            w += 1
+            continue
+        }
+        let cp = hex4(b, r)
+        r += 4
+        if cp >= 0xd800 && cp < 0xe000 {
+            let low: u32 = if cp < 0xdc00 && r + 6 <= n && b[r] == '\\' && b[r + 1] == 'u' { hex4(b, r + 2) } else { 0 }
+            if low >= 0xdc00 && low < 0xe000 {
+                cp = 0x10000 + (cp - 0xd800) * 1024 + (low - 0xdc00)
+                r += 6
+            } else {
+                cp = 0xfffd
+            }
+        }
+        if cp < 0x80 {
+            b[w] = cp.to_u8()
+            w += 1
+        } else if cp < 0x800 {
+            b[w] = (0xc0 + cp / 64).to_u8()
+            b[w + 1] = (0x80 + cp % 64).to_u8()
+            w += 2
+        } else if cp < 0x10000 {
+            b[w] = (0xe0 + cp / 4096).to_u8()
+            b[w + 1] = (0x80 + cp / 64 % 64).to_u8()
+            b[w + 2] = (0x80 + cp % 64).to_u8()
+            w += 3
+        } else {
+            b[w] = (0xf0 + cp / 262144).to_u8()
+            b[w + 1] = (0x80 + cp / 4096 % 64).to_u8()
+            b[w + 2] = (0x80 + cp / 64 % 64).to_u8()
+            b[w + 3] = (0x80 + cp % 64).to_u8()
+            w += 4
+        }
+    }
+    w
+}
+
+/// Schreibt einen geprueften JSON-String in der Maskierung von `JSON.stringify`. Halbe
+/// Surrogatpaare bleiben als `\ud83d` erhalten, statt zum Ersatzzeichen zu werden.
+priv fn push_string(mut out: std.bytes.Bytes, raw: [u8]) {
+    let n = raw.len()
+    out.push_byte('"')
+    let from: u64 = 0
+    while from < n {
+        let stop = std.bytes.find_byte(raw, from, n, '\\')
+        out.push_bytes(raw[from..stop])
+        if stop == n { break }
+        let len: u64 = 2
+        if raw[stop + 1] == 'u' {
+            let cp = hex4(raw, stop + 2)
+            len = 6
+            if cp >= 0xd800 && cp < 0xe000 {
+                let low: u32 = if cp < 0xdc00 && stop + 12 <= n && raw[stop + 6] == '\\' && raw[stop + 7] == 'u' { hex4(raw, stop + 8) } else { 0 }
+                if low < 0xdc00 || low >= 0xe000 {
+                    for i in stop..stop + 6 { out.push_byte(std.text.ascii_lower(raw[i])) }
+                    from = stop + 6
+                    continue
+                }
+                len = 12
+            }
+        }
+        let part = Vec.filled<u8>(len, 0)
+        for i in 0..len { part[i] = raw[stop + i] }
+        let size = unescape(mut part.items.slice_mut(0, len))
+        push_escaped(mut out, part.view_of()[0..size])
+        from = stop + len
+    }
+    out.push_byte('"')
+}
+
+/// `String(x)` einer Zahl; NaN und Unendlich ergeben wie in `JSON.stringify` `null`.
+pub fn number_text(x: f64) -> str {
+    if x == 0.0 { return "0" }
+    if !std.f64.is_finite(x) { return "null" }
+    let raw: str = ""
+    std.text.push_f64_shortest_compact(mut raw, x)
+    // Ziffern und Stellung des Kommas herausloesen: Wert = 0,ziffern * 10^point.
+    let digits: str = ""
+    let point: i64 = 0
+    let dot = false
+    let exp: i64 = 0
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c == 'e' || c == 'E' {
+            exp = std.num.parse_i64(std.text.replace(raw[i + 1..raw.len()].clone(), "+", "")) ?? 0
+            break
+        }
+        if c == '.' { dot = true }
+        if c < '0' || c > '9' { continue }
+        if digits.is_empty() && c == '0' {
+            if dot { point -= 1 }
+            continue
+        }
+        digits.push_byte(c)
+        if !dot { point += 1 }
+    }
+    point += exp
+    while digits.ends_with("0") { digits = digits[0..digits.len() - 1].clone() }
+    let k = digits.len().to_i64()
+    let out: str = if x < 0.0 { "-" } else { "" }
+    if point > 21 || point <= -6 {
+        out.push(digits[0..1])
+        if k > 1 { out.push(".${digits[1..digits.len()]}") }
+        out.push(if point > 0 { "e+" } else { "e" })
+        out.push("${point - 1}")
+    } else if point >= k {
+        out.push(digits)
+        for _ in k..point { out.push("0") }
+    } else if point > 0 {
+        out.push("${digits[0..point.to_u64()]}.${digits[point.to_u64()..digits.len()]}")
+    } else {
+        out.push("0.")
+        for _ in point..0 { out.push("0") }
+        out.push(digits)
+    }
+    out
+}
+
+priv fn push_number(mut out: std.bytes.Bytes, raw: [u8]) {
+    let plain = raw.len() <= 15 && !(raw.len() == 2 && raw[0] == '-' && raw[1] == '0')
+    for c in raw { if c == '.' || c == 'e' || c == 'E' { plain = false } }
+    if plain { out.push_bytes(raw) } else { out.push_str(number_text(std.num.parse_f64_bytes(raw) ?? 0.0)) }
+}
+
+/// Ein bereits nach `buf` geschriebenes Feld: `"key":wert` von `at` bis `end`, der Wert ab `value`.
+pub struct Entry { pub key: str, pub at: u64, pub value: u64, pub end: u64 }
+
+/// Haengt ein Feld mit fertigem JSON-Wert an `buf` an.
+pub fn add(mut buf: std.bytes.Bytes, mut entries: Vec<Entry>, key: str, json: [u8]) {
+    let at = buf.len()
+    std.json.push_str(mut buf, key)
+    buf.push_byte(':')
+    let value = buf.len()
+    buf.push_bytes(json)
+    entries.push(Entry { key: key.clone(), at, value, end: buf.len() })
+}
+
+/// Liest die Felder eines Objekts in kanonischer Form nach `buf`.
+pub fn read_entries(mut p: std.json.Pull, mut buf: std.bytes.Bytes, mut entries: Vec<Entry>, comma: bool) fails { std.json.Bad } {
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        if comma && !entries.is_empty() { buf.push_byte(',') }
+        let key = std.json.key_str(raw)?
+        let at = buf.len()
+        push_string(mut buf, raw)
+        buf.push_byte(':')
+        let value = buf.len()
+        canon(mut p, mut buf)?
+        entries.push(Entry { key, at, value, end: buf.len() })
+    }
+}
+
+/// Letzter Eintrag zu `key` im Bereich `from..to`.
+pub fn last_of(entries: Vec<Entry>, from: u64, to: u64, key: str) -> Span {
+    let hit = Span {}
+    for i in from..to { if entries[i].key == key { hit = Span { at: entries[i].value, end: entries[i].end } } }
+    hit
+}
+
+/// Ist der kanonische Wert "truthy"?
+pub fn truthy(buf: [u8], s: Span) -> bool {
+    if !s.found() { return false }
+    let v = buf[s.at..s.end]
+    !(std.slice.eq(v, "null") || std.slice.eq(v, "false") || std.slice.eq(v, "0") || std.slice.eq(v, "\"\""))
+}
+
+/// Ganzzahlige Schluessel stehen in JavaScript-Objekten aufsteigend vorn.
+priv fn index_key(key: str) -> Option<u64> {
+    if key.is_empty() || key.len() > 10 || (key.len() > 1 && key.byte(0) == '0') { return .None }
+    for i in 0..key.len() { if !std.text.is_ascii_digit(key.byte(i)) { return .None } }
+    let n = std.num.parse_u64(key) ?? return .None
+    if n < 4_294_967_295 { .Some(n) } else { .None }
+}
+
+priv fn plain_order(entries: Vec<Entry>) -> bool {
+    if entries.len() > 8 { return false }
+    for i in 0..entries.len() {
+        if index_key(entries[i].key) is .Some(_) { return entries.len() == 1 }
+        for j in 0..i { if entries[i].key == entries[j].key { return false } }
+    }
+    true
+}
+
+@derive(Copy)
+struct Slot { named: bool, rank: u64, entry: u64 }
+
+/// Schreibt das Objekt wie `{...a, ...b}`: ein Schluessel behaelt seinen ersten Platz und
+/// bekommt den letzten Wert.
+pub fn write_object(src: [u8], entries: Vec<Entry>, mut out: std.bytes.Bytes) {
+    let order: Vec<u64> = []
+    for i in 0..entries.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let c = std.text.cmp(entries[a].key, entries[b].key)
+        if c is .Equal { a.cmp(b) } else { c }
+    }
+    let slots: Vec<Slot> = []
+    let i: u64 = 0
+    while i < order.len() {
+        let j = i
+        while j + 1 < order.len() && entries[order[j + 1]].key == entries[order[i]].key { j += 1 }
+        slots.push(match index_key(entries[order[i]].key) {
+            .Some(n) => Slot { named: false, rank: n, entry: order[j] },
+            .None => Slot { named: true, rank: order[i], entry: order[j] },
+        })
+        i = j + 1
+    }
+    slots.sort_by { a, b => if a.named != b.named { a.named.cmp(b.named) } else { a.rank.cmp(b.rank) } }
+    out.push_byte('{')
+    for k in 0..slots.len() {
+        if k > 0 { out.push_byte(',') }
+        let e = slots[k].entry
+        out.push_bytes(src[entries[e].at..entries[e].end])
+    }
+    out.push_byte('}')
+}
+
+/// Schreibt den naechsten Wert so nach `out`, wie `JSON.stringify(JSON.parse(x))` ihn ausgibt.
+pub fn canon(mut p: std.json.Pull, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Object => {
+            let from = out.len()
+            let entries: Vec<Entry> = []
+            out.push_byte('{')
+            read_entries(mut p, mut out, mut entries, true)?
+            out.push_byte('}')
+            if plain_order(entries) { return }
+            let fixed = std.bytes.Bytes.with_capacity(out.len() - from)
+            write_object(out.view_of(), entries, mut fixed)
+            out.truncate(from)
+            out.push_bytes(fixed.view_of())
+        },
+        .Array => {
+            p.enter_array()?
+            out.push_byte('[')
+            let first = true
+            while p.next_elem_kind()? is .Some(_) {
+                if !first { out.push_byte(',') }
+                first = false
+                canon(mut p, mut out)?
+            }
+            out.push_byte(']')
+        },
+        .Str => {
+            let raw = p.read_str_raw()?
+            push_string(mut out, raw)
+        },
+        .Number => push_number(mut out, p.read_raw()?),
+        _ => out.push_bytes(p.read_raw()?),
+    }
+}
+
+/// Kanonischer Wert zu einer Fundstelle aus `fields`.
+pub fn value(src: [u8], s: Span) -> std.json.Value fails { std.json.Bad } {
+    let out = std.bytes.Bytes.new()
+    let p = std.json.Pull.new(src[s.at..s.end])
+    canon(mut p, mut out)?
+    std.json.Value.parse_bytes(out.view_of())?
+}
+
+/// `String(v)`; anders als `web.to_string` auch fuer Listen (`"a,b"`).
+pub fn to_string(v: std.json.Value) -> str {
+    let .List { items } = v else { return federwerk.web.to_string(v) }
+    let out: str = ""
+    for i in 0..items.len() {
+        if i > 0 { out.push(",") }
+        if !items[i].is_null() { out.push(to_string(items[i])) }
+    }
+    out
+}
+/// `String(v[key] || '')`.
+pub fn text(v: std.json.Value, key: str) -> str {
+    if !federwerk.web.truthy(v, key) { return "" }
+    match v.get_view(key) { .Some(x) => to_string(x), .None => "" }
+}
+
+/// `parseInt(text, 10)`; `.None` steht fuer NaN.
+pub fn parse_int(text: str) -> Option<f64> {
+    let t = text.trim()
+    let i: u64 = 0
+    let neg = t.starts_with("-")
+    if neg || t.starts_with("+") { i = 1 }
+    let from = i
+    let v: f64 = 0.0
+    while i < t.len() && std.text.is_ascii_digit(t.byte(i)) {
+        v = v * 10.0 + std.text.byte(t, i).to_f64() - 48.0
+        i += 1
+    }
+    if i == from { .None } else { .Some(if neg { 0.0 - v } else { v }) }
+}
+
+/// `new Date(ms).toISOString()`.
+pub fn iso_time(ms: i64) -> str {
+    let u = std.time.utc(std.time.Timestamp { ns: ms * 1_000_000 })
+    let out = std.time.format_datetime_utc(u)[0..19].clone()
+    let milli = ms % 1000
+    let zeros = if milli < 10 { "00" } else if milli < 100 { "0" } else { "" }
+    "$out.$zeros${milli}Z"
+}
+
+test "Zahlen wie JavaScript" {
+    let cases: Vec<(str, str)> = [
+        ("1.0", "1"), ("-0", "0"), ("-0.0", "0"), ("1e3", "1000"), ("1.50", "1.5"), ("0.000001", "0.000001"), ("1e-7", "1e-7"),
+        ("1.25e-9", "1.25e-9"), ("12345678901234567890", "12345678901234567000"), ("1e21", "1e+21"), ("1e20", "100000000000000000000"),
+        ("-12.5", "-12.5"), ("0.1", "0.1"), ("123456789012345678", "123456789012345680"), ("1.7976931348623157e308", "1.7976931348623157e+308"),
+        ("5e-324", "5e-324"), ("0.00001234", "0.00001234"), ("100", "100"),
+    ]
+    for c in cases {
+        let out = std.bytes.Bytes.new()
+        push_number(mut out, c.0)
+        assert out.to_str()? == c.1
+    }
+}
+
+priv fn canon_text(t: str) -> str fails { std.json.Bad, std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    let p = std.json.Pull.new(t)
+    canon(mut p, mut out)?
+    out.to_str()?
+}
+
+test "Objekte wie JSON.stringify(JSON.parse(x))" {
+    assert canon_text(r#" { "b" : 1.0, "2":[ ], "a": null, "1": {"x":"\/\u00e4"}, "b": "z" } "#)? == r#"{"1":{"x":"/ä"},"2":[],"b":"z","a":null}"#
+    assert canon_text(r#"{"\uD83D":"\ude00\ud83d\ude00\u0041\ud83d\u0022"}"#)? == r#"{"\ud83d":"\ude00😀A\ud83d\""}"#
+    assert canon_text(r#"["\u001f\n\"","ä",true]"#)? == r#"["\u001f\n\"","ä",true]"#
+}
+
+test "fields prueft den ganzen Text, der letzte Wert gewinnt" {
+    let src = r#"{"id":"a","x":[1,{"id":2}],"id": "b" }"#
+    let f = fields(src, ["id", "zz"])?
+    assert src[f[0].at..f[0].end] == "\"b\"" && !f[1].found()
+    assert (try fields(r#"{"id":1} x"#, ["id"])) is .Err(_)
+    assert (try fields(r#"{"id":1"#, ["id"])) is .Err(_)
+    assert !fields("null", ["id"])?[0].found()
+}
+
+test "unescape an Ort und Stelle" {
+    let cases: Vec<(str, str)> = [
+        ("ohne", "ohne"), (r#"a\"b\\c\/\n"#, "a\"b\\c/\n"), (r#"\u00e4\u20ac\ud83d\ude00x"#, "ä€😀x"),
+        (r#"\ud83dx\ude00"#, "\u{fffd}x\u{fffd}"), (r#"\ud83d\u0041"#, "\u{fffd}A"), ("", ""),
+    ]
+    for c in cases {
+        let b = std.bytes.of_str(c.0)
+        let n = unescape(mut b.items.slice_mut(0, b.len()))
+        assert std.slice.eq(b.view_of()[0..n], c.1)
+    }
+}
+
+test "String(v)" {
+    let v = std.json.Value.parse(r#"{"a":["x",null,[1,2]],"b":{},"c":[]}"#)?
+    assert text(v, "a") == "x,,1,2" && text(v, "b") == "[object Object]" && text(v, "c") == "" && text(v, "d") == ""
+}
+
+test "Zeit und parseInt" {
+    assert iso_time(1_700_000_000_007) == "2023-11-14T22:13:20.007Z"
+    assert parse_int(" 12abc") == .Some(12.0) && parse_int("-3") == .Some(-3.0) && parse_int("x") is .None
+}

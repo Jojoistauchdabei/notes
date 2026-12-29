@@ -1,0 +1,146 @@
+/// Gegenseitige Bestaetigung zweier Browser fuer WebRTC, Verhalten wie `server/p2p.js`.
+///
+/// Ueber WebRTC wandern nur Zufallswerte; die zugehoerigen Sitzungen bleiben hier. Ein
+/// Neustart verwirft jede Paarung.
+namespace federwerk.p2p
+
+const TTL_MS: i64 = 30_000
+const MAX_TICKETS: u64 = 4096
+const MAX_PER_SESSION: u64 = 16
+
+struct Ticket { challenge: str, session: str, user: str, role: str, local: str, remote: str, until: i64, peer: str = "", confirmed: bool = false }
+
+pub struct Ask {
+    pub action: str = "", pub role: str = "", pub local: str = "", pub remote: str = "",
+    pub mine: str = "", pub peer: str = "",
+}
+
+pub shareable service Tickets {
+    /// Neuer Zufallswert; `.None` heisst abgelehnt.
+    fn issue(session: str, user: str, ask: Ask, now: i64) -> Option<str>
+    /// Sitzung hinter einem gueltigen Zufallswert, sonst leer.
+    fn session_of(challenge: str, now: i64) -> str
+    /// Bestaetigt oder prueft die Paarung; der Aufrufer hat die Sitzung der Gegenseite geprueft.
+    fn settle(session: str, user: str, ask: Ask, now: i64) -> bool
+}
+
+priv fn tickets_new() -> std.sync.Mutex<Vec<Ticket>> { std.sync.Mutex.new<Vec<Ticket>>([]) }
+priv fn tickets_drop(move m: std.sync.Mutex<Vec<Ticket>>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+/// 64 Hex-Ziffern in Grossschreibung.
+priv fn fingerprint(v: str) -> bool {
+    if v.len() != 64 { return false }
+    for i in 0..64 {
+        let c = v.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    true
+}
+
+priv fn position(v: Vec<Ticket>, challenge: str) -> Option<u64> { v.find_index { t => t.challenge == challenge } }
+
+priv fn settle_in(mut v: Vec<Ticket>, session: str, user: str, ask: Ask, now: i64) -> bool {
+    let i = position(v, ask.mine) ?? return false
+    let j = position(v, ask.peer) ?? return false
+    if v[i].session != session || v[j].session == session || v[i].user != user || v[j].user != user { return false }
+    if v[i].role == v[j].role || v[i].local != v[j].remote || v[i].remote != v[j].local { return false }
+    if ask.action == "confirm" {
+        if v[i].confirmed || (!v[i].peer.is_empty() && v[i].peer != ask.peer) || (!v[j].peer.is_empty() && v[j].peer != ask.mine) { return false }
+        // Beide Haelften gemeinsam reservieren, danach muss die Gegenseite selbst bestaetigen.
+        v[i].peer = ask.peer.clone()
+        v[j].peer = ask.mine.clone()
+        v[i].confirmed = true
+        return true
+    }
+    if ask.action != "check" { return false }
+    if !v[i].confirmed || !v[j].confirmed || v[i].peer != ask.peer || v[j].peer != ask.mine { return false }
+    // Nur die eigene Seite verlaengern: eine getrennte Gegenseite soll ablaufen.
+    v[i].until = now + TTL_MS
+    true
+}
+
+pub layer Tickets.Memory: Tickets needs { federwerk.native.Sys } {
+    let tickets: std.sync.Mutex<Vec<Ticket>> = tickets_new()
+    defer tickets_drop(move tickets)
+
+    fn issue(session: str, user: str, ask: Ask, now: i64) -> Option<str> {
+        if (ask.role != "offer" && ask.role != "answer") || !fingerprint(ask.local) || !fingerprint(ask.remote) || ask.local == ask.remote { return .None }
+        let challenge = federwerk.auth.random_token(32)
+        let ok = tickets.with { mut v =>
+            v.retain { t => t.until > now }
+            let own: u64 = 0
+            for t in v { if t.session == session { own += 1 } }
+            let free = v.len() < MAX_TICKETS && own < MAX_PER_SESSION
+            if free {
+                v.push(Ticket {
+                    challenge: challenge.clone(), session: session.clone(), user: user.clone(), role: ask.role.clone(),
+                    local: ask.local.clone(), remote: ask.remote.clone(), until: now + TTL_MS,
+                })
+            }
+            free
+        }
+        if ok { .Some(challenge) } else { .None }
+    }
+
+    fn session_of(challenge: str, now: i64) -> str {
+        tickets.with { mut v =>
+            v.retain { t => t.until > now }
+            match position(v, challenge) { .Some(i) => v[i].session.clone(), .None => "" }
+        }
+    }
+
+    fn settle(session: str, user: str, ask: Ask, now: i64) -> bool {
+        tickets.with { mut v => settle_in(mut v, session, user, ask, now) }
+    }
+}
+
+priv fn field(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(.Str { value }) => value.clone(), _ => "" }
+}
+
+/// `POST /api/p2p`
+pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, Tickets, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    if path != "/api/p2p" || method != "POST" { return .None }
+    let v = federwerk.web.body_json(req, 1024)?
+    let deny = federwerk.web.err(403, "P2P-Paarung abgelehnt.")
+    let ask = Ask { action: field(v, "action"), role: field(v, "role"), local: field(v, "local"), remote: field(v, "remote"), mine: field(v, "mine"), peer: field(v, "peer") }
+    let session = federwerk.auth.token_hash(federwerk.auth.session_token(req))
+    let now = federwerk.web.now_ms()
+    if ask.action == "issue" {
+        let challenge = Tickets.issue(session, user.id, ask, now) ?? fail deny
+        return .Some(.Reply(federwerk.web.json(200, federwerk.web.obj([("challenge", federwerk.web.s(challenge))]))))
+    }
+    let ok = federwerk.db.atomic() {
+        let other = Tickets.session_of(ask.peer, now)
+        let live = try {
+            !other.is_empty() && federwerk.db.Db.auth()?.one("SELECT 1 FROM sessions WHERE token_hash=? AND user_id=? AND expires_at>?", [.Text(other), .Text(user.id.clone()), .Int(now)])? is .Some(_)
+        } catch { e => fail federwerk.web.sql(e) }
+        live && Tickets.settle(session, user.id, ask, now)
+    }?
+    if !ok { fail deny }
+    .Some(.Reply(federwerk.web.json(200, federwerk.web.obj([("ok", federwerk.web.b(true)), ("userId", federwerk.web.s(user.id))]))))
+}
+
+test "Paarung braucht beide Seiten und laeuft ab" {
+    provide { federwerk.native.Sys } {
+        provide { Tickets.Memory } {
+            let x = std.text.repeat("A", 64)
+            let y = std.text.repeat("B", 64)
+            let a = Tickets.issue("s1", "u", Ask { role: "offer", local: x.clone(), remote: y.clone() }, 0) ?? ""
+            let b = Tickets.issue("s2", "u", Ask { role: "answer", local: y.clone(), remote: x.clone() }, 0) ?? ""
+            assert Tickets.issue("s1", "u", Ask { role: "offer", local: x.clone(), remote: x.clone() }, 0) is .None
+            assert Tickets.session_of(b, 1) == "s2"
+            assert !Tickets.settle("s2", "u", Ask { action: "confirm", mine: a.clone(), peer: b.clone() }, 1)
+            assert Tickets.settle("s1", "u", Ask { action: "confirm", mine: a.clone(), peer: b.clone() }, 1)
+            assert !Tickets.settle("s1", "u", Ask { action: "check", mine: a.clone(), peer: b.clone() }, 1)
+            assert Tickets.settle("s2", "u", Ask { action: "confirm", mine: b.clone(), peer: a.clone() }, 1)
+            assert Tickets.settle("s1", "u", Ask { action: "check", mine: a.clone(), peer: b.clone() }, 20_000)
+            // Nur a wurde verlaengert.
+            assert Tickets.session_of(b, 30_000) == "" && Tickets.session_of(a, 30_000) == "s1"
+            for _ in 0..15 { assert Tickets.issue("s1", "u", Ask { role: "offer", local: x.clone(), remote: y.clone() }, 30_000) is .Some(_) }
+            assert Tickets.issue("s1", "u", Ask { role: "offer", local: x.clone(), remote: y.clone() }, 30_000) is .None
+        }
+    }
+}

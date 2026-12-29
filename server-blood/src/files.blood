@@ -1,0 +1,344 @@
+/// Inhalts-adressierte Datei-Ablage, Verhalten wie `server/files.js`.
+///
+/// Der Name ist der SHA-256 des Inhalts. Beim Lesen wird er nachgerechnet: eine
+/// abgeschnittene Datei auf dem NAS wird gemeldet statt ausgeliefert.
+namespace federwerk.files
+
+const EXTENSIONS: str = "|jpg|png|webp|gif|pdf|json|txt|bin|"
+
+/// Muss zum GC passen, sonst findet er die abgelegten Dateien nicht.
+pub fn extension(mime: str) -> str {
+    let end = mime.find(";") ?? mime.len()
+    let kind = std.text.ascii_lower_str(mime[0..end].clone()).trim()
+    match kind {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "application/pdf" => "pdf",
+        "application/json" => "json",
+        "text/plain" => "txt",
+        _ => "bin",
+    }
+}
+
+pub fn locate(base: str, sha: str, mime: str) -> str {
+    std.path.join(base, "${sha[0..2]}/${sha[2..4]}/$sha.${extension(mime)}")
+}
+
+priv fn is_hash(b: [u8]) -> bool {
+    if b.len() != 64 { return false }
+    for c in b { if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }
+    true
+}
+
+pub struct Tiers { pub hot: str, pub cold: str }
+
+/// Ablageorte: Umgebung vor `file_tiers`, ohne heisse Ablage ein Fehler statt eines Ratens.
+pub fn tiers(h: federwerk.db.Handle) -> Tiers needs { federwerk.native.Sys, federwerk.web.Vars } fails { federwerk.web.HttpError } {
+    let t = Tiers { hot: "", cold: "" }
+    for r in h.all("SELECT tier, path FROM file_tiers", []) ?? [] {
+        if r.text(0) == "hot" { t.hot = r.text(1) }
+        if r.text(0) == "cold" { t.cold = r.text(1) }
+    }
+    t.hot = federwerk.web.env_or("FW_FILES_DIR", t.hot)
+    t.cold = federwerk.web.env_or("FW_ARCHIVE_DIR", t.cold)
+    if t.hot.is_empty() { fail federwerk.web.err(500, "Keine heisse Ablage konfiguriert (FW_FILES_DIR). Dateien koennten nicht abgelegt werden.") }
+    if t.cold.is_empty() { t.cold = t.hot.clone() }
+    t
+}
+
+/// (Stufe, Pfad) der vorhandenen Datei.
+priv fn on_disk(t: Tiers, sha: str, mime: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    let hot = locate(t.hot, sha, mime)
+    if std.sys.Fs.exists(hot) ?? false { return .Some(("hot", hot)) }
+    let cold = locate(t.cold, sha, mime)
+    if std.sys.Fs.exists(cold) ?? false { .Some(("cold", cold)) } else { .None }
+}
+
+priv fn write_part(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    match (try std.sys.Fs.write_all(fd, data)) {
+        // Auch das Schliessen kann auf SMB noch einen Schreibfehler melden.
+        .Ok(_) => std.sys.Fs.close(move fd)?,
+        .Err(e) => { std.sys.Fs.close_quiet(move fd); fail e },
+    }
+}
+
+priv fn storage(what: str, e: std.sys.IoError) -> federwerk.web.HttpError {
+    let std.sys.IoError { kind, path } = e
+    federwerk.web.err(500, "$what: $kind ($path)")
+}
+
+pub struct Stored { pub deduplicated: bool, pub tier: str }
+
+/// Legt die Datei ab und traegt sie in den Index des Kontos ein.
+pub fn put(user: str, sha: str, mime: str, data: [u8]) -> Stored
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Fs } fails { federwerk.web.HttpError }
+{
+    if !is_hash(sha) { fail federwerk.web.err(400, "Ungültiger Hash.") }
+    if data.len() == 0 { fail federwerk.web.err(400, "Leere Datei.") }
+    let actual = federwerk.crypto.sha256_hex(data)
+    if actual != sha { fail federwerk.web.err(422, "Inhalt passt nicht zum Namen: $actual != $sha") }
+
+    let h = federwerk.db.Db.docs(user) catch { e => fail federwerk.web.sql(e) }
+    let t = tiers(h)?
+    let dest = locate(t.hot, sha, mime)
+    // Der eigentliche Schreibvorgang laeuft ausserhalb von atomic(): auf dem NAS kann er
+    // dauern. Der Zufallsname trennt gleichzeitige Uploads derselben Datei.
+    let part = "$dest.${federwerk.crypto.random_hex(6)}.partial"
+    let written = on_disk(t, sha, mime) is .None
+    defer { if written { std.sys.Fs.remove(part) ?? () } }
+    if written { write_part(part, data) catch { e => fail storage("Datei nicht ablegbar", e) } }
+
+    federwerk.db.atomic() {
+        let hit = on_disk(t, sha, mime)
+        let tier: str = "hot"
+        if hit is .Some(f) {
+            tier = f.0.clone()
+        } else {
+            // Der GC hat die Datei gerade weggeraeumt.
+            if !written {
+                written = true
+                write_part(part, data) catch { e => fail storage("Datei nicht ablegbar", e) }
+            }
+            // Erst der rename macht die Datei sichtbar, nie eine halbe.
+            std.sys.Fs.rename(part, dest) catch { e => fail storage("Datei nicht ablegbar", e) }
+        }
+        let now = federwerk.web.now_ms()
+        let _ = h.exec("INSERT INTO files (sha256, size, mime, tier, created_at, last_used_at) VALUES (?,?,?,?,?,?) ON CONFLICT(sha256) DO UPDATE SET last_used_at = excluded.last_used_at",
+            [.Text(sha.clone()), .Int(data.len().to_i64()), .Text(mime.clone()), .Text(tier.clone()), .Int(now), .Int(now)]) catch { e => fail federwerk.web.sql(e) }
+        Stored { deduplicated: hit is .Some(_), tier }
+    }?
+}
+
+/// Inhalt und MIME-Typ; nur unbeschaedigte Dateien werden geliefert.
+pub fn get(user: str, sha: str) -> (std.bytes.Bytes, str)
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Fs } fails { federwerk.web.HttpError }
+{
+    let h = federwerk.db.Db.docs(user) catch { e => fail federwerk.web.sql(e) }
+    let row = h.one("SELECT mime, tier FROM files WHERE sha256 = ?", [.Text(sha.clone())]) catch { e => fail federwerk.web.sql(e) }
+    let .Some(r) = row else { fail federwerk.web.err(404, "Datei unbekannt.") }
+    let mime = r.text(0)
+    let t = tiers(h)?
+    let data = std.bytes.Bytes.new()
+    let tier: str = ""
+    // Verschiebt der GC die Datei zwischen Suchen und Lesen, liegt sie beim zweiten Mal kalt.
+    for attempt in 0..2 {
+        let .Some(f) = on_disk(t, sha, mime) else { fail federwerk.web.err(410, "Datei fehlt auf der Ablage (${r.text(1)}): $sha") }
+        tier = f.0.clone()
+        match (try std.sys.Fs.read_into(f.1, mut data)) {
+            .Ok(_) => break,
+            .Err(e) => if !(e.kind is .NotFound) || attempt == 1 { fail storage("Datei nicht lesbar", e) },
+        }
+    }
+    if federwerk.web.env("FW_VERIFY_READ") != "0" {
+        let actual = federwerk.crypto.sha256_hex(data.view_of())
+        if actual != sha { fail federwerk.web.err(500, "Datei beschaedigt: Inhalt $actual passt nicht zum Namen $sha ($tier).") }
+    }
+    let _ = h.exec("UPDATE files SET last_used_at = ?, tier = ? WHERE sha256 = ?", [.Int(federwerk.web.now_ms()), .Text(tier), .Text(sha.clone())]) catch { e => fail federwerk.web.sql(e) }
+    (data, mime)
+}
+
+/// Setzt die vollstaendige Menge der Dateien eines Dokuments. Innerhalb einer Transaktion.
+pub fn set_refs(h: federwerk.db.Handle, doc: str, hashes: Vec<str>)
+    needs { federwerk.native.Sys, std.sys.Clock } fails { federwerk.db.SqlError }
+{
+    let _ = h.exec("DELETE FROM file_refs WHERE doc_id = ?", [.Text(doc.clone())])?
+    let now = federwerk.web.now_ms()
+    for x in hashes {
+        let _ = h.exec("INSERT OR IGNORE INTO file_refs (sha256, doc_id) VALUES (?,?)", [.Text(x.clone()), .Text(doc.clone())])?
+        let _ = h.exec("UPDATE files SET last_used_at = ? WHERE sha256 = ?", [.Int(now), .Text(x.clone())])?
+    }
+}
+
+/// Alle Datei-Hashes in einem Dokument: `awfile:<hash>` und `"<hash>.<endung>"`.
+pub fn hashes(content: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = content.len()
+    let at: u64 = 0
+    while at < n {
+        let hit = std.bytes.find(content, at, n, "awfile:")
+        if hit >= n { break }
+        at = hit + 7
+        if at + 64 <= n && is_hash(content[at..at + 64]) {
+            out.push(std.text.from_utf8_lossy(content[at..at + 64]))
+            at += 64
+        }
+    }
+    at = 0
+    while at < n {
+        let q = std.bytes.find_byte(content, at, n, '"')
+        if q + 66 >= n { break }
+        at = q + 1
+        if content[q + 65] != '.' || !is_hash(content[at..at + 64]) { continue }
+        let close = std.bytes.find_byte(content, q + 66, std.num.min(n, q + 71), '"')
+        if close >= std.num.min(n, q + 71) { continue }
+        if !EXTENSIONS.contains("|${std.text.from_utf8_lossy(content[q + 66..close])}|") { continue }
+        out.push(std.text.from_utf8_lossy(content[at..at + 64]))
+        at = close + 1
+    }
+    out.sort()
+    let uniq: Vec<str> = []
+    for h in out { if uniq.is_empty() || uniq[uniq.len() - 1] != h { uniq.push(h.clone()) } }
+    uniq
+}
+
+pub fn list(user: str) -> std.bytes.Bytes needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let rows = try {
+        federwerk.db.Db.docs(user)?.all("SELECT sha256, size, mime, tier, created_at, last_used_at FROM files ORDER BY last_used_at DESC", [])?
+    } catch { e => fail federwerk.web.sql(e) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"items\":[")
+    let first = true
+    for r in rows {
+        out.push_str(if first { "{\"sha256\":" } else { ",{\"sha256\":" })
+        first = false
+        std.json.push_str(mut out, r.text(0))
+        out.push_str(",\"size\":${r.int(1)},\"mime\":")
+        if r.is_null(2) { out.push_str("null") } else { std.json.push_str(mut out, r.text(2)) }
+        out.push_str(",\"tier\":\"${r.text(3)}\",\"created_at\":${r.int(4)},\"last_used_at\":${r.int(5)}}")
+    }
+    out.push_str("]}")
+    out
+}
+
+// Upload
+
+/// `/boundary=(?:"([^"]+)"|([^;]+))/i`.
+priv fn boundary(ct: str) -> Option<str> {
+    let at = std.text.ascii_lower_str(ct).find("boundary=") ?? return .None
+    let rest = ct[at + 9..ct.len()].clone()
+    if rest.starts_with("\"") {
+        let end = std.text.find_from(rest, "\"", 1) ?? 0
+        if end > 1 { return .Some(rest[1..end].clone()) }
+    }
+    let end = rest.find(";") ?? rest.len()
+    if end == 0 { .None } else { .Some(rest[0..end].clone()) }
+}
+
+@derive(Copy)
+priv struct Parts { sha: federwerk.scan.Span = federwerk.scan.Span {}, mime: federwerk.scan.Span = federwerk.scan.Span {}, file: federwerk.scan.Span = federwerk.scan.Span {} }
+
+priv fn two(b: [u8], at: u64, want: str) -> bool { at + 2 <= b.len() && b[at] == want.byte(0) && b[at + 1] == want.byte(1) }
+
+/// Lage der drei Felder im Koerper, ohne sie zu kopieren.
+priv fn multipart(b: [u8], mark: str) -> Parts fails { federwerk.web.HttpError } {
+    let dash = "--$mark"
+    let n = b.len()
+    let out = Parts {}
+    let i = std.bytes.find(b, 0, n, dash)
+    if i >= n { fail federwerk.web.err(400, "Multipart: Grenze nicht gefunden.") }
+    i += dash.len()
+    while i < n {
+        if two(b, i, "--") { break }
+        if two(b, i, "\r\n") { i += 2 }
+        let head_end = std.bytes.find(b, i, n, "\r\n\r\n")
+        if head_end >= n { break }
+        let head = std.text.from_utf8_lossy(b[i..head_end])
+        let start = head_end + 4
+        let next = std.bytes.find(b, start, n, dash)
+        let end = if next >= start + 2 && two(b, next - 2, "\r\n") { next - 2 } else { next }
+        let q = head.find("name=\"") ?? head.len()
+        if q < head.len() {
+            let close = std.text.find_from(head, "\"", q + 6) ?? q + 6
+            let span = federwerk.scan.Span { at: start, end }
+            match head[q + 6..close] {
+                "sha256" => { out.sha = span },
+                "mime" => { out.mime = span },
+                "file" => { out.file = span },
+                _ => {},
+            }
+        }
+        i = next + dash.len()
+    }
+    out
+}
+
+priv fn part_text(b: [u8], s: federwerk.scan.Span) -> str {
+    if s.found() { std.text.from_utf8_lossy(b[s.at..s.end]).trim() } else { "" }
+}
+
+priv fn upload(req: http.Request, user: str) -> federwerk.web.Reply
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Fs } fails { federwerk.web.HttpError }
+{
+    let mark = boundary(req.header("Content-Type") ?? "") ?? fail federwerk.web.err(400, "Kein multipart.")
+    let b = req.body_bytes()
+    if b.len() > 67_108_864 { fail federwerk.web.err(413, "Payload zu gross.") }
+    let p = multipart(b, mark)?
+    if !p.file.found() { fail federwerk.web.err(400, "Feld \"file\" fehlt.") }
+    let mime = part_text(b, p.mime)
+    if mime.is_empty() { mime = "application/octet-stream" }
+    let sha = part_text(b, p.sha)
+    let r = put(user, sha, mime, b[p.file.at..p.file.end])?
+    federwerk.web.json(if r.deduplicated { 200 } else { 201 }, federwerk.web.obj([
+        ("sha256", federwerk.web.s(sha)),
+        ("deduplicated", federwerk.web.b(r.deduplicated)),
+        ("tier", federwerk.web.s(r.tier)),
+        ("size", federwerk.web.n((p.file.end - p.file.at).to_i64())),
+    ]))
+}
+
+/// `/api/files*`
+pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Fs } fails { federwerk.web.HttpError }
+{
+    if path == "/api/files" && method == "GET" { return .Some(.Reply(federwerk.web.Reply { body: list(user.id)? })) }
+    if path == "/api/files" && method == "POST" { return .Some(.Reply(upload(req, user.id)?)) }
+    if method != "GET" { return .None }
+    let sha = federwerk.docs.segment(path, "/api/files/") ?? return .None
+    if !is_hash(sha) { return .None }
+    let (body, mime) = get(user.id, sha)?
+    let r = federwerk.web.Reply { body, content_type: if mime.is_empty() { "application/octet-stream" } else { mime } }
+    .Some(.Reply(r.with("ETag", "\"$sha\"").with("Cache-Control", "private, max-age=31536000, immutable")))
+}
+
+test "Hashes wie die beiden regulaeren Ausdruecke" {
+    let a = std.text.repeat("a", 64)
+    let b = std.text.repeat("b", 64)
+    assert hashes("x awfile:$a \"$b.png\" awfile:$a") == [a.clone(), b.clone()]
+    assert hashes("\"$b.exe\" \"x$b.png\" \"$b.png awfile:${a[0..63]}").is_empty()
+    // Ein Anfuehrungszeichen zaehlt nur fuer einen Treffer.
+    assert hashes("\"$a.jpg\"$b.pdf\"") == [a.clone()]
+    assert hashes("awfile:awfile:$a") == [a.clone()] && hashes("").is_empty() && hashes("\"").is_empty()
+}
+
+test "Multipart: Grenzen und Felder" {
+    assert boundary("multipart/form-data; BOUNDARY=\"a b\"; x") == .Some("a b")
+    assert boundary("multipart/form-data; boundary=ab;x") == .Some("ab") && boundary("text/plain; boundary=") is .None
+    let body = "--m\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x\"\r\n\r\nA\r\nB\r\n--m\r\nX: name=\"sha256\"\r\n\r\n cd \r\n--m--\r\n"
+    let p = multipart(body, "m")?
+    assert body[p.file.at..p.file.end] == "A\r\nB" && part_text(body, p.sha) == "cd" && !p.mime.found()
+    assert (try multipart("nichts", "m")) is .Err(_)
+    assert !multipart("--m\r\nname=\"file\"", "m")?.file.found()
+}
+
+test "Ablage: Dedupe, Beschaedigung, kalte Ablage" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwfiles")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let vars = Map.new<str, str>()
+        vars.insert("FW_FILES_DIR", "$dir/hot")
+        vars.insert("FW_ARCHIVE_DIR", "$dir/cold")
+        provide { federwerk.db.Db.Live(dir), federwerk.web.Vars.Fixed(vars) } {
+            let sha = federwerk.crypto.sha256_hex("bild")
+            assert !put("u", sha, "image/png", "bild")?.deduplicated
+            assert put("u", sha, "image/png", "bild")?.deduplicated
+            assert (try put("u", sha, "image/png", "anders")) is .Err(_)
+            assert get("u", sha)?.0.to_str()? == "bild"
+            assert (try get("v", sha)) is .Err(_)
+            let hot = locate("$dir/hot", sha, "image/png")
+            let cold = locate("$dir/cold", sha, "image/png")
+            std.sys.Fs.make_dir_all(std.path.parent(cold)?)?
+            std.sys.Fs.rename(hot, cold)?
+            assert put("u", sha, "image/png", "bild")?.tier == "cold"
+            std.sys.write_text(cold, "bil")?
+            match (try get("u", sha)) { .Err(e) => assert e.status == 500, .Ok(_) => assert false }
+            std.sys.Fs.remove(cold)?
+            match (try get("u", sha)) { .Err(e) => assert e.status == 410, .Ok(_) => assert false }
+            federwerk.db.Db.close_all()
+        }
+    }
+}

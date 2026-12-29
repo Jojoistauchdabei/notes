@@ -1,0 +1,359 @@
+/// Liveshare-Freigaben, Verhalten wie `server/shares.js`.
+///
+/// Der Freigabe-Code ist zugleich die Berechtigung zum Lesen; Aendern und
+/// Widerrufen darf nur der Eigentuemer. Alles liegt in `social.db`, das sich alle
+/// Worker teilen: jede Pruefung laeuft mit ihrem Schreibzugriff in `db.atomic`.
+namespace federwerk.shares
+
+/// Haelt die Ereignistabelle auch ohne Aufraeum-Job klein.
+const MAX_EVENTS: i64 = 20_000
+const MAX_PAYLOAD: u64 = 262_144
+const MAX_SNAPSHOT: u64 = 524_288
+
+pub struct Share {
+    pub id: str,
+    pub book: str,
+    pub owner: str,
+    pub owner_name: str,
+    pub title: str,
+    pub edit: bool,
+    pub page: Option<str>,
+    pub expires: Option<i64>,
+    pub revoked: bool,
+    pub snapshot: Option<str>,
+    pub created: i64,
+    pub updated: i64,
+}
+
+pub fn mode_name(edit: bool) -> str { if edit { "edit" } else { "read" } }
+
+pub fn Share.json(s: Share) -> str {
+    let out = std.bytes.Bytes.new()
+    push_share(mut out, s)
+    out.to_str() ?? "null"
+}
+
+priv fn push_field(mut out: std.bytes.Bytes, name: str, v: Option<str>) {
+    out.push_str(name)
+    match v { .Some(t) => std.json.push_str(mut out, t), .None => out.push_str("null") }
+}
+
+priv fn push_share(mut out: std.bytes.Bytes, s: Share) {
+    push_text(mut out, "{\"shareId\":", s.id)
+    push_text(mut out, ",\"bookId\":", s.book)
+    push_text(mut out, ",\"ownerId\":", s.owner)
+    push_text(mut out, ",\"ownerName\":", s.owner_name)
+    push_text(mut out, ",\"title\":", s.title)
+    push_text(mut out, ",\"mode\":", mode_name(s.edit))
+    push_field(mut out, ",\"pageId\":", s.page)
+    out.push_str(",\"expiresAt\":${federwerk.js.int_or_null(s.expires)},\"revoked\":${s.revoked}")
+    push_field(mut out, ",\"snapshot\":", s.snapshot)
+    out.push_str(",\"createdAt\":${s.created},\"updatedAt\":${s.updated}}")
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, name: str, v: str) {
+    out.push_str(name)
+    std.json.push_str(mut out, v)
+}
+
+// social.db
+
+pub fn one(sql: str, params: Vec<federwerk.db.Val>) -> Option<federwerk.db.Row>
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    try { federwerk.db.Db.social()?.one(sql, params)? } catch { e => fail federwerk.web.sql(e) }
+}
+pub fn all(sql: str, params: Vec<federwerk.db.Val>) -> Vec<federwerk.db.Row>
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    try { federwerk.db.Db.social()?.all(sql, params)? } catch { e => fail federwerk.web.sql(e) }
+}
+/// Zahl geaenderter Zeilen; nur innerhalb von `db.atomic` aussagekraeftig.
+pub fn exec(sql: str, params: Vec<federwerk.db.Val>) -> i64
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    try { federwerk.db.Db.social()?.exec(sql, params)? } catch { e => fail federwerk.web.sql(e) }
+}
+
+const COLUMNS: str = "share_id, book_id, owner_id, owner_name, title, mode, page_id, expires_at, revoked, created_at, updated_at"
+
+priv fn from_row(mut r: federwerk.db.Row) -> Share {
+    Share {
+        id: r.take_text(0), book: r.take_text(1), owner: r.take_text(2), owner_name: r.take_text(3), title: r.take_text(4),
+        edit: r.text(5) == "edit", page: r.opt_text(6), expires: r.opt_int(7), revoked: r.int(8) != 0,
+        created: r.int(9), updated: r.int(10),
+        snapshot: if r.is_null(11) { .None } else { .Some(r.take_text(11)) },
+    }
+}
+
+/// Liest eine gueltige Freigabe: 404 unbekannt, 403 widerrufen oder abgelaufen. Ohne
+/// `snapshot` bleibt der bis zu 512 KB grosse Schnappschuss in der Datenbank.
+pub fn read(id: str, snapshot: bool = true) -> Share
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let last = if snapshot { "snapshot" } else { "NULL" }
+    let row = one("SELECT $COLUMNS, $last FROM shares WHERE share_id = ?", [.Text(id.clone())])?
+        ?? fail federwerk.web.err(404, "Freigabe nicht gefunden.")
+    let s = from_row(mut row)
+    if s.revoked { fail federwerk.web.err(403, "Diese Freigabe wurde widerrufen.") }
+    if s.expires is .Some(t) && t != 0 && t <= federwerk.web.now_ms() { fail federwerk.web.err(403, "Diese Freigabe ist abgelaufen.") }
+    s
+}
+
+priv fn read_own(user: str, id: str) -> Share
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let s = read(id, false)?
+    if s.owner != user { fail federwerk.web.err(403, "Nur der Eigener darf die Freigabe aendern.") }
+    s
+}
+
+/// `s` + 11 Zeichen aus [a-z0-9]; der Client prueft genau diese Form. Werte ab
+/// 252 = 7 * 36 fallen weg, sonst waeren die ersten vier Zeichen haeufiger.
+pub fn share_code() -> str needs { federwerk.native.Sys } {
+    let abc = "abcdefghijklmnopqrstuvwxyz0123456789"
+    let out = "s"
+    while out.len() < 12 {
+        for x in federwerk.crypto.random_bytes(32) {
+            if x < 252 && out.len() < 12 { out.push_byte(abc.byte(x.to_u64() % 36)) }
+        }
+    }
+    out
+}
+
+/// Angaben zu einer neuen Freigabe, schon in Text und Zahl gewandelt.
+pub struct NewShare {
+    pub book: str = "",
+    pub owner_name: str = "",
+    pub title: str = "",
+    pub edit: bool = false,
+    pub page: str = "",
+    /// `.None` = kein Ablauf. Als Gleitkommazahl gebunden wie in Node: SQLite weist
+    /// Bruchteile und Unendlich ab, statt sie still zu runden.
+    pub expires: Option<f64> = .None,
+    pub snapshot: str = "",
+}
+
+pub fn NewShare.from_json(v: std.json.Value) -> NewShare {
+    NewShare {
+        book: federwerk.js.text(v, "bookId"),
+        owner_name: federwerk.js.text(v, "ownerName"),
+        title: federwerk.js.text(v, "title"),
+        edit: federwerk.js.str_at(v, "mode") == .Some("edit"),
+        page: federwerk.js.text(v, "pageId"),
+        expires: if federwerk.js.truthy(v, "expiresAt") { .Some(federwerk.js.number(v.get_view("expiresAt"))) } else { .None },
+        snapshot: federwerk.js.text(v, "snapshot"),
+    }
+}
+
+/// Innerhalb von `db.atomic` aufrufen.
+pub fn create(user: str, input: NewShare) -> Share
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    if input.book.is_empty() || federwerk.web.len16(input.book) > 64 { fail federwerk.web.err(400, "bookId fehlt.") }
+    let now = federwerk.web.now_ms()
+    let id = share_code()
+    let _ = exec("INSERT INTO shares (share_id, book_id, owner_id, owner_name, title, mode, page_id, expires_at, revoked, snapshot, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)", [
+        .Text(id.clone()), .Text(input.book.clone()), .Text(user.clone()),
+        .Text(federwerk.web.slice16(input.owner_name, 64)), .Text(federwerk.web.slice16(input.title, 160)),
+        .Text(mode_name(input.edit)),
+        if input.page.is_empty() { .Null } else { .Text(federwerk.web.slice16(input.page, 64)) },
+        match input.expires { .Some(x) => .Real(x), .None => .Null },
+        .Text(if input.snapshot.len() > MAX_SNAPSHOT { "" } else { input.snapshot.clone() }), .Int(now), .Int(now),
+    ])?
+    read(id)?
+}
+
+priv fn patch(user: str, id: str, v: std.json.Value) -> Share
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let cur = read_own(user, id)?
+    let edit = if federwerk.js.truthy(v, "mode") { federwerk.js.str_at(v, "mode") == .Some("edit") } else { cur.edit }
+    let expires: federwerk.db.Val = if federwerk.web.has(v, "expiresAt") {
+        let x = federwerk.js.number(v.get_view("expiresAt"))
+        if std.f64.is_nan(x) || x == 0.0 { .Null } else { .Real(x) }
+    } else { federwerk.db.Val.opt_int(cur.expires) }
+    let _ = exec("UPDATE shares SET mode = ?, revoked = ?, expires_at = ?, updated_at = ? WHERE share_id = ?",
+        [.Text(mode_name(edit)), .Int(if federwerk.js.truthy(v, "revoked") { 1 } else { 0 }), expires, .Int(federwerk.web.now_ms()), .Text(cur.id.clone())])?
+    // Schlaegt bei Widerruf oder Ablauf in der Vergangenheit mit 403 fehl, nachdem
+    // die Aenderung gespeichert ist - wie bisher.
+    read(cur.id)?
+}
+
+priv fn revoke(user: str, id: str) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let cur = read_own(user, id)?
+    let _ = exec("UPDATE shares SET revoked = 1, updated_at = ? WHERE share_id = ?", [.Int(federwerk.web.now_ms()), .Text(cur.id.clone())])?
+    cur.id
+}
+
+/// Widerruft alle Freigaben eines Kontos, z. B. wenn es den Besitzer wechselt.
+pub fn revoke_all(user: str) needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.db.SqlError } {
+    federwerk.db.atomic() {
+        let _ = federwerk.db.Db.social()?.exec("UPDATE shares SET revoked = 1, updated_at = ? WHERE owner_id = ? AND revoked = 0",
+            [.Int(federwerk.web.now_ms()), .Text(user.clone())])?
+    }?
+}
+
+/// Alle Freigaben eines Kontos als JSON-Liste.
+priv fn list_owned(user: str) -> str needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let rows = all("SELECT $COLUMNS, snapshot FROM shares WHERE owner_id = ? ORDER BY created_at DESC", [.Text(user.clone())])?
+    let out = std.bytes.Bytes.new()
+    for r in mut rows {
+        out.push_byte(if out.is_empty() { '[' } else { ',' })
+        push_share(mut out, from_row(mut r))
+    }
+    if out.is_empty() { out.push_byte('[') }
+    out.push_byte(']')
+    out.to_str() ?? "[]"
+}
+
+// Ereignisse
+
+/// Exakt die elf Arten aus `KINDS` in js/liveshare.js.
+priv fn known(kind: str) -> bool {
+    mutating(kind) || owner_only(kind) || kind == "hello" || kind == "heartbeat" || kind == "bye" || kind == "cursor" || kind == "sync-request"
+}
+/// Aendert das Dokument: nur Eigentuemer oder Teilnehmer mit Bearbeitungsrecht.
+pub fn mutating(kind: str) -> bool { kind == "stroke-add" || kind == "stroke-del" || kind == "text-upsert" || kind == "text-del" }
+/// Schnappschuesse kommen nur vom Eigentuemer.
+pub fn owner_only(kind: str) -> bool { kind == "sync-state" || kind == "sync-chunk" }
+
+pub struct NewEvent { pub kind: str, pub payload: str, pub user_name: str = "", pub user_color: str = "" }
+
+pub fn NewEvent.from_json(v: std.json.Value) -> NewEvent {
+    let payload = match v.get_view("payload") {
+        .Some(x) if x.is_str() => federwerk.js.string(x),
+        .Some(x) if federwerk.js.truthy(v, "payload") => federwerk.js.stringify(x),
+        _ => "{}",
+    }
+    NewEvent { kind: federwerk.js.text(v, "kind"), payload, user_name: federwerk.js.text(v, "userName"), user_color: federwerk.js.text(v, "userColor") }
+}
+
+/// Prueft Freigabe, Art, Recht und Groesse - erst danach wird geschrieben. Innerhalb
+/// von `db.atomic` aufrufen. Liefert den Antworttext.
+pub fn append_event(user: str, id: str, ev: NewEvent) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let share = read(id, false)?
+    if !known(ev.kind) { fail federwerk.web.err(400, "Unbekannte Ereignisart: ${ev.kind}") }
+    if user != share.owner && (owner_only(ev.kind) || (mutating(ev.kind) && !share.edit)) {
+        fail federwerk.web.err(403, "Keine Berechtigung fuer diese Ereignisart.")
+    }
+    if ev.payload.len() > MAX_PAYLOAD { fail federwerk.web.err(400, "Ereignis zu gross.") }
+    let now = federwerk.web.now_ms()
+    let _ = exec("INSERT INTO share_events (share_id, user_id, user_name, user_color, kind, payload, created_at) VALUES (?,?,?,?,?,?,?)", [
+        .Text(share.id.clone()), .Text(user.clone()), .Text(federwerk.web.slice16(ev.user_name, 64)), .Text(federwerk.web.slice16(ev.user_color, 16)),
+        .Text(ev.kind.clone()), .Text(ev.payload.clone()), .Int(now),
+    ])?
+    // Ringpuffer nachziehen: expires_at begrenzt nur die Sichtbarkeit, nicht den Speicher.
+    if one("SELECT max(seq) FROM share_events WHERE share_id = ?", [.Text(share.id.clone())])? is .Some(r) && r.int(0) > MAX_EVENTS {
+        let _ = exec("DELETE FROM share_events WHERE share_id = ? AND seq <= ?", [.Text(share.id.clone()), .Int(r.int(0) - MAX_EVENTS)])?
+    }
+    "{\"shareId\":${federwerk.js.quote(share.id)},\"kind\":${federwerk.js.quote(ev.kind)},\"createdAt\":$now}"
+}
+
+/// `Number(text) || fallback` fuer einen Query-Parameter.
+priv fn query_number(req: http.Request, name: str, fallback: f64) -> f64 {
+    let x = match federwerk.web.query(req, name) { .Some(t) => federwerk.js.parse(t), .None => 0.0 }
+    if std.f64.is_nan(x) || x == 0.0 { fallback } else { x }
+}
+
+/// Ereignisse nach `?after=` als JSON-Liste. Der Cursor ist die `seq`: bei gleicher
+/// Millisekunde waere eine Zeitgrenze nicht eindeutig.
+pub fn events_json(req: http.Request, id: str) -> str
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let share = read(id, false)?
+    let limit = std.f64.min(std.f64.max(query_number(req, "limit", 200.0), 1.0), 1000.0)
+    let rows = all("SELECT seq, share_id, user_id, user_name, user_color, kind, payload, created_at FROM share_events WHERE share_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
+        [.Text(share.id.clone()), .Real(query_number(req, "after", 0.0)), .Real(limit)])?
+    let out = std.bytes.Bytes.new()
+    for r in mut rows {
+        out.push_byte(if out.is_empty() { '[' } else { ',' })
+        out.push_str("{\"seq\":${r.int(0)}")
+        push_text(mut out, ",\"shareId\":", r.text(1))
+        push_text(mut out, ",\"userId\":", r.text(2))
+        push_text(mut out, ",\"userName\":", r.text(3))
+        push_text(mut out, ",\"userColor\":", r.text(4))
+        push_text(mut out, ",\"kind\":", r.text(5))
+        push_text(mut out, ",\"payload\":", r.take_text(6))
+        out.push_str(",\"createdAt\":${r.int(7)}}")
+    }
+    if out.is_empty() { out.push_byte('[') }
+    out.push_byte(']')
+    out.to_str() ?? "[]"
+}
+
+// Routen
+
+pub fn reply(status: u16, move text: str) -> Option<federwerk.router.Answer> { .Some(.Reply(federwerk.web.json_text(status, move text))) }
+
+/// Prueft die Sitzung erneut, im selben `db.atomic` wie das folgende Schreiben. Zwischen
+/// der ersten Pruefung und dem Schreiben liegt das Einlesen von bis zu 64 MB JSON; Abmeldung
+/// oder Kontouebernahme in dieser Zeit muessen noch wirken.
+pub fn confirm(req: http.Request, user: str)
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    if federwerk.auth.require_user(req)?.id != user { fail federwerk.web.err(401, "Nicht angemeldet.") }
+}
+
+pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, std.sys.Clock }
+    fails { federwerk.web.HttpError }
+{
+    if path == "/api/shares" && method == "POST" {
+        let input = NewShare.from_json(federwerk.web.body_json(req)?)
+        let share = federwerk.db.atomic() {
+            confirm(req, user.id)?
+            create(user.id, input)?
+        }?
+        federwerk.events.Live.notify(user.id, "shares", "")
+        return reply(201, "{\"share\":${share.json()}}")
+    }
+    if path == "/api/shares" && method == "GET" {
+        let items = federwerk.db.atomic() { list_owned(user.id)? }?
+        return reply(200, "{\"items\":$items}")
+    }
+    let parts = path.split("/")
+    // "/api/shares/<code>" bzw. "/api/shares/<code>/events"
+    if !path.starts_with("/api/shares/") || parts.len() < 4 || parts[3].is_empty() { return .None }
+    let code = parts[3].clone()
+    if parts.len() == 4 {
+        if method == "GET" {
+            let share = federwerk.db.atomic() { read(code)? }?
+            return reply(200, "{\"share\":${share.json()}}")
+        }
+        if method == "PATCH" {
+            let v = federwerk.web.body_json(req)?
+            let share = federwerk.db.atomic() {
+                confirm(req, user.id)?
+                patch(user.id, code, v)?
+            }?
+            federwerk.events.Live.notify(user.id, "shares", "")
+            return reply(200, "{\"share\":${share.json()}}")
+        }
+        if method == "DELETE" {
+            let id = federwerk.db.atomic() { revoke(user.id, code)? }?
+            return reply(200, "{\"shareId\":${federwerk.js.quote(id)},\"revoked\":true}")
+        }
+    }
+    if parts.len() == 5 && parts[4] == "events" {
+        if method == "GET" {
+            let items = federwerk.db.atomic() { events_json(req, code)? }?
+            return reply(200, "{\"items\":$items}")
+        }
+        if method == "POST" {
+            let ev = NewEvent.from_json(federwerk.web.body_json(req)?)
+            let done = federwerk.db.atomic() {
+                confirm(req, user.id)?
+                append_event(user.id, code, ev)?
+            }?
+            // Alle anderen mit offener Freigabe; der Sender bekommt kein Echo.
+            federwerk.events.Live.notify_share(code, user.id)
+            return reply(201, done)
+        }
+    }
+    .None
+}

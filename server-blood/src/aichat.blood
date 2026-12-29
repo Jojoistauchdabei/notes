@@ -1,0 +1,505 @@
+/// KI-Chat (`/api/ai/chat`) und die Durchleitung lang laufender Antworten.
+///
+/// Weg einer Anfrage: Der Reactor nimmt sie an und reicht sie ueber `Jobs` an den Helfer
+/// (`run`). Der prueft Anmeldung und Nachrichten und startet die Uebertragung in
+/// `native/fw_native.c`. Ab da haelt niemand mehr einen Thread: `Lane` holt Kopf und
+/// Teilstuecke ab, sobald der Reactor meldet, dass der Client sie abnimmt.
+namespace federwerk.aichat
+
+const MAX_IMAGES: u64 = 8
+const MAX_IMAGE_CHARS: u64 = 4_194_304
+const MAX_MESSAGES: u64 = 24
+const MAX_CHARS: u64 = 16_000
+/// Groesstes Teilstueck je Runde; passt mit Rahmen in die Warteschlange des Reactors.
+const CHUNK: u64 = 32_768
+/// Mehr als ein Anfragekopf (`max_head`), denn die Herkunft daraus steht mit darin.
+const MAX_HEAD: u64 = 40_960
+
+const GUIDE: str = "Du bist der KI-Assistent in Federwerk, einer Handschrift-Notizbuch-App. Antworte knapp und auf Deutsch. Nutze den folgenden Kontext aus den Notizen (RAG-Quellen sind mit [Quelle n | Buch | Seite] markiert) und erfinde nichts, was nicht darin steht. Nenne bei Bedarf Buch und Seite.\n\nKontext aus den Notizen:\n"
+
+// Nachrichten pruefen
+
+/// Gepruefte Nachricht; Bilder bleiben im Anfrage-JSON (`messages[at].images`).
+pub struct Message { pub role: str, pub content: str, pub at: u64, pub images: u64 }
+
+/// `String(v)`, auch fuer Listen.
+priv fn js_string(v: std.json.Value) -> str {
+    match v {
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(if items[i].is_null() { "" } else { js_string(items[i]) }) }
+            std.text.join(parts, ",")
+        },
+        _ => federwerk.web.to_string(v),
+    }
+}
+
+/// `!s.trim()` mit den Leerzeichen von JavaScript.
+priv fn blank(s: str) -> bool {
+    for c in s.chars() {
+        let space = (c >= 9 && c <= 13) || c == 32 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a)
+            || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff
+        if !space { return false }
+    }
+    true
+}
+
+/// `data:image/(jpeg|png|webp);base64,...` - eine URL wuerde das Backend zum Abruf
+/// fremder Adressen bringen.
+priv fn image_ok(url: str) -> bool {
+    let start: u64 = 0
+    for p in ["data:image/jpeg;base64,", "data:image/png;base64,", "data:image/webp;base64,"] {
+        if url.starts_with(p) { start = p.len() }
+    }
+    if start == 0 { return false }
+    let end = url.len()
+    let pads: u64 = 0
+    while end > start && url.byte(end - 1) == '=' {
+        end -= 1
+        pads += 1
+    }
+    if end == start || pads > 2 { return false }
+    for i in start..end {
+        let c = url.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '+' && c != '/' { return false }
+    }
+    true
+}
+
+priv fn count_images(m: std.json.Value) -> u64 fails { federwerk.web.HttpError } {
+    let raw = m.get_view("images") ?? return 0
+    if !raw.is_array() { fail federwerk.web.err(400, "Ungültige Bilder.") }
+    for i in 0..raw.len() {
+        let url = (raw.at_view(i) ?? continue).as_str_view() ?? fail federwerk.web.err(400, "Ungültiges Bildformat.")
+        if !image_ok(url) { fail federwerk.web.err(400, "Ungültiges Bildformat.") }
+        if url.len() > MAX_IMAGE_CHARS { fail federwerk.web.err(413, "Bild ist zu groß.") }
+    }
+    raw.len()
+}
+
+/// Letzte 24 Nachrichten, nur bekannte Rollen, Text begrenzt.
+pub fn messages(body: std.json.Value) -> Vec<Message> fails { federwerk.web.HttpError } {
+    let out: Vec<Message> = []
+    let total: u64 = 0
+    if body.get_view("messages") is .Some(raw) && raw.is_array() {
+        let n = raw.len()
+        for at in (if n > MAX_MESSAGES { n - MAX_MESSAGES } else { 0 })..n {
+            let m = raw.at_view(at) ?? continue
+            // `aiImages(m && m.images)`: ein leerer Eintrag ist selbst keine Bilderliste.
+            let nothing = m.is_null() || m.as_bool() == .Some(false) || m.as_str() == .Some("") || m.as_f64() == .Some(0.0)
+            if nothing { fail federwerk.web.err(400, "Ungültige Bilder.") }
+            let given = federwerk.web.text(m, "role")
+            let role = if given == "assistant" || given == "system" { given } else { "user" }
+            let content = if !federwerk.web.truthy(m, "content") { "" } else {
+                match m.get_view("content") { .Some(c) => federwerk.web.slice16(js_string(c), MAX_CHARS), .None => "" }
+            }
+            let images = if role == "user" { count_images(m)? } else { 0 }
+            total += images
+            if images > 0 || !blank(content) { out.push(Message { role, content, at, images }) }
+        }
+    }
+    if total > MAX_IMAGES { fail federwerk.web.err(413, "Zu viele Bilder in einer Anfrage.") }
+    if out.is_empty() { fail federwerk.web.err(400, "messages fehlt.") }
+    out
+}
+
+/// Bild `i` einer geprueften Nachricht, direkt in `out` kopiert (bis 4 MB).
+pub fn push_image(mut out: std.bytes.Bytes, body: std.json.Value, m: Message, i: u64) {
+    let raw = body.get_view("messages") ?? return
+    let msg = raw.at_view(m.at) ?? return
+    let images = msg.get_view("images") ?? return
+    let url = images.at_view(i) ?? return
+    std.json.push_str(mut out, url.as_str_view() ?? return)
+}
+
+priv fn number_text(x: f64) -> str {
+    if x.to_i64().to_f64() == x { "${x.to_i64()}" } else { std.json.Value.from_f64(x).encode() }
+}
+
+/// Anfrage an `/v1/chat/completions`.
+pub fn payload(body: std.json.Value, list: Vec<Message>, model: str, temperature: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"model\":")
+    std.json.push_str(mut out, model)
+    out.push_str(",\"messages\":[")
+    let first = true
+    let context = match body.get_view("context") {
+        .Some(c) => federwerk.web.slice16(c.as_str() ?? "", MAX_CHARS),
+        .None => "",
+    }
+    if !blank(context) {
+        out.push_str("{\"role\":\"system\",\"content\":")
+        std.json.push_str(mut out, "$GUIDE$context")
+        out.push_str("}")
+        first = false
+    }
+    for m in list {
+        out.push_str(if first { "{\"role\":\"" } else { ",{\"role\":\"" })
+        first = false
+        out.push_str(m.role)
+        out.push_str("\",\"content\":")
+        if m.images == 0 {
+            std.json.push_str(mut out, m.content)
+        } else {
+            out.push_str("[{\"type\":\"text\",\"text\":")
+            std.json.push_str(mut out, if m.content.is_empty() { "Siehe Bild." } else { m.content })
+            for i in 0..m.images {
+                out.push_str("},{\"type\":\"image_url\",\"image_url\":{\"url\":")
+                push_image(mut out, body, m, i)
+                out.push_str(",\"detail\":\"high\"}")
+            }
+            out.push_str("}]")
+        }
+        out.push_str("}")
+    }
+    let limit = federwerk.web.number(body, "max_tokens") ?? 0.0
+    if limit == 0.0 { limit = 1024.0 }
+    let warm = federwerk.web.parse_number(if temperature.is_empty() { "0.7" } else { temperature })
+    out.push_str("],\"stream\":true,\"temperature\":")
+    out.push_str(match warm { .Some(t) => number_text(t), .None => "null" })
+    out.push_str(",\"max_tokens\":")
+    out.push_str(number_text(if limit < 64.0 { 64.0 } else if limit > 4096.0 { 4096.0 } else { limit }))
+    out.push_str("}")
+    out
+}
+
+// Uebertragungen
+
+/// Arbeit fuer den Helfer: neue Chat-Anfrage oder beendete Uebertragung.
+pub enum Job { Ask { id: u64, req: http.Request }, Finish { id: u64 } }
+
+pub shareable service Jobs {
+    fn push(move j: Job) -> bool
+    /// Wartet auf Arbeit; `.None` nach `close`.
+    fn next() -> Option<Job>
+    fn close()
+}
+
+priv fn queue_new() -> std.sync.Channel<Job> { std.sync.Channel.new<Job>(0) }
+priv fn queue_drop(move ch: std.sync.Channel<Job>) { std.sync.Channel.release(move ch) }
+
+/// Unbegrenzt, weil die Zahl offener Streams in `fw_stream_new` begrenzt ist.
+pub layer Jobs.Queue: Jobs {
+    let ch: std.sync.Channel<Job> = queue_new()
+    defer queue_drop(move ch)
+
+    fn push(move j: Job) -> bool { ch.try_send(move j) is .Ok(_) }
+    fn next() -> Option<Job> { try { .Some(ch.recv()?) } catch { _ => .None } }
+    fn close() { ch.close() }
+}
+
+/// Eine POST-Anfrage, deren Antwort nicht abgewartet wird. `collect` > 0 sammelt die
+/// Antwort bis zu dieser Groesse, sonst wird eine 2xx-Antwort durchgereicht.
+pub struct Upload { pub url: str, pub headers: Vec<(str, str)>, pub body: std.bytes.Bytes, pub timeout_ms: i64 = 0, pub collect: u64 = 0, pub tag: str }
+
+/// Startet `u` als Stream `id`; `false`, wenn der Client schon weg ist.
+pub fn start(id: u64, u: Upload) -> bool needs { federwerk.native.Sys } {
+    let h = federwerk.native.Sys.req_new(u.url, u.timeout_ms, 0)
+    if h == 0 { return false }
+    for x in u.headers {
+        if federwerk.native.Sys.req_header(h, "${x.0}: ${x.1}") != 0 {
+            federwerk.native.Sys.req_free(h)
+            return false
+        }
+    }
+    // Ohne "Expect: 100-continue", sonst wartet curl bei grossen Bildern eine Sekunde.
+    let _ = federwerk.native.Sys.req_header(h, "Expect:")
+    federwerk.native.Sys.stream_start(id, h, u.body, u.collect, u.tag) == 0
+}
+
+priv fn set_head(id: u64, lines: Vec<(str, str)>) needs { federwerk.native.Sys } {
+    let out: str = ""
+    for l in lines { out.push("${l.0}: ${l.1}\n") }
+    let _ = federwerk.native.Sys.stream_set_head(id, out)
+}
+
+/// Beantwortet Stream `id` mit einer fertigen Antwort.
+priv fn reply(id: u64, move r: federwerk.web.Reply, origin: Option<str>) needs { federwerk.native.Sys } {
+    let federwerk.web.Reply { status, content_type, body, headers } = move r
+    let lines: Vec<(str, str)> = [("Content-Type", content_type), ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store")]
+    for h in headers { lines.push((h.0.clone(), h.1.clone())) }
+    for h in federwerk.server.cors_headers(origin) { lines.push((h.0.clone(), h.1.clone())) }
+    set_head(id, lines)
+    let _ = federwerk.native.Sys.stream_reply(id, status.to_i32(), body)
+}
+
+priv fn fault(e: federwerk.web.HttpError, path: str) -> federwerk.web.Reply needs { std.sys.Stdio } {
+    if e.status >= 500 { std.sys.Stdio.eprintln("[federwerk] FEHLER $path: ${e.message}") }
+    federwerk.web.error_reply(e)
+}
+
+priv fn ask(id: u64, req: http.Request, origin: Option<str>)
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let _ = federwerk.auth.require_user(req)?
+    let body = federwerk.web.body_json(req)?
+    let base = federwerk.web.env("FW_AI_URL")
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    if base.is_empty() { fail federwerk.web.err(503, "KI-Backend nicht konfiguriert (FW_AI_URL).") }
+    let list = messages(body)?
+    let headers: Vec<(str, str)> = [("Content-Type", "application/json")]
+    let key = federwerk.web.env("FW_AI_KEY")
+    if !key.is_empty() { headers.push(("Authorization", "Bearer $key")) }
+
+    let lines: Vec<(str, str)> = [("Content-Type", "text/event-stream; charset=utf-8"), ("Cache-Control", "no-store"), ("X-Accel-Buffering", "no")]
+    for h in federwerk.server.cors_headers(origin) { lines.push((h.0.clone(), h.1.clone())) }
+    set_head(id, lines)
+    let up = Upload {
+        url: "$base/v1/chat/completions",
+        headers,
+        body: payload(body, list, federwerk.web.env_or("FW_AI_MODEL", "local"), federwerk.web.env("FW_AI_TEMPERATURE")),
+        tag: "chat\t\t${origin ?? ""}",
+    }
+    // Ist der Client schon weg, geht diese Antwort ins Leere.
+    if !start(id, up) { fail unreachable() }
+}
+
+priv fn unreachable() -> federwerk.web.HttpError { federwerk.web.err(502, "KI-Backend nicht erreichbar: fetch failed") }
+
+/// Entfernt den Backend-Schluessel aus einer Fehlermeldung des Backends. Bei
+/// abgeschnittenem Text faellt auch ein angeschnittener Schluessel am Ende weg.
+priv fn redact(text: str, key: str, cut: bool) -> str {
+    if key.is_empty() { return text.clone() }
+    let out = text.replace(key, "***")
+    if !cut { return out }
+    if out.len() <= key.len() { return "" }
+    out[0..out.floor_char_boundary(out.len() - key.len())].clone()
+}
+
+priv fn drain(id: u64) -> Vec<u8> needs { federwerk.native.Sys } {
+    let n = federwerk.native.Sys.stream_avail(id)
+    if n <= 0 { return [] }
+    let out = Vec.filled<u8>(n.to_u64(), 0)
+    let got = federwerk.native.Sys.stream_read(id, mut out.items.slice_mut(0, n.to_u64()))
+    out.truncate(got.to_u64())
+    out
+}
+
+priv fn finish(id: u64) needs { federwerk.native.Sys, federwerk.web.Vars, federwerk.chatgpt.Flow, std.sys.Stdio } {
+    defer federwerk.native.Sys.stream_settle(id)
+    let buf = Vec.filled<u8>(MAX_HEAD, 0)
+    let n = federwerk.native.Sys.stream_tag(id, mut buf.items.slice_mut(0, MAX_HEAD))
+    // Art, Nutzer-Hash (nur ChatGPT), Herkunft
+    let tag = std.text.splitn(std.text.from_utf8_lossy(buf.view_of()[0..(if n > 0 { n.to_u64() } else { 0 })]), "\t", 3)
+    if tag.len() != 3 { return }
+    let origin: Option<str> = if tag[2].is_empty() { .None } else { .Some(tag[2].clone()) }
+    let rc = federwerk.native.Sys.stream_rc(id)
+    let status = federwerk.native.Sys.stream_status(id)
+    if tag[0] == "gpt" {
+        // Erst freigeben, dann antworten: die naechste Frage kann sofort kommen.
+        federwerk.chatgpt.Flow.leave(tag[1])
+        if rc == -42 { return }
+        let answer = try federwerk.chatgpt.finish_send(status, rc, drain(id))
+        reply(id, match answer {
+            .Ok(v) => federwerk.web.json(200, v),
+            .Err(e) => fault(e, "/api/ai/chatgpt/send"),
+        }, origin)
+        return
+    }
+    // Durchgereicht oder Client weg: nichts mehr zu sagen.
+    if rc == -42 || federwerk.native.Sys.stream_state(id) & 3 != 0 { return }
+    let e = if status == 0 { unreachable() } else {
+        let whole = rc == 0 || rc == -1000
+        let detail = if whole { federwerk.web.slice16(redact(std.text.from_utf8_lossy(drain(id).view_of()), federwerk.web.env("FW_AI_KEY"), rc != 0), 300) } else { "" }
+        federwerk.web.err(502, "KI-Backend antwortet mit HTTP $status${if detail.is_empty() { "" } else { ": $detail" }}")
+    }
+    reply(id, fault(e, "/api/ai/chat"), origin)
+}
+
+/// Helfer-Schleife; endet nach `Jobs.close`.
+pub fn run() needs { Jobs, federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, federwerk.chatgpt.Flow, std.sys.Clock, std.sys.Stdio } {
+    while Jobs.next() is .Some(job) {
+        match job {
+            .Finish { id } => finish(id),
+            .Ask { id, req } => {
+                let origin: Option<str> = .None
+                let done = try {
+                    origin = federwerk.server.check_origin(req)?
+                    ask(id, req, origin)?
+                }
+                if done is .Err(e) { reply(id, fault(e, "/api/ai/chat"), origin) }
+            },
+        }
+    }
+}
+
+// Reactor-Seite
+
+/// Nimmt eine Chat-Anfrage auf dem Reactor an, ohne sie anzusehen.
+pub fn accept(mut req: http.Request) -> http.Outcome needs { Jobs, federwerk.native.Sys } {
+    let id = federwerk.native.Sys.stream_new()
+    if id != 0 {
+        let own = http.Request {
+            head: req.head, body_span: req.body_span, trailers: req.trailers, route_id: req.route_id,
+            match_status: req.match_status, rx: std.mem.take(mut req.rx),
+        }
+        if Jobs.push(.Ask { id, req: move own }) { return outcome(id) }
+        federwerk.native.Sys.stream_drop(id)
+    }
+    let r = federwerk.web.error_reply(federwerk.web.err(503, "Zu viele KI-Anfragen gleichzeitig. Bitte später erneut versuchen."))
+    .Reply(federwerk.server.to_response(move r))
+}
+
+/// Antwort, die `Lane` aus Stream `id` speist. Die Adresse wird nie aufgerufen.
+pub fn outcome(id: u64) -> http.Outcome {
+    .Pipe { upstream: http.ClientRequest.get("http://stream.invalid/"), flight: http.FlightId.new(id) }
+}
+
+priv struct Flight { conn: http.ConnId, meta: http.RequestMeta, id: u64, head_only: bool, minor: u8, opened: bool = false, want: bool = false }
+priv struct Flights { watching: bool = false, list: Vec<Flight> = [] }
+
+priv fn flights_new() -> std.sync.Mutex<Flights> { std.sync.Mutex.new<Flights>(Flights {}) }
+priv fn flights_drop(move m: std.sync.Mutex<Flights>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+/// Oberstes Bit: der Reactor gibt solche Ereignisse an die `PipeLane` weiter.
+priv fn wake_token() -> std.sys.Token { std.sys.Token { raw: 0x8000_0000_4657_0001 } }
+
+priv fn head_of(id: u64) -> http.ClientHeaders needs { federwerk.native.Sys } {
+    let out = http.ClientHeaders.new()
+    let buf = Vec.filled<u8>(MAX_HEAD, 0)
+    let n = federwerk.native.Sys.stream_head(id, mut buf.items.slice_mut(0, MAX_HEAD))
+    if n <= 0 { return out }
+    for line in std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]).lines() {
+        let at = line.find(": ") ?? continue
+        out.append(line[0..at].clone(), line[at + 2..line.len()].clone()) ?? ()
+    }
+    out
+}
+
+/// Bringt einen Stream einen Schritt weiter; `false`, wenn er fertig ist.
+priv fn advance(mut f: Flight, mut out: Vec<http.PipeAction>) -> bool needs { federwerk.native.Sys } {
+    let state = federwerk.native.Sys.stream_state(f.id)
+    if state < 0 {
+        out.push(if f.opened { .Abort { conn: f.conn } } else { .OpenFailed { conn: f.conn, meta: f.meta, status: 502, head_only: f.head_only } })
+        return false
+    }
+    if !f.opened {
+        if state & 3 == 0 { return true }
+        let status = if state & 3 == 2 { federwerk.native.Sys.stream_status(f.id).to_u16() } else { 200 }
+        out.push(.OpenedHead { conn: f.conn, meta: f.meta, status, headers: head_of(f.id), head_only: f.head_only, minor: f.minor, has_body: true })
+        f.opened = true
+        f.want = true
+        if f.head_only { return false }
+    }
+    if !f.want { return true }
+    let avail = federwerk.native.Sys.stream_avail(f.id).to_u64()
+    let done = state & 4 != 0 && avail <= CHUNK
+    if avail == 0 && !done { return true }
+    let take = std.num.min(avail, CHUNK)
+    let chunk = Vec.filled<u8>(take, 0)
+    let _ = federwerk.native.Sys.stream_read(f.id, mut chunk.items.slice_mut(0, take))
+    out.push(.Chunk { conn: f.conn, meta: f.meta, flight: http.FlightId.new(f.id), chunk, done, minor: f.minor })
+    // Das naechste Stueck erst, wenn der Reactor dieses losgeworden ist (`refill`).
+    f.want = false
+    !done
+}
+
+priv fn listed(conns: [http.ConnId], conn: http.ConnId) -> bool {
+    for c in conns { if c == conn { return true } }
+    false
+}
+
+priv fn forget(mut st: Flights, conn: http.ConnId) needs { federwerk.native.Sys } {
+    for f in st.list { if f.conn == conn { federwerk.native.Sys.stream_drop(f.id) } }
+    st.list.retain { f => f.conn != conn }
+}
+
+/// Speist `http.Outcome.Pipe` aus libcurl statt aus Bloods eigenem Client und TLS.
+/// Kein Aufruf wartet; Neuigkeiten kommen ueber ein eventfd im Poller des Reactors.
+pub layer Lane: http.PipeLane needs { Jobs, federwerk.native.Sys, std.sys.Poll } {
+    let state: std.sync.Mutex<Flights> = flights_new()
+    defer flights_drop(move state)
+
+    fn is_active() -> bool { true }
+    fn claim_reactor(_reactor_id: u64) -> bool { true }
+    fn next_deadline_ns(_reactor_id: u64) -> Option<u64> { .None }
+
+    fn release_reactor(_reactor_id: u64, mut poll: std.sys.Poller) {
+        state.with { mut st =>
+            for f in st.list { federwerk.native.Sys.stream_drop(f.id) }
+            st.list.clear()
+            if st.watching { std.sys.Poll.deregister(mut poll, federwerk.native.Sys.stream_fd()) ?? () }
+            st.watching = false
+        }
+    }
+
+    fn enqueue(_reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move _upstream: http.ClientRequest, flight: http.FlightId, head_only: bool, minor: u8) -> bool {
+        if federwerk.native.Sys.stream_claim(flight.raw()) != 0 { return false }
+        state.with { mut st => st.list.push(Flight { conn, meta, id: flight.raw(), head_only, minor }) }
+        true
+    }
+
+    fn cancel(_reactor_id: u64, conn: http.ConnId) { state.with { mut st => forget(mut st, conn) } }
+    fn finish_conn(_reactor_id: u64, mut _poll: std.sys.Poller, conn: http.ConnId, _abort: bool, _now_ns: u64) {
+        state.with { mut st => forget(mut st, conn) }
+    }
+
+    fn step(_reactor_id: u64, mut poll: std.sys.Poller, _ready: [std.sys.PollEvent], _now_ns: u64, mut out: Vec<http.PipeAction>) -> bool {
+        state.with { mut st =>
+            if !st.watching {
+                std.sys.Poll.register(mut poll, federwerk.native.Sys.stream_fd(), wake_token(), std.sys.Interest.of(.Readable)) ?? ()
+                st.watching = true
+            }
+            // Erst das Signal loeschen, dann nachsehen: so geht keines verloren.
+            federwerk.native.Sys.stream_clear()
+            loop {
+                let id = federwerk.native.Sys.stream_ended()
+                if id == 0 { break }
+                if !Jobs.push(.Finish { id }) { federwerk.native.Sys.stream_settle(id) }
+            }
+            let gone: Vec<http.ConnId> = []
+            for i in 0..st.list.len() {
+                if !advance(mut st.list[i], mut out) { gone.push(st.list[i].conn) }
+            }
+            for conn in gone { forget(mut st, conn) }
+        }
+        false
+    }
+
+    fn refill(_reactor_id: u64, mut _poll: std.sys.Poller, ready_conns: [http.ConnId], _now_ns: u64, mut _aborts: Vec<http.ConnId>) -> bool {
+        state.with { mut st =>
+            let more = false
+            for i in 0..st.list.len() {
+                if !st.list[i].opened || st.list[i].want || !listed(ready_conns, st.list[i].conn) { continue }
+                st.list[i].want = true
+                let id = st.list[i].id
+                if federwerk.native.Sys.stream_avail(id) != 0 || federwerk.native.Sys.stream_state(id) & 4 != 0 { more = true }
+            }
+            more
+        }
+    }
+}
+
+test "Nachrichten pruefen und kuerzen" {
+    let v = std.json.Value.parse(r#"{"messages":[{"role":"x","content":" \u00a0"},{"role":"system","content":"s","images":5},{"content":["a",null,1]},{"role":"user","images":["data:image/png;base64,AA=="]},7],"max_tokens":9999,"context":"K"}"#)?
+    let list = messages(v)?
+    assert list.len() == 3
+    assert list[0].role == "system" && list[1].content == "a,,1" && list[2].images == 1
+    let sent = std.json.Value.parse_bytes(payload(v, list, "m", "").view_of())?
+    assert federwerk.web.int_or(sent, "max_tokens", 0) == 4096
+    assert federwerk.web.number(sent, "temperature") == .Some(0.7)
+    let msgs = sent.get("messages")?
+    assert msgs.len() == 4
+    assert msgs.at(3)?.encode() == r#"{"role":"user","content":[{"type":"text","text":"Siehe Bild."},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA==","detail":"high"}}]}"#
+    assert federwerk.web.text(msgs.at(0)?, "content").ends_with("Kontext aus den Notizen:\nK")
+}
+
+priv fn status_of(raw: str) -> u16 fails { std.json.Bad } {
+    match (try messages(std.json.Value.parse(raw)?)) { .Ok(_) => 200, .Err(e) => e.status }
+}
+
+test "Ungueltige Bilder" {
+    assert status_of(r#"{"messages":[null,{"content":"a"}]}"#)? == 400 && status_of("null")? == 400 && status_of(r#"{"messages":"x"}"#)? == 400
+    assert status_of(r#"{"messages":[{"content":"a","images":null}]}"#)? == 400
+    for url in ["https://x/a.png", "data:image/svg+xml;base64,AA", "data:image/png;base64,", "data:image/png;base64,A===", "data:image/png;base64,A=A"] {
+        assert status_of("{\"messages\":[{\"images\":[\"$url\"]}]}")? == 400
+    }
+    let one = "{\"images\":[\"data:image/png;base64,AA\",\"data:image/png;base64,AA\",\"data:image/png;base64,AA\"]}"
+    assert status_of("{\"messages\":[$one,$one]}")? == 200 && status_of("{\"messages\":[$one,$one,$one]}")? == 413
+}
+
+test "Schluessel wird aus Fehlermeldungen entfernt" {
+    assert redact("Key sk-1 falsch: sk-1", "sk-1", false) == "Key *** falsch: ***"
+    assert redact("abcdefgsk-", "sk-1", true) == "abcdef"
+    assert redact("ab", "", true) == "ab"
+}

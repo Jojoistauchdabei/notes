@@ -1,0 +1,48 @@
+/// Suche ueber Titel, Tags und Text eines Buchs, Verhalten wie `js/ink-index.js`.
+namespace federapp.index
+
+/// Was die Huelle aus einem Buch herauszieht: ohne Bilder und Striche, damit nicht
+/// das ganze Notizbuch ueber die Grenze kopiert wird.
+@derive(std.Json)
+pub struct Query { pub query: str, pub books: Vec<Book> }
+@derive(std.Json)
+pub struct Book { pub title: str, pub pages: Vec<Page>, pub cards: Vec<Card> }
+@derive(std.Json)
+pub struct Page { pub transcript: str, pub texts: Vec<str> }
+@derive(std.Json)
+pub struct Card { pub front: str, pub back: str }
+@derive(std.Json)
+pub struct Hit { pub at: u64, pub kind: str, pub snippet: str }
+
+pub fn page_text(p: Page) -> str {
+    let parts: Vec<str> = []
+    if !p.transcript.is_empty() { parts.push(p.transcript.clone()) }
+    for t in p.texts {
+        let s = federapp.text.trim(federapp.html.strip(t))
+        if !s.is_empty() { parts.push(s) }
+    }
+    std.text.join(parts, "\n")
+}
+
+pub fn match_book(b: Book, query: str) -> Option<(str, str)> {
+    if federapp.text.lower(b.title).contains(query) { return .Some(("title", federapp.text.head16(b.title, 120))) }
+    let combined: Vec<str> = []
+    for p in b.pages { combined.push(page_text(p)) }
+    for c in b.cards { combined.push(federapp.text.trim("${federapp.html.strip(c.front)}\n${federapp.html.strip(c.back)}")) }
+    combined.retain { s => !s.is_empty() }
+    for s in combined {
+        if !s.contains("#") { continue }
+        for t in federapp.html.tags(s) { if t.contains(query) { return .Some(("tag", "#$t")) } }
+    }
+    let full = std.text.join(combined, "\n")
+    let at = federapp.text.lower(full).find(query) ?? return .None
+    .Some(("text", federapp.text.snippet(full, query, at)))
+}
+
+pub fn search(q: Query) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for i in 0..q.books.len() {
+        if match_book(q.books[i], q.query) is .Some(m) { out.push(Hit { at: i, kind: m.0.clone(), snippet: m.1.clone() }) }
+    }
+    out
+}

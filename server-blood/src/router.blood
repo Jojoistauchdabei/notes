@@ -1,0 +1,112 @@
+/// Verteilt `/api/*` auf die Module. Reihenfolge und Statuscodes wie `server/index.js`.
+namespace federwerk.router
+
+/// Antwort eines Moduls.
+pub enum Answer {
+    Reply(federwerk.web.Reply),
+    /// Verbindung als Live-Kanal offen halten.
+    Events { client: federwerk.events.Client },
+    /// Antwort kommt spaeter aus Stream `id` (`federwerk.aichat.Lane`).
+    Stream { id: u64 },
+}
+
+priv fn ok(v: std.json.Value) -> Answer { .Reply(federwerk.web.json(200, v)) }
+
+priv fn with_session(status: u16, session: (str, federwerk.auth.User)) -> Answer needs { federwerk.web.Vars } {
+    let body = federwerk.web.obj([("user", session.1.json())])
+    .Reply(federwerk.web.json(status, body).with("Set-Cookie", federwerk.auth.cookie_header(session.0, federwerk.auth.SESSION_SECONDS)))
+}
+
+priv fn auth_routes(req: http.Request, path: str, method: str) -> Option<Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, std.sys.Clock, federwerk.web.Vars }
+    fails { federwerk.web.HttpError }
+{
+    let agent = req.header("User-Agent") ?? ""
+    if path == "/api/auth/register" && method == "POST" {
+        let v = federwerk.web.body_json(req)?
+        let (email, password) = (federwerk.web.text(v, "email"), federwerk.web.text(v, "password"))
+        match (try federwerk.auth.create_user(email, password, federwerk.web.text(v, "name"))) {
+            .Ok(u) => return .Some(with_session(201, federwerk.auth.issue(u.id, agent)?)),
+            // Nicht verraten, dass das Konto existiert: stattdessen anmelden.
+            .Err(e) => {
+                if e.status != 409 { fail e }
+                return .Some(with_session(200, federwerk.auth.login(email, password, agent)?))
+            },
+        }
+    }
+    if path == "/api/auth/login" && method == "POST" {
+        let v = federwerk.web.body_json(req)?
+        return .Some(with_session(200, federwerk.auth.login(federwerk.web.text(v, "email"), federwerk.web.text(v, "password"), agent)?))
+    }
+    if path == "/api/auth/logout" && method == "POST" {
+        if req.header("X-Federwerk-Account") is .Some(_) { let _ = federwerk.auth.require_user(req)? }
+        federwerk.auth.logout(federwerk.auth.session_token(req))?
+        let r = federwerk.web.json(200, federwerk.web.obj([("ok", federwerk.web.b(true))]))
+        return .Some(.Reply(r.with("Set-Cookie", federwerk.auth.cookie_header("", 0))))
+    }
+    if path == "/api/auth/me" && method == "GET" {
+        return .Some(ok(federwerk.web.obj([("user", federwerk.auth.require_user(req)?.json())])))
+    }
+    .None
+}
+
+priv fn health(started_ms: i64) -> Answer needs { std.sys.Clock, federwerk.web.Vars, federwerk.events.Live } {
+    let (clients, watching) = federwerk.events.Live.stats()
+    ok(federwerk.web.obj([
+        ("ok", federwerk.web.b(true)),
+        ("service", federwerk.web.s("federwerk")),
+        ("version", federwerk.web.s(federwerk.web.env_or("FW_VERSION", "dev"))),
+        ("filesVerified", federwerk.web.b(federwerk.web.env("FW_VERIFY_READ") != "0")),
+        ("uptime", federwerk.web.n((federwerk.web.now_ms() - started_ms + 500) / 1000)),
+        ("live", federwerk.web.obj([("clients", federwerk.web.n(clients.to_i64())), ("watching", federwerk.web.n(watching.to_i64()))])),
+    ]))
+}
+
+pub fn api(mut req: http.Request, started_ms: i64) -> Answer
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, federwerk.events.Live, federwerk.mobile.Codes, federwerk.p2p.Tickets, federwerk.guests.Budget, federwerk.webuntis.Upstream, federwerk.chatgpt.Flow, federwerk.workos.Logins, std.sys.Clock, federwerk.web.Vars, std.sys.Fs }
+    fails { federwerk.web.HttpError }
+{
+    let path = federwerk.web.path(req)
+    let method = std.Name.name(req.method())
+    if path == "/api/health" { return health(started_ms) }
+    if auth_routes(req, path, method)? is .Some(a) { return a.clone() }
+
+    if federwerk.workos.route(req, path, method)? is .Some(a) { return a.clone() }
+    if path == "/api/ai/chatgpt/callback" && method == "GET" { return federwerk.chatgpt.callback(req) }
+
+    // Gastwege stehen bewusst vor der Kontopruefung: eigene, eng begrenzte Rechte.
+    if federwerk.guests.public_route(req, path, method)? is .Some(a) { return a.clone() }
+    if federwerk.office.public_route(req, path, method)? is .Some(a) { return a.clone() }
+
+    if path == "/api/mobile/redeem" && method == "POST" { return .Reply(federwerk.mobile.redeem(req)?) }
+
+    let user = federwerk.auth.require_user(req)?
+    if federwerk.account.route(req, path, method, user)? is .Some(a) { return a.clone() }
+    if federwerk.chatgpt.route(req, path, method, user)? is .Some(a) { return a.clone() }
+    match move federwerk.p2p.route(req, path, method, user)? { .Some(a) => return a, .None => {} }
+    match move federwerk.mobile.route(req, path, method, user)? { .Some(a) => return a, .None => {} }
+    match move federwerk.docs.route(mut req, path, method, user)? { .Some(a) => return a, .None => {} }
+    match move federwerk.files.route(req, path, method, user)? { .Some(a) => return a, .None => {} }
+    if federwerk.office.route(req, path, method, user)? is .Some(a) { return a.clone() }
+    if federwerk.guests.route(req, path, method, user)? is .Some(a) { return a.clone() }
+    if federwerk.shares.route(req, path, method, user)? is .Some(a) { return a.clone() }
+    if path == "/api/events" && method == "GET" {
+        let channels: Vec<str> = []
+        let wanted = federwerk.web.query(req, "channels") ?? ""
+        for c in (if wanted.is_empty() { "docs,folders,shares,share_events" } else { wanted }).split(",") {
+            if !c.trim().is_empty() { channels.push(c.trim()) }
+        }
+        // Vor dem Abonnieren pruefen, sonst liessen sich fremde Codes beobachten.
+        let share = federwerk.web.query(req, "share") ?? ""
+        if !share.is_empty() { let _ = federwerk.shares.read(share, false)? }
+        // Die Verbindung traegt erst der Reactor ein (server.Edge.on_send).
+        let unset = http.RequestMeta {}
+        return .Events { client: federwerk.events.Client {
+            conn: unset.conn_id, user: user.id, channels, share,
+            page: federwerk.events.page_id(federwerk.web.query(req, "client") ?? ""),
+            session: federwerk.auth.sender(req).session,
+        } }
+    }
+    if federwerk.webuntis.route(req, path, method, user)? is .Some(a) { return a.clone() }
+    fail federwerk.web.err(404, "Unbekannte Route: $path")
+}

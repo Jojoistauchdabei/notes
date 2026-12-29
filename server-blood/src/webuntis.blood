@@ -1,0 +1,262 @@
+/// Stundenplan ueber WebUntis (JSON-RPC), Verhalten wie `server/webuntis.js`.
+///
+/// Der Browser spricht nie selbst mit WebUntis: dort fehlt CORS, und die Zugangsdaten laegen
+/// sonst im Browser. Sitzungen und Plaene werden kurz gehalten, damit nicht jede Ansicht eine
+/// neue Anmeldung beim Schulserver ausloest.
+namespace federwerk.webuntis
+
+const MAX_SESSIONS: u64 = 2000
+const MAX_PLANS: u64 = 2000
+/// Obergrenze fuer den Text aller zwischengespeicherten Plaene.
+const MAX_PLAN_BYTES: u64 = 16_777_216
+
+/// Ein geholter Zeitraum; `lessons` ist fertiges JSON.
+pub struct Plan { pub from: str, pub to: str, pub fetched_at: i64, pub lessons: str }
+
+struct SessionSlot { user: str, fingerprint: str, until: i64, session: Session }
+struct PlanSlot { user: str, key: str, until: i64, plan: Plan }
+/// Aelteste Eintraege vorn.
+struct Memory { sessions: Vec<SessionSlot> = [], plans: Vec<PlanSlot> = [], plan_bytes: u64 = 0 }
+
+priv fn Memory.session(m: Memory, user: str, fingerprint: str, now: i64) -> Option<Session> {
+    for s in m.sessions { if s.user == user && s.fingerprint == fingerprint && s.until > now { return .Some(s.session.clone()) } }
+    .None
+}
+priv fn Memory.put_session(mut m: Memory, move slot: SessionSlot, now: i64) {
+    m.sessions.retain { s => s.user != slot.user && s.until > now }
+    if m.sessions.len() >= MAX_SESSIONS { let _ = try m.sessions.remove(0) }
+    m.sessions.push(move slot)
+}
+priv fn Memory.plan(m: Memory, key: str, now: i64) -> Option<Plan> {
+    for p in m.plans { if p.key == key && p.until > now { return .Some(p.plan.clone()) } }
+    .None
+}
+priv fn Memory.put_plan(mut m: Memory, move slot: PlanSlot, now: i64) {
+    m.plans.retain { p => p.key != slot.key && p.until > now }
+    m.plans.push(move slot)
+    m.count()
+    while m.plans.len() > MAX_PLANS || (m.plan_bytes > MAX_PLAN_BYTES && !m.plans.is_empty()) {
+        m.plan_bytes -= m.plans[0].plan.lessons.len()
+        let _ = try m.plans.remove(0)
+    }
+}
+priv fn Memory.count(mut m: Memory) {
+    m.plan_bytes = 0
+    for p in m.plans { m.plan_bytes += p.plan.lessons.len() }
+}
+priv fn Memory.forget(mut m: Memory, user: str) {
+    m.sessions.retain { s => s.user != user }
+    m.plans.retain { p => p.user != user }
+    m.count()
+}
+
+/// Prozessweiter Zustand: Schluessel der Ablage, Sitzungen, Plaene.
+pub shareable service Upstream {
+    /// Schluessel der verschluesselten Ablage; der erste Aufruf rechnet scrypt.
+    fn key() -> Vec<u8> fails { federwerk.web.HttpError }
+    /// (Plan, aus dem Zwischenspeicher?). Gleichzeitige gleiche Abfragen laufen nur einmal.
+    fn plan(user: str, c: Config, from: str, to: str, refresh: bool) -> (Plan, bool) fails { federwerk.web.HttpError }
+    /// Offene Sitzung genau dieser Zugangsdaten, auch wenn sie schon abgelaufen sein koennte.
+    fn open_session(user: str, c: Config) -> Option<str>
+    fn forget(user: str)
+}
+
+priv fn memory_new() -> std.sync.Mutex<Memory> { std.sync.Mutex.new<Memory>(Memory {}) }
+priv fn memory_drop(move m: std.sync.Mutex<Memory>) { let _ = std.sync.Mutex.into_inner(move m) }
+priv fn key_new() -> std.sync.Mutex<Vec<u8>> { std.sync.Mutex.new<Vec<u8>>([]) }
+priv fn key_drop(move m: std.sync.Mutex<Vec<u8>>) { let _ = std.sync.Mutex.into_inner(move m) }
+priv fn flights_new() -> std.sync.SingleFlight<str, Plan, federwerk.web.HttpError> { std.sync.SingleFlight.new<str, Plan, federwerk.web.HttpError>() }
+priv fn flights_drop(move f: std.sync.SingleFlight<str, Plan, federwerk.web.HttpError>) { std.sync.SingleFlight.release(move f) }
+
+priv fn fingerprint(c: Config) -> str needs { federwerk.native.Sys } {
+    federwerk.crypto.sha256_hex("${c.server}\n${c.school}\n${c.username}\n${c.password}")
+}
+
+/// Holt einen Zeitraum; bei abgelaufener Sitzung genau eine neue Anmeldung.
+priv fn fetch_plan(memory: view std.sync.Mutex<Memory>, user: str, c: Config, print: str, from: str, to: str) -> Plan
+    needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    let set = settings()
+    let started = federwerk.web.now_ms()
+    for attempt in 0..2 {
+        let known: Option<Session> = if attempt == 0 { memory.with { mut m => m.session(user, print, federwerk.web.now_ms()) } } else { .None }
+        let session = match known {
+            .Some(s) => s.clone(),
+            .None => {
+                let s = sign_in(set, c)?
+                let now = federwerk.web.now_ms()
+                let slot = SessionSlot { user: user.clone(), fingerprint: print.clone(), until: now + set.session_ms, session: s.clone() }
+                memory.with { mut m => m.put_session(slot.clone(), now) }
+                s
+            },
+        }
+        match (try query_plan(set, c, session, from, to, started)) {
+            .Ok(payload) => {
+                let raw = payload.get_view("result")
+                if !(raw is .Some(x) && x.is_array()) { fail coded(502, "WebUntis liefert keine Stundenplandaten.", "webuntis_protocol") }
+                let text = match raw { .Some(x) => lessons_json(lessons(x, from, to)), .None => "[]" }
+                return Plan { from: from.clone(), to: to.clone(), fetched_at: federwerk.web.now_ms(), lessons: text }
+            },
+            .Err(e) => {
+                // Auch ein 401/403 auf die Datenabfrage heisst hier: Sitzung abgelaufen.
+                if e.code != "webuntis_auth" && e.code != "webuntis_rpc_session" { fail e }
+                memory.with { mut m => m.sessions.retain { s => s.user != user } }
+            },
+        }
+    }
+    fail coded(422, "WebUntis-Anmeldung fehlgeschlagen oder Sitzung abgelaufen. Bitte Zugangsdaten prüfen.", "webuntis_auth")
+}
+
+pub layer Upstream.Live(data: str): Upstream needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, std.sys.Fs } {
+    let memory: std.sync.Mutex<Memory> = memory_new()
+    defer memory_drop(move memory)
+    let secret: std.sync.Mutex<Vec<u8>> = key_new()
+    defer key_drop(move secret)
+    let flights: std.sync.SingleFlight<str, Plan, federwerk.web.HttpError> = flights_new()
+    defer flights_drop(move flights)
+
+    fn key() -> Vec<u8> fails { federwerk.web.HttpError } {
+        secret.with { mut k =>
+            if k.is_empty() { k = derive_key(store_dir(data), federwerk.web.env("FW_SESSION_SECRET"))? }
+            k.clone()
+        }
+    }
+
+    fn plan(user: str, c: Config, from: str, to: str, refresh: bool) -> (Plan, bool) fails { federwerk.web.HttpError } {
+        let print = fingerprint(c)
+        let key = "$user|$print|$from|$to"
+        if !refresh {
+            let now = federwerk.web.now_ms()
+            if memory.with({ mut m => m.plan(key, now) }) is .Some(p) { return (p.clone(), true) }
+        }
+        let got = flights.run_cloned(key.clone()) {
+            let r = try fetch_plan(memory, user, c, print, from, to)
+            if r is .Ok(p) {
+                let now = federwerk.web.now_ms()
+                let slot = PlanSlot { user: user.clone(), key: key.clone(), until: now + settings().cache_ms, plan: p.clone() }
+                memory.with { mut m => m.put_plan(slot.clone(), now) }
+            }
+            r
+        } catch { _ => fail coded(502, "WebUntis-Anfrage abgebrochen.", "webuntis_upstream") }
+        (got?, false)
+    }
+
+    fn open_session(user: str, c: Config) -> Option<str> {
+        let print = fingerprint(c)
+        memory.with { mut m =>
+            for s in m.sessions { if s.user == user && s.fingerprint == print { return .Some(s.session.id.clone()) } }
+            .None
+        }
+    }
+
+    fn forget(user: str) { memory.with { mut m => m.forget(user) } }
+}
+
+priv fn store_dir(data: str) -> str { "$data/webuntis" }
+
+// Routen
+
+priv fn view_config(dir: str, user: str) -> federwerk.router.Answer
+    needs { federwerk.native.Sys, std.sys.Fs, Upstream } fails { federwerk.web.HttpError }
+{
+    let shown = public_view(load_config(dir, Upstream.key()?, user)?, load_prefs(dir, user)?)
+    .Reply(federwerk.web.json(200, federwerk.web.obj([("config", shown)])))
+}
+
+/// Prueft neue Zugangsdaten mit einer echten An- und Abmeldung.
+priv fn checked_config(dir: str, user: str, input: std.json.Value) -> Config
+    needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Fs, Upstream } fails { federwerk.web.HttpError }
+{
+    let set = settings()
+    let c = normalize_config(input, load_config(dir, Upstream.key()?, user)?, set.allow_local)?
+    sign_out(set, c, sign_in(set, c)?.id)
+    c
+}
+
+priv fn timetable(req: http.Request, dir: str, user: str) -> federwerk.web.Reply
+    needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, std.sys.Fs, Upstream } fails { federwerk.web.HttpError }
+{
+    if !load_prefs(dir, user)?.enabled { fail coded(409, "Die Stundenplan-Integration ist in den Einstellungen deaktiviert.", "disabled") }
+    let c = load_config(dir, Upstream.key()?, user)? ?? fail coded(409, "WebUntis ist noch nicht eingerichtet. Bitte zuerst Server, Schule und Zugang hinterlegen.", "not_configured")
+    let zone = settings().zone
+    let today = date_in_zone(federwerk.web.now_ms(), zone)?
+    let (q_from, q_to) = (federwerk.web.query(req, "from") ?? "", federwerk.web.query(req, "to") ?? "")
+    let single = q_from.is_empty() && q_to.is_empty()
+    let from = asked_date(if single { federwerk.web.query(req, "date") ?? "" } else { q_from }, today)?
+    let to = asked_date(q_to, from)?
+    if from > to { fail bad("Startdatum darf nicht nach dem Enddatum liegen.") }
+    if (day_number(to) ?? 0) - (day_number(from) ?? 0) >= MAX_RANGE_DAYS { fail bad("Der Zeitraum darf höchstens $MAX_RANGE_DAYS Tage umfassen.") }
+    let refresh = federwerk.web.query(req, "refresh") ?? ""
+    let (p, cached) = Upstream.plan(user, c, from, to, refresh == "1" || refresh == "true")?
+
+    let now = federwerk.web.now_ms()
+    let b = std.bytes.Bytes.with_capacity(p.lessons.len() + 256)
+    b.push_str("{\"configured\":true,\"from\":\"${p.from}\",\"to\":\"${p.to}\",\"fetchedAt\":${p.fetched_at},\"lessons\":")
+    b.push_str(p.lessons)
+    b.push_str(",\"cached\":$cached,\"serverDate\":\"${date_in_zone(now, zone)?}\",\"serverNow\":$now,\"timeZone\":")
+    std.json.push_str(mut b, zone)
+    b.push_str("}")
+    federwerk.web.Reply { body: move b }
+}
+priv fn asked_date(raw: str, fallback: str) -> str fails { federwerk.web.HttpError } {
+    if raw.is_empty() { return fallback.clone() }
+    let d = lesson_date(js_trim(raw))
+    if d.is_empty() { fail bad("Ungültiges Datum. Erwartet wird JJJJ-MM-TT.") }
+    d
+}
+
+/// `/api/timetable/(config|preferences|test|current)`; `.None` = nicht zustaendig.
+pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Fs, Upstream }
+    fails { federwerk.web.HttpError }
+{
+    let action = std.text.strip_prefix(path, "/api/timetable/") ?? return .None
+    if action != "config" && action != "preferences" && action != "test" && action != "current" { return .None }
+    let writes = method == "PUT" || method == "POST" || method == "PATCH"
+    if writes { federwerk.web.require_json_type(req)? }
+    let dir = store_dir(federwerk.db.Db.data_dir())
+
+    if action == "config" && method == "GET" { return .Some(view_config(dir, user.id)?) }
+    if action == "config" && (method == "PUT" || method == "POST") {
+        let c = checked_config(dir, user.id, federwerk.web.body_json(req, 32_768)?)?
+        c.updated_at = federwerk.web.now_ms()
+        save_config_file(dir, Upstream.key()?, user.id, c)?
+        Upstream.forget(user.id)
+        return .Some(view_config(dir, user.id)?)
+    }
+    if action == "config" && method == "DELETE" {
+        if load_config(dir, Upstream.key()?, user.id)? is .Some(c) {
+            if Upstream.open_session(user.id, c) is .Some(s) { sign_out(settings(), c, s) }
+            remove_config_file(dir, user.id)
+        }
+        Upstream.forget(user.id)
+        return .Some(view_config(dir, user.id)?)
+    }
+    if action == "preferences" && writes {
+        if !save_prefs(dir, user.id, federwerk.web.body_json(req, 8192)?)?.enabled { Upstream.forget(user.id) }
+        return .Some(view_config(dir, user.id)?)
+    }
+    if action == "test" && method == "POST" {
+        let _ = checked_config(dir, user.id, federwerk.web.body_json(req, 32_768)?)?
+        return .Some(.Reply(federwerk.web.json(200, federwerk.web.obj([("ok", federwerk.web.b(true))]))))
+    }
+    if action == "current" && method == "GET" { return .Some(.Reply(timetable(req, dir, user.id)?)) }
+    .None
+}
+
+test "Zwischenspeicher bleibt begrenzt" {
+    let m = Memory {}
+    let big: str = ""
+    for _ in 0..1_048_576 { big.push("x") }
+    for i in 0..20 {
+        m.put_plan(PlanSlot { user: "u", key: "k$i", until: 100, plan: Plan { from: "", to: "", fetched_at: 0, lessons: big.clone() } }, 1)
+        m.put_session(SessionSlot { user: "u$i", fingerprint: "f", until: 100, session: Session { id: "s", person: "1", kind: 2 } }, 1)
+    }
+    assert m.plans.len() == 16 && m.plan_bytes == 16_777_216
+    assert m.plan("k19", 1) is .Some(_) && m.plan("k19", 100) is .None && m.plan("k0", 1) is .None
+    assert m.session("u3", "f", 1) is .Some(_) && m.session("u3", "g", 1) is .None
+    m.forget("u")
+    assert m.plans.is_empty() && m.plan_bytes == 0 && m.sessions.len() == 20
+    m.put_session(SessionSlot { user: "neu", fingerprint: "f", until: 900, session: Session { id: "s", person: "1", kind: 2 } }, 200)
+    assert m.sessions.len() == 1
+}

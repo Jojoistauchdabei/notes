@@ -1,0 +1,34 @@
+/// Grenze zwischen JavaScript und Blood.
+///
+/// JavaScript schreibt die Argumente (UTF-8-JSON oder Rohbytes) in den Speicher und
+/// ruft `fw_call(op, …)`. Das Ergebnis bleibt hinter einem Handle liegen, bis die
+/// Bruecke es mit `fw_len`/`fw_take` abholt - so muss niemand die Groesse raten.
+namespace federapp.bridge
+
+priv struct Result { bytes: std.bytes.Bytes }
+
+/// 0 = Fehler (unbekannte Operation oder unlesbare Argumente).
+@export("fw_call")
+pub fn fw_call(op: u32, input: [u8]) -> u64 {
+    let out = std.bytes.Bytes.new()
+    if !federapp.dispatch(op, input, mut out) { return 0 }
+    match std.hot.try_box_new(Result { bytes: out }) { .Ok(h) => h, .Err(_) => 0 }
+}
+
+@export("fw_len")
+pub fn fw_len(h: u64) -> u32 {
+    match std.hot.try_with_box<Result, u32>(h, { r => r.bytes.len().to_u32() }) { .Some(n) => n, .None => 0 }
+}
+
+/// Kopiert das Ergebnis nach `out` und gibt es frei.
+@export("fw_take")
+pub fn fw_take(h: u64, mut out: [u8]) -> u32 {
+    let n: u32 = match std.hot.try_with_box<Result, u32>(h, { r =>
+        let src = r.bytes.view_of()
+        if src.len() > out.len() { return 0 }
+        for i in 0..src.len() { out[i] = src[i] }
+        src.len().to_u32()
+    }) { .Some(n) => n, .None => 0 }
+    let _ = std.hot.try_box_drop<Result>(h)
+    n
+}

@@ -1,0 +1,322 @@
+/// Eingabepruefung, SSRF-Schutz und JSON-RPC mit dem Schulserver.
+namespace federwerk.webuntis
+
+const MAX_RESPONSE_BYTES: u64 = 2_097_152
+const LOGIN_FAILED: str = "WebUntis-Anmeldung fehlgeschlagen. Server, Schule, Benutzername und Passwort prüfen."
+const NO_ANSWER: str = "WebUntis liefert keine gültige Antwort."
+
+/// Ports, die `fetch` nie anspricht (Fetch-Standard, "port blocking").
+const BAD_PORTS: [u16; 82] = [
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111,
+    113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548,
+    554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+    6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]
+
+priv fn blocked_port(port: u16) -> bool {
+    for p in BAD_PORTS { if p == port { return true } }
+    false
+}
+
+priv fn bad(message: str) -> federwerk.web.HttpError { coded(400, message, "invalid_input") }
+priv fn coded(status: u16, message: str, code: str) -> federwerk.web.HttpError {
+    federwerk.web.HttpError { status, message: message.clone(), code: code.clone() }
+}
+
+priv fn bare_host(host: str) -> str { host.replace("[", "").replace("]", "") }
+priv fn is_local_name(host: str) -> bool {
+    let h = std.text.ascii_lower_str(bare_host(host))
+    h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
+// Eingaben
+
+/// `[a-z][a-z0-9+.-]*://` am Anfang.
+priv fn has_scheme(v: str) -> bool {
+    let at = v.find("://") ?? return false
+    for i in 0..at {
+        let c = std.text.ascii_lower(v.byte(i))
+        let letter = c >= 'a' && c <= 'z'
+        let more = (c >= '0' && c <= '9') || c == '+' || c == '.' || c == '-'
+        if !letter && (i == 0 || !more) { return false }
+    }
+    at > 0
+}
+
+/// Prueft die Adresse und liefert ihren Origin (`https://schule.webuntis.com`).
+pub fn normalize_server(raw: str, allow_local: bool) -> str fails { federwerk.web.HttpError } {
+    let value = js_trim(raw)
+    if value.is_empty() { fail bad("WebUntis-Server fehlt.") }
+    if federwerk.web.len16(value) > 300 { fail bad("WebUntis-Server ist zu lang.") }
+    if !has_scheme(value) { value = "https://$value" }
+    let u = std.url.parse(value) catch { _ => fail bad("Ungültige WebUntis-Server-Adresse.") }
+    if !u.username().is_empty() || !u.password().is_empty() { fail bad("Die Server-Adresse darf keine Zugangsdaten enthalten.") }
+    if !(u.query ?? "").is_empty() || !(u.fragment ?? "").is_empty() { fail bad("Die Server-Adresse darf keine Parameter enthalten.") }
+    if u.scheme != "https" && !(u.scheme == "http" && is_local_name(u.host) && allow_local) {
+        fail bad("WebUntis-Server muss eine HTTPS-Adresse sein.")
+    }
+    if u.host.is_empty() || u.host.len() > 253 { fail bad("Ungültiger WebUntis-Server.") }
+    let path = std.text.ascii_lower_str(u.path)
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if !path.is_empty() && path != "/webuntis" && path != "/webuntis/jsonrpc.do" {
+        fail bad("Bitte nur die Server-Adresse angeben, z. B. https://schule.webuntis.com.")
+    }
+    u.origin()
+}
+
+priv fn normalize_school(raw: str) -> str fails { federwerk.web.HttpError } {
+    let value = js_trim(raw)
+    if value.is_empty() { fail bad("Schule (Login-Name) fehlt.") }
+    if federwerk.web.len16(value) > 100 { fail bad("Schulname ist zu lang.") }
+    let first = value.byte(0)
+    if !token_chars(value) || first == '.' || first == '_' || first == '-' { fail bad("Ungültiger Schulname (Login-Name).") }
+    value
+}
+/// `[A-Za-z0-9._-]+`
+priv fn token_chars(v: str) -> bool {
+    for i in 0..v.len() {
+        let c = std.text.ascii_lower(v.byte(i))
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') { return false }
+    }
+    !v.is_empty()
+}
+
+priv fn normalize_username(raw: str) -> str fails { federwerk.web.HttpError } {
+    let value = js_trim(raw)
+    if value.is_empty() { fail bad("Benutzername fehlt.") }
+    for i in 0..value.len() { if value.byte(i) < 32 || value.byte(i) == 127 { fail bad("Ungültiger Benutzername.") } }
+    if federwerk.web.len16(value) > 200 { fail bad("Ungültiger Benutzername.") }
+    value
+}
+
+/// Leere Felder uebernehmen den gespeicherten Wert.
+pub fn normalize_config(input: std.json.Value, old: Option<Config>, allow_local: bool) -> Config fails { federwerk.web.HttpError } {
+    let was = old ?? Config { server: "", school: "", username: "", password: "" }
+    let server = normalize_server(pick(input, "server", was.server), allow_local)?
+    let school = normalize_school(pick(input, "school", was.school))?
+    let username = normalize_username(pick(input, "username", was.username))?
+    let given = match input.get_view("password") { .Some(x) => x.as_str() ?? "", .None => "" }
+    if federwerk.web.len16(given) > 500 { fail bad("Passwort ist zu lang.") }
+    let password = if given.is_empty() { was.password.clone() } else { given }
+    if password.is_empty() { fail bad("Passwort fehlt.") }
+    Config { server, school, username, password }
+}
+priv fn pick(input: std.json.Value, key: str, old: str) -> str {
+    let v = trimmed(input, key)
+    if v.is_empty() { old.clone() } else { v }
+}
+
+// SSRF
+
+priv fn private_v4(ip: str) -> bool {
+    let p: Vec<u64> = []
+    for part in ip.split(".") {
+        let n = std.num.parse_u64(part) ?? return true
+        if n > 255 { return true }
+        p.push(n)
+    }
+    if p.len() != 4 { return true }
+    let (a, b, c) = (p[0], p[1], p[2])
+    a == 0 || a == 10 || a == 127 || a >= 224
+        || (a == 100 && b >= 64 && b <= 127)
+        || (a == 169 && b == 254)
+        || (a == 172 && b >= 16 && b <= 31)
+        || (a == 192 && b == 168)
+        || (a == 192 && b == 0 && (c == 0 || c == 2))
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+}
+
+priv fn private_v6(ip: str) -> bool {
+    let s = std.text.ascii_lower_str(bare_host(ip)).split("%")[0].clone()
+    if s == "::" || s == "::1" { return true }
+    if (try std.text.strip_prefix(s, "::ffff:")) is .Ok(tail) {
+        if tail.contains(".") { return private_v4(tail) }
+        let halves = tail.split(":")
+        if halves.len() == 2 {
+            let (hi, lo) = (hex16(halves[0]) ?? return true, hex16(halves[1]) ?? return true)
+            return private_v4("${hi / 256}.${hi % 256}.${lo / 256}.${lo % 256}")
+        }
+    }
+    for p in ["fc", "fd", "fe8", "fe9", "fea", "feb", "ff", "2001:db8:"] { if s.starts_with(p) { return true } }
+    false
+}
+priv fn hex16(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 4 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() { n = n * 16 + (std.enc.hex_nibble(s.byte(i))?).to_u64() }
+    .Some(n)
+}
+
+/// `host:port:adresse[,adresse]` fuer `net.Request.pin`, wenn jede Adresse oeffentlich ist.
+pub fn pin_public(host: str, port: u16, addresses: Vec<str>) -> str fails { federwerk.web.HttpError } {
+    if addresses.is_empty() { fail coded(502, "WebUntis-Server nicht gefunden.", "webuntis_dns") }
+    for ip in addresses {
+        if if ip.contains(":") { private_v6(ip) } else { private_v4(ip) } {
+            fail coded(400, "WebUntis-Server-Adresse ist nicht erlaubt.", "webuntis_ssrf")
+        }
+    }
+    // Eine IP als Hostname loest curl nicht auf; sie ist selbst schon geprueft.
+    if host.contains(":") { "" } else { "$host:$port:${std.text.join(addresses, ",")}" }
+}
+
+// JSON-RPC
+
+pub struct Settings { pub allow_local: bool, pub timeout_ms: i64, pub session_ms: i64, pub cache_ms: i64, pub zone: str }
+
+pub fn settings() -> Settings needs { federwerk.web.Vars } {
+    Settings {
+        allow_local: federwerk.web.env("FW_WEBUNTIS_ALLOW_LOCAL") == "1",
+        // 0 hiesse bei curl "unbegrenzt".
+        timeout_ms: std.num.max(1, ms("FW_WEBUNTIS_TIMEOUT_MS", 12_000)),
+        session_ms: ms("FW_WEBUNTIS_SESSION_MS", 480_000),
+        cache_ms: ms("FW_WEBUNTIS_CACHE_MS", 60_000),
+        zone: federwerk.web.env_or("FW_TIMEZONE", "Europe/Berlin"),
+    }
+}
+priv fn ms(name: str, fallback: i64) -> i64 needs { federwerk.web.Vars } {
+    std.num.clamp(std.num.parse_i64(federwerk.web.env(name)) ?? fallback, 0, 86_400_000)
+}
+
+/// Antwort mit vorhandenem `result`; `session` leer, wenn keine kam.
+struct Answer { payload: std.json.Value, session: str }
+
+priv fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+
+/// JSESSIONID aus `Set-Cookie`, sonst aus `result.sessionId`.
+priv fn session_id(cookies: str, payload: std.json.Value) -> str {
+    let name = "jsessionid="
+    let lower = std.text.ascii_lower_str(cookies)
+    let from: u64 = 0
+    while (try std.text.find_from(lower, name, from)) is .Ok(at) {
+        from = at + name.len()
+        if at > 0 && !cookie_break(cookies.byte(at - 1)) { continue }
+        let start = if from < cookies.len() && cookies.byte(from) == '"' { from + 1 } else { from }
+        let end = start
+        while end < cookies.len() && cookies.byte(end) != '"' && !cookie_break(cookies.byte(end)) { end += 1 }
+        if end > start { return cookies[start..end].clone() }
+    }
+    if payload.get_view("result") is .Some(r) && r.get_view("sessionId") is .Some(x) {
+        let id = x.as_str() ?? ""
+        if id.len() <= 200 && token_chars(id) { return id }
+    }
+    ""
+}
+priv fn cookie_break(c: u8) -> bool { c == ';' || c == ',' || c == ' ' || (c >= 9 && c <= 13) }
+
+priv fn rpc(set: Settings, c: Config, method: str, params: str, session: str, timeout_ms: i64) -> Answer
+    needs { federwerk.native.Sys } fails { federwerk.web.HttpError }
+{
+    let u = std.url.parse(c.server) catch { _ => fail coded(502, "WebUntis ist nicht erreichbar.", "webuntis_unreachable") }
+    let host = bare_host(u.host)
+    let port = u.port ?? (if u.scheme == "http" { 80 } else { 443 })
+    let pin = if set.allow_local && is_local_name(host) { "" } else {
+        let found = federwerk.net.lookup(host) catch { _ => fail coded(502, "WebUntis-Server nicht gefunden. Bitte Server-Adresse prüfen.", "webuntis_dns") }
+        pin_public(host, port, found)?
+    }
+    if blocked_port(port) { fail coded(502, "WebUntis ist nicht erreichbar.", "webuntis_unreachable") }
+
+    let school: str = ""
+    std.url.encode_component(mut school, c.school)
+    // "Expect" leer: curl soll nicht auf ein "100 Continue" warten.
+    let headers: Vec<(str, str)> = [("Content-Type", "application/json"), ("Accept", "application/json"), ("Expect", "")]
+    if !session.is_empty() { headers.push(("Cookie", "JSESSIONID=$session")) }
+    let body = "{\"id\":\"federwerk-${federwerk.crypto.random_hex(6)}\",\"method\":\"$method\",\"params\":$params,\"jsonrpc\":\"2.0\"}"
+    let r = federwerk.net.send(federwerk.net.Request {
+        method: "POST", url: "${c.server}/WebUntis/jsonrpc.do?school=$school", headers, body: std.bytes.of_str(body),
+        timeout_ms, limit: MAX_RESPONSE_BYTES, pin,
+    }) catch {
+        federwerk.net.NetError.Timeout => fail coded(504, "WebUntis antwortet nicht (Zeitüberschreitung).", "webuntis_timeout"),
+        federwerk.net.NetError.TooLarge => fail coded(502, "WebUntis-Antwort ist zu gross.", "webuntis_upstream"),
+        _ => fail coded(502, "WebUntis ist nicht erreichbar.", "webuntis_unreachable"),
+    }
+    // Weiterleitungen koennten an eine ungepruefte Adresse fuehren.
+    if r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308 {
+        fail coded(502, "WebUntis ist nicht erreichbar.", "webuntis_unreachable")
+    }
+    if r.status == 401 || r.status == 403 { fail coded(422, LOGIN_FAILED, "webuntis_auth") }
+    if !r.ok() { fail coded(502, "WebUntis antwortet mit HTTP ${r.status}.", "webuntis_upstream") }
+    let payload = std.json.Value.parse(r.text()) catch { _ => fail coded(502, NO_ANSWER, "webuntis_protocol") }
+    if !payload.is_object() { fail coded(502, NO_ANSWER, "webuntis_protocol") }
+    if federwerk.web.truthy(payload, "error") {
+        let e = field(payload, "error")
+        let message = if federwerk.web.truthy(e, "message") { federwerk.web.slice16(js_string(field(e, "message")), 200) } else { "" }
+        fail coded(502, if message.is_empty() { "WebUntis meldet einen Fehler." } else { "WebUntis meldet einen Fehler: $message" },
+            if field(e, "code").as_f64() is .Some(x) && x == -8509.0 || session_message(message) { "webuntis_rpc_session" } else { "webuntis_rpc" })
+    }
+    if !federwerk.web.has(payload, "result") { fail coded(502, NO_ANSWER, "webuntis_protocol") }
+    let id = session_id(std.text.join(r.header_all("Set-Cookie"), "; "), payload)
+    Answer { payload, session: id }
+}
+
+/// Deutet der Fehlertext auf eine abgelaufene Sitzung hin?
+priv fn session_message(message: str) -> bool {
+    let m = std.text.ascii_lower_str(message)
+    m.contains("session") || m.contains("login") || m.contains("auth") || std.text.join(std.text.split_whitespace(m), " ").contains("not logged")
+}
+
+/// Angemeldete Sitzung beim Schulserver; `person` ist der fertige Zahlentext fuer die Abfrage.
+pub struct Session { pub id: str, pub person: str, pub kind: u8 }
+
+pub fn sign_in(set: Settings, c: Config) -> Session needs { federwerk.native.Sys } fails { federwerk.web.HttpError } {
+    let params = federwerk.web.obj([("user", federwerk.web.s(c.username)), ("password", federwerk.web.s(c.password)), ("client", federwerk.web.s("Federwerk"))]).encode()
+    let a = rpc(set, c, "authenticate", params, "", set.timeout_ms) catch {
+        e => fail if e.code.starts_with("webuntis_rpc") { coded(422, LOGIN_FAILED, "webuntis_auth") } else { e },
+    }
+    if a.session.is_empty() { fail coded(502, "WebUntis hat keine Sitzung geliefert.", "webuntis_protocol") }
+    let result = field(a.payload, "result")
+    let person = federwerk.web.number(result, "personId") ?? 0.0
+    let kind = federwerk.web.number(result, "personType") ?? 0.0
+    if !std.f64.is_finite(person) || person <= 0.0 || (kind != 2.0 && kind != 5.0) {
+        fail coded(502, "WebUntis hat keine gültigen Benutzerdaten geliefert.", "webuntis_protocol")
+    }
+    Session { id: a.session, person: js_number(std.json.Value.from_f64(person).encode()), kind: kind.to_u8() }
+}
+
+/// Beste Muehe: die Sitzung laeuft ohnehin ab.
+pub fn sign_out(set: Settings, c: Config, session: str) needs { federwerk.native.Sys } {
+    if session.is_empty() { return }
+    let _ = try rpc(set, c, "logout", "{}", session, 3000)
+}
+
+/// Rohdaten von `getTimetable` (Feld `result` der Antwort).
+priv fn query_plan(set: Settings, c: Config, s: Session, from: str, to: str, now: i64) -> std.json.Value
+    needs { federwerk.native.Sys } fails { federwerk.web.HttpError }
+{
+    let fields = "[\"id\",\"name\",\"longname\",\"externalkey\"]"
+    let params = "{\"options\":{\"id\":$now,\"element\":{\"id\":${s.person},\"type\":${s.kind}},\"startDate\":\"${from.replace("-", "")}\",\"endDate\":\"${to.replace("-", "")}\",\"showStudentgroup\":true,\"showSubstText\":true,\"showInfo\":true,\"klasseFields\":$fields,\"roomFields\":$fields,\"subjectFields\":$fields,\"teacherFields\":$fields}}"
+    rpc(set, c, "getTimetable", params, s.id, set.timeout_ms)?.payload
+}
+
+test "Serveradresse" {
+    for p in [("schule.webuntis.com", "https://schule.webuntis.com"), (" HTTPS://Schule.Example:443/WebUntis/ ", "https://schule.example"),
+        ("https://a.b:8443/webuntis/jsonrpc.do", "https://a.b:8443"), ("https://2130706433", "https://127.0.0.1"), ("https://münchen.de", "https://xn--mnchen-3ya.de"),
+        ("https://[::FFFF:7f00:1]", "https://[::ffff:7f00:1]"), ("http://localhost:81", "http://localhost:81")] {
+        assert normalize_server(p.0, true)? == p.1
+    }
+    for p in ["", "http://example.com", "https://", "https://schule.example/plan", "https://u:p@a.b", "https://a.b/?x=1", "https://a.b#x", "ftp://a.b", "https://a b", "https://a.b:99999"] {
+        assert (try normalize_server(p, true)) is .Err(_)
+    }
+    assert (try normalize_server("http://127.0.0.1", false)) is .Err(_)
+}
+
+test "nur oeffentliche Adressen, sonst kein Pin" {
+    for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1",
+        "1.2.3", "x", "::1", "::", "fe80::1%eth0", "fd00::1", "ff02::1", "2001:db8::1", "::ffff:10.0.0.1", "::ffff:7f00:1"] {
+        assert (try pin_public("a.b", 443, ["93.184.216.34", ip.clone()])) is .Err(e) && e.status == 400
+    }
+    assert pin_public("a.b", 443, ["93.184.216.34", "2606:2800::1", "::ffff:5db8:d822"])? == "a.b:443:93.184.216.34,2606:2800::1,::ffff:5db8:d822"
+    assert (try pin_public("a.b", 443, [])) is .Err(e) && e.status == 502
+    provide { federwerk.native.Sys } {
+        // Der Pin ersetzt die Namensaufloesung: sonst waere der Fehler `Dns`.
+        assert (try federwerk.net.send(federwerk.net.Request { url: "http://pin.invalid:1/", pin: "pin.invalid:1:127.0.0.1" })) is .Err(e) && e is .Failed(_)
+    }
+}
+
+test "Sitzung aus Cookie oder Antwort" {
+    let none = std.json.Value.parse(r#"{"result":{"sessionId":"abc.1"}}"#)?
+    assert session_id("JSESSIONID=x1; Path=/", none) == "x1" && session_id("a=b; jsessionid=\"q\"; Path=/", none) == "q"
+    assert session_id("XJSESSIONID=x1", none) == "abc.1" && session_id("JSESSIONID=;", none) == "abc.1"
+    assert session_id("", std.json.Value.parse(r#"{"result":{"sessionId":"a b"}}"#)?) == ""
+}
