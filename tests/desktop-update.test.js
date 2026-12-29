@@ -153,6 +153,24 @@ describe('Desktop-Autoupdate: Speichern vor dem Neustart', () => {
   });
 });
 
+describe('GrimoireStore.saveVerified', () => {
+  it('bestätigt nur, was sich wieder lesen lässt', async (t) => {
+    const Store = require('../js/store.js');
+    const before = globalThis.localStorage;
+    t.after(() => { globalThis.localStorage = before; });
+    const data = new Map();
+    let full = false;
+    globalThis.localStorage = {
+      getItem: (k) => data.get(k) ?? null,
+      setItem: (k, v) => { if (full) throw new Error('Quota'); data.set(k, v); },
+    };
+    const book = { id: 'b', title: 'Alt', pages: [] };
+    assert.equal(await Store.saveVerified({ books: [book], folders: [] }), true);
+    full = true;
+    assert.equal(await Store.saveVerified({ books: [{ ...book, title: 'Neu' }], folders: [] }), false);
+  });
+});
+
 describe('Desktop-Autoupdate: Rust-Seite', () => {
   it('installiert und startet nur über die drei Befehle neu', () => {
     const lib = read('src-tauri/src/lib.rs');
