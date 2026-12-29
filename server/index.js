@@ -312,49 +312,75 @@ async function handleApi(req, res, u) {
     return sendJson(res, 200, { user: s.user }, { 'Set-Cookie': auth.cookieHeader(s.token, 90 * 86400) });
   }
 
-  if (p === '/api/auth/workos/login' && m === 'GET') {
+  if (m === 'GET' && (p === '/api/auth/workos/login' || p === '/api/auth/workos/callback')) {
     const clientId = process.env.WORKOS_CLIENT_ID;
-    if (!clientId || !process.env.WORKOS_API_KEY) throw Object.assign(new Error('WorkOS ist nicht konfiguriert.'), { status: 503 });
-    const origin = process.env.FW_PUBLIC_URL || ('https://' + req.headers.host);
-    const redirectUri = origin.replace(/\/$/, '') + '/api/auth/workos/callback';
-    const state = crypto.randomBytes(32).toString('base64url');
-    for (const [key, value] of workosStates) if (value.until < Date.now()) workosStates.delete(key);
-    workosStates.set(state, { until: Date.now() + 5 * 60 * 1000, redirectUri });
-    const workos = new WorkOS(process.env.WORKOS_API_KEY, { clientId });
-    const url = workos.userManagement.getAuthorizationUrl({ provider: 'authkit', clientId, redirectUri, state });
-    res.writeHead(302, { Location: url,
-      'Set-Cookie': 'fw_workos_state=' + state + '; Path=/api/auth/workos; HttpOnly; Secure; SameSite=Lax; Max-Age=300',
-      'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-    return res.end();
-  }
+    const origin = (process.env.FW_PUBLIC_URL || '').replace(/\/$/, '');
+    // The public origin is configured at the trusted TLS terminator. Host,
+    // forwarded headers and request parameters must never select a redirect.
+    if (!clientId || !process.env.WORKOS_API_KEY || !URL.canParse(origin) ||
+        new URL(origin).protocol !== 'https:' || new URL(origin).origin !== origin)
+      return sendJson(res, 503, {error:'WorkOS ist nicht konfiguriert.'});
+    if (req.headers.host !== new URL(origin).host ||
+        (req.headers.origin !== undefined && req.headers.origin !== origin) ||
+        (req.headers['x-forwarded-proto'] && req.headers['x-forwarded-proto'] !== 'https'))
+      return sendJson(res, 403, {error:'Herkunft nicht erlaubt.'});
 
-  if (p === '/api/auth/workos/callback' && m === 'GET') {
+    const redirectUri = origin + '/api/auth/workos/callback';
     const cookies = auth.parseCookies(req.headers.cookie);
+    const token = cookies[auth.COOKIE];
+    const account = auth.resolve(token);
+    const digest = value => crypto.createHash('sha256').update(value).digest('base64url');
+    const binding = digest(token || '');
+    const stateCookie = 'fw_workos_state=';
+    const attributes = '; Path=/api/auth/workos; HttpOnly; Secure; SameSite=Lax; Max-Age=';
+    const headers = { 'Cache-Control':'no-store', 'Referrer-Policy':'no-referrer' };
+    const provider = new WorkOS(process.env.WORKOS_API_KEY, {clientId}).userManagement;
+    if (p === '/api/auth/workos/login') {
+      if (u.search) return sendJson(res, 400, {error:'Ungültiger Anmeldepfad.'});
+      const state = crypto.randomBytes(32).toString('base64url');
+      const proof = crypto.randomBytes(32).toString('base64url');
+      const codeVerifier = crypto.randomBytes(32).toString('base64url');
+      const url = provider.getAuthorizationUrl({provider:'authkit', clientId, redirectUri, state,
+        codeChallenge:digest(codeVerifier), codeChallengeMethod:'S256'});
+      for (const [key, value] of workosStates) if (value.until <= Date.now()) workosStates.delete(key);
+      workosStates.set(state, {until:Date.now()+300000, redirectUri, clientId, codeVerifier,
+        proof, binding, owner:account?.id});
+      res.writeHead(302, {...headers, Location:url, 'Set-Cookie':stateCookie + proof + attributes + '300'});
+      return res.end();
+    }
+
     const state = u.searchParams.get('state');
     const pending = workosStates.get(state);
+    if (!pending || pending.until <= Date.now() || pending.redirectUri !== redirectUri ||
+        pending.clientId !== clientId || pending.proof !== cookies.fw_workos_state ||
+        u.searchParams.getAll('state').length !== 1)
+      return sendJson(res, 400, {error:'WorkOS-Anmeldung abgelaufen. Bitte erneut anmelden.'}, headers);
+    // Consume before any await, including failed exchanges and cancellation.
     workosStates.delete(state);
-    const clearState = 'fw_workos_state=; Path=/api/auth/workos; HttpOnly; Secure; SameSite=Lax; Max-Age=0';
-    if (!state || cookies.fw_workos_state !== state || !pending || pending.until < Date.now())
-      throw Object.assign(new Error('WorkOS-Anmeldung abgelaufen. Bitte erneut anmelden.'), { status: 400 });
-    if (u.searchParams.get('error')) throw Object.assign(new Error('WorkOS-Anmeldung wurde abgebrochen.'), { status: 401 });
+    const clearState = stateCookie + attributes + '0';
+    const reject = (status, error) => sendJson(res, status, {error}, {...headers, 'Set-Cookie':clearState});
+    if (pending.binding !== binding || pending.owner !== account?.id)
+      return reject(409, 'Konto gewechselt.');
+    if (u.searchParams.has('error')) return reject(401, 'WorkOS-Anmeldung wurde abgebrochen.');
     const code = u.searchParams.get('code');
-    if (!code) throw Object.assign(new Error('WorkOS hat keinen Anmeldecode geliefert.'), { status: 400 });
+    if (!code || u.searchParams.getAll('code').length !== 1)
+      return reject(400, 'Ungültiger Anmeldecode.');
     let result;
     try {
-      const workos = new WorkOS(process.env.WORKOS_API_KEY, { clientId: process.env.WORKOS_CLIENT_ID });
-      result = await workos.userManagement.authenticateWithCode({ code, clientId: process.env.WORKOS_CLIENT_ID,
-        userAgent: req.headers['user-agent'], ipAddress: req.socket.remoteAddress });
-    } catch (error) {
-      log('WorkOS-Codeaustausch fehlgeschlagen', error && error.code || 'SDK error');
-      throw Object.assign(new Error('WorkOS-Anmeldung konnte nicht abgeschlossen werden.'), { status: 502 });
+      result = await provider.authenticateWithCode({code, clientId, codeVerifier:pending.codeVerifier,
+        userAgent:req.headers['user-agent'], ipAddress:req.socket.remoteAddress});
+    } catch {
+      return reject(502, 'WorkOS-Anmeldung konnte nicht abgeschlossen werden.');
     }
-    if (!result.user || !result.user.email || result.user.emailVerified !== true)
-      throw Object.assign(new Error('WorkOS hat kein bestätigtes Nutzerkonto geliefert.'), { status: 403 });
-    const user = auth.createFederatedUser(result.user.email,
+    if (!result.user?.email || result.user.emailVerified !== true)
+      return reject(403, 'WorkOS hat kein bestätigtes Nutzerkonto geliefert.');
+    if (account && (auth.resolve(token)?.id !== account.id || auth.getUserByEmail(result.user.email)?.id !== account.id))
+      return reject(409, 'Konto gewechselt.');
+    const user = account || auth.createFederatedUser(result.user.email,
       [result.user.firstName, result.user.lastName].filter(Boolean).join(' ') || result.user.email);
     const session = auth.issue(user.id, req.headers['user-agent']);
-    res.writeHead(302, { Location: '/', 'Set-Cookie': [auth.cookieHeader(session.token, 90 * 86400), clearState],
-      'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    if (account) auth.logout(token);
+    res.writeHead(302, {...headers, Location:'/', 'Set-Cookie':[auth.cookieHeader(session.token, 90 * 86400), clearState]});
     return res.end();
   }
 
@@ -431,10 +457,24 @@ async function handleApi(req, res, u) {
     const pairing=await readJson(req,1024);
     const id=require('./mobile').redeem(pairing.code);
     if (pairing.owner && pairing.owner!==id) return sendJson(res,409,{error:'Dieses iPad ist mit einem anderen Konto verbunden.'});
+    const previous = auth.parseCookies(req.headers.cookie)[auth.COOKIE];
     const session=auth.issue(id,req.headers['user-agent']);
+    // Rotate only this device's matching session, never another account's cookie.
+    if (auth.resolve(previous)?.id === id) auth.logout(previous);
     return sendJson(res,200,{id},{'Set-Cookie':auth.cookieHeader(session.token,90*86400)});
   }
   const user = requireUser(req);
+  if (p === '/api/account/deletion-request' && m === 'POST') {
+    // Record intent only. The session, never the payload, selects the account.
+    if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
+      return sendJson(res, 415, {error:'JSON erforderlich.'});
+    const body = await readJson(req, 1024);
+    if (req.headers['x-federwerk-account'] !== user.id || body?.confirmAccountId !== user.id)
+      return sendJson(res, 400, {error:'Bitte das angemeldete Konto bestätigen.'});
+    db.auth().prepare('INSERT INTO account_deletion_requests (user_id, requested_at) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING')
+      .run(user.id, Date.now());
+    return sendJson(res, 202, {status:'pending'});
+  }
   if (p === '/api/p2p' && m === 'POST') {
     const body = await readJson(req, 1024);
     const token = auth.parseCookies(req.headers.cookie)[auth.COOKIE];

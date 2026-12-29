@@ -4,7 +4,18 @@
   function read(store, key) {
     try { return JSON.parse(store.getItem(key)); } catch { return null; }
   }
-  const base = String(new URLSearchParams(location.search).get('api') ||
+  // Keep the entire login (including the resulting HttpOnly session) on
+  // the service origin in this WebView. Never forward a shell URL or ?api.
+  const native = !!window.__TAURI_INTERNALS__ || location.protocol === 'tauri:' ||
+    location.hostname === 'tauri.localhost';
+  if (native) {
+    const link = document.querySelector('.aw-workos-login');
+    if (link) {
+      link.href = 'https://federwerk.ponnet.org/api/auth/workos/login';
+      link.referrerPolicy = 'no-referrer';
+    }
+  }
+  const base = native ? '' : String(new URLSearchParams(location.search).get('api') ||
     read(localStorage, 'federwerkApiV1')?.base || '').replace(/\/+$/, '');
   const server = base || location.origin;
   const marker = 'fw-session-v2:' + server;
@@ -64,7 +75,18 @@
       const r = await fetch(base + '/api/auth/logout', {
         method:'POST', headers:{'X-Federwerk-Account':owner}, signal:controller.signal
       });
-      if (active() && (r.ok || r.status === 401)) localStorage.removeItem(pending);
+      // A bundled shell or a proxy can also return HTTP 200 for an unknown API.
+      const revoked = r.ok && (await r.json())?.ok === true;
+      if (!active() || localStorage.getItem(pending) !== owner) return;
+      if (revoked || r.status === 401) localStorage.removeItem(pending);
+      // A federated return may have replaced A's cookie with B's while offline.
+      // Never retry without the owner header. Verify B before lifting A's lock.
+      if (r.status === 409) {
+        const me = await fetch(base + '/api/auth/me', {cache:'no-store', signal:controller.signal});
+        const nextId = me.ok && (await me.json()).user?.id;
+        if (typeof nextId === 'string' && nextId && nextId !== owner &&
+            active() && localStorage.getItem(pending) === owner) change(false, nextId);
+      }
     } catch { /* retry when connectivity returns */ }
   }
   addEventListener('online', finishLogout);
@@ -72,5 +94,5 @@
   addEventListener('storage', () => { if (!active()) void leave(); });
   addEventListener('pageshow', e => { if (e.persisted || !active()) void leave(); });
   addEventListener('pagehide', e => { if (e.persisted) document.documentElement.style.visibility = 'hidden'; });
-  window.FederwerkScope = {id, base, prefix, storage, active, change, leave, signal:controller.signal};
+  window.FederwerkScope = {id, base, native, prefix, storage, active, change, leave, signal:controller.signal};
 })();

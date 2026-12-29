@@ -5403,12 +5403,6 @@ document.addEventListener('click', (e) => {
     panel.style.top = clamp(rect.top+offset[1],0,window.innerHeight-rect.height)+'px';
     panel.style.right = panel.style.bottom = 'auto';
   });
-  window.addEventListener('resize', () => {
-    if (panel.hidden || (!panel.style.left && !panel.style.top)) return;
-    const rect = panel.getBoundingClientRect();
-    panel.style.left = `${clamp(rect.left, 0, Math.max(0, window.innerWidth - rect.width))}px`;
-    panel.style.top = `${clamp(rect.top, 0, Math.max(0, window.innerHeight - rect.height))}px`;
-  });
   // Apply the restored state before the editor binds its mirrored controls.
   // Expired countdowns stay stopped across reopens; the interval is unique.
   scope?.signal?.addEventListener('abort', () => {

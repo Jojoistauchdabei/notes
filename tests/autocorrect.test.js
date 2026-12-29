@@ -66,9 +66,8 @@ class FakeElement {
 
 const listeners = new Map();
 
-function createAssistant() {
+function createAssistant(scope, storage = new Map()) {
   listeners.clear();
-  const storage = new Map();
   const input = new FakeElement('textarea');
   const body = new FakeElement('body');
   const document = {
@@ -96,6 +95,7 @@ function createAssistant() {
     personal() {}
   }
   const window = {
+    FederwerkScope: scope,
     innerWidth: 1363,
     innerHeight: 936,
     addEventListener() {}
@@ -212,4 +212,20 @@ test('moving the caret before Backspace leaves native deletion alone', async () 
   app.input.selectionStart = app.input.selectionEnd = 2;
   assert.equal(app.key('Backspace').prevented, false);
   assert.equal(JSON.parse(app.storage.get('fw-autocorrect-v1')).rejected.tastertur, undefined);
+});
+
+test('personal corrections do not leak through the device-wide dictionary', async () => {
+  const shared = new Map();
+  const scope = owner => ({storage: {
+    getItem: key => shared.get(owner + key) || null,
+    setItem: (key, value) => shared.set(owner + key,value)
+  }});
+  const a = await createAssistant(scope('A'), shared);
+  a.type('Tastertur');
+  a.body.children.find(e => e.id === 'fw-autocorrect-bar').querySelector('.fw-ac-suggestions').children[0].onclick();
+  const key = 'fw-autocorrect-v1';
+  assert.equal(shared.has(key), false);
+  assert.equal(JSON.parse(scope('A').storage.getItem(key)).learned.tastertur.good, 'Tastatur');
+  (await createAssistant(scope('B'), shared)).autocorrect.setLanguage('de');
+  assert.deepEqual(JSON.parse(scope('B').storage.getItem(key)).learned, {});
 });

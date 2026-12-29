@@ -679,7 +679,11 @@
       <button type="button" class="fw-dismiss" onclick="FederwerkFilesUI.closeSettings()" aria-label="Konto schließen">×</button>
       <div class="fw-brand"><svg class="dash-feather" viewBox="0 0 64 64" aria-hidden="true"><path d="M8 56C13 34 27 14 53 6c4 21-6 40-31 47 4-7 10-14 17-20-10 5-20 12-31 23Z" fill="#e8bea0"/><path d="M7 58C18 41 31 27 48 14" fill="none" stroke="#8c5b3e" stroke-width="2.4" stroke-linecap="round"/></svg><b>Federwerk</b></div>
       <h2 id="fwAccountTitle">Dein Konto</h2>
-      <div id="fwSignedIn" hidden><p id="fwIdentity"></p><button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.logout()" aria-label="Ausloggen">Abmelden</button></div>
+      <div id="fwSignedIn" hidden>
+        <p id="fwIdentity"></p>
+        <button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.logout()" aria-label="Ausloggen">Abmelden</button>
+        <button type="button" class="inactive" onclick="FederwerkFilesUI.requestAccountDeletion(this)">Kontolöschung beantragen</button>
+      </div>
       <div id="fwSignIn">
         <p class="fw-login-copy">Melde dich mit deinem Organisationskonto an, um deine Notizbücher zu synchronisieren.</p>
         <a class="aw-workos-login" href="/api/auth/workos/login">Mit WorkOS anmelden</a>

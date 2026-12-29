@@ -2,7 +2,7 @@ import { useRouter } from 'expo-router';
 import { Button, ScrollView, Text, View } from 'react-native';
 import { useEffect, useState } from 'react';
 import { importCraftFile, formatSize, craftKindLabel } from '../services/craftImport';
-import { listCraftImports, query } from '../services/sqlite';
+import { listCraftImports, query, session } from '../services/sqlite';
 import { syncNow } from '../services/sync';
 import type { CraftImport, PbNote } from '../services/types';
 import { formatDateTime } from '../utils/ui';
@@ -15,12 +15,18 @@ export default function HomeScreen() {
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
 
   const load = async () => {
-    setNotes(
-      await query<PbNote>(
+    const expected = session();
+    try {
+      const notes = await query<PbNote>(
         'SELECT id, title, created, updated FROM notes WHERE deleted = 0 ORDER BY created DESC LIMIT 50',
-      ),
-    );
-    setCraftImports(await listCraftImports());
+      );
+      const imports = await listCraftImports();
+      if (expected !== session()) return;
+      setNotes(notes);
+      setCraftImports(imports);
+    } catch (error) {
+      if (expected === session()) setSyncMsg(String(error));
+    }
   };
 
   useEffect(() => {
@@ -29,6 +35,7 @@ export default function HomeScreen() {
 
   const handleSync = async () => {
     const result = await syncNow();
+    if (result.ok) void load();
     setSyncMsg(result.ok ? `Synchronisiert (${result.uploaded} hochgeladen)` : `Fehler: ${result.error}`);
   };
 

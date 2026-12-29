@@ -327,7 +327,8 @@
     try {
       var w = (typeof window !== 'undefined') ? window : {};
       var raw = null;
-      if (w.localStorage) { raw = w.localStorage.getItem(STATS_KEY); }
+      var store = w.FederwerkScope?.storage || w.localStorage;
+      if (store) { raw = store.getItem(STATS_KEY); }
       if (raw) {
         var parsed = JSON.parse(raw);
         fallback = Object.assign({}, createStats(), parsed);
@@ -339,7 +340,8 @@
     var next = Object.assign({}, s || createStats());
     try {
       var w = (typeof window !== 'undefined') ? window : {};
-      if (w.localStorage) { w.localStorage.setItem(STATS_KEY, JSON.stringify(next)); }
+      var store = w.FederwerkScope?.storage || w.localStorage;
+      if (store) { store.setItem(STATS_KEY, JSON.stringify(next)); }
     } catch (e) { /* ignore */ }
     try {
       var api = (typeof window !== 'undefined') ? window.FederwerkApi : null;
