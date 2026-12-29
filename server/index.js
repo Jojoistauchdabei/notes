@@ -226,6 +226,9 @@ async function serveStatic(req, res, pathname) {
     st = await fh.stat();
   } catch { if (fh) await fh.close(); return false; }
   const etag = await staticEtag(target, fh, st);
+  // Verbindung waehrend des Wartens abgebrochen: in eine geschlossene Antwort
+  // laesst sich nichts mehr leiten, pipeline wuerfe hier.
+  if (res.destroyed) { await fh.close(); return true; }
 
   const ext = path.extname(target).toLowerCase();
   // Hash-Dateien (app.bundle.<hash>.js) sind unveraenderlich, die Shell nicht.
@@ -811,6 +814,8 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 404, { error: 'Nicht gefunden.' });
   } catch (e) {
     if (res.writableEnded) return undefined;
+    // Kopfzeilen sind schon raus: eine zweite Antwort beendete den Prozess.
+    if (res.headersSent) { log('FEHLER', e && e.stack ? e.stack : String(e)); return res.destroy(); }
     return fail(req, res, e);
   }
 });
