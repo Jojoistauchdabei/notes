@@ -341,9 +341,11 @@ async function handleApi(req, res, u) {
     if (!clientId || !process.env.WORKOS_API_KEY || !URL.canParse(origin) ||
         new URL(origin).protocol !== 'https:' || new URL(origin).origin !== origin)
       return sendJson(res, 503, {error:'WorkOS ist nicht konfiguriert.'});
+    // X-Forwarded-Proto sagt hier nichts aus: hinter dem Tunnel meldet der
+    // interne Proxy "http". Ueber echtes HTTP scheitert die Anmeldung trotzdem,
+    // weil der Browser das Secure-Cookie mit dem Nachweis nicht annimmt.
     if (req.headers.host !== new URL(origin).host ||
-        (req.headers.origin !== undefined && req.headers.origin !== origin) ||
-        (req.headers['x-forwarded-proto'] && req.headers['x-forwarded-proto'] !== 'https'))
+        (req.headers.origin !== undefined && req.headers.origin !== origin))
       return sendJson(res, 403, {error:'Herkunft nicht erlaubt.'});
 
     const redirectUri = origin + '/api/auth/workos/callback';

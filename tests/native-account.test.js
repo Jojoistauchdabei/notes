@@ -261,8 +261,12 @@ test('WorkOS callback binds HTTPS origin, browser, session, state and S256 proof
     return {url:callback+'?state='+state+'&code='+code,proof,cookie:[proof,sessions[user]].filter(Boolean).join('; ')};
   };
   assert.equal((await call(login+'?redirect_uri=https://foreign.invalid')).status,400);
-  for (const headers of [{host:'other.invalid'},{origin:'http://test.invalid'},{origin:'https://other.invalid'},{'x-forwarded-proto':'http'}])
+  for (const headers of [{host:'other.invalid'},{origin:'http://test.invalid'},{origin:'https://other.invalid'}])
     assert.equal((await call(login,'',headers)).status,403);
+  // Behind the tunnel the internal proxy reports http; the proof stays HTTPS-only.
+  const proxied = await call(login,'',{'x-forwarded-proto':'http'});
+  assert.equal(proxied.status,302);
+  assert.match(proxied.headers.get('set-cookie'),/; Secure/);
   process.env.FW_PUBLIC_URL = 'http://test.invalid';
   assert.equal((await call(login)).status,503);
   process.env.FW_PUBLIC_URL = origin;
