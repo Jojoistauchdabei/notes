@@ -166,6 +166,10 @@
   }
 
   /* ---- Dokumente und Ordner ---- */
+  // Kennung dieser geladenen Seite: Der Server meldet ihr eigene Schreibzugriffe
+  // nicht zurueck. Nur im Speicher, ein duplizierter Tab braucht eine eigene.
+  const clientId = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+  const own = { headers: { 'X-Federwerk-Client': clientId } };
   const listDocs = async (since, limit, metadata = false) => {
     const j = await syncCall('GET', '/api/docs?since=' + encodeURIComponent(Number(since) || 0) +
       (limit ? '&limit=' + limit : '') + (metadata ? '&metadata=1' : ''));
@@ -173,16 +177,16 @@
     return j.items;
   };
   const getDoc = (id) => syncCall('GET', '/api/docs/' + encodeURIComponent(id)).then((j) => j.doc);
-  const putDoc = (doc) => syncCall('PUT', '/api/docs', doc).then((j) => j.doc);
-  const deleteDoc = (id) => syncCall('DELETE', '/api/docs/' + encodeURIComponent(id));
+  const putDoc = (doc) => syncCall('PUT', '/api/docs', doc, own).then((j) => j.doc);
+  const deleteDoc = (id) => syncCall('DELETE', '/api/docs/' + encodeURIComponent(id), undefined, own);
 
   const listFolders = async () => {
     const j = await syncCall('GET', '/api/folders');
     if (!Array.isArray(j && j.items)) throw new Error('Unvollständige Ordnerliste vom Server.');
     return j.items;
   };
-  const putFolder = (f) => syncCall('PUT', '/api/folders', f).then((j) => j.folder);
-  const deleteFolder = (id) => syncCall('DELETE', '/api/folders/' + encodeURIComponent(id));
+  const putFolder = (f) => syncCall('PUT', '/api/folders', f, own).then((j) => j.folder);
+  const deleteFolder = (id) => syncCall('DELETE', '/api/folders/' + encodeURIComponent(id), undefined, own);
 
   /* ---- Dateien ---- */
 
@@ -305,6 +309,7 @@
     if (typeof EventSource === 'undefined') throw new Error('kein EventSource');
     const { base } = cfg();
     const url = base + '/api/events?channels=' + encodeURIComponent((channels || []).join(',')) +
+                '&client=' + clientId +
                 (shareId ? '&share=' + encodeURIComponent(shareId) : '');
     checkScope();
     const es = new EventSource(url, { withCredentials: true });

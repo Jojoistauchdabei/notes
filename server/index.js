@@ -17,7 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WorkOS } = require('@workos-inc/node');
-const { Readable } = require('stream');
+const { Readable, pipeline } = require('stream');
 
 const db = require('./db.js');
 const auth = require('./auth.js');
@@ -56,6 +56,7 @@ const MIME = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
   '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.pdf': 'application/pdf',
   '.wasm': 'application/wasm', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.map': 'application/json',
+  '.dic': 'text/plain; charset=utf-8', '.aff': 'text/plain; charset=utf-8',
 };
 
 function send(res, status, body, headers) {
@@ -72,9 +73,11 @@ function send(res, status, body, headers) {
 const sendJson = (res, status, obj, headers) =>
   send(res, status, JSON.stringify(obj), Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, headers || {}));
 
-function fail(res, e) {
+function fail(req, res, e) {
   const status = e && e.status ? e.status : 500;
-  if (status >= 500) log('FEHLER', e && e.stack ? e.stack : String(e));
+  // Ausfall des Schulservers (Markierung aus iserv.js): eine Zeile ohne Query.
+  if (e && e.expected === true) log('AUSFALL', status, req.method, req.url.split('?')[0], e.message, `[${e.upstream}]`);
+  else if (status >= 500) log('FEHLER', e && e.stack ? e.stack : String(e));
   return sendJson(res, status, { error: (e && e.message) || 'Server-Fehler' });
 }
 
@@ -155,9 +158,10 @@ function parseMultipart(buf, boundary, limit) {
 
 /* ------------------------------------------------------------------ */
 
+const sessionOf = (req) => auth.parseCookies(req.headers.cookie)[auth.COOKIE];
+
 function requireUser(req) {
-  const cookies = auth.parseCookies(req.headers.cookie);
-  const user = auth.resolve(cookies[auth.COOKIE]);
+  const user = auth.resolve(sessionOf(req));
   if (!user) throw Object.assign(new Error('Nicht angemeldet.'), { status: 401 });
   const expected = req.headers['x-federwerk-account'];
   if (expected !== undefined && expected !== user.id) {
@@ -168,7 +172,45 @@ function requireUser(req) {
 
 /* ------------------------------------------------------------------ */
 
-function serveStatic(req, res, pathname) {
+// Groessere Dateien gehen ohne ETag raus: der erste Abruf wartet auf den Hash.
+const ETAG_MAX_BYTES = 64 * 1024 * 1024;
+const etags = new Map(); // Pfad -> { key, tag: Promise<string|null> }
+
+// ctime und inode gehoeren zum Schluessel: tar und rsync koennen die mtime
+// erhalten, dann saehe neuer Inhalt gleicher Groesse wie der alte aus.
+const statKey = (st) => [st.size, st.mtimeMs, st.ctimeMs, st.ino].join(':');
+
+async function hashFile(fh, key) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fh.createReadStream({ start: 0, autoClose: false })) hash.update(chunk);
+  // Waehrend des Lesens geaendert: dieser Hash beschreibt keinen Stand.
+  if (statKey(await fh.stat()) !== key) return null;
+  return `W/"${hash.digest('hex').slice(0, 32)}"`;
+}
+
+/* Inhalts-ETag, einmal je Dateistand berechnet; parallele Anfragen teilen
+ * sich das Promise. Nicht aus der mtime, die ist nach jedem Build neu. */
+function staticEtag(target, fh, st) {
+  if (st.size > ETAG_MAX_BYTES) return null;
+  const key = statKey(st);
+  const known = etags.get(target);
+  if (known && known.key === key) return known.tag;
+  const entry = { key, tag: hashFile(fh, key).catch(() => null) };
+  etags.set(target, entry);
+  entry.tag.then((tag) => {
+    // Eben erst geschrieben: ein weiterer Schreibvorgang koennte denselben
+    // Zeitstempel tragen, also diesen Hash nicht behalten.
+    if ((!tag || Date.now() - st.ctimeMs < 1000) && etags.get(target) === entry) etags.delete(target);
+  });
+  return entry.tag;
+}
+
+function etagMatches(header, tag) {
+  if (!header || !tag) return false;
+  return header.split(',').some((t) => t.trim() === '*' || t.trim().replace(/^W\//, '') === tag.slice(2));
+}
+
+async function serveStatic(req, res, pathname) {
   let rel = decodeURIComponent(pathname);
   if (rel.endsWith('/')) rel += 'index.html';
   const target = path.normalize(path.join(STATIC_DIR, rel));
@@ -176,22 +218,44 @@ function serveStatic(req, res, pathname) {
   // STATIC_DIR liegt, ist kein Treffer. path.join allein reicht da nicht.
   if (!target.startsWith(STATIC_DIR + path.sep) && target !== STATIC_DIR) return false;
 
-  let st;
-  try { st = fs.statSync(target); } catch { return false; }
-  if (st.isDirectory()) return false;
+  // Hash und Antwort lesen denselben Deskriptor: ein Deploy dazwischen kann
+  // so keinen alten ETag mit neuem Inhalt verbinden.
+  let fh, st;
+  try {
+    if (!fs.statSync(target).isFile()) return false;
+    fh = await fs.promises.open(target);
+    st = await fh.stat();
+  } catch { if (fh) await fh.close(); return false; }
+  const etag = await staticEtag(target, fh, st);
+  // Verbindung waehrend des Wartens abgebrochen: in eine geschlossene Antwort
+  // laesst sich nichts mehr leiten, pipeline wuerfe hier.
+  if (res.destroyed) { await fh.close(); return true; }
 
   const ext = path.extname(target).toLowerCase();
   // Hash-Dateien (app.bundle.<hash>.js) sind unveraenderlich, die Shell nicht.
   // Falsch eingeteilt heisst hier: alte App haengt ewig im Cache.
   const immutable = /-[0-9a-f]{8,}\.[a-z0-9]+$/i.test(path.basename(target)) ||
                     /^(js|css)\//.test(rel.replace(/^\//, '')) && /[.-][0-9a-f]{8,}\./.test(path.basename(target));
+  // Bewusst kein Last-Modified: ohne max-age raten Browser daraus eine
+  // Frische-Dauer und bleiben auf der alten App haengen.
+  const headers = {
+    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'must-revalidate',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (etag) headers.ETag = etag;
+  if ((req.method === 'GET' || req.method === 'HEAD') && etagMatches(req.headers['if-none-match'], etag)) {
+    await fh.close();
+    res.writeHead(304, headers);
+    res.end();
+    return true;
+  }
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
     'Content-Length': st.size,
-    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'must-revalidate',
-    'X-Content-Type-Options': 'nosniff',
+    ...headers,
   });
-  fs.createReadStream(target).pipe(res);
+  // pipeline statt pipe: schliesst den Deskriptor auch bei Verbindungsabbruch.
+  pipeline(fh.createReadStream({ start: 0 }), res, () => {});
   return true;
 }
 
@@ -496,14 +560,14 @@ async function handleApi(req, res, u) {
   if (p === '/api/docs' && m === 'PUT') {
     const body = await readJson(req);
     const doc = docsApi.upsert(user.id, body);
-    events.notify(user.id, ['docs']);
+    events.notify(user.id, ['docs'], null, req.headers['x-federwerk-client'], sessionOf(req));
     return sendJson(res, 200, { doc });
   }
   const docId = /^\/api\/docs\/([^/]+)$/.exec(p);
   if (docId && m === 'GET') return sendJson(res, 200, { doc: docsApi.get(user.id, docId[1]) });
   if (docId && m === 'DELETE') {
     const r = docsApi.remove(user.id, docId[1]);
-    events.notify(user.id, ['docs']);
+    events.notify(user.id, ['docs'], null, req.headers['x-federwerk-client'], sessionOf(req));
     return sendJson(res, 200, r);
   }
 
@@ -512,13 +576,13 @@ async function handleApi(req, res, u) {
   if (p === '/api/folders' && m === 'PUT') {
     const body = await readJson(req);
     const folder = docsApi.upsertFolder(user.id, body);
-    events.notify(user.id, ['folders']);
+    events.notify(user.id, ['folders'], null, req.headers['x-federwerk-client'], sessionOf(req));
     return sendJson(res, 200, { folder });
   }
   const folderId = /^\/api\/folders\/([^/]+)$/.exec(p);
   if (folderId && m === 'DELETE') {
     const r = docsApi.removeFolder(user.id, folderId[1]);
-    events.notify(user.id, ['folders']);
+    events.notify(user.id, ['folders'], null, req.headers['x-federwerk-client'], sessionOf(req));
     return sendJson(res, 200, r);
   }
 
@@ -710,7 +774,7 @@ async function handleApi(req, res, u) {
     // vorher pruefen, sonst koennte ein Client einfach fremde Codes
     // "beobachten" und Ereignisse erraten.
     if (share) shares.readShare(user.id, share);
-    events.subscribe(res, user.id, raw.split(',').map((s) => s.trim()).filter(Boolean), share);
+    events.subscribe(res, user.id, raw.split(',').map((s) => s.trim()).filter(Boolean), share, u.searchParams.get('client'), sessionOf(req));
     return undefined;
   }
 
@@ -733,7 +797,7 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', allowed && origin === allowed ? allowed : origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Federwerk-Client');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   }
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
@@ -745,13 +809,15 @@ const server = http.createServer(async (req, res) => {
       if (r !== undefined && !res.writableEnded) return r;
       return undefined;
     }
-    if (serveStatic(req, res, u.pathname)) return undefined;
+    if (await serveStatic(req, res, u.pathname)) return undefined;
     // SPA-Fallback: alle uebrigen Pfade liefern die App-Shell.
-    if (!u.pathname.includes('.') && serveStatic(req, res, '/index.html')) return undefined;
+    if (!u.pathname.includes('.') && await serveStatic(req, res, '/index.html')) return undefined;
     return sendJson(res, 404, { error: 'Nicht gefunden.' });
   } catch (e) {
     if (res.writableEnded) return undefined;
-    return fail(res, e);
+    // Kopfzeilen sind schon raus: eine zweite Antwort beendete den Prozess.
+    if (res.headersSent) { log('FEHLER', e && e.stack ? e.stack : String(e)); return res.destroy(); }
+    return fail(req, res, e);
   }
 });
 // Node's default requestTimeout is five minutes. Large sync envelopes and

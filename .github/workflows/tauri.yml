@@ -189,6 +189,9 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           updaterJsonKeepUniversal: false
+          # dist/ ist oben schon gebaut + gestempelt: beforeBuildCommand
+          # wuerde es unveraendert ein zweites Mal erzeugen.
+          args: --config src-tauri/tauri.ci.conf.json
 
   android:
     name: Android-APK (${{ matrix.abi }})
@@ -460,7 +463,7 @@ jobs:
           if [ ! -d src-tauri/gen/apple ]; then npx --yes @tauri-apps/cli ios init --ci; fi
 
       - name: iOS unsigned bauen (Simulator .app + .ipa, kein Signing)
-        run: npx --yes @tauri-apps/cli ios build --no-sign
+        run: npx --yes @tauri-apps/cli ios build --no-sign --config src-tauri/tauri.ci.conf.json
 
       - name: Unsigned-iOS-Artefakte einsammeln
         if: always()

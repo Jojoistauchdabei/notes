@@ -2,6 +2,7 @@
 (() => {
   'use strict';
   const KEY = 'fw-autocorrect-v1';
+  const DICTIONARY_CHUNK = 2000;
   const COMMON = {
     de: { 'tastertur': 'Tastatur', 'tastertureingaben': 'Tastatureingaben', 'verbesserrungen': 'Verbesserungen' },
     en: { 'teh': 'the', 'adn': 'and', 'recieve': 'receive', 'becuase': 'because', 'dont': "don't", 'im': "I'm", 'wont': "won't", 'thier': 'their' }
@@ -61,36 +62,59 @@
   };
   const modelsForLanguage = language => language === 'de' ? [spell.de] : language === 'en' ? [spell.en] : [spell.de, spell.en];
   const isKnownWord = (word, models) => models.some(model => model && modelKnows(model, word));
-  let dictionariesDone = false, dictionariesLoaded = false;
+  let dictionaryLoad = null;
   const dictionaryWaiters = [];
   function settleDictionaries(ok) {
-    dictionariesDone = true;
-    dictionariesLoaded = !!ok;
     for (const fn of dictionaryWaiters.splice(0)) {
-      try { fn(dictionariesLoaded); } catch { /* ignore */ }
+      try { fn(ok); } catch { /* ignore */ }
     }
   }
   function whenReady(fn) {
     if (typeof fn !== 'function') return;
-    if (dictionariesDone) { try { fn(dictionariesLoaded); } catch { /* ignore */ } return; }
+    if (dictionariesReady) { try { fn(true); } catch { /* ignore */ } return; }
     dictionaryWaiters.push(fn);
+    loadDictionaries();
   }
-  const loadDictionaries = async () => {
+  // Lets input and painting run in between. Unlike setTimeout, messages are not throttled in background tabs.
+  const pause = () => new Promise(resolve => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); resolve(); };
+    port2.postMessage(null);
+  });
+  // Same result as new FWNSpell(aff, dic), but in short steps.
+  async function buildDictionary(aff, dic) {
+    const model = new FWNSpell(aff), words = [], lines = dic.split('\n');
+    // dictionary() compiles the compound rules after every call, so it may only see them with the last chunk.
+    const compoundRules = model.compoundRules;
+    model.compoundRules = [];
+    for (let i = 1; i < lines.length; i += DICTIONARY_CHUNK) {
+      await pause();
+      const chunk = lines.slice(i, i + DICTIONARY_CHUNK);
+      if (i + DICTIONARY_CHUNK >= lines.length) model.compoundRules = compoundRules;
+      // dictionary() skips the first line (the entry count), hence the leading line break. The trailing one makes it skip comments at the end of a chunk, too.
+      model.dictionary('\n' + chunk.join('\n') + '\n');
+      for (const line of chunk) {
+        const word = line.split(/[\s/]/,1)[0];
+        if (/^\p{L}[\p{L}'’-]*$/u.test(word)) words.push(word);
+      }
+    }
+    return { model, words };
+  }
+  const loadDictionaries = () => dictionaryLoad ||= (async () => {
     try {
       const read = async file => { const response = await fetch('js/dictionaries/' + file); if(!response.ok) throw new Error('Dictionaries unavailable'); return response.text(); };
       const [deAff,deDic,enAff,enDic,chat] = await Promise.all(['de.aff','de.dic','en.aff','en.dic','chat-words.json'].map(read));
-      spell.de = new FWNSpell(deAff,deDic); spell.en = new FWNSpell(enAff,enDic);
-      roots.de=deDic.split(/\r?\n/).slice(1).map(line=>line.split(/[\s/]/,1)[0].trim()).filter(word=>word&&/^\p{L}[\p{L}'’-]*$/u.test(word));
-      roots.en=enDic.split(/\r?\n/).slice(1).map(line=>line.split(/[\s/]/,1)[0].trim()).filter(word=>word&&/^\p{L}[\p{L}'’-]*$/u.test(word));
+      const de = await buildDictionary(deAff,deDic), en = await buildDictionary(enAff,enDic);
       for (const row of JSON.parse(chat)) if(row&&typeof row.word==='string')chatWords.set(fold(row.word),row.count||1);
-      for (const word of Object.keys(state.words)) { spell.de.personal(word); spell.en.personal(word); }
+      for (const word of Object.keys(state.words)) { de.model.personal(word); en.model.personal(word); }
+      spell = { de: de.model, en: en.model }; roots = { de: de.words, en: en.words };
       dictionariesReady = true;
       syncSettings();
       if(active) render(active.el,tokenAtCaret(active.el)||active.token);
       settleDictionaries(true);
-    } catch (error) { settleDictionaries(false); console.warn('Federwerk-Wörterbücher konnten nicht geladen werden.',error); }
-  };
-  loadDictionaries();
+    } catch (error) { dictionaryLoad = null; syncSettings(); settleDictionaries(false); console.warn('Federwerk-Wörterbücher konnten nicht geladen werden.',error); }
+  })();
+  if (state.enabled) loadDictionaries();
   let bar;
   function ensureBar() {
     if (bar) return bar;
@@ -150,11 +174,11 @@
     const enabled=document.getElementById('settingsAutocorrectEnabled'), language=document.getElementById('settingsAutocorrectLanguage'), status=document.getElementById('settingsAutocorrectStatus');
     if(enabled)enabled.checked=state.enabled;
     if(language)language.value=state.language||'auto';
-    if(status)status.textContent=dictionariesReady ? `Deutsch + English geladen · ${chatWords.size.toLocaleString('de-DE')} Chatwörter` : 'Deutsche und englische Wörterbücher werden geladen …';
+    if(status)status.textContent=dictionariesReady ? `Deutsch + English geladen · ${chatWords.size.toLocaleString('de-DE')} Chatwörter` : dictionaryLoad ? 'Deutsche und englische Wörterbücher werden geladen …' : 'Wörterbücher konnten nicht geladen werden.';
   }
-  function setEnabled(value) { state.enabled=!!value;save();if(!state.enabled&&bar)bar.classList.remove('visible');syncSettings(); }
+  function setEnabled(value) { state.enabled=!!value;save();if(!state.enabled&&bar)bar.classList.remove('visible');if(state.enabled)loadDictionaries();syncSettings(); }
   function setLanguage(value) { state.language=['auto','de','en'].includes(value)?value:'auto';save();if(bar)bar.querySelector('select').value=state.language;if(active&&state.enabled)render(active.el,tokenAtCaret(active.el)||active.token);syncSettings(); }
-  window.FWAutoCorrect={setEnabled,setLanguage,syncSettings,dictionary:lang=>spell[lang],whenReady};
+  window.FWAutoCorrect={setEnabled,setLanguage,syncSettings:()=>{loadDictionaries();syncSettings();},dictionary:lang=>spell[lang],whenReady};
   function render(el, token) {
     active = { el, token };
     const b = ensureBar(), suggestions = b.querySelector('.fw-ac-suggestions'), history = b.querySelector('.fw-ac-history');
