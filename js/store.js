@@ -79,10 +79,10 @@
   /* ---------- reine Helfer (testbar) ---------- */
   function isBlobRef(s) { return typeof s === 'string' && s.startsWith('blob:') && s.length > 5; }
   function blobId(ref) { return ref.slice(5); }
-  function isDataUrl(s) { return typeof s === 'string' && s.startsWith('data:image/'); }
+  function isDataUrl(s) { return typeof s === 'string' && /^data:(image|audio)\//.test(s); }
 
   function dataUrlToBytes(du) {
-    const m = /^data:([^;,]+)?(;base64)?,(.*)$/.exec(du || '');
+    const m = /^data:([^;,]+)?(?:;(?!base64,)[^;,]*)*(;base64)?,(.*)$/.exec(du || '');
     if (!m) throw new Error('kein dataURL');
     const mime = m[1] || 'image/jpeg';
     let bytes;
@@ -115,6 +115,7 @@
       for (const p of book.pages) {
         if (Array.isArray(p.images)) for (const im of p.images) if (im) yield [im, 'src'];
         yield [p, 'bg'];
+        if (p.audio) yield [p.audio, 'src']; // Sprachaufnahme (SPEC-39)
       }
     }
     // Karteikarten (js/flashcards.js) nutzen denselben Blob-Store

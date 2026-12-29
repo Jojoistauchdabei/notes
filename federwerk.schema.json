@@ -51,7 +51,9 @@
         "fill": { "type": ["string", "null"] },
         "fillAlpha": { "type": "number" },
         "dash": { "type": "array", "items": { "type": "number" } },
-        "highlighter": { "type": "boolean" }
+        "highlighter": { "type": "boolean" },
+        "rec": { "type": "string", "description": "SPEC-39: ID der Sprachaufnahme (page.audio.id), zu der dieser Strich gehoert. Fehlt = Basisstrich ohne Zeitbezug." },
+        "recT": { "type": "number", "minimum": 0, "description": "SPEC-39: Offset dieses Strichs in der Aufnahme, in ms seit Aufnahmebeginn (nur mit `rec`)." }
       }
     },
     "textBox": {
@@ -75,6 +77,35 @@
         "src": { "type": "string", "description": "dataURL (data:image/...) oder App-interne blob:-URL" }
       }
     },
+    "speechSegment": {
+      "type": "object",
+      "required": ["from", "text"],
+      "description": "Ein Transkript-Abschnitt (SPEC-39), verankert im Audio der Seite.",
+      "properties": {
+        "from": { "type": "number", "minimum": 0, "description": "Beginn in ms seit Aufnahmebeginn" },
+        "to": { "type": "number", "minimum": 0, "description": "Ende in ms seit Aufnahmebeginn (0 = unbekannt)" },
+        "text": { "type": "string", "description": "Erkannter Text" },
+        "conf": { "type": "number", "description": "Konfidenz 0..1, falls die Engine sie liefert" }
+      }
+    },
+    "speechTake": {
+      "type": "object",
+      "required": ["id"],
+      "description": "Sprachaufnahme einer Seite (SPEC-39). Eine Aufnahme pro Seite; eine zweite Aufnahme ersetzt die erste und nimmt den Marken der alten die Zeit.",
+      "properties": {
+        "v": { "type": "integer", "description": "Format-Version (aktuell 1)" },
+        "id": { "type": "string", "description": "Take-ID; Strokes dieser Seite mit passendem `rec` gehoeren dazu" },
+        "src": { "type": ["string", "null"], "description": "dataURL (data:audio/...) oder App-interne blob:-Ref wie bei Bildern" },
+        "mime": { "type": "string", "description": "Container der Aufnahme, z. B. audio/webm (Opus) oder audio/mp4 (AAC/Safari)" },
+        "dur": { "type": "number", "minimum": 0, "description": "Aufnahmedauer in ms" },
+        "startedAt": { "type": "number", "description": "Beginn als ms-Epoch (Anzeige/Sortierung)" },
+        "stt": { "type": ["string", "null"], "enum": ["webspeech", "whisper", null], "description": "Welche Engine den Text geliefert hat (null = kein Transkript)" },
+        "lang": { "type": "string", "description": "Sprache der Erkennung, z. B. de-DE" },
+        "segments": { "type": "array", "items": { "$ref": "#/$defs/speechSegment" } },
+        "peak": { "type": "array", "items": { "type": "number" }, "description": "~96 Pegelbalken 0..1 fuer die Zeitleiste" },
+        "marks": { "type": "number", "description": "Anzahl zeitgestempelter Striche dieses Takes (nur Hinweis)" }
+      }
+    },
     "page": {
       "type": "object",
       "required": ["strokes", "texts", "images"],
@@ -84,6 +115,13 @@
         "texts": { "type": "array", "items": { "$ref": "#/$defs/textBox" } },
         "images": { "type": "array", "items": { "$ref": "#/$defs/image" } },
         "bg": { "type": ["string", "null"], "description": "Seiten-Hintergrund als Bild-dataURL oder null" },
+        "audio": {
+          "anyOf": [
+            { "$ref": "#/$defs/speechTake" },
+            { "type": "null" }
+          ],
+          "description": "SPEC-39: Sprachaufnahme dieser Seite. Fehlt/null = keine Aufnahme."
+        },
         "size": {
           "type": ["object", "null"],
           "description": "Optionales Seitenformat in Canvas-Einheiten (fehlt/null = A4-Hoch 1000×1414), gesetzt vom Papiervorlagen-Wechsel, Bild-/PDF-Import oder der Seitenformat-Wahl",

@@ -278,6 +278,8 @@ function bindInkDrag(panel, grip, rotate = false) {
   preciseLabel.append(precise);
   penOptions.append(preciseLabel);
   options.append(get('eraserMode').closest('.tool-group'));
+  const voice = get('voiceRecBtn')?.closest('.tool-group');
+  if (voice) options.append(voice);
   options.append(actions);
   dock.querySelectorAll('.sep,.tool-group--nav').forEach(el => el.remove());
   dock.querySelectorAll('.tool-group').forEach(el => { if (!el.children.length) el.remove(); });

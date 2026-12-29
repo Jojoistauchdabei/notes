@@ -2064,3 +2064,153 @@ dialog.craft-host[open] { position:fixed; inset:0; margin:0; padding:0; border:0
 .conflict-review pre { max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .conflict-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .conflict-versions canvas { display: block; max-width: 100%; margin-top: 6px; }
+
+/* ===== SPEC-39: Sprachaufnahme + Replay =====
+ * Aufnahmestate in der Fusszeile (.voice-chip) und das Replay-Overlay
+ * (.voice-*). Wie die anderen Overlays baut es auf .editor-overlay /
+ * .editor-modal auf, damit es in jedem Design-Theme gleich sitzt.
+ */
+.voice-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  color: #fff; background: #a33; border: 1px solid #7d2626;
+}
+.voice-chip[hidden] { display: none; }
+/* Pegelbalken: nur die Amplitude, sonst nichts – die Breite wird vom
+   Aufnahme-Loop (js/voice-rec.js) gesetzt. */
+.voice-meter { display: inline-block; width: 42px; height: 7px; border-radius: 999px; background: rgba(255, 255, 255, .3); overflow: hidden; }
+.voice-meter i { display: block; height: 100%; width: 0%; background: #ffd9d9; transition: width .06s linear; }
+/* Auf laufender Aufnahme sichtbar am Knopf (wie #presentBtn beim Zeigen). */
+#voiceRecBtn.picked { background: #a33; color: #fff; border-color: #7d2626; }
+#voiceReplayBtn[disabled] { opacity: .45; cursor: default; }
+
+.voice-modal { max-width: 1120px; }
+.voice-modal audio { display: none; }
+.voice-body { display: flex; gap: 12px; padding: 12px; background: var(--field-bg); min-height: 260px; }
+.voice-stage {
+  flex: 1 1 auto; min-width: 0; min-height: 260px;
+  display: flex; align-items: center; justify-content: center;
+}
+.voice-stage canvas { touch-action: manipulation; box-shadow: var(--shadow-sm); border-radius: 4px; background: #fffdf6; }
+.voice-side {
+  flex: 0 0 300px; min-width: 220px; max-width: 300px;
+  display: flex; flex-direction: column; gap: 10px; min-height: 0;
+}
+.voice-meta { font-size: 11.5px; opacity: .8; line-height: 1.45; }
+.voice-side-title {
+  font-family: 'Cinzel', serif; font-size: 11px; letter-spacing: 1.4px;
+  text-transform: uppercase; color: var(--accent); margin-bottom: 4px;
+  display: flex; justify-content: space-between; align-items: baseline; gap: 6px;
+}
+.voice-side-hint { font-family: inherit; font-size: 10px; letter-spacing: 0; text-transform: none; opacity: .6; }
+.voice-transcript { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.voice-seglist {
+  flex: 1 1 auto; min-height: 120px; max-height: 34vh; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 4px; padding-right: 2px;
+}
+.voice-seg {
+  font: inherit; text-align: left; cursor: pointer; width: 100%;
+  display: flex; gap: 7px; align-items: baseline;
+  padding: 5px 7px; border-radius: var(--radius-sm);
+  border: 1px solid transparent; background: var(--surface); color: var(--text);
+  font-size: 13px; line-height: 1.4;
+}
+.voice-seg:hover { border-color: var(--border); }
+.voice-seg.on { border-color: var(--accent); background: var(--surface-strong); box-shadow: inset 0 0 0 1px var(--accent); }
+.voice-seg-t { flex: 0 0 auto; font-size: 10.5px; opacity: .65; font-variant-numeric: tabular-nums; }
+.voice-empty { font-size: 12px; opacity: .75; line-height: 1.5; padding: 6px 2px; }
+.voice-stt { flex: 0 0 auto; }
+.voice-stt-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.voice-stt-note { font-size: 11px; opacity: .78; line-height: 1.45; margin-top: 5px; }
+
+.voice-bar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px; flex-wrap: wrap;
+  background: var(--surface); border-top: 1px solid var(--border-light);
+}
+.voice-btn {
+  font: inherit; font-size: 13px; line-height: 1; min-width: 34px; height: 32px;
+  padding: 0 10px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--button-inactive-bg); color: var(--button-inactive-text);
+}
+.voice-btn:hover { border-color: var(--accent); }
+/* Der Haupt-Knopf traegt die Beschriftung, die Buttons daneben nur Symbole. */
+.voice-btn-main { min-width: 108px; font-size: 12.5px; background: var(--accent); color: var(--button-text); border-color: var(--accent); }
+.voice-bar input[type="range"] { flex: 1 1 160px; min-width: 120px; }
+.voice-time { font-size: 12px; font-variant-numeric: tabular-nums; opacity: .85; white-space: nowrap; }
+/* Pegel + Strich-Marken + Abspielkopf in einem Canvas. */
+.voice-peaks { display: block; width: 100%; height: 34px; background: var(--surface-strong); border-top: 1px solid var(--border-light); cursor: pointer; }
+
+/* Beim Drucken/Der-PDF ist das Overlay nie sinnvoll (die Seite selbst druckt
+   app.js ueber beforeprint) – deshalb ausblenden wie present-bar. */
+@media print { .voice-overlay, .voice-chip { display: none !important; } }
+
+@media (max-width: 860px) {
+  .voice-body { flex-direction: column; min-height: 0; }
+  .voice-side { flex: 0 0 auto; max-width: none; width: 100%; }
+  .voice-stage { min-height: 200px; }
+  .voice-seglist { max-height: 22vh; min-height: 70px; }
+}
+
+/* ---------- Lernspiele (Karteikarten) ---------- */
+.game-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.game-tile { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 12px 10px; border: 1px solid var(--border-light); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: inherit; cursor: pointer; text-align: center; }
+.game-tile:hover:not(:disabled) { border-color: var(--accent-dark); background: var(--surface-strong); }
+.game-tile:disabled { opacity: .45; cursor: not-allowed; }
+.game-tile-icon { font-size: 26px; line-height: 1; }
+.game-tile-name { font-weight: 600; font-size: 14px; }
+.game-tile-desc { font-size: 11px; opacity: .7; line-height: 1.3; }
+
+.game-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.game-title { font-weight: 600; font-size: 14px; }
+.game-pills { display: flex; gap: 5px; flex-wrap: wrap; flex: 1; }
+.game-pill { padding: 1px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border-light); background: var(--surface); white-space: nowrap; }
+.game-progress { height: 5px; border-radius: 999px; background: var(--disabled-bg); overflow: hidden; }
+.game-progress i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent-muted), var(--accent-dark)); transition: width .2s ease; }
+
+.game-turn { display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+.game-prompt { font-size: 19px; line-height: 1.5; white-space: pre-wrap; margin: 0; }
+.game-qimg { max-width: 100%; max-height: 240px; border-radius: 8px; border: 1px solid var(--border); align-self: center; }
+
+.game-options { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.game-option { display: flex; align-items: center; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-strong); color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.game-option:hover { border-color: var(--accent-dark); }
+.game-option-key { flex: 0 0 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; background: var(--disabled-bg); font-size: 12px; font-weight: 700; }
+
+.game-answer { display: flex; gap: 8px; }
+.game-answer input { flex: 1; font: inherit; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+.game-tf { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.game-tf button { padding: 14px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface-strong); color: var(--text); font: inherit; font-size: 15px; cursor: pointer; }
+.tf-yes:hover { border-color: #2e7d32; }
+.tf-no:hover { border-color: #b23b3b; }
+
+.game-feedback { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: var(--radius-sm); font-size: 14px; border: 1px solid var(--border); }
+.game-feedback.good { border-color: #2e7d32; color: #2e7d32; }
+.game-feedback.bad { border-color: #b23b3b; color: #b23b3b; }
+.game-grades { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+
+.game-match { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.game-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.game-col-title { font-size: 11px; letter-spacing: .5px; text-transform: uppercase; color: var(--accent-muted); }
+.game-pair { padding: 9px 10px; border: 1px solid var(--border-light); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.game-pair:hover:not(:disabled) { border-color: var(--accent-dark); }
+.game-pair.sel { border-color: var(--accent-dark); background: var(--surface-strong); box-shadow: inset 0 0 0 1px var(--accent-dark); }
+.game-pair.done { opacity: .45; cursor: default; text-decoration: line-through; }
+
+.game-memory { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+.game-tile-card { display: flex; align-items: center; justify-content: center; min-height: 72px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-strong); color: var(--text); font: inherit; font-size: 13px; text-align: center; cursor: pointer; overflow-wrap: anywhere; }
+.game-tile-card.up { background: var(--surface); border-color: var(--accent-dark); }
+.game-tile-card.done { opacity: .5; cursor: default; border-style: dashed; }
+
+@media (max-width: 560px) {
+  .game-options { grid-template-columns: 1fr; }
+  .game-match { grid-template-columns: 1fr; }
+  .game-memory { grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); }
+  .game-tile-card { min-height: 58px; font-size: 12px; }
+}
+/* Ein laufendes Mikrofon ist immer sichtbar, auch wo die Statuszeile sonst nur
+   den Speicherstand zeigt. */
+.status-line .voice-chip:not([hidden]) {
+  display: inline-flex !important; align-items: center; gap: 8px;
+  position: fixed; left: 50%; bottom: max(44px, calc(env(safe-area-inset-bottom, 0px) + 36px)); transform: translateX(-50%); z-index: 90;
+  padding: 8px 14px; border-radius: 999px; background: #a33; color: #fff; font-size: 13px; cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.25);
+}

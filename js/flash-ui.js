@@ -1,16 +1,21 @@
-/* Federwerk – Karteikarten-UI: Deck-Ansicht (CRUD) + Lernmodus (SM-2).
+/* Federwerk – Karteikarten-UI: Deck-Ansicht (CRUD), Lernmodus (SM-2),
+ * Lernspiele (FederwerkFlashGames) und Auswertungen.
  *
- * - Nutzt window.state (app.js), FederwerkFlashcards (SM-2) und GrimoireStore
- *   (Bild-Blobs). Kein Build, plain <script> nach app.js.
- * - Ein Overlay (#flashOverlay) mit zwei Modi: 'cards' (verwalten) und
- *   'learn' (lernen). Alles offline, keine Cloud nötig.
+ * - Nutzt window.state (app.js), FederwerkFlashcards (SM-2),
+ *   FederwerkFlashGames (Spiel-Logik) und GrimoireStore (Bild-Blobs).
+ *   Kein Build, plain <script> nach app.js.
+ * - Ein Overlay (#flashOverlay) mit vier Modi: 'cards' (verwalten),
+ *   'learn' (lernen), 'games' (Lernspiele) und 'stats' (Auswertung).
+ *   Alles offline, keine Cloud nötig.
+ * - Die Spiele rechnen in FederwerkFlashGames; dieses File malt nur und
+ *   schreibt das Ergebnis per gradeAndLog zurück in SM-2.
  * - Globale Funktionen für onclick-Handler in index.html + renderLibrary.
  */
 (function () {
   'use strict';
 
   var deckId = null;
-  var mode = 'cards'; // 'cards' | 'learn' | 'stats'
+  var mode = 'cards'; // 'cards' | 'learn' | 'games' | 'stats'
   var editingId = null;
   var session = [];
   var sessIdx = 0;
@@ -22,6 +27,12 @@
   var listQuery = '';
   var listFilter = 'all';
   var listSort = 'due';
+  // Laufendes Lernspiel + dessen Rückmeldung und Zeitgeber.
+  var game = null;        // Spielzustand aus FederwerkFlashGames.createGame
+  var gameLast = null;    // Rückmeldung der letzten Antwort (malt "Weiter")
+  var gameStartedAt = 0;  // Zeitstempel der aktuellen Aufgabe (für Schnellfeuer)
+  var gameTimer = null;   // Intervall-ID für den Countdown
+  var gameFlip = null;    // Timeout für das Zurückklappen im Memory
 
   var FC = window.FederwerkFlashcards;
 
@@ -91,6 +102,9 @@
     renderDeck();
   }
   function closeDeckView() {
+    stopGameTimer();
+    game = null;
+    gameLast = null;
     var ov = $('flashOverlay');
     if (ov) ov.classList.remove('active');
     window.visualViewport?.removeEventListener('resize', fitDeck);
@@ -101,7 +115,9 @@
     try { if (typeof renderLibrary === 'function') renderLibrary(); } catch (e) { /* ignore */ }
   }
   function switchMode(m) {
-    mode = (m === 'learn') ? 'learn' : (m === 'stats' ? 'stats' : 'cards');
+    // Moduswechsel räumt laufende Spiele auf, damit kein Timer weiterläuft.
+    if (mode === 'games' && m !== 'games') { stopGameTimer(); game = null; gameLast = null; }
+    mode = (m === 'learn') ? 'learn' : (m === 'games' ? 'games' : (m === 'stats' ? 'stats' : 'cards'));
     renderDeck();
   }
 
@@ -309,18 +325,233 @@
     renderDeck();
   }
 
+  /* ---------- Lernspiele (Logik in FederwerkFlashGames) ---------- */
+
+  function FG() {
+    try {
+      return (typeof window !== 'undefined' && window.FederwerkFlashGames) ? window.FederwerkFlashGames : null;
+    } catch (e) { return null; }
+  }
+  function stopGameTimer() {
+    if (gameTimer) { try { clearInterval(gameTimer); } catch (e) { /* ignore */ } gameTimer = null; }
+    clearGameFlip();
+  }
+  // Karte im Deck finden – Spiele speichern nur die ID, Bilder hängen an der Karte.
+  function gameCard(cardId) {
+    var b = deck();
+    if (!b || !cardId) return null;
+    return (b.cards || []).find(function (c) { return c && String(c.id) === String(cardId); }) || null;
+  }
+  // Bild einer Kartenseite als <img>, falls vorhanden und aufgelöst.
+  function gameImg(cardId, side, cls) {
+    var c = gameCard(cardId);
+    if (!c) return '';
+    var u = imgUrl(side === 'back' ? c.backImg : c.frontImg);
+    return u ? '<img class="' + (cls || 'game-qimg') + '" src="' + esc(u) + '" alt="Kartenbild">' : '';
+  }
+
+  // Spiel starten (Deck-Karten oder eine Auswahl aus der Kartenliste).
+  function startGame(gameId, cardIds) {
+    var b = deck();
+    var api = FG();
+    if (!b || !api) return;
+    stopGameTimer();
+    var res = api.createGame(b, gameId, {
+      random: Math.random,
+      now: Date.now(),
+      cardIds: (cardIds && cardIds.length) ? cardIds : undefined,
+      limit: 20,
+    });
+    if (!res.ok) {
+      alert(res.reason || 'Spiel konnte nicht starten.');
+      return;
+    }
+    game = res.game;
+    gameLast = null;
+    gameStartedAt = Date.now();
+    mode = 'games';
+    renderDeck();
+    if (game.id === 'speed') {
+      gameTimer = setInterval(function () {
+        if (!game || mode !== 'games') { stopGameTimer(); return; }
+        if (Date.now() - game.startedAt >= game.limitMs) { endGame(); return; }
+        var el = $('gameClock');
+        if (el) el.textContent = gameClockText();
+      }, 250);
+    }
+  }
+  function gameClockText() {
+    if (!game || game.id !== 'speed') return '';
+    var left = Math.max(0, game.limitMs - (Date.now() - game.startedAt));
+    var s = Math.ceil(left / 1000);
+    return '⏱ ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  }
+  function exitGame() {
+    stopGameTimer();
+    game = null;
+    gameLast = null;
+    mode = 'cards';
+    renderDeck();
+  }
+
+  /* Zentraler Durchlauf für JEDE Spielantwort: Engine aufrufen, Lernstand
+ * schreiben, Ereignis zurückgeben. Quiz/Lücken/Wahr-Falsch/Schnellfeuer und
+ * die Paar-Spiele nutzen denselben Pfad, damit SM-2 nirgends doppelt oder
+ * gar nicht gefüttert wird. FederwerkFlashGames besitzt die Spielregeln
+ * (Treffer, Streak, Punkte) und liefert die Grade.
+ */
+function applyGameAnswer(answer) {
+    var b = deck();
+    var api = FG();
+    if (!b || !game || !api) return null;
+    // Zeit im aktuellen Schritt messen, bevor die Aufgabe weiterschaltet.
+    if (answer.elapsedMs == null) answer.elapsedMs = Date.now() - gameStartedAt;
+    var r;
+    try { r = api.applyAnswer(game, answer); }
+    catch (e) { alert('Spielantwort konnte nicht verarbeitet werden.'); return null; }
+    if (!r || r.ok === false) return null;
+    // Lernstand sofort schreiben: ein abgebrochenes Spiel verliert sonst nichts.
+    // Zuordnungs-/Memory-Treffer trägt die Engine direkt in `game.graded` und
+    // liefert kein `grade` im Ereignis – deshalb der Rückfall auf den Zustand.
+    var grade = r.grade || (game.graded && r.cardId ? game.graded[r.cardId] : null) || null;
+    if (r.cardId && grade && FC) {
+      try { FC.gradeAndLog(b, r.cardId, grade, Date.now()); } catch (e) { /* tolerant */ }
+    }
+    return r;
+  }
+
+  /* Antwort mit Rückmeldung: nach dem Tippen erst die Auflösung zeigen und auf
+   * "Weiter" warten. Schnellfeuer macht das bewusst nicht – dort gehört die
+   * Pause dem Zeitdruck, nicht der Bequemlichkeit.
+   */
+  function playAnswer(answer) {
+    var r = applyGameAnswer(answer);
+    if (!r) return;
+    if (game.id === 'speed') {
+      gameLast = null;
+      gameStartedAt = Date.now();
+      if (game.finished) { endGame(); return; }
+      renderDeck();
+    } else {
+      gameLast = r;
+      renderDeck();
+    }
+  }
+  function gameNext() {
+    gameLast = null;
+    gameStartedAt = Date.now();
+    renderDeck();
+  }
+  // Spielabschluss: Zeitgeber räumen, Deck-Zeitstempel pflegen, Zusammenfassung.
+  // `finished` wird hier gesetzt, weil der Schnellfeuer-Timer endGame() ruft,
+  // OHNE dass die Engine finished=true gesetzt hätte – sonst bliebe man auf
+  // der laufenden Aufgabe stehen und könnte weiterantworten.
+  function endGame() {
+    stopGameTimer();
+    if (game) game.finished = true;
+    if (typeof touch === 'function') touch();
+    renderDeck();
+  }
+  // Grades der Partie (werden bereits beim Spielen geschrieben; die Zusammen-
+  //fassung liest nur denselben Zustand).
+  function gameSummary() {
+    var api = FG();
+    if (!api || !game) return null;
+    return api.gameResult(game, []);
+  }
+
+  function gamePick(idx) {
+    if (!game || gameLast) return;
+    var item = game.items && game.items[game.index];
+    if (!item) return;
+    playAnswer({ optionIndex: idx });
+  }
+  function gameCloze() {
+    if (!game || gameLast) return;
+    var el = $('gameClozeInput');
+    playAnswer({ text: el ? el.value : '' });
+  }
+  function gameTF(value) {
+    if (!game || gameLast) return;
+    playAnswer({ value: !!value });
+  }
+  /* Zuordnung: die beiden Spalten sind das Spielfeld, deshalb gibt es hier
+   * keine Rückmeldungsleiste – getroffene Zeilen werden sofort abgehakt. */
+  function gameTapMatch(side, idx) {
+    if (!game || game.finished) return;
+    var list = side === 'left' ? game.lefts : game.rights;
+    var tile = list && list[idx];
+    if (!tile) return;
+    // Schon zugeordnete Zeilen bleiben stumm.
+    var row = (game.rows || []).find(function (r) { return r.pair === tile.pair; });
+    if (row && row.leftDone) return;
+    var r = applyGameAnswer({ tile: tile });
+    if (!r) return;
+    if (r.done) { endGame(); return; }
+    renderDeck();
+  }
+  /* Memory: erster Tipp deckt eine Kachel auf, der zweite vergleicht. Die
+   * Engine entscheidet Treffer/Fehlgriff; das Umdrehen ist UI-Zustand auf den
+   * stabilen Kachel-Objekten. Bei Fehlgriff bleiben beide Kacheln kurz offen,
+   * damit der Fehlgriff lesbar ist, und klappen dann zurück. */
+  function gameTapMemory(idx) {
+    if (!game || game.finished) return;
+    var t = game.tiles && game.tiles[idx];
+    if (!t || t.done) return;
+    clearGameFlip();
+    var prev = game.sel;
+    t.up = true;
+    var r = applyGameAnswer({ tile: t });
+    if (!r) {
+      if (!game.sel) t.up = false;
+      renderDeck();
+      return;
+    }
+    if (r.stage === 'first') { renderDeck(); return; }
+    if (r.done) { endGame(); return; }
+    // Erneut eine Kachel derselben Seite getippt: die alte Auswahl wird wieder
+    // verdeckt, die neue bleibt offen (die Engine hat game.sel bereits
+    // umgestellt). Würde man hier beide zuklappen, zeigte das Spielfeld
+    // geschlossene Kacheln, während die Engine noch eine Auswahl hält.
+    if (r.stage === 'reselect') {
+      if (prev && prev !== t) prev.up = false;
+      t.up = true;
+      renderDeck();
+      return;
+    }
+    if (!r.matched && prev && prev !== t) {
+      prev.up = true;
+      t.up = true;
+      renderDeck();
+      gameFlip = setTimeout(function () {
+        gameFlip = null;
+        prev.up = false;
+        t.up = false;
+        renderDeck();
+      }, 700);
+      return;
+    }
+    renderDeck();
+  }
+  function clearGameFlip() {
+    if (gameFlip) { try { clearTimeout(gameFlip); } catch (e) { /* ignore */ } gameFlip = null; }
+  }
+
   /* ---------- Rendering ---------- */
 
   function renderDeck() {
     var b = deck();
     var title = $('flashTitle'), body = $('flashBody'), foot = $('flashFoot');
     var tabCards = $('flashTabCards'), tabLearn = $('flashTabLearn'), tabStats = $('flashTabStats');
+    var tabGames = $('flashTabGames');
     if (!b) { if (body) body.innerHTML = '<p>Deck nicht gefunden.</p>'; return; }
     if (title) title.textContent = '🂠 ' + (b.title || 'Deck');
     if (tabCards) tabCards.classList.toggle('picked', mode === 'cards');
     if (tabLearn) tabLearn.classList.toggle('picked', mode === 'learn');
     if (tabStats) tabStats.classList.toggle('picked', mode === 'stats');
+    if (tabGames) tabGames.classList.toggle('picked', mode === 'games');
     if (mode === 'learn') renderLearn(b, body, foot);
+    else if (mode === 'games') renderGames(b, body, foot);
     else if (mode === 'stats') renderStats(b, body, foot);
     else renderCards(b, body, foot);
   }
@@ -571,6 +802,206 @@
       + '<div class="flash-leech-list">' + rows + '</div></div>';
   }
 
+  /* ---------- Lernspiele: Rendering ---------- */
+
+  function renderGames(b, body, foot) {
+    if (!body) return;
+    if (!game) { renderGamePicker(b, body, foot); return; }
+    if (game.finished) { renderGameDone(body, foot); return; }
+    if (game.id === 'match') renderGameMatch(body, foot);
+    else if (game.id === 'memory') renderGameMemory(body, foot);
+    else renderGameTurn(body, foot);
+  }
+
+  function renderGamePicker(b, body, foot) {
+    var api = FG();
+    if (!api) { if (body) body.innerHTML = '<p>Spielmodul fehlt.</p>'; return; }
+    var pool = null;
+    try { pool = api.pickPool(b, { random: Math.random, limit: 999, now: Date.now() }); }
+    catch (e) { pool = []; }
+    var n = pool.length;
+    var h = statsHtml(b)
+      + '<div class="section-title">Lernspiele</div>'
+      + '<div class="game-grid">';
+    for (var i = 0; i < api.GAMES.length; i++) {
+      var g = api.GAMES[i];
+      var ok = n >= g.minCards;
+      h += '<button type="button" class="game-tile' + (ok ? '' : ' disabled') + '"'
+        + (ok ? ' onclick="startGame(\'' + esc(g.id) + '\')"' : ' disabled aria-disabled="true"')
+        + ' title="' + esc(g.desc) + (ok ? '' : ' – braucht mindestens ' + g.minCards + ' Karten') + '">'
+        + '<span class="game-tile-icon">' + g.icon + '</span>'
+        + '<span class="game-tile-name">' + esc(g.name) + '</span>'
+        + '<span class="game-tile-desc">' + esc(g.desc) + '</span>'
+        + '</button>';
+    }
+    h += '</div>'
+      + '<p style="font-size:12px;opacity:.75;margin-top:10px">'
+      + n + ' Karten mit Text auf beiden Seiten bereit. Jede gespielte Karte wird wie im Lernmodus per SM-2 eingeplant.</p>';
+    body.innerHTML = h;
+    if (foot) foot.innerHTML = '<span style="font-size:12px;opacity:.75">Spiele verändern den Lernstand genauso wie „Lernen“ – aber spielerisch.</span>';
+  }
+
+  /* Kopfzeile einer Spielrunde: Fortschritt, Punkte/Restzeit, Ausstieg. */
+  function gameHead(extra) {
+    var api = FG();
+    var pct = api ? Math.round(api.gameProgress(game, Date.now()) * 100) : 0;
+    var bits = [];
+    if (game.id === 'speed') {
+      bits.push('<span class="game-pill" id="gameClock">' + esc(gameClockText()) + '</span>');
+      bits.push('<span class="game-pill" title="Punkte">★ ' + game.score + '</span>');
+      bits.push('<span class="game-pill" title="Serie in Folge">🔥 ' + game.streak + '</span>');
+    } else {
+      var total = api ? api.totalTasks(game) : 0;
+      var done = (game.id === 'match' || game.id === 'memory') ? game.matched : game.index;
+      bits.push('<span class="game-pill" title="Fortschritt">' + done + ' / ' + total + '</span>');
+    }
+    bits.push('<span class="game-pill" title="Fortschritt">' + pct + ' %</span>');
+    return '<div class="game-head">'
+      + '<span class="game-title">' + esc(game.icon || '') + ' ' + esc(game.name) + '</span>'
+      + '<span class="game-pills">' + bits.join('') + '</span>'
+      + '<button type="button" class="mini-button" onclick="exitGame()">✕ Ende</button>'
+      + '</div>'
+      + '<div class="game-progress"><i style="width:' + pct + '%"></i></div>'
+      + (extra || '');
+  }
+
+  /* Rückmeldungsleiste nach einer Antwort (Quiz/Lücken/Wahr-Falsch).
+   * Achtung: `detail` enthält bereits escapedes Markup (<b>) – es darf hier
+   * NICHT noch einmal durch esc() laufen, sonst sieht man literal <b>…</b>. */
+  function gameFeedback(r) {
+    if (!r) return '';
+    var good = !!r.correct;
+    var detail = '';
+    if (good) detail = 'Richtig.';
+    else if (r.expected != null) detail = 'Richtig wäre: <b>' + esc(r.expected) + '</b>';
+    else if (r.correctAnswer != null) detail = 'Richtig wäre: <b>' + esc(r.correctAnswer) + '</b>';
+    else if (r.expectedAnswer != null) detail = 'Die Aussage ist <b>' + esc(r.expectedAnswer) + '</b>.';
+    return '<div class="game-feedback ' + (good ? 'good' : 'bad') + '">'
+      + '<span>' + (good ? '✓' : '✕') + ' ' + detail + '</span>'
+      + '<button type="button" onclick="gameNext()">Weiter →</button></div>';
+  }
+
+  /* Quiz, Lücken, Wahr/Falsch und Schnellfeuer teilen sich diese Ansicht. */
+  function renderGameTurn(body, foot) {
+    if (!body) return;
+    var item = game.items && game.items[game.index];
+    if (!item) { renderGameDone(body, foot); return; }
+    var h = gameHead();
+    if (gameLast) h += gameFeedback(gameLast);
+    h += '<div class="game-turn">' + gameImg(item.cardId, 'front');
+    if (game.id === 'truefalse') {
+      h += '<p class="game-prompt">' + esc(item.prompt) + '</p>';
+      if (!gameLast) {
+        h += '<div class="game-tf">'
+          + '<button type="button" class="tf-yes" onclick="gameTF(true)">✓ Wahr</button>'
+          + '<button type="button" class="tf-no" onclick="gameTF(false)">✕ Falsch</button>'
+          + '</div>';
+      }
+    } else if (game.id === 'cloze') {
+      h += '<p class="game-prompt">' + esc(item.prompt) + '</p>';
+      if (!gameLast) {
+        h += '<div class="game-answer">'
+          + '<input type="text" id="gameClozeInput" placeholder="fehlendes Wort …" autocomplete="off" aria-label="Fehlendes Wort">'
+          + '<button type="button" onclick="gameCloze()">Prüfen</button>'
+          + '</div>'
+          + '<p style="font-size:12px;opacity:.7">' + esc(item.hint) + '</p>';
+      }
+    } else {
+      h += '<p class="game-prompt">' + esc(item.prompt) + '</p>';
+      if (!gameLast) {
+        h += '<div class="game-options">';
+        for (var i = 0; i < item.options.length; i++) {
+          h += '<button type="button" class="game-option" onclick="gamePick(' + i + ')">'
+            + '<span class="game-option-key">' + 'ABCD'.slice(i, i + 1) + '</span>'
+            + '<span>' + esc(item.options[i]) + '</span></button>';
+        }
+        h += '</div>';
+      }
+    }
+    h += '</div>';
+    body.innerHTML = h;
+    if (!gameLast && game.id === 'cloze') {
+      try { var el = $('gameClozeInput'); if (el) el.focus(); } catch (e) { /* ignore */ }
+    }
+    if (foot) {
+      var keys = game.id === 'truefalse' ? 'Tasten: W = wahr, F = falsch.'
+        : game.id === 'cloze' ? 'Eingabe + Enter prüft.'
+        : 'Tasten: A–D wählen.';
+      foot.innerHTML = '<span style="font-size:12px;opacity:.75">' + keys + '</span>';
+    }
+  }
+
+  function renderGameMatch(body, foot) {
+    if (!body) return;
+    var h = gameHead();
+    h += '<div class="game-match"><div class="game-col"><div class="game-col-title">Begriff</div>';
+    for (var i = 0; i < game.lefts.length; i++) {
+      var l = game.lefts[i];
+      var row = (game.rows || []).find(function (r) { return r.pair === l.pair; });
+      var done = !!(row && row.leftDone);
+      var sel = !!(game.sel && game.sel.pair === l.pair && game.sel.side === 'left');
+      h += '<button type="button" class="game-pair' + (done ? ' done' : '') + (sel ? ' sel' : '') + '"'
+        + ' data-pair="' + esc(l.pair) + '" data-side="left"'
+        + (done ? ' disabled' : ' onclick="gameTapMatch(\'left\',' + i + ')"') + '>' + esc(l.text) + '</button>';
+    }
+    h += '</div><div class="game-col"><div class="game-col-title">Bedeutung</div>';
+    for (var j = 0; j < game.rights.length; j++) {
+      var r2 = game.rights[j];
+      var row2 = (game.rows || []).find(function (r) { return r.pair === r2.pair; });
+      var done2 = !!(row2 && row2.rightDone);
+      var sel2 = !!(game.sel && game.sel.pair === r2.pair && game.sel.side === 'right');
+      h += '<button type="button" class="game-pair' + (done2 ? ' done' : '') + (sel2 ? ' sel' : '') + '"'
+        + ' data-pair="' + esc(r2.pair) + '" data-side="right"'
+        + (done2 ? ' disabled' : ' onclick="gameTapMatch(\'right\',' + j + ')"') + '>' + esc(r2.text) + '</button>';
+    }
+    h += '</div></div>';
+    body.innerHTML = h;
+    if (foot) foot.innerHTML = '<span style="font-size:12px;opacity:.75">Erst einen Begriff, dann die Bedeutung antippen.</span>';
+  }
+
+  function renderGameMemory(body, foot) {
+    if (!body) return;
+    var h = gameHead();
+    h += '<div class="game-memory">';
+    for (var i = 0; i < game.tiles.length; i++) {
+      var t = game.tiles[i];
+      var cls = 'game-tile-card';
+      if (t.done) cls += ' done';
+      else if (t.up) cls += ' up';
+      var label = t.up || t.done ? esc(t.face) : '?';
+      h += '<button type="button" class="' + cls + '" data-pair="' + esc(t.pair) + '" data-face="' + esc(t.side) + '"'
+        + (t.done ? ' disabled' : ' onclick="gameTapMemory(' + i + ')"') + '>'
+        + '<span>' + label + '</span></button>';
+    }
+    h += '</div>';
+    body.innerHTML = h;
+    if (foot) foot.innerHTML = '<span style="font-size:12px;opacity:.75">Zwei Kacheln aufdecken und das Paar finden. Gefundene Paare bleiben offen.</span>';
+  }
+
+  function renderGameDone(body, foot) {
+    if (!body) return;
+    stopGameTimer();
+    var res = gameSummary() || { answered: 0, correct: 0, accuracy: 0, byGrade: {}, tasks: 0 };
+    var g = res.byGrade || {};
+    var h = '<div class="flash-done"><div style="font-size:40px">🏆</div>'
+      + '<p><b>' + esc(res.name || 'Spiel') + ' geschafft:</b> '
+      + res.answered + ' Aufgaben, ' + res.correct + ' richtig (' + res.accuracy + ' %).</p>';
+    if (res.score) h += '<p>★ <b>' + res.score + '</b> Punkte' + (res.bestStreak ? ' · beste Serie ' + res.bestStreak : '') + '</p>';
+    h += '<div class="game-grades">'
+      + (g.again ? '<span class="flash-chip">Nochmal ' + g.again + '</span>' : '')
+      + (g.hard ? '<span class="flash-chip">Hart ' + g.hard + '</span>' : '')
+      + (g.good ? '<span class="flash-chip">Gut ' + g.good + '</span>' : '')
+      + (g.easy ? '<span class="flash-chip">Leicht ' + g.easy + '</span>' : '')
+      + '</div>';
+    h += '<p style="opacity:.75;font-size:13px">Der Lernstand wurde bereits per SM-2 aktualisiert.</p>'
+      + '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">'
+      + '<button type="button" onclick="exitGame()">← Zur Kartenliste</button>'
+      + '<button type="button" class="mini-button" onclick="startGame(\'' + esc(game ? game.id : '') + '\')">↻ Nochmal</button>'
+      + '</div></div>';
+    body.innerHTML = h;
+    if (foot) foot.innerHTML = '';
+  }
+
   function renderLearn(b, body, foot) {
     if (!body) return;
     if (!session.length) {
@@ -632,7 +1063,7 @@
     var ov = $('flashOverlay');
     if (!ov || !ov.classList.contains('active')) return;
     if (e.isComposing || e.defaultPrevented || !ov.contains(e.target)) return;
-    if (e.key === 'Escape') { e.preventDefault(); closeDeckView(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); if (mode === 'games' && game) exitGame(); else closeDeckView(); return; }
     if (e.key === 'Tab') {
       var items = Array.from(ov.querySelectorAll('button,input,textarea,select,a[href]'))
         .filter(function (item) { return !item.disabled && item.getClientRects().length; });
@@ -645,6 +1076,7 @@
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && e.target.matches('#flashFront,#flashBack')) {
       e.preventDefault(); saveCard(); return;
     }
+    if (mode === 'games') { onGameKey(e); return; }
     if (mode !== 'learn') return;
     if (/INPUT|TEXTAREA|SELECT/.test((e.target && e.target.tagName) || '')) return;
     if (e.code === 'Space') { e.preventDefault(); if (!flipped) flip(); }
@@ -652,6 +1084,55 @@
     else if (e.key === '2' && flipped) grade('hard');
     else if (e.key === '3' && flipped) grade('good');
     else if (e.key === '4' && flipped) grade('easy');
+  }
+  /* Tastatur für die Lernspiele.
+   * - Quiz/Schnellfeuer: A–D wählen, 1–4 alternativ
+   * - Wahr/Falsch: W / F
+   * - Lücken: Enter prüft (im Eingabefeld), Enter global als Kurzbefehl
+   * - Überall: Escape beendet das Spiel, Enter bestätigt eine Rückmeldung
+   */
+  function onGameKey(e) {
+    try {
+      if (!game) return;
+      var tag = (e.target && e.target.tagName) || '';
+      var typing = /INPUT|TEXTAREA|SELECT/.test(tag);
+      if (e.key === 'Escape') { e.preventDefault(); exitGame(); return; }
+      if (game.finished) {
+        if (e.key === 'Enter') { e.preventDefault(); exitGame(); }
+        return;
+      }
+      if (gameLast) {
+        if (e.key === 'Enter') { e.preventDefault(); gameNext(); }
+        return;
+      }
+      if (game.id === 'cloze') {
+        if (e.key === 'Enter' && tag !== 'BUTTON') { e.preventDefault(); gameCloze(); }
+        return;
+      }
+      if (game.id === 'truefalse') {
+        if (e.key === 'w' || e.key === 'W') { e.preventDefault(); gameTF(true); }
+        else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); gameTF(false); }
+        return;
+      }
+      if (game.id === 'match' || game.id === 'memory') return;
+      var k = String(e.key || '').toUpperCase();
+      var idx = 'ABCD'.indexOf(k);
+      if (idx >= 0 && game.items && game.items[game.index]
+          && idx < game.items[game.index].options.length) {
+        e.preventDefault();
+        gamePick(idx);
+        return;
+      }
+      // Ziffern 1–4 wie A–D, aber nur innerhalb der vorhandenen Optionen –
+      // sonst würde ein Tipp auf "3" bei zwei Optionen als Fehlantwort zählen.
+      if (e.key >= '1' && e.key <= '4') {
+        var di = Number(e.key) - 1;
+        if (game.items && game.items[game.index] && di < game.items[game.index].options.length) {
+          e.preventDefault();
+          gamePick(di);
+        }
+      }
+    } catch (err) { /* ignore */ }
   }
   document.addEventListener('keydown', onKey);
 
@@ -664,6 +1145,14 @@
     });
   }
 
+  window.startGame = startGame;
+  window.exitGame = exitGame;
+  window.gameNext = gameNext;
+  window.gamePick = gamePick;
+  window.gameCloze = gameCloze;
+  window.gameTF = gameTF;
+  window.gameTapMatch = gameTapMatch;
+  window.gameTapMemory = gameTapMemory;
   window.openDeckView = openDeckView;
   window.openDeckLearn = openDeckLearn;
   window.openDeckStats = openDeckStats;

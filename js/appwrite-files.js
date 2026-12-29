@@ -75,7 +75,7 @@
     return btoa(bin);
   }
   function dataUrlToBytes(du) {
-    const m = /^data:([^;,]+)?(;base64)?,(.*)$/.exec(du || '');
+    const m = /^data:([^;,]+)?(?:;(?!base64,)[^;,]*)*(;base64)?,(.*)$/.exec(du || '');
     if (!m) throw new Error('kein dataURL');
     const mime = normalizeMime(m[1] || 'image/jpeg');
     const bytes = m[2] ? base64ToBytes(m[3]) : new TextEncoder().encode(decodeURIComponent(m[3]));

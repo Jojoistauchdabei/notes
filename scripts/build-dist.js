@@ -337,7 +337,7 @@ for (const rel of ['js/gnpdf-worker.js', 'js/vendor/handwriting-worker.js', 'js/
     '/screenshots/*\n  Cache-Control: public, max-age=604800',
     '/docs/*\n  Cache-Control: public, max-age=0, must-revalidate',
     ...revalidate.map((route) => `${route}\n  Cache-Control: public, max-age=0, must-revalidate`),
-    '/*\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: camera=(), microphone=(), geolocation=(), interest-cohort=()\n  Content-Security-Policy: frame-ancestors \'none\'',
+    '/*\n  X-Content-Type-Options: nosniff\n  X-Frame-Options: DENY\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: camera=(), microphone=(self), geolocation=(), interest-cohort=()\n  Content-Security-Policy: frame-ancestors \'none\'',
   ].join('\n\n') + '\n';
   fs.writeFileSync(path.join(dist, '_headers'), headers);
 }

@@ -187,7 +187,7 @@ test('p2p: zwei gepaarte Geräte tauschen ihre Bücher in beide Richtungen aus',
   await b.p2p.join();
   a.fields.p2pAnswerIn = { value: b.fields.p2pAnswerOut.value };
   await a.p2p.finishHost();
-  for (let i = 0; i < 200 && ![a, b].every(d => /abgeschlossen|beendet/.test(d.fields.p2pStatus.textContent)); i++) {
+  for (let i = 0; i < 200 && ![a, b].every(d => /^Abgleich abgeschlossen|beendet/.test(d.fields.p2pStatus.textContent)); i++) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   try {

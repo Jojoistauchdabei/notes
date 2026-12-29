@@ -194,6 +194,10 @@
       <div class="tool-group" title="Apple Pencil schreibt immer; Finger scrollen standardmäßig" role="group" aria-label="Finger-Schreiben">
         <button class="mini-button" id="fingerDrawToggle" onclick="setFingerDraw(!inputPrefs.fingerDraw)" aria-label="Finger-Schreiben umschalten" title="Finger scrollen; zum Schreiben einschalten"><svg class="ico" aria-hidden="true"><use href="#i-hand"/></svg><span class="btn-label">Schreiben: aus</span></button>
       </div>
+      <div class="tool-group" role="group" aria-label="Sprachaufnahme">
+        <button class="mini-button" id="voiceRecBtn" onclick="window.FederwerkVoice && FederwerkVoice.toggleRecording()" aria-label="Sprachaufnahme starten" aria-pressed="false" title="Sprachaufnahme: nimmt deine Stimme auf und merkt sich für jeden Strich, zu welchem Zeitpunkt er entstand.">🎙 Aufnehmen</button>
+        <button class="mini-button" id="voiceReplayBtn" onclick="window.FederwerkVoice && FederwerkVoice.openReplay()" aria-label="Aufnahme mit den Strichen abspielen" disabled title="Keine Aufnahme auf dieser Seite">↺ Replay</button>
+      </div>
       <div class="sep" role="separator" aria-hidden="true"></div>
       <div class="tool-group tool-group--actions" role="group" aria-label="Aktionen">
         <button class="mini-button" onclick="undo()" aria-label="Rückgängig machen" title="Rückgängig"><svg class="ico" aria-hidden="true"><use href="#i-undo"/></svg></button>
@@ -351,6 +355,8 @@
                 <span id="statusSave">💾 gespeichert</span>
                 <span class="present-chip" id="presentChip" hidden></span>
                 <button type="button" class="present-stop" id="presentStopBtn" onclick="presentStop()" hidden title="Präsentation beenden">✕ Präsentation beenden</button>
+                <!-- SPEC-39: Aufnahme-Zustand + Pegel (nur beim Aufnehmen sichtbar) -->
+                <span class="voice-chip" id="voiceChip" role="button" tabindex="0" title="Aufnahme beenden" aria-label="Aufnahme läuft – beenden" onclick="FederwerkVoice.stopRecording()" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); FederwerkVoice.stopRecording(); }" hidden><span class="voice-meter" aria-hidden="true"><i id="voiceMeterFill"></i></span><span id="voiceChipText"></span></span>
               </div>
             </div>
           </div>
@@ -725,6 +731,69 @@
     </div>
   </div>
 
+  <!-- SPRACHAUFNAHME + REPLAY (SPEC-39, js/voice.js / voice-rec.js / voice-view.js)
+       Eigene Zeichenflaeche statt der Buehne: im Continuous-Scroll-Modus tauscht
+       der Seitenschalter #drawCanvas aus, und waehrend des Replays wird an der
+       Seite nichts angefasst. Uhr ist das <audio>-Element; Klick auf einen Strich
+       springt im Audio zu seinem Anfangszeitpunkt. -->
+  <div id="voiceOverlay" class="editor-overlay" onclick="if (event.target === this && window.FederwerkVoiceView) FederwerkVoiceView.close()">
+    <div class="editor-modal voice-modal">
+      <div class="editor-header">
+        <div class="editor-header-title">🎙 AUFNAHME &amp; REPLAY</div>
+        <button type="button" class="mini-button" onclick="window.FederwerkVoiceView && FederwerkVoiceView.close()" style="font-size: 14px; padding: 2px 8px; line-height: 1;" aria-label="Replay schließen">✕</button>
+      </div>
+      <div class="voice-body">
+        <div class="voice-stage" id="voiceStageBox">
+          <canvas id="voiceCanvas" width="1000" height="1414" aria-label="Seite im Zeitlauf – die Striche erscheinen im Takt der Aufnahme"></canvas>
+        </div>
+        <aside class="voice-side">
+          <div class="voice-meta" id="voiceMeta" aria-live="polite"></div>
+          <div class="voice-transcript">
+            <div class="voice-side-title">Transkript <span class="voice-side-hint">Klick springt im Audio hin</span></div>
+            <div class="voice-seglist" id="voiceSegs" aria-live="polite"></div>
+          </div>
+          <div class="voice-stt">
+            <div class="voice-side-title">Transkript verbessern</div>
+            <div class="voice-stt-row">
+              <select id="voiceWhisperModel" class="editor-select" aria-label="Whisper-Modell"></select>
+              <button type="button" class="mini-button" id="voiceWhisperBtn" aria-label="Whisper-Transkript erzeugen" title="Whisper im Browser: echtes Offline-Transkript mit Segmentzeiten. Lädt das Modell einmalig (ca. 40–80 MB) von einem CDN – erst danach ohne Netz.">⬇ Whisper</button>
+            </div>
+            <div class="voice-stt-note" id="voiceSttNote" aria-live="polite"></div>
+          </div>
+        </aside>
+      </div>
+      <div class="voice-bar" role="group" aria-label="Wiedergabe">
+        <button type="button" class="voice-btn" id="voiceStartBtn" title="Zum Anfang (Pos1)" aria-label="Zum Anfang">⏮</button>
+        <button type="button" class="voice-btn voice-btn-main" id="voicePlayBtn" title="Abspielen / Pause (Leertaste)" aria-label="Abspielen"><span id="voicePlayLabel">▶ Abspielen</span></button>
+        <button type="button" class="voice-btn" id="voiceBackBtn" title="5 s zurück (←, mit Shift 15 s)" aria-label="5 Sekunden zurück">⏪</button>
+        <button type="button" class="voice-btn" id="voiceFwdBtn" title="5 s vor (→, mit Shift 15 s)" aria-label="5 Sekunden vor">⏩</button>
+        <select id="voiceRate" class="editor-select" aria-label="Wiedergabegeschwindigkeit" title="Wiedergabegeschwindigkeit">
+          <option value="0.5">0,5×</option>
+          <option value="0.75">0,75×</option>
+          <option value="1" selected>1×</option>
+          <option value="1.5">1,5×</option>
+          <option value="2">2×</option>
+        </select>
+        <input type="range" id="voiceRange" min="0" max="1000" step="50" value="0" aria-label="Position in der Aufnahme">
+        <span class="voice-time" id="voiceTime">0:00 / 0:00</span>
+      </div>
+      <canvas id="voicePeaks" class="voice-peaks" height="34" aria-label="Zeitleiste mit Pegel und Strich-Marken – klicken zum Springen" role="img"></canvas>
+      <div class="editor-footer" style="justify-content:space-between">
+        <span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <!-- Diese vier Knöpfe bindet js/voice-view.js an die gerade offene Seite
+               (darum ohne onclick: der Klick braucht `view.page`, keine globale). -->
+          <button type="button" class="mini-button" id="voiceRecAgainBtn" aria-label="Neue Aufnahme auf dieser Seite" title="Neue Aufnahme – ersetzt die bisherige (die Striche bleiben erhalten)">🎙 Neu aufnehmen</button>
+          <button type="button" class="mini-button" id="voiceBoxBtn" aria-label="Transkript als Textbox auf die Seite legen" title="Transkript als durchsuchbare Textbox (mit Zeitmarken) auf die Seite legen">📝 Als Textbox</button>
+          <button type="button" class="mini-button" id="voiceSaveBtn" aria-label="Audio als Datei speichern" title="Audio als Datei sichern – sonst bleibt es nur in diesem Gerät">⬇ Audio</button>
+          <button type="button" class="mini-button inactive" id="voiceTrashBtn" aria-label="Aufnahme löschen" title="Aufnahme löschen. Die Striche bleiben, verlieren aber ihren Zeitbezug.">🗑 Aufnahme löschen</button>
+        </span>
+        <button type="button" class="inactive" id="voiceCloseBtn" onclick="window.FederwerkVoiceView && FederwerkVoiceView.close()" aria-label="Schließen">Schließen (Esc)</button>
+      </div>
+      <!-- Uhr des Replays. Wird per src aus dem Blob-Store gesetzt (js/voice-view.js). -->
+      <audio id="voiceAudio" preload="metadata"></audio>
+    </div>
+  </div>
+
   <!-- FLASH-OVERLAY: Karteikarten-Deck (Verwalten + SM-2-Lernmodus) -->
   <div id="flashOverlay" role="dialog" aria-modal="true" aria-labelledby="flashTitle" class="editor-overlay" onclick="if (event.target === this) closeDeckView()">
     <div class="editor-modal flash-modal">
@@ -735,6 +804,7 @@
       <div class="editor-toolbar" role="group" aria-label="Deck-Steuerung">
         <button type="button" id="flashTabCards" class="mini-button picked" onclick="flashSwitchMode('cards')" aria-label="Karten verwalten">🂠 Karten</button>
         <button type="button" id="flashTabLearn" class="mini-button" onclick="startLearn()" aria-label="Lernmodus starten">▶ Lernen</button>
+        <button type="button" id="flashTabGames" class="mini-button" onclick="flashSwitchMode('games')" aria-label="Lernspiele">🎲 Spiele</button>
         <button type="button" id="flashTabStats" class="mini-button" onclick="flashSwitchMode('stats')" aria-label="Auswertungen und Lernstand">📊 Auswertung</button>
       </div>
       <div id="flashBody" class="flash-body"></div>
@@ -1018,9 +1088,13 @@
   <script src="js/pdf-workspace.js"></script>
   <script src="js/focus-timer.js"></script>
   <script src="js/gn-folder.js"></script>
+  <script src="js/voice.js"></script>
+  <script src="js/voice-rec.js"></script>
+  <script src="js/voice-view.js"></script>
   <script src="js/app.js"></script>
   <script src="js/move.js"></script>
   <script src="js/ux.js"></script>
+  <script src="js/flash-games.js"></script>
   <script src="js/flash-ui.js"></script>
   <script src="js/presentflow.js"></script>
   <script src="js/present.js"></script>

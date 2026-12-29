@@ -80,6 +80,8 @@
     for (const p of pages || []) {
       if (Array.isArray(p.images)) for (const im of p.images) if (im && typeof im.src === 'string') im.src = fn(im.src);
       if (typeof p.bg === 'string') p.bg = fn(p.bg);
+      // Ohne Tondatei ist die ganze Aufnahme wertlos (SPEC-39).
+      if (p.audio && typeof p.audio.src === 'string' && !(p.audio.src = fn(p.audio.src))) delete p.audio;
     }
     if (Array.isArray(cards)) for (const c of cards) {
       for (const side of ['frontImg', 'backImg']) if (c && typeof c[side] === 'string') c[side] = fn(c[side]);
@@ -457,6 +459,7 @@
     };
     eachPair(pages, basePages, (p, q) => {
       heal(p, 'bg', q.bg);
+      if (p.audio && q.audio && p.audio.id === q.audio.id) heal(p.audio, 'src', q.audio.src);
       eachPair(p.images, q.images, (im, from) => heal(im, 'src', from.src));
     });
     eachPair(cards, baseCards, (c, q) => {

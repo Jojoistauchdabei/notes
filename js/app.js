@@ -581,7 +581,7 @@ function activatePanePage(i, pageId) {
     try { renderTextInto(stagePartOf(prev, 'textLayer'), prevPage, null, key); } catch { /* ignore */ }
     try { renderImgInto(stagePartOf(prev, 'imgLayer'), prevPage, null, key); } catch { /* ignore */ }
   }
-  if (key === activePaneIdx()) { try { if (typeof window !== 'undefined' && window.FederwerkPresent) window.FederwerkPresent.onPage(pageId); } catch { /* Praesentation optional */ } }
+  if (key === activePaneIdx()) { try { if (typeof window !== 'undefined' && window.FederwerkPresent) window.FederwerkPresent.onPage(pageId); } catch { /* Praesentation optional */ } if (typeof window !== 'undefined') window.FederwerkVoice?.onPageChange?.(pageId); }
   return true;
 }
 /* Papier/Hintergrund/Tinte/Text/Bilder der aktiven Seite neu zeichnen plus
@@ -2238,6 +2238,8 @@ function setActivePageId(pid) {
   // blättert, blättert auch auf dem zweiten Schirm – ohne dass sich die
   // Haupt-UI im geringsten veraendert.
   try { if (typeof window !== 'undefined' && window.FederwerkPresent) window.FederwerkPresent.onPage(pid); } catch { /* Praesentation optional */ }
+  // Eine Aufnahme gehoert genau einer Seite (SPEC-39): Blaettern beendet sie.
+  window.FederwerkVoice?.onPageChange?.(pid);
 }
 function historyState(allPages = false, reorder = false) {
   const b = openBook(); if (!b) return null;
@@ -2273,6 +2275,12 @@ function recordHistory(entry) {
   redoStack = [];
   window.refreshInkEditor?.();
 }
+/* Eine Sprachaufnahme entsteht neben den Strichen und steht nicht im Verlauf:
+ * Undo eines Strichs darf sie nicht loeschen. */
+function keepAudio(page, current) {
+  if (current?.audio) page.audio = current.audio;
+  return page;
+}
 function restore(json) {
   const b = openBook(); if (!b) return;
   const s = JSON.parse(json);
@@ -2283,12 +2291,13 @@ function restore(json) {
     b.pages = FederwerkMove.applyOrder(b.pages, s.order);
     if (!b.pages.some(p => p.id === s.pageId)) s.pageId = null;
   } else if (s.pages) {
-    b.pages = s.pages;
+    const now = new Map(b.pages.map(p => [p.id, p]));
+    b.pages = s.pages.map(p => keepAudio(p, now.get(p.id)));
     if (!b.pages.some(p => p.id === s.pageId)) s.pageId = (b.pages[0] && b.pages[0].id) || null;
   } else {
     const idx = b.pages.findIndex(p => p.id === s.pageId);
     if (idx === -1) return;
-    b.pages[idx] = s.page;
+    b.pages[idx] = keepAudio(s.page, b.pages[idx]);
   }
   if (s.pageId) setActivePageId(s.pageId);
   selectedBox = null; selectedImg = null;
@@ -2484,6 +2493,7 @@ async function clearPage() {
   if (!ok) return;
   snapshot();
   p.strokes = []; p.texts = []; p.images = [];
+  window.FederwerkVoice?.onPageCleared?.(p);
   touchBook(); persistSoon(); renderAll();
 }
 // Pane-Wrapper für die pro-Pane Buttons (aktivieren erst den Pane, dann Aktion)
@@ -2518,6 +2528,7 @@ function setTool(t) {
 function setColor(v) { penColor = v; window.refreshInkEditor?.(); }
 function setSize(v) { penSize = +v; $('sizeLabel').textContent = v + 'px'; }
 function syncToolbar() {
+  window.FederwerkVoice?.syncChrome?.();
   window.refreshInkEditor?.();
   document.querySelectorAll('#toolButtons .mini-button').forEach(b => b.classList.toggle('picked', b.dataset.tool === tool));
   $('penColor').value = penColor;
@@ -3081,7 +3092,8 @@ function bindStageFor(idx, el) {
       // id/updatedAt: stabile IDs für Liveshare-LWW (harmlos ohne Session).
       const clean = { id: uid(), tool: drawing.tool, color: drawing.color, size: drawing.size, points: drawing.points, updatedAt: Date.now() };
       if (!liveReadonly()) {
-        p.strokes.push(clean);
+        window.FederwerkVoice?.noteStroke?.(p, clean); // Zeitpunkt in der Aufnahme
+          p.strokes.push(clean);
         touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(p.id);
         try { if (typeof window !== 'undefined' && window.FederwerkLive) window.FederwerkLive.emitLocalStroke(clean); } catch { /* Liveshare optional */ }
       }
@@ -4690,7 +4702,8 @@ document.addEventListener('keydown', e => {
     const typing = /INPUT|TEXTAREA|SELECT/.test(tag) || (document.activeElement && document.activeElement.isContentEditable);
     const overlayOpen = ($('editorOverlay') && $('editorOverlay').classList.contains('active'))
       || ($('graphOverlay') && $('graphOverlay').classList.contains('active'))
-      || ($('awOverlay') && $('awOverlay').classList.contains('active'));
+      || ($('awOverlay') && $('awOverlay').classList.contains('active'))
+      || $('voiceOverlay')?.classList.contains('active');
     if (!typing && !overlayOpen && $('viewBook') && $('viewBook').classList.contains('active')) {
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === 'b' && e.shiftKey) { e.preventDefault(); toggleSplit(); return; }

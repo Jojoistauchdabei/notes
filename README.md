@@ -6,6 +6,26 @@ Handschrift-Notizbuch im Papier-Stil: Stift, Marker, Radierer, Textboxen mit Ric
 
 Einfach `index.html` öffnen oder hosten – kein Build, kein Server nötig.
 
+## Stimme + Replay (SPEC-39)
+
+🎙 **Aufnehmen** in der Werkzeugleiste: diktieren und dabei schreiben. Jeder
+Strich bekommt beim Setzen seinen Audio-Offset (`stroke.rec` = ID der Aufnahme,
+`stroke.recT` = Millisekunde im Audio) – er hängt am Strich selbst und übersteht
+darum Undo, Duplizieren und Import ohne Sondercode. ↺ **Replay** spielt die
+Aufnahme ab und zeichnet die Striche im Takt mit (der aktuelle wächst sichtbar
+nach); ein Klick auf einen Strich springt im Audio zu seinem Zeitpunkt.
+
+- **Transkript nur auf Wunsch:** Beim ersten Mal fragt Federwerk, ob der Browser
+  live mitschreiben darf – je nach Browser geht die Stimme dafür an dessen Anbieter.
+  Ohne Zustimmung bleibt der Ton bei Federwerk. **Whisper im Browser** (WebGPU/WASM)
+  erkennt auf dem Gerät und lädt sein Modell (~40–80 MB) erst auf Klick von einem CDN.
+- **Überlebt alles:** Audio liegt als Blob im IndexedDB, wird im JSON-Export zur
+  `data:audio/...`-URL und geht über den Sync mit. „📝 Als Textbox“ legt
+  das Transkript als durchsuchbare Textbox mit Zeitmarken auf die Seite.
+- Aufbau: `js/voice.js` (reiner Logik-Kern, DOM-frei, `tests/voice.test.js`),
+  `js/voice-rec.js` (MediaRecorder, Pegel, STT), `js/voice-view.js` (Overlay).
+  Grenzen: eine Aufnahme pro Seite, kein Trimmen, Liveshare überträgt kein Audio.
+
 ## Dateien als Notizbuchseiten importieren
 
 Im Notizbuch über „Seite hinzufügen“ Dateien auswählen (Mehrfachauswahl):
