@@ -5,6 +5,18 @@ const path = require('node:path');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const interval = 10 * 60_000;
 const budget = 30 * 1024 ** 3;
+const day = 86400000;
+
+function expired(row,id,mtime) {
+  const age=Date.now()-mtime;
+  if (row.etag || (typeof row.date==='object' ? row.date?.display : row.date)) {
+    // Every file has its own weekly slot, so refreshes spread out even if all copies are equally old.
+    const slot=parseInt(id.slice(0,8),16)/2**32;
+    const week=time=>Math.floor(time/(7*day)+slot);
+    return age>2*day && week(Date.now())!==week(mtime);
+  }
+  return age>(row.date ? day : interval);
+}
 
 let queue = Promise.resolve();
 
@@ -82,7 +94,9 @@ module.exports = ({file, home, list, download}) => {
       const versions=Object.create(null);
       const keep=new Set([manifest]);
       const unavailable=new Set();
+      const local=name=>path.join(dir,name.replace(/^Files\//,'Home/'));
       let used=0;
+      for (const name of Object.keys(previous)) used+=(await fs.stat(local(name)).catch(()=>null))?.size||0;
       const folders=['Files','Wolke'];
       const visited=new Set();
       for (const folder of folders) {
@@ -107,30 +121,33 @@ module.exports = ({file, home, list, download}) => {
           if (typeof part!=='string'||!part||/[\\/\0]/.test(part)||part==='.'||part==='..') continue;
           const name=folder+'/'+part;
           if (row.type?.id==='Folder') { folders.push(name); continue; }
-          if (Number(row.size)>25*1024**2 || used>=budget) continue;
+          if (Number(row.size)>25*1024**2) continue;
           const stamp=JSON.stringify([row.etag,row.date,row.size,row.version]);
           const version=JSON.stringify([c.server,c.username,c.updated,name,stamp]);
           const id=secret?crypto.createHmac('sha256',secret).update(version).digest('hex'):hash(version);
-          const target=path.join(dir,name.replace(/^Files\//,'Home/'));
+          const target=local(name);
           const old=state.entries.get(name);
           if (old?.id!==id) state.entries.delete(name);
           try {
-            let stat=previous[name]===id ? await fs.stat(target).catch(()=>null) : null;
-            if (!stat || Date.now()-stat.mtimeMs> (row.etag||row.date ? 86400000 : interval)) {
+            const stat=await fs.stat(target).catch(()=>null);
+            const current=stat && previous[name]===id;
+            // An unchanged copy stays even if its refresh fails or space runs out.
+            if (current) { keep.add(target); versions[name]=id; }
+            if (!current || expired(row,id,stat.mtimeMs)) {
+              if (used>=budget) continue;
+              const space=await fs.statfs(dir);
+              if (space.bavail*space.bsize<2*1024**3) continue;
               const {bytes}=await download(user,name,true);
               if (!active()) return;
-              if (used+bytes.length>budget) continue;
-              const space=await fs.statfs(dir);
-              if (space.bavail*space.bsize<2*1024**3) break;
+              const total=used-(previous[name]&&stat?.size||0)+bytes.length;
+              if (total>budget) continue;
               await save(target,bytes,active);
               if (!active()) return;
-              stat={size:bytes.length};
+              used=total;
+              keep.add(target);
+              versions[name]=id;
               await new Promise(resolve=>setTimeout(resolve,150));
             }
-            if (used+stat.size>budget) continue;
-            used+=stat.size;
-            keep.add(target);
-            versions[name]=id;
             state.entries.set(name,{id,path:target,checked:Date.now()});
           } catch { /* One unsupported or unavailable file must not stop the scan. */ }
         }
