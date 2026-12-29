@@ -7,7 +7,12 @@
  *
  * Auftraege: Handler(args, ctx) mit ctx = { root, event, send }. Liefert ein Handler
  * keinen Promise, kommt seine Antwort noch im selben Ereignis an (Fokus, localStorage).
- * Fest eingebaut sind "prevent" und "stop" (preventDefault/stopPropagation). */
+ * Fest eingebaut sind "prevent" und "stop" (preventDefault/stopPropagation).
+ *
+ * attach(document, name, init, own): das Bauteil verwaltet vorhandene, verstreute Elemente.
+ * Die oberste Ebene der Ansicht sind dann Plaetze, deren `tag` ein CSS-Selektor ist
+ * ("#timetableBody"). Attribute und Ereignisse kommen zum Element hinzu; Kinder werden nur
+ * ersetzt, wenn die Ansicht von Anfang an welche beschreibt. Fehlt das Element, passiert nichts. */
 (function (root) {
   'use strict';
   const B = typeof module !== 'undefined' && module.exports ? require('./bridge.js') : root.FederBlood;
@@ -20,19 +25,38 @@
   const PROPS = new Set(['value', 'checked', 'selected', 'disabled', 'indeterminate', 'open']);
   const FLAGS = new Set(['checked', 'selected', 'disabled', 'indeterminate', 'open']);
 
+  // Reine HTML-Schalter; "false" heisst: nicht gesetzt.
+  const BOOL = new Set(['hidden', 'required']);
+  // Was die Ansicht zuletzt an lebenden Eigenschaften verlangt hat (fuer restore()).
+  const wanted = new WeakMap();
+
   function setAttr(el, name, value) {
+    // Einzelne Klasse an einem Element, dessen uebrige Klassen anderen gehoeren.
+    if (name.startsWith('class:')) { el.classList.toggle(name.slice(6), value === 'true'); return; }
     // Skripte kommen nie aus der Ansicht: weder on*-Attribute noch javascript:-Ziele.
     if (/^on/i.test(name)) throw new Error('Ereignisse gehoeren in on(), nicht in Attribute: ' + name);
     // eslint-disable-next-line no-control-regex
     if (/^(?:href|src|action|formaction|xlink:href)$/i.test(name) && /^[\s\x00-\x1f]*(?:javascript|vbscript|data:text\/html)/i.test(value.replace(/[\t\n\r]/g, ''))) return;
     if (PROPS.has(name)) {
       const v = FLAGS.has(name) ? value === 'true' : value;
+      let mine = wanted.get(el);
+      if (!mine) wanted.set(el, (mine = {}));
+      mine[name] = v;
       if (el[name] !== v) el[name] = v;
       return;
     }
+    if (BOOL.has(name)) { if (value === 'false') el.removeAttribute(name); else el.setAttribute(name, ''); return; }
     el.setAttribute(name, value);
   }
+  // Setzt zurueck, was der Nutzer verstellt, die Ansicht aber nicht uebernommen hat.
+  function restore(el) {
+    const mine = wanted.get(el);
+    for (const k in mine) if (el[k] !== mine[k]) el[k] = mine[k];
+    for (const c of el.childNodes || []) restore(c);
+  }
   function delAttr(el, name) {
+    if (name.startsWith('class:')) { el.classList.remove(name.slice(6)); return; }
+    if (PROPS.has(name) && wanted.has(el)) delete wanted.get(el)[name];
     if (FLAGS.has(name)) el[name] = false;
     else if (name === 'value') el.value = '';
     else el.removeAttribute(name);
@@ -40,8 +64,8 @@
 
   /* init: Startdaten fuer das erste Ereignis (msg ""). own: Handler nur fuer dieses
    * Bauteil, sie gehen den gemeinsamen vor. el = null: Bauteil ohne Ansicht. */
-  function mount(el, name, init, own) {
-    const doc = el && el.ownerDocument;
+  function mount(el, name, init, own, slots) {
+    const doc = el && (el.ownerDocument || el);
     const id = B.callText(OPEN, name);
     let closed = false;
     const queue = [];
@@ -51,9 +75,14 @@
     function on(node, type, msg) {
       let mine = listeners.get(node);
       if (!mine) listeners.set(node, (mine = {}));
-      if (mine[type]) { mine[type][0] = msg; return; }
-      const slot = [msg, null];
+      // Entsteht oder wechselt ein Empfaenger, waehrend ein Ereignis noch aufsteigt, gilt es ihm nicht:
+      // sonst loest der Klick, der die Ansicht umbaut, gleich noch einen Knopf der neuen aus.
+      const during = root.event || null;
+      if (mine[type]) { mine[type][0] = msg; mine[type][2] = during; return; }
+      const slot = [msg, null, during];
       slot[1] = (e) => {
+        if (slot[2] && slot[2] === e) return;
+        slot[2] = null;
         if (type === 'submit') e.preventDefault();
         send(slot[0], eventData(e, node), e);
       };
@@ -78,10 +107,25 @@
       for (const [k, m] of events) on(node, k, m);
       return node;
     }
+    // Platz fuer ein vorhandenes Element; fehlt es, laeuft alles in ein loses Element.
+    function adopt([selector, attrs, events, kids]) {
+      const node = el.querySelector(selector) || doc.createElement('div');
+      if (kids.length) { node.replaceChildren(); for (const k of kids) node.appendChild(build(k, null)); }
+      for (const [k, v] of attrs) setAttr(node, k, v);
+      for (const [k, m] of events) on(node, k, m);
+      return node;
+    }
+    function applySlot(op, a, b) {
+      if (op === 'ins') slots.splice(a, 0, adopt(b));
+      else if (op === 'mov') slots.splice(b, 0, slots.splice(a, 1)[0]);
+      else if (op === 'rem') slots.splice(a, 1);
+      else throw new Error('Aenderung ohne Platz: ' + op);
+    }
     function apply(ops) {
       for (const [op, path, a, b] of ops) {
-        let t = el;
-        for (const i of path) t = t.childNodes[i];
+        if (slots && !path.length) { applySlot(op, a, b); continue; }
+        let t = slots ? slots[path[0]] : el;
+        for (let i = slots ? 1 : 0; i < path.length; i++) t = t.childNodes[path[i]];
         switch (op) {
           case 'set': setAttr(t, a, b); break;
           case 'del': delAttr(t, a); break;
@@ -132,9 +176,19 @@
       return v && typeof v.then === 'function' ? v.then(done, failed) : done(v);
     }
 
-    if (el) el.replaceChildren();
+    if (el && !slots) el.replaceChildren();
     void send('', init);
-    return { send, root: el, close() { if (!closed) { closed = true; B.callText(CLOSE, id); if (el) el.replaceChildren(); } } };
+    return {
+      send, root: el,
+      restore() { for (const n of slots || (el ? [el] : [])) restore(n); },
+      // keep: der Inhalt gehoert inzwischen jemand anderem und bleibt stehen.
+      close(keep) {
+        if (closed) return;
+        closed = true;
+        B.callText(CLOSE, id);
+        if (el && !slots && !keep) el.replaceChildren();
+      },
+    };
   }
 
   /* Bauteil ohne Ansicht: Zustand und Entscheidungen in Blood, Auftraege fuehrt `perform`
@@ -170,7 +224,7 @@
     return d;
   }
 
-  const api = { mount, automat, start: (name, init, own) => mount(null, name, init, own), handle(name, fn) { handlers[name] = fn; } };
+  const api = { mount, automat, attach: (doc, name, init, own) => mount(doc, name, init, own, []), start: (name, init, own) => mount(null, name, init, own), handle(name, fn) { handlers[name] = fn; } };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FederDom = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

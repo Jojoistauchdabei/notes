@@ -1,0 +1,28 @@
+/// Ansicht als HTML-Text, fuer Schnittstellen, die weiter eine Zeichenkette liefern.
+namespace federapp.dom_html
+
+pub fn escape(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;") }
+
+pub fn html(nodes: Vec<federapp.dom.Node>) -> str {
+    let out: str = ""
+    for n in nodes { push(mut out, n) }
+    out
+}
+priv fn push(mut out: str, n: federapp.dom.Node) {
+    match n {
+        .Text(s) => out.push(escape(s)),
+        .Elem(e) => {
+            out.push("<${e.tag}")
+            for a in e.attrs {
+                match a.0 {
+                    "disabled" | "checked" | "hidden" | "required" | "multiple" => if a.1 != "false" { out.push(" ${a.0}") },
+                    _ => out.push(" ${a.0}=\"${escape(a.1)}\""),
+                }
+            }
+            out.push(">")
+            match e.tag { "img" | "input" | "br" => return, _ => {} }
+            for k in e.kids { push(mut out, k) }
+            out.push("</${e.tag}>")
+        },
+    }
+}

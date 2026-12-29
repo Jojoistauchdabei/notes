@@ -1,0 +1,759 @@
+/// Stundenplan (WebUntis): Dashboard-Karte, Tagesansicht und Einstellungen wie `js/timetable.js`.
+///
+/// Uhr, Zeitzonen und Sortierung nach Sprachregeln kennt nur der Browser. Jedes Ereignis
+/// bringt darum `now`, `today` und je Zeitzone die Ortszeit (`zones`) mit.
+namespace federapp.timetable_ui
+
+/// Fehlendes Datum; anders als "" gleich keinem Text.
+const NO_DATE: str = "\0"
+const POLL_MS: f64 = 60000.0
+const NO_CONFIG: str = r#"{"configured":false,"enabled":true,"lessonTimer":false}"#
+
+pub struct Lesson {
+    pub uid: Option<str> = .None,
+    pub date: str = "",
+    pub start: str = "",
+    pub end: str = "",
+    /// Minuten seit Mitternacht, -1 = unbekannt.
+    pub from: f64 = -1.0,
+    pub to: f64 = -1.0,
+    pub subject: str = "",
+    pub rooms: str = "",
+    pub teachers: str = "",
+    pub classes: str = "",
+    pub group: str = "",
+    pub note: str = "",
+    pub cancelled: bool = false,
+    pub irregular: bool = false,
+}
+
+/// Geladener Zeitraum.
+pub struct Plan {
+    from: str = "",
+    server_date: str = "",
+    tz: str = "",
+    /// Uhrzeit des Abrufs, schon in Ortszeit.
+    stamp: str = "",
+    has_lessons: bool = false,
+    lessons: Vec<Lesson> = [],
+    /// Nummern in `lessons`, nach Beginn, Ende und Fach sortiert.
+    order: Vec<u64> = [],
+}
+
+/// Ortszeit der Schule.
+pub struct Clock { date: str = "", seconds: f64 = -1.0 }
+
+pub struct Moment {
+    date: str = "",
+    current: Option<u64> = .None,
+    next: Option<u64> = .None,
+    remaining: f64 = 0.0,
+    progress: f64 = 0.0,
+}
+
+struct Config {
+    configured: bool = false,
+    enabled: bool = false,
+    /// Ausdruecklich `false`, nicht bloss unbekannt.
+    disabled: bool = false,
+    lesson_timer: bool = false,
+    gong: bool = false,
+    design: str = "",
+    server: str = "",
+    school: str = "",
+    username: str = "",
+    unauthenticated: bool = false,
+}
+
+/// Ein ladbarer Zeitraum samt laufender Anfrage; Antworten auf aeltere Nummern verfallen.
+struct Slot { plan: Option<Plan> = .None, error: str = "", loading: bool = false, at: f64 = 0.0, req: u64 = 0 }
+
+pub struct State {
+    config: Option<Config> = .None,
+    config_loaded: bool = false,
+    config_req: u64 = 0,
+    message: str = "",
+    message_error: bool = false,
+    busy: bool = false,
+    done_text: str = "",
+    today: Slot = Slot {},
+    day: Slot = Slot {},
+    view_date: str = "",
+    view: str = "tag",
+    open: bool = false,
+    polling: bool = false,
+    now: f64 = 0.0,
+    local_date: str = "",
+    zones: Vec<(str, Clock)> = [],
+}
+
+priv fn q(s: str) -> str { federapp.value.quoted(s) }
+priv fn text(v: std.json.Value, key: str) -> str { federapp.value.text(v, key) }
+priv fn on(v: std.json.Value, key: str) -> bool { federapp.value.on(v, key) }
+
+// ---- Reine Rechnung ----
+
+priv fn pad2(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn format_remaining(ms: f64) -> str {
+    let s = std.f64.ceil((if ms == ms { ms } else { 0.0 }) / 1000.0)
+    let total: i64 = if s > 0.0 { std.num.min(s, 1.0e15).to_i64() } else { 0 }
+    "${pad2(total / 3600)}:${pad2(total % 3600 / 60)}:${pad2(total % 60)}"
+}
+
+priv fn digits(s: str) -> Option<f64> {
+    if s.is_empty() || s.len() > 2 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n.to_f64())
+}
+/// "8:05" -> 485, sonst -1.
+pub fn minutes_of(value: str) -> f64 {
+    let s = federapp.text.trim(value)
+    let at = s.find(":") ?? return -1.0
+    if s.len() != at + 3 { return -1.0 }
+    let h = digits(s[0..at]) ?? return -1.0
+    let m = digits(s[at + 1..]) ?? return -1.0
+    if h > 23.0 || m > 59.0 { -1.0 } else { h * 60.0 + m }
+}
+
+/// Nur `JJJJ-MM-TT` und nur Tage, die es gibt.
+priv fn parse_day(s: str) -> Option<std.time.Date> {
+    if s.len() != 10 || s.byte(4) != '-' || s.byte(7) != '-' { return .None }
+    for i in 0..10 { if i != 4 && i != 7 && (s.byte(i) < '0' || s.byte(i) > '9') { return .None } }
+    let d = std.time.parse_date(s) ?? return .None
+    .Some(d)
+}
+pub fn is_valid_date(s: str) -> bool { parse_day(s).is_some() }
+
+pub fn shift_date(value: str, days: f64) -> str {
+    let d = parse_day(value) ?? return value.clone()
+    if !(std.f64.abs(days) < 1.0e8) { return value.clone() }
+    let r = std.time.add_days_checked(d, days.to_i64()) ?? return value.clone()
+    let y = r.year.to_i64()
+    if y >= 0 && y <= 9999 { return std.time.format_date(r) }
+    // `toISOString` schreibt solche Jahre mit Vorzeichen und sechs Stellen; davon zehn Zeichen.
+    let n = "${if y < 0 { 0 - y } else { y }}"
+    "${if y < 0 { "-" } else { "+" }}${std.text.repeat("0", 6 - std.num.min(n.len(), 6))}$n-${pad2(r.month.to_i64())}"
+}
+
+pub fn date_label(value: str) -> str {
+    let d = parse_day(value) ?? return value.clone()
+    let names = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"]
+    let months = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"]
+    // 1970-01-01 war ein Donnerstag.
+    let w = ((std.time.days_from_civil(d) % 7 + 11) % 7).to_u64()
+    "${names[w]}, ${d.day.to_i64()}. ${months[d.month.to_u64() - 1]} ${d.year.to_i64()}"
+}
+
+pub fn Lesson.meta(l: Lesson) -> str {
+    let parts: Vec<str> = []
+    if !l.rooms.is_empty() { parts.push("Raum ${l.rooms}") }
+    if !l.teachers.is_empty() { parts.push(l.teachers.clone()) }
+    if !l.classes.is_empty() { parts.push("Klasse ${l.classes}") }
+    if !l.group.is_empty() { parts.push(l.group.clone()) }
+    std.text.join(parts, " · ")
+}
+pub fn Lesson.time(l: Lesson) -> str { "${l.start}–${l.end}" }
+pub fn Lesson.duration(l: Lesson) -> str {
+    if l.from < 0.0 || l.to <= l.from { return "" }
+    "${federapp.value.number(l.to - l.from)} Min."
+}
+
+/// Laufende und naechste Stunde. `now` ohne Datum = Uhr unbekannt.
+pub fn moment(p: Plan, now: Clock) -> Moment {
+    let m = Moment {}
+    if !p.has_lessons { return m }
+    m.date = now.date.clone()
+    let minute = std.f64.floor(now.seconds / 60.0)
+    for i in p.order {
+        let l = p.lessons.get_view(i) ?? continue
+        if l.date != now.date || l.cancelled || l.from < 0.0 || l.to < 0.0 { continue }
+        if l.from <= minute && minute < l.to && m.current.is_none() {
+            m.current = .Some(i)
+            m.remaining = std.f64.max(0.0, (l.to * 60.0 - now.seconds) * 1000.0)
+            let total = std.f64.max(1.0, (l.to - l.from) * 60.0)
+            m.progress = std.f64.max(0.0, std.f64.min(1.0, (now.seconds - l.from * 60.0) / total))
+        }
+        if l.from > minute && m.next.is_none() { m.next = .Some(i) }
+    }
+    m
+}
+
+/// Nummern der Stunden, die eine Gong-Ansicht zeigt.
+pub fn shown_lessons(p: Plan, view: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !p.has_lessons || view == "klausur" { return out }
+    if view == "tag" {
+        for i in p.order { if p.lessons.get_view(i) is .Some(l) && l.date == p.from { out.push(i) } }
+        return out
+    }
+    for i in 0..p.lessons.len() {
+        let l = p.lessons[i]
+        let keep = match view {
+            "woche" => true,
+            "ausfall" => l.cancelled,
+            _ => l.date.is_empty() || l.date == NO_DATE || p.server_date.is_empty() || l.date == p.server_date,
+        }
+        if keep { out.push(i) }
+    }
+    out
+}
+
+pub fn read_lesson(v: std.json.Value) -> Lesson {
+    let start = text(v, "start")
+    let end = text(v, "end")
+    Lesson {
+        uid: match v.get_view("uid") { .Some(u) => .Some(federapp.value.string(u)), .None => .None },
+        date: match v.get_view("date") { .Some(d) => d.as_str() ?? NO_DATE, .None => NO_DATE },
+        from: federapp.value.num(v, "startMinute") ?? minutes_of(start),
+        to: federapp.value.num(v, "endMinute") ?? minutes_of(end),
+        start, end,
+        subject: text(v, "subject"), rooms: text(v, "rooms"), teachers: text(v, "teachers"),
+        classes: text(v, "classes"), group: text(v, "studentGroup"), note: text(v, "note"),
+        cancelled: federapp.value.on(v, "cancelled"), irregular: federapp.value.on(v, "irregular"),
+    }
+}
+/// `extra` traegt, was der Browser beisteuert: `order` und `stamp`.
+pub fn read_plan(v: std.json.Value, extra: std.json.Value) -> Plan {
+    let p = Plan {
+        from: federapp.value.text(v, "from"),
+        server_date: federapp.value.text(v, "serverDate"),
+        tz: federapp.value.text(v, "timeZone"),
+        stamp: federapp.value.text(extra, "stamp"),
+    }
+    if p.tz.is_empty() { p.tz = "Europe/Berlin" }
+    if v.get_view("lessons") is .Some(list) && list.is_array() {
+        p.has_lessons = true
+        for i in 0..list.len() { if list.at_view(i) is .Some(l) { p.lessons.push(read_lesson(l)) } }
+    }
+    if extra.get_view("order") is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(n) && n.as_u64() is .Some(k) { p.order.push(k) } }
+    }
+    p
+}
+
+priv fn read_config(v: std.json.Value) -> Config {
+    Config {
+        configured: on(v, "configured"),
+        enabled: on(v, "enabled"),
+        disabled: match v.get_view("enabled") { .Some(b) => b.as_bool() == .Some(false), .None => false },
+        lesson_timer: on(v, "lessonTimer"),
+        gong: on(v, "gongEnabled"),
+        design: text(v, "gongDesign"),
+        server: text(v, "server"), school: text(v, "school"), username: text(v, "username"),
+        unauthenticated: on(v, "unauthenticated"),
+    }
+}
+
+// ---- Zustand ----
+
+priv fn State.active(s: State) -> bool { match s.config { .Some(c) => c.configured && c.enabled, .None => false } }
+priv fn State.clock(s: State, tz: str) -> Clock {
+    for z in s.zones { if z.0 == tz { return z.1.clone() } }
+    Clock {}
+}
+priv fn State.server_date(s: State) -> str { match s.today.plan { .Some(p) => p.server_date.clone(), .None => "" } }
+
+priv fn State.adopt_clock(mut s: State, e: federapp.ui.Event) {
+    if e.num("now") is .Some(n) { s.now = n }
+    let d = e.text("today")
+    if !d.is_empty() { s.local_date = d }
+    let .Some(zones) = e.data.get_view("zones") else { return }
+    s.zones = []
+    for i in 0..zones.len() {
+        let z = zones.at_view(i) ?? continue
+        let sec = federapp.value.num(z, "seconds") ?? continue
+        s.zones.push((federapp.value.text(z, "tz"), Clock { date: federapp.value.text(z, "date"), seconds: sec }))
+    }
+}
+
+priv fn failure(e: federapp.ui.Event, fallback: str) -> str {
+    if e.num("status") == .Some(401.0) { return "Bitte zuerst bei Federwerk anmelden." }
+    let raw = e.text("error")
+    let low = std.text.ascii_lower_str(raw)
+    for w in ["failed to fetch", "networkerror", "load failed", "fetch failed"] { if low.contains(w) { return "Server nicht erreichbar." } }
+    if raw.is_empty() { fallback.clone() } else { raw }
+}
+/// `ok` steht in jeder gelungenen Antwort; `skip` = Schnittstelle fehlt.
+priv fn ok(e: federapp.ui.Event) -> bool { e.flag("ok") }
+
+priv fn job(run: str, move args: Vec<(str, str)>, reply: str) -> federapp.ui.Fx {
+    federapp.ui.Fx { run: run.clone(), args: federapp.value.object(args), reply: reply.clone() }
+}
+
+priv fn State.say(mut s: State, text: str, error: bool) {
+    s.message = text.clone()
+    s.message_error = error
+}
+
+priv fn State.load_config(mut s: State, silent: bool, mut fx: Vec<federapp.ui.Fx>) {
+    s.config_req += 1
+    fx.push(job("tt-config", [("req", "${s.config_req}"), ("silent", "$silent")], "config"))
+}
+/// Neue Anfrage; eine noch laufende verfaellt.
+priv fn Slot.start(mut l: Slot, silent: bool) -> u64 {
+    l.req += 1
+    l.loading = true
+    if !silent { l.error = "" }
+    l.req
+}
+priv fn Slot.reset(mut l: Slot) { l = Slot { req: l.req + 1 } }
+
+priv fn State.load_today(mut s: State, silent: bool, refresh: bool, mut fx: Vec<federapp.ui.Fx>) {
+    if !s.active() || s.today.loading { return }
+    let req = s.today.start(silent)
+    fx.push(job("tt-current", [("req", "$req"), ("refresh", "$refresh")], "today"))
+}
+priv fn State.load_day(mut s: State, silent: bool, refresh: bool, mut fx: Vec<federapp.ui.Fx>) {
+    if !s.active() || s.day.loading { return }
+    let req = s.day.start(silent)
+    fx.push(job("tt-current", [("req", "$req"), ("refresh", "$refresh"), ("date", federapp.value.quoted(s.view_date))], "day"))
+}
+
+priv fn State.apply_config(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    if !s.active() {
+        s.today.reset()
+        s.day.reset()
+        s.poll(false, mut fx)
+        return
+    }
+    s.poll(true, mut fx)
+    if s.today.plan.is_none() { s.load_today(true, false, mut fx) }
+    if s.open && s.day.plan.is_none() { s.load_day(true, false, mut fx) }
+}
+priv fn State.poll(mut s: State, on: bool, mut fx: Vec<federapp.ui.Fx>) {
+    if s.polling == on { return }
+    s.polling = on
+    fx.push(job("tt-poll", [("on", "$on")], ""))
+}
+/// Laedt nach, was aelter als `age` ist.
+priv fn State.refresh_old(mut s: State, age: f64, mut fx: Vec<federapp.ui.Fx>) {
+    if !s.active() { return }
+    if s.today.plan.is_none() || s.now - s.today.at > age { s.load_today(true, false, mut fx) }
+    if s.open && (s.day.plan.is_none() || s.now - s.day.at > age) { s.load_day(true, false, mut fx) }
+}
+
+priv fn State.on_config(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    if e.flag("skip") || e.num("req") != .Some(s.config_req.to_f64()) { return }
+    s.config_loaded = true
+    if ok(e) {
+        s.set_config(e, true)
+        s.say("", false)
+        s.fill_form(mut fx)
+        s.apply_config(mut fx)
+        return
+    }
+    if e.num("status") == .Some(401.0) {
+        s.config = .Some(Config { disabled: true, unauthenticated: true })
+        s.say("Bitte zuerst bei Federwerk anmelden, um den Stundenplan einzurichten.", true)
+        s.apply_config(mut fx)
+        return
+    }
+    if !e.flag("silent") { s.say(failure(e, "Einstellungen konnten nicht geladen werden."), true) }
+}
+/// Leere Antwort: Vorgabe (`fresh`) oder die bisherigen Einstellungen behalten.
+priv fn State.set_config(mut s: State, e: federapp.ui.Event, fresh: bool) {
+    s.config_loaded = true
+    if e.data.get_view("data") is .Some(v) && federapp.value.truthy(v) { s.config = .Some(read_config(v)); return }
+    if fresh { s.config = .Some(read_config(std.json.Value.parse(NO_CONFIG) ?? .Null)) }
+}
+priv fn State.fill_form(s: State, mut fx: Vec<federapp.ui.Fx>) {
+    let c = s.config.clone() ?? Config {}
+    fx.push(job("tt-fill", [("server", q(c.server)), ("school", q(c.school)), ("username", q(c.username)), ("configured", "${c.configured}")], ""))
+}
+
+/// Antwort auf `tt-current`; `day` = Tagesansicht, sonst die Karte.
+priv fn State.on_plan(mut s: State, e: federapp.ui.Event, day: bool, mut fx: Vec<federapp.ui.Fx>) {
+    let req = if day { s.day.req } else { s.today.req }
+    if e.num("req") != .Some(req.to_f64()) { return }
+    let usable = if day { s.open } else { s.active() }
+    let l = if day { std.mem.replace<Slot>(mut s.day, Slot {}) } else { std.mem.replace<Slot>(mut s.today, Slot {}) }
+    l.loading = false
+    let conflict = false
+    if ok(e) && usable {
+        l.plan = match e.data.get_view("data") { .Some(v) if federapp.value.truthy(v) => .Some(read_plan(v, e.data)), _ => .None }
+        l.error = ""
+        l.at = s.now
+        if day && s.view_date.is_empty() && l.plan is .Some(p) { s.view_date = if p.from.is_empty() { p.server_date.clone() } else { p.from.clone() } }
+    } else if !ok(e) && !e.flag("skip") {
+        conflict = e.num("status") == .Some(409.0)
+        if usable { l.error = failure(e, "Stundenplan konnte nicht geladen werden.") }
+    }
+    if day { s.day = l } else { s.today = l }
+    if conflict { s.load_config(true, mut fx) }
+}
+
+priv fn State.set_date(mut s: State, value: str, mut fx: Vec<federapp.ui.Fx>) {
+    if !is_valid_date(value) { return }
+    s.view_date = value.clone()
+    s.day.reset()
+    s.load_day(false, false, mut fx)
+}
+priv fn first(a: str, b: str) -> str { if a.is_empty() { b.clone() } else { a.clone() } }
+
+/// Prueft die Zugangsdaten; das Passwort selbst bleibt im Browser.
+priv fn State.credentials(mut s: State, e: federapp.ui.Event, run: str, busy: str, mut fx: Vec<federapp.ui.Fx>) {
+    if s.busy { return }
+    let configured = match s.config { .Some(c) => c.configured, .None => false }
+    let missing = if e.text("server").is_empty() { "Bitte WebUntis-Server angeben." }
+        else if e.text("school").is_empty() { "Bitte Schule (Login-Name) angeben." }
+        else if e.text("username").is_empty() { "Bitte Benutzername angeben." }
+        else if !e.flag("password") && !configured { "Bitte Passwort angeben." }
+        else { "" }
+    if !missing.is_empty() { s.say(missing, true); return }
+    s.busy = true
+    s.say(busy, false)
+    fx.push(job(run, [], run))
+}
+priv fn State.prefer(mut s: State, move patch: str, busy: str, done: str, mut fx: Vec<federapp.ui.Fx>) {
+    if s.busy { return }
+    s.busy = true
+    s.say(busy, false)
+    s.done_text = done.clone()
+    fx.push(job("tt-prefer", [("patch", patch)], "tt-prefer"))
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        s.adopt_clock(e)
+        match e.msg {
+            "init" => s.load_config(true, mut fx),
+            "config" => s.on_config(e, mut fx),
+            "today" => s.on_plan(e, false, mut fx),
+            "day" => s.on_plan(e, true, mut fx),
+            "tick" => {
+                if s.active() && s.today.plan is .Some(p) {
+                    let date = moment(p, s.clock(p.tz)).date
+                    if !p.from.is_empty() && !date.is_empty() && date != p.from && s.now - s.today.at > 5000.0 { s.load_today(true, false, mut fx) }
+                }
+            },
+            "poll" => s.refresh_old(POLL_MS - 5000.0, mut fx),
+            "visible" => s.refresh_old(POLL_MS, mut fx),
+            "open" => {
+                s.open = true
+                if s.view_date.is_empty() { s.view_date = first(s.server_date(), s.local_date) }
+                s.day.reset()
+                s.load_day(true, false, mut fx)
+                s.load_config(true, mut fx)
+            },
+            // Der Inhalt bleibt stehen, bis die Ansicht das naechste Mal aufgeht.
+            "close" => s.open = false,
+            "set-date" => s.set_date(e.text("value"), mut fx),
+            "shift-day" => {
+                let base = first(s.view_date, first(s.server_date(), s.local_date))
+                s.set_date(shift_date(base, e.num("days") ?? 0.0), mut fx)
+            },
+            "go-today" => {
+                let seen = match s.day.plan { .Some(p) => p.server_date.clone(), .None => "" }
+                s.set_date(first(s.server_date(), first(seen, s.local_date)), mut fx)
+            },
+            "refresh" => {
+                s.load_today(false, e.flag("force"), mut fx)
+                if s.open { s.load_day(false, e.flag("force"), mut fx) }
+            },
+            "retry" => {
+                s.load_today(false, true, mut fx)
+                if s.open { s.load_day(false, true, mut fx) }
+            },
+            "gong-view" => {
+                let v = e.text("view")
+                match v { "jetzt" | "tag" | "woche" | "countdown" | "ausfall" | "klausur" => s.view = v, _ => {} }
+            },
+            "open-settings" => {
+                s.open = false
+                let configured = match s.config { .Some(c) => c.configured, .None => false }
+                fx.push(job("tt-open-settings", [("focus", "${!configured}")], ""))
+            },
+            "settings-open" => { s.say("", false); s.load_config(false, mut fx) },
+            "save" => s.credentials(e, "tt-save", "Verbinde mit WebUntis und prüfe die Zugangsdaten …", mut fx),
+            "test" => s.credentials(e, "tt-test", "Teste Verbindung mit WebUntis …", mut fx),
+            "disconnect" => if !s.busy { fx.push(job("tt-confirm", [], "disconnect-answer")) },
+            "disconnect-answer" => if e.flag("yes") && !s.busy {
+                s.busy = true
+                s.say("Trenne WebUntis-Verbindung …", false)
+                fx.push(job("tt-disconnect", [], "tt-disconnect"))
+            },
+            "set-enabled" => {
+                let on = e.flag("on")
+                s.prefer("{\"enabled\":$on}", if on { "Aktiviere Stundenplan-Integration …" } else { "Deaktiviere Stundenplan-Integration …" },
+                    if on { "Stundenplan-Integration ist aktiv." } else { "Stundenplan-Integration ist deaktiviert. Es werden keine Stunden mehr von WebUntis geladen." }, mut fx)
+            },
+            "set-timer" => {
+                let on = e.flag("on")
+                s.prefer("{\"lessonTimer\":$on}", if on { "Aktiviere Stundentimer …" } else { "Deaktiviere Stundentimer …" },
+                    if on { "Timer aktiviert: Die Restzeit der laufenden Stunde wird angezeigt." } else { "Timer deaktiviert: Die Restzeit der laufenden Stunde wird nicht mehr angezeigt." }, mut fx)
+            },
+            "set-gong" => {
+                let on = e.flag("on")
+                s.prefer("{\"gongEnabled\":$on}", if on { "Aktiviere Gong-Ansichten …" } else { "Deaktiviere Gong-Ansichten …" },
+                    if on { "Gong-Ansichten sind aktiv." } else { "Gong-Ansichten sind deaktiviert." }, mut fx)
+            },
+            "set-design" => {
+                let v = e.text("value")
+                s.prefer("{\"gongDesign\":${federapp.value.quoted(v)}}", "Setze Gong-Design …", "Gong-Design gesetzt: $v.", mut fx)
+            },
+            "tt-save" | "tt-test" | "tt-disconnect" | "tt-prefer" => s.on_saved(e, mut fx),
+            _ => {},
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        s.push_widget(mut kids)
+        s.push_overlay(mut kids)
+        s.push_settings(mut kids)
+        federapp.dom.Elem { tag: "slots", kids }
+    }
+}
+
+/// Antwort auf einen Schreibvorgang der Einstellungen.
+priv fn State.on_saved(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    s.busy = false
+    if e.flag("skip") { s.say("", false); return }
+    if !ok(e) {
+        s.say(failure(e, match e.msg {
+            "tt-save" => "Speichern fehlgeschlagen.",
+            "tt-test" => "Verbindungstest fehlgeschlagen.",
+            "tt-disconnect" => "Trennen fehlgeschlagen.",
+            _ => "Umschalten fehlgeschlagen.",
+        }), true)
+        if e.msg == "tt-prefer" { s.apply_config(mut fx) }
+        return
+    }
+    match e.msg {
+        "tt-test" => s.say("Verbindung erfolgreich: WebUntis hat den Zugang akzeptiert.", false),
+        "tt-prefer" => {
+            s.set_config(e, false)
+            s.say(s.done_text.clone(), false)
+            s.apply_config(mut fx)
+        },
+        _ => {
+            let saved = e.msg == "tt-save"
+            s.set_config(e, !saved)
+            if saved { s.today.reset(); s.day.reset() }
+            s.say(if saved { "Gespeichert. Die Verbindung zu WebUntis wurde erfolgreich geprüft." } else { "Verbindung getrennt. Die gespeicherten Zugangsdaten wurden gelöscht." }, false)
+            s.fill_form(mut fx)
+            s.apply_config(mut fx)
+        },
+    }
+}
+
+// ---- Ansicht ----
+
+priv fn slot(selector: str, move attrs: Vec<(str, str)>, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el(selector, attrs, kids) }
+priv fn line(selector: str, s: str) -> federapp.dom.Node { slot(selector, [], [federapp.dom.text(s)]) }
+priv fn say(tag: str, class: str, s: str) -> federapp.dom.Node { federapp.dom.el(tag, [("class", class.clone())], [federapp.dom.text(s)]) }
+
+priv fn State.push_widget(s: State, mut out: Vec<federapp.dom.Node>) {
+    let kicker: str = "Stundenplan"
+    let title: str = "Keine Daten"
+    let meta: str = ""
+    let live = false
+    let left: str = "00:00"
+    let done: f64 = 0.0
+    match s.today.plan {
+        .None => {
+            if !s.today.error.is_empty() { title = "Nicht erreichbar"; meta = s.today.error.clone() }
+            else if s.today.loading { title = "Stundenplan wird geladen …" }
+        },
+        .Some(p) => {
+            let m = moment(p, s.clock(p.tz))
+            let is_today = p.from.is_empty() || m.date.is_empty() || p.from == m.date
+            let pick = if m.current.is_some() { m.current } else { m.next }
+            if is_today && pick is .Some(i) {
+                let l = p.lessons[i]
+                live = m.current.is_some()
+                kicker = if live { "Jetzt" } else { "Als Nächstes" }
+                title = first(l.subject, "Unterricht")
+                meta = with_meta(l)
+                left = format_remaining(m.remaining)
+                done = m.progress
+            } else {
+                kicker = if is_today { "Heute" } else { "Stundenplan" }
+                title = if is_today { "Keine weiteren Stunden" } else { "Stundenplan" }
+                meta = date_label(first(p.from, m.date))
+            }
+        },
+    }
+    let timer = live && match s.config { .Some(c) => c.lesson_timer, .None => false }
+    let active = s.active()
+    out.push(slot("#timetableTopbarBtn", [("hidden", "${!active}")], []))
+    out.push(slot("#timetableWidget", [("hidden", "${!active}")], []))
+    out.push(line("#timetableWidgetKicker", kicker))
+    out.push(line("#timetableWidgetTitle", title))
+    out.push(line("#timetableWidgetMeta", meta))
+    out.push(slot("#timetableWidgetTimer", [("hidden", "${!timer}")], []))
+    out.push(line("#timetableWidgetRemaining", left))
+    out.push(slot("#timetableWidgetProgress", [("style", "width:${std.f64.floor(done * 100.0 + 0.5).to_i64()}%")], []))
+}
+priv fn with_meta(l: Lesson) -> str {
+    let extra = l.meta()
+    if extra.is_empty() { l.time() } else { "${l.time()} · $extra" }
+}
+
+priv fn State.push_overlay(s: State, mut out: Vec<federapp.dom.Node>) {
+    let c = s.config.clone() ?? Config {}
+    out.push(slot("#timetableOverlay", [("class:active", "${s.open}")], []))
+    out.push(slot(".timetable-toolbar", [("hidden", "${!s.active()}")], []))
+    let date: Vec<(str, str)> = []
+    if !s.view_date.is_empty() { date.push(("value", s.view_date.clone())) }
+    out.push(slot("#timetableDate", date, []))
+    out.push(slot(".timetable-view-switch", [("hidden", "${s.active() && !c.gong}")], []))
+    for v in ["jetzt", "tag", "woche", "countdown", "ausfall", "klausur"] {
+        out.push(slot("[data-gong-view=\"$v\"]", [("class:picked", "${s.view == v}")], []))
+    }
+    let foot: str = ""
+    let class: str = if c.design.is_empty() { "timetable-body" } else { "timetable-body design-${c.design}" }
+    out.push(slot("#timetableBody", [("class", class)], s.body(c, mut foot)))
+    out.push(line("#timetableFoot", foot))
+}
+
+priv fn action(label: str, msg: str) -> federapp.dom.Node {
+    let b = federapp.dom.el("button", [("type", "button"), ("class", "mini-button")], [federapp.dom.text(label)]).on("click", msg)
+    federapp.dom.el("div", [("class", "settings-actions")], [b])
+}
+priv fn note(class: str, title: str, s: str, move after: Vec<federapp.dom.Node>) -> federapp.dom.Node {
+    let kids: Vec<federapp.dom.Node> = [federapp.dom.el("strong", [], [federapp.dom.text(title)]), federapp.dom.text(s)]
+    for n in move after { kids.push(n) }
+    federapp.dom.el("div", [("class", class.clone())], kids)
+}
+
+priv fn State.body(s: State, c: Config, mut foot: str) -> Vec<federapp.dom.Node> {
+    if !s.config_loaded || s.config.is_none() { return [say("div", "timetable-empty", "Stundenplan wird geladen …")] }
+    if c.unauthenticated {
+        return [note("timetable-message", "Anmeldung erforderlich", "Bitte melde dich zuerst bei Federwerk an, um den WebUntis-Stundenplan zu nutzen.", [action("Einstellungen öffnen", "open-settings")])]
+    }
+    if !c.configured {
+        return [
+            note("timetable-message", "WebUntis ist noch nicht eingerichtet", "Hinterlege in den Einstellungen Server, Schule und Zugang deines WebUntis-Kontos. Die Zugangsdaten werden verschlüsselt auf dem Server gespeichert.", []),
+            action("In den Einstellungen einrichten", "open-settings"),
+        ]
+    }
+    if !c.enabled {
+        return [note("timetable-message", "Stundenplan ist deaktiviert", "Die WebUntis-Integration ist in den Einstellungen ausgeschaltet. Dort kannst du sie jederzeit wieder aktivieren.", [action("Einstellungen öffnen", "open-settings")])]
+    }
+    let .Some(p) = s.day.plan else {
+        if s.day.error.is_empty() { return [say("div", "timetable-empty", "Stundenplan wird geladen …")] }
+        return [note("timetable-message is-error", "Stundenplan konnte nicht geladen werden", s.day.error, [action("Erneut versuchen", "retry")])]
+    }
+    foot = "${if s.day.loading { "Aktualisiere …" } else { "Stand: ${p.stamp}" }} · Quelle: WebUntis"
+
+    let m = moment(p, s.clock(p.tz))
+    let today = first(s.server_date(), p.server_date)
+    let date = first(p.from, first(s.view_date, m.date))
+    let is_today = !today.is_empty() && date == today
+    let lessons = shown_lessons(p, s.view)
+    let left = format_remaining(m.remaining)
+    let pick = if m.current.is_some() { m.current } else { m.next }
+    let summary: Vec<federapp.dom.Node> = []
+    if is_today && pick is .Some(i) {
+        let l = p.lessons[i]
+        let live = m.current.is_some()
+        summary.push(say("span", "timetable-summary-kicker", if live { "Jetzt" } else { "Als Nächstes" }))
+        summary.push(say("strong", "timetable-summary-title", first(l.subject, "Unterricht")))
+        summary.push(say("span", "timetable-summary-meta", with_meta(l)))
+        if live {
+            summary.push(federapp.dom.el("div", [("class", "timetable-summary-timer"), ("hidden", "${!c.lesson_timer}")], [
+                federapp.dom.el("span", [], [federapp.dom.text("Stunde endet in")]),
+                federapp.dom.el("strong", [("data-tt-remaining", "")], [federapp.dom.text(left)]),
+            ]))
+        }
+    } else {
+        let n = lessons.len()
+        summary.push(say("span", "timetable-summary-kicker", date_label(date)))
+        summary.push(say("strong", "timetable-summary-title", if is_today { "Keine weiteren Stunden" } else { "Tagesplan" }))
+        summary.push(say("span", "timetable-summary-meta", if n == 0 { "Keine Stunden eingetragen" } else if n == 1 { "1 Stunde" } else { "$n Stunden" }))
+    }
+    let head = federapp.dom.el("div", [("class", "timetable-summary")], summary)
+    if lessons.is_empty() { return [head, say("div", "timetable-empty", "Keine Stunden an diesem Tag.")] }
+    let current: Option<Option<str>> = if is_today && m.current is .Some(i) { .Some(p.lessons[i].uid.clone()) } else { .None }
+    let cards: Vec<federapp.dom.Node> = []
+    for i in lessons {
+        let l = p.lessons[i]
+        let now = current is .Some(u) && u == l.uid
+        cards.push(card(l, now, if now && c.lesson_timer { left } else { "" }).key(l.uid.clone() ?? ""))
+    }
+    [head, federapp.dom.el("div", [("class", "timetable-list")], cards)]
+}
+
+/// `left` = Restzeit, leer = nicht zeigen.
+priv fn card(l: Lesson, now: bool, left: str) -> federapp.dom.Node {
+    let time: Vec<federapp.dom.Node> = [federapp.dom.text(l.time())]
+    let long = l.duration()
+    if !long.is_empty() { time.push(say("span", "timetable-lesson-duration", long)) }
+    let main: Vec<federapp.dom.Node> = [say("div", "timetable-lesson-subject", first(l.subject, "Unterricht"))]
+    let meta = l.meta()
+    if !meta.is_empty() { main.push(say("div", "timetable-lesson-meta", meta)) }
+    if !l.note.is_empty() { main.push(say("div", "timetable-lesson-note", l.note)) }
+    let side: Vec<federapp.dom.Node> = []
+    if now { side.push(say("span", "timetable-badge timetable-badge--live", "Jetzt")) }
+    if !left.is_empty() { side.push(federapp.dom.el("span", [("class", "timetable-lesson-remaining"), ("data-tt-remaining", "")], [federapp.dom.text(left)])) }
+    if l.cancelled { side.push(say("span", "timetable-badge timetable-badge--cancel", "Entfällt")) }
+    else if l.irregular { side.push(say("span", "timetable-badge", "Unregelmäßig")) }
+    else if !now { side.push(say("span", "timetable-badge", "Stunde")) }
+    federapp.dom.el("article", [("class", "timetable-lesson${if now { " is-current" } else { "" }}${if l.cancelled { " is-cancelled" } else { "" }}")], [
+        federapp.dom.el("div", [("class", "timetable-lesson-time")], time),
+        federapp.dom.el("div", [("class", "timetable-lesson-main")], main),
+        federapp.dom.el("div", [("class", "timetable-lesson-side")], side),
+    ])
+}
+
+priv fn State.status(s: State) -> str {
+    if !s.message.is_empty() { return s.message.clone() }
+    let .Some(c) = s.config else { return "Wird geladen …" }
+    if !s.config_loaded { return "Wird geladen …" }
+    if c.unauthenticated { return "Bitte zuerst bei Federwerk anmelden, um den Stundenplan einzurichten." }
+    if !c.configured {
+        return if c.disabled { "Noch nicht mit WebUntis verbunden · Integration ist deaktiviert." } else { "Noch nicht mit WebUntis verbunden. Server, Schule und Zugang eintragen." }
+    }
+    let out = "Verbunden mit ${first(c.server, "WebUntis")} · ${c.school} · ${c.username}"
+    if c.disabled { out.push(" · Integration ist deaktiviert.") }
+    if c.lesson_timer { out.push(" · Timer für die Restzeit der laufenden Stunde aktiv") }
+    out
+}
+
+priv fn State.push_settings(s: State, mut out: Vec<federapp.dom.Node>) {
+    let c = s.config.clone() ?? Config {}
+    let off = "${s.busy || !s.config_loaded || s.config.is_none() || c.unauthenticated}"
+    out.push(slot("#timetableSettingsStatus", [("class:is-error", "${s.message_error}")], [federapp.dom.text(s.status())]))
+    out.push(slot("#timetableEnabled", [("checked", "${c.enabled}"), ("disabled", off.clone())], []))
+    out.push(slot("#timetableLessonTimer", [("checked", "${c.lesson_timer}"), ("disabled", off.clone())], []))
+    out.push(slot("#gongEnabled", [("checked", "${c.gong}"), ("disabled", off.clone())], []))
+    out.push(slot("#gongDesign", [("value", first(c.design, "auto")), ("disabled", off.clone())], []))
+    out.push(slot("#timetableTestBtn", [("disabled", off.clone())], []))
+    out.push(slot("#timetableSaveBtn", [("disabled", off.clone())], []))
+    out.push(slot("#timetableDisconnectBtn", [("hidden", "${!c.configured}"), ("disabled", off.clone())], []))
+}
+
+/// Reine Helfer fuer die Huelle: `{"fn":…, …}` -> JSON.
+pub fn pure(v: std.json.Value) -> Option<str> {
+    let s = match v.get_view("s") { .Some(x) => x.as_str() ?? "", .None => "" }
+    let n = federapp.value.num(v, "n") ?? 0.0
+    let data = v.get("data") ?? std.json.Value.Null
+    match federapp.value.text(v, "fn") {
+        "remaining" => .Some(q(format_remaining(n))),
+        "valid" => .Some("${is_valid_date(s)}"),
+        "shift" => .Some(q(shift_date(s, n))),
+        "label" => .Some(q(date_label(s))),
+        "lesson" => { let l = read_lesson(data); .Some("[${q(l.meta())},${q(l.time())},${q(l.duration())}]") },
+        "shown" => .Some(std.json.encode(shown_lessons(read_plan(data, v), s))),
+        "moment" => {
+            let m = moment(read_plan(data, v), Clock { date: s, seconds: n })
+            .Some("[${at(m.current)},${at(m.next)},${federapp.value.number(m.remaining)},${std.text.show<f64>(m.progress)}]")
+        },
+        _ => .None,
+    }
+}
+priv fn at(i: Option<u64>) -> str { match i { .Some(k) => "$k", .None => "-1" } }
+
+test "Zeiten und Tage" {
+    assert format_remaining(3661000.0) == "01:01:01" && format_remaining(-5.0) == "00:00:00" && format_remaining(1.0) == "00:00:01"
+    assert minutes_of(" 8:05 ") == 485.0 && minutes_of("24:00") == -1.0 && minutes_of("8:5") == -1.0 && minutes_of("ä:00") == -1.0
+    assert shift_date("2026-01-31", 1.0) == "2026-02-01" && shift_date("2026-02-30", 1.0) == "2026-02-30"
+    assert date_label("2026-01-05") == "Montag, 5. Januar 2026" && date_label("x") == "x"
+}

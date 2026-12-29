@@ -1,0 +1,207 @@
+/// Auswahldialoge: IServ-Datei ins Dokument (`doc`), Seite anhaengen (`attach`), PDF-Seite waehlen (`pdf`).
+namespace federapp.iserv_picker
+
+const DISABLED: str = "Dokumentfunktionen sind in den Einstellungen deaktiviert."
+const NO_CURSOR: str = "Öffne zuerst ein Textdokument und setze den Cursor in den Text."
+
+pub struct State {
+    mode: str = "",
+    area: str = "folders",
+    /// Schluessel und Name der Dateiablage.
+    root: str = "Files",
+    root_name: str = "Meine Dateien",
+    status: str = "",
+    /// Offener Ordner (leer = Wurzel) und die darueber: ID, Name.
+    folder: str = "",
+    folder_name: str = "",
+    trail: Vec<(str, str)> = [],
+    rows: Vec<std.json.Value> = [],
+    loaded: bool = false,
+    req: u64 = 0,
+    // Seitenwahl
+    pdf_name: str = "",
+    pages: u64 = 0,
+    page: str = "1",
+    busy: bool = false,
+    ready: bool = false,
+}
+
+priv fn s_(s: str) -> std.json.Value { federapp.ui.str_of(s) }
+priv fn job(run: str, move args: Vec<(str, std.json.Value)>, reply: str) -> federapp.ui.Fx { federapp.ui.fx(run, federapp.ui.obj(args), reply) }
+priv fn State.req_arg(s: State) -> (str, std.json.Value) { ("req", federapp.ui.num_of(s.req.to_f64())) }
+priv fn mini(label: str, msg: str) -> federapp.dom.Node { federapp.iserv_view.mini(label, msg) }
+
+priv fn State.load(mut s: State, id: str, name: str, mut fx: Vec<federapp.ui.Fx>) {
+    s.req += 1
+    s.folder = id.clone()
+    s.folder_name = name.clone()
+    s.status = "Lade Dateien …"
+    s.rows = []
+    s.loaded = false
+    if s.pages > 0 { s.pages = 0; fx.push(job("iserv-picker-pdf-close", [], "")) }
+    fx.push(job("iserv-picker-list", [s.req_arg(), ("area", s_(s.area)), ("opts", federapp.ui.obj([("folder", s_(if id.is_empty() { federapp.value.to_base64(s.root) } else { id.clone() }))]))], "listed"))
+}
+priv fn State.fresh(s: State, e: federapp.ui.Event) -> bool { e.num("req") == .Some(s.req.to_f64()) }
+
+priv fn State.draw(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    s.busy = true
+    s.ready = false
+    s.status = "Rendere Seite …"
+    let n = federapp.iserv.number(s_(s.page))
+    let page = std.f64.max(1.0, std.f64.min(s.pages.to_f64(), if n != n || n == 0.0 { 1.0 } else { n }))
+    fx.push(job("iserv-picker-page", [s.req_arg(), ("page", federapp.ui.num_of(page))], "page-drawn"))
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "" => {
+                s.mode = e.text("mode")
+                if s.mode == "attach" { s.status = "Wähle die aktuelle Federwerk-Seite oder eine Seite aus einer IServ-PDF-Datei."; return }
+                if e.text("area") == "wolke" { s.area = "wolke"; s.root = "Wolke"; s.root_name = "Wolke" }
+                s.load("", s.root_name.clone(), mut fx)
+            },
+            "close" => fx.push(job("iserv-picker-close", [], "")),
+            "current-page" => fx.push(job("iserv-attach-current", [], "note")),
+            "from-pdf" => fx.push(job("iserv-picker", [("mode", s_("pdf"))], "")),
+            // Nur Fehler kommen zurueck; Erfolg schliesst den Dialog.
+            "note" => if !e.text("error").is_empty() { s.status = e.text("error") },
+            "listed" => {
+                if !s.fresh(e) { return }
+                if !e.flag("ok") { s.status = e.text("error"); return }
+                s.rows = federapp.value.items(federapp.value.at(e.data, "content.data") ?? .Null)
+                s.loaded = true
+                s.status = if s.mode == "pdf" { if s.rows.is_empty() { "Dieser Ordner ist leer." } else { "Ordner öffnen oder eine PDF-Datei auswählen." } }
+                    else if s.rows.is_empty() { "Ordner ist leer." } else { "Datei auswählen." }
+            },
+            "up" => { let up = s.trail.pop() ?? ("", s.root_name.clone()); s.load(up.0, up.1, mut fx) },
+            "home" => { s.trail = []; s.load("", s.root_name.clone(), mut fx) },
+            "prepared" => {
+                if !s.fresh(e) { return }
+                if !e.flag("ok") { s.status = e.text("error"); return }
+                if !e.flag("enabled") { s.status = DISABLED; return }
+                fx.push(job("iserv-insert", [("name", s_(e.text("name")))], "inserted"))
+            },
+            "inserted" => if !e.flag("done") { s.status = if e.flag("disabled") { DISABLED } else { NO_CURSOR } },
+            "pdf-loaded" => {
+                if !s.fresh(e) { return }
+                if !e.flag("ok") { s.status = e.text("error"); return }
+                s.pdf_name = e.text("name")
+                s.pages = (e.num("pages") ?? 0.0).to_u64()
+                s.page = "1"
+                s.draw(mut fx)
+            },
+            "page-typed" => { s.page = e.text("value"); s.ready = false },
+            "page-set" => { s.page = e.text("value"); s.draw(mut fx) },
+            "page-drawn" => {
+                if !s.fresh(e) { return }
+                s.busy = false
+                if !e.flag("ok") { s.status = "PDF-Seite konnte nicht gerendert werden: ${e.text("error")}"; return }
+                s.page = federapp.value.number(e.num("page") ?? 1.0)
+                s.ready = true
+                s.status = "Seite ${s.page} von ${s.pages}"
+            },
+            "attach" => fx.push(job("iserv-attach-canvas", [("filename", s_(federapp.iserv.page_filename(s.pdf_name, s.page)))], "note")),
+            _ => s.on_item(e, mut fx),
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        let title = match s.mode { "doc" => "IServ-Datei in Dokument einfügen", "pdf" => "IServ-PDF-Seite auswählen", _ => "Dokumentseite anhängen" }
+        let kids: Vec<federapp.dom.Node> = [federapp.dom.say("h2", "", title)]
+        let status = federapp.dom.say("p", "", s.status)
+        if s.mode == "attach" {
+            kids.push(status)
+            kids.push(mini("Aktuelle Federwerk-Seite", "current-page"))
+            kids.push(mini("Seite aus IServ-PDF wählen", "from-pdf"))
+            kids.push(mini("Schließen", "close"))
+        } else {
+            let tabs: Vec<federapp.dom.Node> = []
+            for r in federapp.iserv.roots() { tabs.push(mini(r.0, "root:${r.2}").attr("aria-pressed", "${r.2 == s.root}")) }
+            kids.push(mini("Schließen", "close"))
+            kids.push(federapp.iserv_view.n("div", "settings-actions", tabs))
+            kids.push(status)
+            if s.mode == "pdf" { kids.push(federapp.iserv_view.n("div", "iserv-pdf-folder-nav", s.nav())) }
+            kids.push(federapp.dom.el("div", [], if s.mode == "pdf" { s.pdf_rows() } else { s.doc_rows() }))
+            if s.mode == "pdf" { kids.push(s.pdf_page()) }
+        }
+        federapp.dom.Elem { tag: "dialog", attrs: [("class", if s.mode == "pdf" { "iserv-picker iserv-pdf-picker" } else { "iserv-picker" })], kids: [federapp.dom.el("section", [], kids)] }
+    }
+}
+
+priv fn State.nav(s: State) -> Vec<federapp.dom.Node> {
+    let out: Vec<federapp.dom.Node> = []
+    if !s.folder.is_empty() { out.push(mini("← Zurück", "up").key("up")) }
+    out.push(mini(s.root_name, "home").key("home"))
+    for t in s.trail { out.push(federapp.dom.say("span", "", " › ${t.1}")) }
+    if !s.folder.is_empty() { out.push(federapp.dom.say("span", "", " › ${s.folder_name}")) }
+    out
+}
+priv fn State.doc_rows(s: State) -> Vec<federapp.dom.Node> {
+    let out: Vec<federapp.dom.Node> = []
+    if !s.loaded { return out }
+    if !s.folder.is_empty() { out.push(federapp.dom.say("button", "mini-button", "← Zurück").on("click", "up")) }
+    let i: u64 = 0
+    for x in s.rows {
+        let name = federapp.iserv.name_of(x, "IServ-Datei")
+        let folder = federapp.iserv.is_folder(x)
+        let fits = folder || match federapp.iserv.ext_of(name) { "pdf" | "docx" | "txt" | "md" | "csv" => true, _ => false }
+        out.push(mini("${if folder { "📁 " } else { "📄 " }}$name${if fits { "" } else { " · nicht unterstützt" }}", "item:$i").attr("disabled", "${!fits}").attr("title", if fits { "" } else { "Einfügen unterstützt PDF, DOCX, TXT und CSV" }).key("item$i"))
+        if !folder { out.push(mini("Link einfügen", "link:$i").key("link$i")) }
+        i += 1
+    }
+    out
+}
+priv fn State.pdf_rows(s: State) -> Vec<federapp.dom.Node> {
+    let out: Vec<federapp.dom.Node> = []
+    let i: u64 = 0
+    for x in s.rows {
+        let name = federapp.iserv.name_of(x, "IServ-Datei")
+        if federapp.iserv.is_folder(x) { out.push(mini("📁 $name", "item:$i")) }
+        else if federapp.iserv.has_ext(name, "pdf") { out.push(mini("📄 $name", "item:$i")) }
+        i += 1
+    }
+    out
+}
+priv fn State.pdf_page(s: State) -> federapp.dom.Node {
+    if s.pages == 0 { return federapp.dom.el("div", [], []) }
+    let input = federapp.dom.el("input", [("type", "number"), ("min", "1"), ("max", "${s.pages}"), ("value", s.page.clone()), ("aria-label", "PDF-Seitennummer"), ("disabled", "${s.busy}")], []).on("input", "page-typed").on("change", "page-set")
+    federapp.iserv_view.n("div", "iserv-pdf-page-preview", [
+        federapp.iserv_view.n("div", "iserv-pdf-page-controls", [
+            federapp.dom.el("label", [], [federapp.dom.text("Seite "), input]),
+            federapp.dom.text(" / ${s.pages} "),
+            mini("Diese Seite anhängen", "attach").attr("disabled", "${!s.ready}"),
+        ]),
+        federapp.dom.el("canvas", [], []),
+    ])
+}
+
+priv fn State.on_item(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    if federapp.iserv_ui.after(e.msg, "root:") is .Some(key) {
+        for r in federapp.iserv.roots() { if r.2 == key { s.area = r.1.clone(); s.root = key.clone(); s.root_name = r.0.clone() } }
+        s.trail = []
+        s.load("", s.root_name.clone(), mut fx)
+        return
+    }
+    let link = e.msg.starts_with("link:")
+    let i = federapp.iserv_ui.index(federapp.iserv_ui.after(e.msg, if link { "link:" } else { "item:" }) ?? return)
+    let x = s.rows.get_view(i).cloned() ?? return
+    let name = federapp.iserv.name_of(x, "IServ-Datei")
+    if federapp.iserv.is_folder(x) {
+        // Die Wurzel gehoert im Dokument-Dialog zur Spur, im PDF-Dialog nicht.
+        if !s.folder.is_empty() || s.mode == "doc" { s.trail.push((s.folder.clone(), s.folder_name.clone())) }
+        s.load(federapp.value.text(x, "id"), name, mut fx)
+        return
+    }
+    let path = federapp.iserv.file_path(x, name)
+    if link { fx.push(job("iserv-insert-link", [("name", s_(name)), ("url", s_("/api/iserv/content?path=${federapp.value.uri(path)}"))], "inserted")); return }
+    if s.mode == "pdf" {
+        s.req += 1
+        s.pages = 0
+        s.status = "Lade PDF-Vorschau …"
+        fx.push(job("iserv-picker-pdf", [s.req_arg(), ("path", s_(path)), ("name", s_(name))], "pdf-loaded"))
+        return
+    }
+    s.status = "Lade und bereite Dokumentinhalt vor …"
+    fx.push(job("iserv-prepare", [s.req_arg(), ("path", s_(path)), ("name", s_(name)), ("ext", s_(federapp.iserv.ext_of(name)))], "prepared"))
+}

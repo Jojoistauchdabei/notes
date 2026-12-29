@@ -40,21 +40,6 @@ pub fn dispatch(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
         440 => { federapp.order.reorder(input, mut out); true },
         441 => { federapp.order.before(input, mut out); true },
         442 => federapp.order.apply(input, mut out),
-        450 => say(mut out, federapp.timetable.remaining(first(input))),
-        451 => { federapp.timetable.state(input, mut out); true },
-        452 => say(mut out, federapp.timetable.shift(tail(input, 1), first(input))),
-        453 => say(mut out, federapp.timetable.label(tail(input, 0))),
-        454 => { federapp.wire.put_flag(mut out, federapp.timetable.valid(tail(input, 0))); true },
-        455 => { federapp.wire.put(mut out, federapp.timetable.minutes(tail(input, 0))); true },
-        456 => {
-            let l = try { std.json.decode<federapp.timetable.Lesson>(tail(input, 0))? } catch { std.json.Bad { .. } => return false }
-            say(mut out, federapp.timetable.meta(l))
-        },
-        457 => {
-            let all = try { std.json.decode<Vec<federapp.timetable.Lesson>>(tail(input, 0))? } catch { std.json.Bad { .. } => return false }
-            for l in all { out.push_str(federapp.timetable.card(l)) }
-            true
-        },
         460 => { federapp.wire.put(mut out, federapp.learn.level(first(input))); true },
         461 => say(mut out, federapp.learn.title(first(input))),
         462 => { federapp.learn.progress(first(input), mut out); true },

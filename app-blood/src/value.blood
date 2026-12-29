@@ -1,0 +1,167 @@
+/// Fremdes JSON mit den Regeln von JavaScript lesen: `x || ''`, `!!x`, `String(x)`.
+namespace federapp.value
+
+pub fn truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool(b) => b,
+        .Number(_) => { let n = v.as_f64() ?? 0.0; n != 0.0 && n == n },
+        .Str(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+/// `String(v)`; `undefined` gibt es in JSON nicht, `null` wird "null".
+pub fn string(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool(b) => if b { "true" } else { "false" },
+        .Number(_) => number(v.as_f64() ?? 0.0),
+        .Str(s) => s.clone(),
+        .Object { .. } => "[object Object]",
+        .List { .. } => {
+            let out: str = ""
+            for i in 0..v.len() {
+                if i > 0 { out.push(",") }
+                if v.at_view(i) is .Some(x) && !x.is_null() { out.push(string(x)) }
+            }
+            out
+        },
+    }
+}
+pub fn number(x: f64) -> str {
+    if std.f64.is_finite(x) && std.f64.floor(x) == x && std.f64.abs(x) < 9007199254740992.0 { return "${x.to_i64()}" }
+    std.text.show<f64>(x)
+}
+
+/// `String(v[key] || '')`.
+pub fn text(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => if truthy(x) { string(x) } else { "" }, .None => "" }
+}
+/// `!!v[key]`.
+pub fn on(v: std.json.Value, key: str) -> bool { match v.get_view(key) { .Some(x) => truthy(x), .None => false } }
+/// Nur echte Zahlen, wie `Number.isFinite(v[key])`.
+pub fn num(v: std.json.Value, key: str) -> Option<f64> { match v.get_view(key) { .Some(x) => x.as_f64(), .None => .None } }
+
+/// JSON-Objekt fuer Auftragsargumente; Werte sind fertiges JSON.
+pub fn object(fields: Vec<(str, str)>) -> std.json.Value {
+    let out: str = "{"
+    for i in 0..fields.len() {
+        if i > 0 { out.push(",") }
+        out.push("${std.json.encode(fields[i].0)}:${fields[i].1}")
+    }
+    out.push("}")
+    std.json.Value.parse(out) ?? .Null
+}
+pub fn quoted(s: str) -> str { std.json.encode(s) }
+
+/// Wert unter `a.b`; fehlt eine Stufe, `.None`.
+pub fn at(v: std.json.Value, path: str) -> Option<std.json.Value> {
+    let dot = path.find(".") ?? return v.get_view(path).cloned()
+    let .Some(x) = v.get_view(path[0..dot]) else { return .None }
+    at(x, path[dot + 1..])
+}
+/// Erster wahre Wert als Text: `String(v.a || v.b || fallback)`.
+pub fn first(v: std.json.Value, paths: Vec<str>, fallback: str) -> str {
+    for p in paths { if at(v, p) is .Some(x) && truthy(x) { return string(x) } }
+    fallback.clone()
+}
+/// Erste Liste unter den genannten Schluesseln, deren Wert wahr ist, sonst `v` selbst.
+pub fn list(v: std.json.Value, keys: Vec<str>) -> Vec<std.json.Value> {
+    for k in keys { if v.get_view(k) is .Some(x) && truthy(x) { return items(x) } }
+    items(v)
+}
+/// Elemente einer Liste; alles andere ist leer.
+pub fn items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if !v.is_array() { return out }
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+/// `Object.entries(v)`.
+pub fn entries(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    match v {
+        .Object { keys, values } => for i in 0..keys.len() { out.push((keys[i].clone(), values[i].clone())) },
+        _ => {},
+    }
+    out
+}
+
+/// `indexOf` ohne Fehlerweg.
+pub fn index_of(s: str, needle: str) -> Option<u64> {
+    let i = s.find(needle) ?? return .None
+    .Some(i)
+}
+
+/// `encodeURIComponent`.
+pub fn uri(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let plain = std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')'
+        if plain { out.push(s[i..i + 1]) } else { out.push("%${hex(c >> 4)}${hex(c & 15)}") }
+    }
+    out
+}
+priv fn hex(n: u8) -> str { "0123456789ABCDEF"[n.to_u64()..n.to_u64() + 1].clone() }
+
+/// `atob`: Leerraum egal, Auffuellzeichen freiwillig, sonst streng.
+pub fn from_base64(s: str) -> Option<Vec<u8>> {
+    let clean: Vec<u8> = []
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != 12 { clean.push(c) }
+    }
+    let n = clean.len()
+    if n % 4 == 0 {
+        if n > 0 && clean[n - 1] == '=' { n -= 1 }
+        if n > 0 && n + 1 == clean.len() && clean[n - 1] == '=' { n -= 1 }
+    }
+    if n % 4 == 1 { return .None }
+    let out: Vec<u8> = []
+    let bits: u32 = 0
+    let have: u32 = 0
+    for i in 0..n {
+        let c = clean[i]
+        let v: u8 = if c >= 'A' && c <= 'Z' { c - 'A' } else if c >= 'a' && c <= 'z' { c - 'a' + 26 } else if c >= '0' && c <= '9' { c - '0' + 52 }
+            else if c == '+' { 62 } else if c == '/' { 63 } else { return .None }
+        bits = (bits << 6) | v.to_u32()
+        have += 6
+        if have >= 8 {
+            have -= 8
+            out.push((bits >> have).to_u8())
+            bits = bits & ((1u32 << have) - 1)
+        }
+    }
+    .Some(out)
+}
+pub fn to_base64(s: str) -> str {
+    let abc: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let left = s.len() - i
+        let a = s.byte(i).to_u64()
+        let b: u64 = if left > 1 { s.byte(i + 1).to_u64() } else { 0 }
+        let c: u64 = if left > 2 { s.byte(i + 2).to_u64() } else { 0 }
+        let n = a * 65536 + b * 256 + c
+        for k in 0..4 {
+            if k > left { out.push("="); continue }
+            let at = (n >> (18 - 6 * k)) & 63
+            out.push(abc[at..at + 1])
+        }
+        i += 3
+    }
+    out
+}
+
+test "JS-Wahrheit und String()" {
+    let v = std.json.Value.parse(r#"{"a":0,"b":"","c":["x",null,2.5],"d":7,"e":{}}"#)?
+    assert text(v, "a") == "" && text(v, "b") == "" && text(v, "c") == "x,,2.5" && text(v, "d") == "7"
+    assert !on(v, "a") && on(v, "e") && !on(v, "z")
+}
+test "Base64 und URI" {
+    assert to_base64("Files") == "RmlsZXM=" && to_base64("Wolke1") == "V29sa2Ux" && to_base64("") == ""
+    assert (std.text.from_utf8(from_base64("R3LDvMOfZQ") ?? []) ?? "") == "Grüße" && from_base64("a").is_none() && from_base64("ab=c").is_none() && from_base64("a===").is_none()
+    assert uri("a b/ä'😀") == "a%20b%2F%C3%A4'%F0%9F%98%80"
+}

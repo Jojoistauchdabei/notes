@@ -1,0 +1,291 @@
+/// Lernmissionen: Fach, Thema, Material, Quiz und Ergebnis wie `js/learn.js`.
+///
+/// Inhalte, Zufall und Speichern kommen aus der Huelle; hier liegen Ablauf, Wertung und Ansicht.
+namespace federapp.learn_ui
+
+const BONUS_ALL_STEPS: u64 = 20
+
+/// Punktestand, fertig formatiert von der Huelle.
+struct Stats { xp: str = "0", level: str = "1", title: str = "", streak: str = "0" }
+
+pub struct State {
+    subjects: Vec<std.json.Value> = [],
+    stats: Stats = Stats {},
+    open: bool = false,
+    /// `subjects`, `topics`, `resources`, `mission` oder `result`.
+    phase: str = "subjects",
+    subject: str = "",
+    topic: str = "",
+    resources: Vec<std.json.Value> = [],
+    title: str = "",
+    steps: Vec<std.json.Value> = [],
+    step: u64 = 0,
+    // Aktuelle Aufgabe
+    answered: bool = false,
+    picked: Option<u64> = .None,
+    selected: Option<u64> = .None,
+    matched: Vec<u64> = [],
+    // Wertung
+    xp: u64 = 0,
+    correct: u64 = 0,
+    count: u64 = 0,
+}
+
+priv fn txt(v: std.json.Value, key: str) -> str { federapp.value.text(v, key) }
+priv fn list(v: std.json.Value, path: str) -> Vec<std.json.Value> { federapp.value.items(federapp.value.at(v, path) ?? .Null) }
+priv fn job(run: str, move args: Vec<(str, std.json.Value)>, reply: str) -> federapp.ui.Fx { federapp.ui.fx(run, federapp.ui.obj(args), reply) }
+priv fn n(tag: str, class: str, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.iserv_view.n(tag, class, kids) }
+priv fn t(tag: str, class: str, s: str) -> federapp.dom.Node { federapp.dom.say(tag, class, s) }
+priv fn mini(label: str, msg: str) -> federapp.dom.Node { federapp.dom.button("mini-button", label, msg) }
+
+/// Punkte einer Aufgabe: Auswahl 10, Zuordnung 5 je Paar.
+pub fn step_xp(kind: str, pairs: u64, correct: bool) -> u64 { if !correct { 0 } else if kind == "match" { pairs * 5 } else { 10 } }
+
+priv fn State.task(s: State) -> std.json.Value { s.steps.get_cloned(s.step) ?? .Null }
+priv fn State.read_stats(mut s: State, e: federapp.ui.Event) {
+    let v = e.data.get("stats") ?? std.json.Value.Null
+    s.stats = Stats { xp: federapp.value.string(v.get("xp") ?? .Null), level: txt(v, "level"), title: txt(v, "title"), streak: federapp.value.string(v.get("streak") ?? .Null) }
+}
+priv fn State.fresh_task(mut s: State) {
+    s.answered = false
+    s.picked = .None
+    s.selected = .None
+    s.matched = []
+}
+priv fn State.score(mut s: State, correct: bool) {
+    let q = s.task()
+    s.xp += step_xp(txt(q, "type"), list(q, "question.pairs").len(), correct)
+    if correct { s.correct += 1 }
+    s.count += 1
+    s.answered = true
+}
+priv fn State.leave(mut s: State) {
+    s.phase = "subjects"
+    s.steps = []
+    s.step = 0
+    s.fresh_task()
+}
+priv fn index(e: federapp.ui.Event) -> Option<u64> {
+    let x = e.num("index") ?? return .None
+    if x >= 0.0 { .Some(x.to_u64()) } else { .None }
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "" => { s.subjects = list(e.data, "subjects"); s.read_stats(e) },
+            "open" => { s.leave(); s.open = true },
+            "close" => { s.leave(); s.open = false },
+            "back" => match s.phase { "topics" => s.phase = "subjects", "resources" => s.phase = "topics", _ => {} },
+            "subject" => { s.subject = e.text("id"); s.phase = "topics" },
+            "topic" => { s.topic = e.text("id"); fx.push(job("learn-resources", [("id", federapp.ui.str_of(s.topic))], "resources")) },
+            "resources" => { s.resources = list(e.data, "resources"); s.phase = "resources" },
+            "start" => fx.push(job("learn-mission", [("id", federapp.ui.str_of(s.topic))], "mission")),
+            "mission" => {
+                let steps = list(e.data, "steps")
+                if steps.is_empty() { return }
+                s.title = e.text("title")
+                s.steps = steps
+                s.step = 0
+                s.xp = 0
+                s.correct = 0
+                s.count = 0
+                s.fresh_task()
+                s.phase = "mission"
+            },
+            "pick" => {
+                // Nur die erste Antwort je Aufgabe zaehlt.
+                if s.phase != "mission" || s.answered { return }
+                let q = s.task()
+                let i = index(e) ?? return
+                let option = list(q, "question.options").get_cloned(i) ?? return
+                s.picked = .Some(i)
+                s.score(federapp.value.string(option) == federapp.value.string(federapp.value.at(q, "question.answer") ?? .Null))
+            },
+            "tap" => {
+                let q = s.task()
+                if s.phase != "mission" || txt(q, "type") != "match" || s.answered { return }
+                let i = index(e) ?? return
+                if e.text("side") == "left" { s.selected = if s.selected == .Some(i) { .None } else { .Some(i) }; return }
+                if s.selected == .Some(i) && !s.matched.contains(i) { s.matched.push(i) }
+                s.selected = .None
+                if s.matched.len() == list(q, "question.pairs").len() { s.score(true) }
+            },
+            "next" => {
+                if s.phase != "mission" { return }
+                if s.step + 1 < s.steps.len() { s.step += 1; s.fresh_task(); return }
+                if s.correct >= s.steps.len() { s.xp += BONUS_ALL_STEPS }
+                fx.push(job("learn-finish", [("xp", federapp.ui.num_of(s.xp.to_f64())), ("correct", federapp.ui.num_of(s.correct.to_f64())), ("answered", federapp.ui.num_of(s.count.to_f64()))], "finished"))
+            },
+            "finished" => { s.read_stats(e); s.phase = "result" },
+            _ => {
+                // Klicks aus der Ansicht: `art:wert`.
+                let at = e.msg.find(":") ?? return
+                let value = e.msg[at + 1..].clone()
+                let kind = e.msg[0..at].clone()
+                let data: Vec<(str, std.json.Value)> = match kind {
+                    "subject" | "topic" => [("id", federapp.ui.str_of(value))],
+                    _ => [("index", federapp.ui.num_of(std.num.parse_f64(value) ?? -1.0)), ("side", federapp.ui.str_of(if kind == "tap-left" { "left" } else { "right" }))],
+                }
+                let msg: str = if kind == "tap-left" || kind == "tap-right" { "tap" } else { kind }
+                // Unbekannte Nachrichten ohne Doppelpunkt enden oben; hier kann nichts kreisen.
+                federapp.ui.Component.update(mut s, federapp.ui.Event { msg, data: federapp.ui.obj(data) }, mut fx)
+            },
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        let body = match s.phase { "topics" => s.topics(), "resources" => s.material(), "mission" => s.mission(), "result" => s.result(), _ => s.start() }
+        let foot: Vec<federapp.dom.Node> = if s.phase != "mission" { [] } else {
+            [
+                federapp.dom.el("span", [("style", "font-size:12px;align-self:center;opacity:.75")], [federapp.dom.text("Quiz läuft …")]),
+                federapp.dom.el("span", [("style", "display:flex;gap:8px;align-items:center")], [
+                    federapp.dom.button("inactive", "Abbrechen", "close"),
+                    mini("Weiter →", "next").attr("id", "learnNextBtn").attr("disabled", "${!s.answered}"),
+                ]),
+            ]
+        }
+        federapp.dom.Elem { tag: "slots", kids: [
+            federapp.dom.el("#learnOverlay", [("class:active", "${s.open}")], []),
+            federapp.dom.el("#learnBody", [], body),
+            federapp.dom.el("#learnFoot", [], foot),
+        ] }
+    }
+}
+
+priv fn stat(title: str, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node {
+    let out = n("span", "learn-stat", kids)
+    if title.is_empty() { out } else { out.attr("title", title) }
+}
+priv fn x(s: str) -> federapp.dom.Node { federapp.dom.text(s) }
+
+priv fn State.bar(s: State) -> federapp.dom.Node {
+    n("div", "learn-stats-row", [
+        stat("Punkte (XP)", [x("⭐ XP "), t("b", "", s.stats.xp)]),
+        stat("Level", [x("🎚 Level "), t("b", "", s.stats.level), x(" (${s.stats.title})")]),
+        stat("Aktuelle Streak", [x("🔥 Streak "), t("b", "", s.stats.streak), x(" Tage")]),
+    ])
+}
+priv fn State.hero(s: State, title: str, sub: str) -> federapp.dom.Node { n("div", "learn-hero box", [t("div", "learn-hero-title", title), t("div", "learn-hero-sub", sub), s.bar()]) }
+
+priv fn State.start(s: State) -> Vec<federapp.dom.Node> {
+    let grid: Vec<federapp.dom.Node> = []
+    for v in s.subjects {
+        grid.push(federapp.dom.el("button", [("type", "button"), ("class", "learn-subject"), ("style", "--lc:${txt(v, "color")}")], [
+            t("span", "learn-subject-icon", txt(v, "icon")), t("span", "learn-subject-label", txt(v, "label")), t("span", "learn-subject-blurb", txt(v, "blurb")),
+        ]).on("click", "subject:${txt(v, "id")}"))
+    }
+    [s.hero("📚 Lernen", "Wähle einen Fach – starte eine Mission und lerne spielerisch mit XP, Streak und Level."), t("div", "section-title", "Fach wählen"), n("div", "learn-subject-grid", grid)]
+}
+
+priv fn State.topics(s: State) -> Vec<federapp.dom.Node> {
+    let subject = std.json.Value.Null
+    for v in s.subjects { if txt(v, "id") == s.subject { subject = v.clone() } }
+    let rows: Vec<federapp.dom.Node> = []
+    for v in list(subject, "topics") {
+        let kids: Vec<federapp.dom.Node> = [t("span", "learn-topic-title", txt(v, "title"))]
+        if !txt(v, "subtitle").is_empty() { kids.push(t("span", "learn-topic-sub", txt(v, "subtitle"))) }
+        rows.push(federapp.dom.el("button", [("type", "button"), ("class", "learn-topic")], kids).on("click", "topic:${txt(v, "id")}"))
+    }
+    let title = if subject.is_null() { "" } else { "${txt(subject, "icon")} ${txt(subject, "label")}" }
+    [
+        s.hero(title, txt(subject, "blurb")),
+        n("div", "learn-navrow", [mini("← Fächer", "back")]),
+        t("div", "section-title", "Themen für ${txt(subject, "label")}"),
+        n("div", "learn-topic-list", rows),
+    ]
+}
+
+priv fn State.material(s: State) -> Vec<federapp.dom.Node> {
+    let title: str = ""
+    let sub: str = ""
+    for v in s.subjects { for w in list(v, "topics") { if txt(w, "id") == s.topic { title = txt(w, "title"); sub = txt(w, "subtitle") } } }
+    let rows: Vec<federapp.dom.Node> = []
+    for r in s.resources {
+        let video = txt(r, "type") == "video"
+        let thumb = txt(r, "thumb")
+        let picture = if thumb.is_empty() { t("div", "learn-thumb learn-thumb-fallback", if video { "▶" } else { "🌐" }) }
+            else { federapp.dom.el("img", [("class", "learn-thumb"), ("alt", ""), ("loading", "lazy"), ("src", thumb)], []) }
+        let length = txt(r, "duration")
+        rows.push(n("div", "learn-resource", [
+            n("div", "learn-resource-thumb-wrap", [picture]),
+            n("div", "learn-resource-body", [t("div", "learn-resource-title", txt(r, "title")), t("div", "learn-resource-meta", "${if video { "🎥 Video" } else { "🌐 Webseite" }}${if length.is_empty() { "" } else { " · $length" }}")]),
+            federapp.dom.el("a", [("class", "mini-button"), ("href", txt(r, "url")), ("target", "_blank"), ("rel", "noopener"), ("style", "text-decoration:none")], [x("Öffnen ↗")]),
+        ]))
+    }
+    [
+        s.hero("🎯 Mission: $title", sub),
+        t("div", "section-title", "Passende Videos & Webseiten zum Thema"),
+        n("div", "learn-resource-list", rows),
+        n("div", "learn-navrow", [mini("← Thema wählen", "back"), mini("🎯 Mission starten", "start").attr("id", "learnStartMissionBtn")]).attr("style", "justify-content:space-between"),
+    ]
+}
+
+priv fn State.mission(s: State) -> Vec<federapp.dom.Node> {
+    let q = s.task()
+    // Schluessel je Aufgabe: Farben und Sperren der vorigen duerfen nicht haften.
+    let out: Vec<federapp.dom.Node> = [s.hero("🎯 Mission", s.title), t("div", "flash-progress", "Aufgabe ${s.step + 1} / ${s.steps.len()}")]
+    if txt(q, "type") == "match" {
+        let pairs = list(q, "question.pairs")
+        out.push(n("div", "learn-match", [
+            n("div", "learn-match-cols", [s.column(pairs, list(q, "lefts"), "left", "Begriffe"), s.column(pairs, list(q, "rights"), "right", "Antworten / Formeln")]),
+            t("div", "flash-progress", "Gematcht: ${s.matched.len()} / ${pairs.len()}").attr("id", "learnMatchCount"),
+        ]).key("q${s.step}"))
+        return out
+    }
+    let answer = federapp.value.string(federapp.value.at(q, "question.answer") ?? .Null)
+    let right = false
+    let options: Vec<federapp.dom.Node> = []
+    let i: u64 = 0
+    for o in list(q, "question.options") {
+        let label = federapp.value.string(o)
+        let class: str = "learn-opt"
+        if s.answered && s.picked == .Some(i) {
+            right = label == answer
+            class = if right { "learn-opt is-answer is-correct" } else { "learn-opt is-wrong" }
+        } else if s.answered && label == answer {
+            // Steht die Loesung mehrfach da und wurde sie getroffen, bleibt der Rest unmarkiert.
+            let hit = match s.picked { .Some(k) => federapp.value.string(list(q, "question.options").get_cloned(k) ?? .Null) == answer, .None => false }
+            if !hit { class = "learn-opt is-answer" }
+        }
+        options.push(federapp.dom.button(class, label, "pick:$i").attr("data-oi", "$i").attr("disabled", "${s.answered && s.picked == .Some(i)}"))
+        i += 1
+    }
+    let explain: Vec<federapp.dom.Node> = []
+    if s.answered {
+        let why = federapp.value.first(q, ["question.explain"], "")
+        explain.push(t("div", if right { "learn-explain-ok" } else { "learn-explain-wrong" }, "${if right { "✅ Richtig! " } else { "❌ Leider falsch. " }}$why"))
+    }
+    out.push(t("div", "learn-q", federapp.value.first(q, ["question.q", "question.sentence"], "")).key("t${s.step}"))
+    out.push(n("div", "learn-opts", options).key("q${s.step}"))
+    out.push(n("div", "learn-explain", explain).attr("hidden", "${!s.answered}").key("e${s.step}"))
+    out
+}
+priv fn State.column(s: State, pairs: Vec<std.json.Value>, order: Vec<std.json.Value>, side: str, head: str) -> federapp.dom.Node {
+    let kids: Vec<federapp.dom.Node> = [t("div", "learn-match-head", head)]
+    for o in order {
+        let i = o.as_u64() ?? continue
+        let pair = pairs.get_cloned(i) ?? continue
+        let done = s.matched.contains(i)
+        let class = if done { "learn-match-item matched" } else if side == "left" && s.selected == .Some(i) { "learn-match-item selected" } else { "learn-match-item" }
+        kids.push(federapp.dom.button(class, txt(pair, side), "tap-$side:$i").attr("data-pair", "$i").attr("disabled", "$done"))
+    }
+    n("div", "learn-match-col", kids)
+}
+
+priv fn State.result(s: State) -> Vec<federapp.dom.Node> {
+    let total = s.steps.len()
+    let pct = if total == 0 { 0 } else { (s.correct * 200 + total) / (total * 2) }
+    [n("div", "learn-hero box", [
+        t("div", "learn-hero-title", "✅ Mission abgeschlossen!"),
+        t("div", "learn-hero-sub", "Thema: ${s.title}"),
+        n("div", "learn-stats-row", [
+            stat("", [x("⭐ XP "), t("b", "", "${s.xp}"), x(" verdient")]),
+            stat("", [x("🎚 Level "), t("b", "", s.stats.level), x(" · Gesamt: "), t("b", "", s.stats.xp)]),
+            stat("", [x("🔥 Streak "), t("b", "", s.stats.streak), x(" Tage")]),
+        ]),
+        n("div", "flash-progress", [x("Trefferquote: "), t("b", "", "$pct %"), x(" (${s.correct} / $total Aufgaben richtig)")]),
+    ])]
+}
+
+test "Punkte je Aufgabe" { assert step_xp("mc", 0, true) == 10 && step_xp("match", 3, true) == 15 && step_xp("match", 3, false) == 0 }

@@ -1,0 +1,334 @@
+/// IServ: Regeln fuer Dateien, Postfaecher, Kalender und den Abgleich, wie `js/iserv.js`.
+namespace federapp.iserv
+
+pub const ARCHIVE: str = "/iserv/exercise/past/exercise"
+
+/// Bereiche der Dateiablage: Name, Bereich, Schluessel.
+pub fn roots() -> Vec<(str, str, str)> { [("Home", "folders", "Files"), ("Wolke", "wolke", "Wolke"), ("Groups", "folders", "Groups")] }
+
+priv fn first(v: std.json.Value, paths: Vec<str>, fallback: str) -> str { federapp.value.first(v, paths, fallback) }
+
+pub fn is_folder(x: std.json.Value) -> bool { federapp.value.at(x, "type.id") is .Some(t) && (t.as_str() ?? "") == "Folder" }
+pub fn name_of(x: std.json.Value, fallback: str) -> str { first(x, ["name.text", "name"], fallback) }
+
+/// Endung wie `/\.<ext>$/i`.
+pub fn has_ext(name: str, ext: str) -> bool { std.text.ascii_lower_str(name).ends_with(".$ext") }
+/// `/\.([a-z0-9]+)$/i`, klein geschrieben.
+pub fn ext_of(name: str) -> str {
+    let i = name.len()
+    while i > 0 && std.text.is_ascii_alnum(name.byte(i - 1)) { i -= 1 }
+    if i == 0 || i == name.len() || name.byte(i - 1) != '.' { return "" }
+    std.text.ascii_lower_str(name[i..].clone())
+}
+
+priv fn in_root(path: str) -> bool { path.starts_with("Files/") || path.starts_with("Groups/") || path.starts_with("Wolke/") }
+
+/// Pfad einer Datei: aus der ID, wenn sie ihn enthaelt, sonst aus dem Ordnerpfad.
+pub fn file_path(x: std.json.Value, name: str) -> str {
+    let id = federapp.value.text(x, "id")
+    if federapp.value.from_base64(id) is .Some(bytes) {
+        let decoded = std.text.from_utf8_lossy(bytes)
+        if in_root(decoded) && decoded.ends_with("/$name") { return decoded }
+    }
+    let parent = first(x, ["path.text", "path"], "").replace("\\", "/")
+    if parent.ends_with("/") { parent = parent[0..parent.len() - 1].clone() }
+    let marker = "/iserv/file/-/"
+    if federapp.value.index_of(parent, marker) is .Some(i) { parent = parent[i + marker.len()..].clone() }
+    let a: u64 = 0
+    let b = parent.len()
+    while a < b && parent.byte(a) == '/' { a += 1 }
+    while b > a && parent.byte(b - 1) == '/' { b -= 1 }
+    parent = parent[a..b].clone()
+    if parent == name || parent.ends_with("/$name") { return parent }
+    if parent.is_empty() { name.clone() } else { "$parent/$name" }
+}
+
+pub fn thumbnail_ref(x: std.json.Value, path: str) -> str {
+    let r = match x.get_view("thumbnail") {
+        .Some(t) if t.is_str() => t.as_str() ?? "",
+        _ => first(x, ["thumbnail.link", "thumbnail.url", "thumbnail.src", "thumbnailUrl", "thumbnail_url"], ""),
+    }
+    if r.starts_with("thumbnail/") { return "/iserv/file/$r" }
+    if r.starts_with("/iserv/file/thumbnail/") { return r }
+    let low = std.text.ascii_lower_str(path)
+    let below = low.find("/") ?? return ""
+    let known = low.starts_with("files/") || low.starts_with("groups/") || low.starts_with("wolke/")
+    if known && low.ends_with(".pdf") && low.len() > below + 5 { "pdf:$path" } else { "" }
+}
+
+/// Farbe eines Ordners wie `folderTint` in `js/app.js`.
+pub fn tint(id: str) -> str {
+    let h: u64 = 0
+    for i in 0..id.len() { h = (h * 31 + id.byte(i).to_u64()) % 4294967296 }
+    let all = ["#aecbe8", "#e8b8c8", "#c9bce8", "#b8d8b8", "#e8c8a8", "#efdcae"]
+    all[h % 6].clone()
+}
+
+/// Dateiname fuer eine angehaengte PDF-Seite: nur `[\w .()-]`, Rest wird `_` je UTF-16-Einheit.
+pub fn page_filename(name: str, page: str) -> str {
+    let base = if has_ext(name, "pdf") { name[0..name.len() - 4].clone() } else { name.clone() }
+    let out: str = ""
+    let i: u64 = 0
+    while i < base.len() {
+        let c = base.byte(i)
+        let w = federapp.text.width(c)
+        if std.text.is_ascii_alnum(c) || c == '_' || c == ' ' || c == '.' || c == '(' || c == ')' || c == '-' { out.push(base[i..i + 1]) }
+        else { out.push(if w == 4 { "__" } else { "_" }) }
+        i += w
+    }
+    "${out}_Seite_$page.jpg"
+}
+
+// ---- E-Mail ----
+
+pub fn address(v: std.json.Value) -> str {
+    let rows: Vec<std.json.Value> = if v.is_array() { federapp.value.items(v) } else { [v.clone()] }
+    let out: Vec<str> = []
+    for x in rows {
+        let s = if x.is_str() { x.as_str() ?? "" } else if !x.is_object() { "" } else {
+            let parts: Vec<str> = []
+            for k in ["mailbox", "host"] { let p = federapp.value.text(x, k); if !p.is_empty() { parts.push(p) } }
+            let addr = first(x, ["bare_address"], std.text.join(parts, "@"))
+            let name = federapp.value.text(x, "personal")
+            if name.is_empty() { addr } else { "$name <$addr>" }
+        }
+        if !s.is_empty() { out.push(s) }
+    }
+    std.text.join(out, ", ")
+}
+
+pub fn decode_rich(part: std.json.Value) -> str {
+    let value = if part.is_str() { part.as_str() ?? "" } else { federapp.value.text(part, "content") }
+    if value.is_empty() { return "" }
+    let compact: str = ""
+    let i: u64 = 0
+    while i < value.len() {
+        let w = federapp.text.space(value, i)
+        if w > 0 { i += w; continue }
+        let n = federapp.text.width(value.byte(i))
+        let c = value.byte(i)
+        if c == '-' { compact.push("+") } else if c == '_' { compact.push("/") } else { compact.push(value[i..i + n]) }
+        i += n
+    }
+    // Was kein Base64 ist, lehnt der Entschluesseler selbst ab.
+    if compact.len() % 4 == 1 { return value }
+    while compact.len() % 4 != 0 { compact.push("=") }
+    let bytes = federapp.value.from_base64(compact) ?? return value
+    std.text.from_utf8(bytes) ?? value
+}
+priv fn parts(raw: std.json.Value, key: str) -> Vec<std.json.Value> {
+    match federapp.value.at(raw, "content.$key") {
+        .Some(v) if v.is_array() => federapp.value.items(v),
+        .Some(v) if federapp.value.truthy(v) => [v],
+        _ => [],
+    }
+}
+pub fn mail_body(raw: std.json.Value) -> str {
+    let rich: Vec<str> = []
+    for p in parts(raw, "rich") { let s = decode_rich(p); if !s.is_empty() { rich.push(s) } }
+    if !rich.is_empty() { return std.text.join(rich, "<br>") }
+    let plain: Vec<str> = []
+    for p in parts(raw, "plain") {
+        let s = if p.is_str() { p.as_str() ?? "" } else { federapp.value.text(p, "content") }
+        if !s.is_empty() { plain.push(s) }
+    }
+    std.text.join(plain, "\n")
+}
+
+pub struct Mailbox { pub path: str, pub name: str, pub unread: str }
+
+priv fn mailbox(x: std.json.Value, key: str, names: Vec<str>) -> Mailbox {
+    let path = first(x, ["absolutePath", "path", "name"], key)
+    let count = match x.get_view("unreadCount") {
+        .Some(n) if !n.is_null() => number(n),
+        _ => match x.get_view("unread_count") { .Some(n) if !n.is_null() => number(n), _ => 0.0 },
+    }
+    Mailbox { name: first(x, names, path), path, unread: if count == 0.0 || count != count { "" } else { federapp.value.number(count) } }
+}
+/// `Number(v)`.
+pub fn number(v: std.json.Value) -> f64 {
+    if v.as_f64() is .Some(n) { return n }
+    if v.as_bool() is .Some(b) { return if b { 1.0 } else { 0.0 } }
+    let s = federapp.text.trim(v.as_str() ?? "")
+    if s.is_empty() { return 0.0 }
+    std.num.parse_f64(s) ?? std.f64.NAN
+}
+pub fn mailboxes(raw: std.json.Value) -> Vec<Mailbox> {
+    let out: Vec<Mailbox> = []
+    let .Some(all) = raw.get_view("mailboxes") else { return out }
+    if all.is_array() {
+        let n: u64 = 0
+        for x in federapp.value.items(all) { out.push(mailbox(x, "$n", ["name", "absolutePath", "path"])); n += 1 }
+        return out
+    }
+    for e in federapp.value.entries(all) {
+        let rows: Vec<std.json.Value> = if e.1.is_array() { federapp.value.items(e.1) } else { [e.1.clone()] }
+        for x in rows { if x.is_object() { out.push(mailbox(x, e.0, ["name"])) } }
+    }
+    out
+}
+
+// ---- Kalender ----
+
+/// `20261225` und `20261225T1000[00][Z]` so, dass `new Date` sie richtig liest.
+priv fn ics_date(raw: str) -> str {
+    let s = federapp.text.trim(raw)
+    let n = s.len()
+    for i in 0..n { let c = s.byte(i); if !(c >= '0' && c <= '9') && !(i == 8 && c == 'T') && !(i == n - 1 && c == 'Z') { return s } }
+    if n == 8 { return "${s[0..4]}-${s[4..6]}-${s[6..8]}" }
+    let z = n > 0 && s.byte(n - 1) == 'Z'
+    let m = if z { n - 1 } else { n }
+    if (m != 13 && m != 15) || s.byte(8) != 'T' { return s }
+    let sec = if m == 15 { s[13..15].clone() } else { "00" }
+    "${s[0..4]}-${s[4..6]}-${s[6..8]}T${s[9..11]}:${s[11..13]}:$sec${if z { "Z" } else { "" }}"
+}
+priv fn ics_text(raw: str) -> str {
+    let s = raw.replace("\\n", " ").replace("\\N", " ")
+    let out: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let w = federapp.text.width(s.byte(i))
+        if s.byte(i) == '\\' && i + 1 < s.len() && (s.byte(i + 1) == ',' || s.byte(i + 1) == ';' || s.byte(i + 1) == '\\') { i += 1; out.push(s[i..i + 1]); i += 1; continue }
+        out.push(s[i..i + w])
+        i += w
+    }
+    out
+}
+/// Termine eines iCalendar-Texts; Zeiten als Text fuer `new Date`.
+pub fn ics(raw: str) -> str {
+    let text = raw.replace("\r\n ", "").replace("\r\n\t", "").replace("\n ", "").replace("\n\t", "")
+    let out: str = "["
+    let open = false
+    let e: Vec<(str, str)> = []
+    for full in text.split("\n") {
+        let l = if full.ends_with("\r") { full[0..full.len() - 1].clone() } else { full.clone() }
+        if l == "BEGIN:VEVENT" { open = true; e = []; continue }
+        if l == "END:VEVENT" {
+            if open {
+                if out.len() > 1 { out.push(",") }
+                let start = get(e, "DTSTART")
+                out.push("{\"title\":${std.json.encode(ics_text(if get(e, "SUMMARY").is_empty() { "Termin" } else { get(e, "SUMMARY") }))},\"start\":${std.json.encode(ics_date(start))},\"end\":${std.json.encode(ics_date(get(e, "DTEND")))},\"allDay\":${start.len() == 8 && ics_date(start).len() == 10},\"location\":${std.json.encode(get(e, "LOCATION"))},\"description\":${std.json.encode(get(e, "DESCRIPTION"))}}")
+            }
+            open = false
+            continue
+        }
+        let at = l.find(":") ?? continue
+        if !open || at == 0 { continue }
+        let head = l[0..at].clone()
+        let end = head.find(";") ?? at
+        e.push((std.text.ascii_upper_str(head[0..end].clone()), l[at + 1..].clone()))
+    }
+    out.push("]")
+    out
+}
+/// Der letzte Eintrag gewinnt, wie bei einer Zuweisung.
+priv fn get(e: Vec<(str, str)>, key: str) -> str {
+    let out: str = ""
+    for p in e { if p.0 == key { out = p.1.clone() } }
+    out
+}
+
+pub fn month_name(m: u64) -> str {
+    let all = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"]
+    all[m % 12].clone()
+}
+/// Tagesnummer (1970 = 0) des Monatsersten; `m` ab 0.
+pub fn month_start(y: i64, m: i64) -> i64 {
+    // Tage bis zum 1. des Monats, Maerz als Jahresanfang.
+    let yy = if m < 2 { y - 1 } else { y }
+    let mm = if m < 2 { m + 10 } else { m - 2 }
+    let era = (if yy >= 0 { yy } else { yy - 399 }) / 400
+    let yoe = yy - era * 400
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (mm * 153 + 2) / 5 - 719468
+}
+pub fn date_key(day: i64) -> str { std.time.format_date(std.time.civil_from_days(std.num.clamp(day, -700000, 2900000))) }
+
+// ---- Abgleich ----
+
+pub struct Activity { pub area: str, pub target: str, pub key: str, pub title: str, pub label: str, pub date: std.json.Value, pub alert: bool }
+
+priv fn word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
+/// Offene Aufgabe nach dem Text ihrer Zeile.
+pub fn is_open_task(status: str) -> bool {
+    for w in ["nicht bearbeitet", "nicht erledigt", "nicht abgegeben", "nicht eingereicht", "ausstehend", "unbearbeitet", "in bearbeitung", "noch abzugeben"] { if status.contains(w) { return true } }
+    let from: u64 = 0
+    while from < status.len() {
+        let i = status.find_from("offen", from) ?? return false
+        if (i == 0 || !word(status.byte(i - 1))) && (i + 5 >= status.len() || !word(status.byte(i + 5))) { return true }
+        from = i + 5
+    }
+    false
+}
+/// `/iserv/exercise/[past/exercise/](show|enter)/<id>` ganz.
+pub fn is_task_path(path: str) -> bool {
+    let rest = path.clone()
+    if !rest.starts_with("/iserv/exercise/") { return false }
+    rest = rest[16..].clone()
+    if rest.starts_with("past/exercise/") { rest = rest[14..].clone() }
+    let cut: u64 = if rest.starts_with("show/") { 5 } else if rest.starts_with("enter/") { 6 } else { return false }
+    if rest.len() == cut { return false }
+    for i in cut..rest.len() { let c = rest.byte(i); if !word(c) && c != '-' { return false } }
+    true
+}
+
+/// Meldungen eines Bereichs; je Schluessel gilt die letzte, an der Stelle der ersten.
+pub fn collect(area: str, raw: std.json.Value, server: str, user: str) -> Vec<Activity> {
+    let out: Vec<Activity> = []
+    match area {
+        "tasks" => for a in federapp.value.items(raw.get("links") ?? .Null) {
+            let path = federapp.value.text(a, "path")
+            if federapp.value.text(a, "origin") != server || !(path.starts_with("/iserv/exercise/show/") || path.starts_with("/iserv/exercise/enter/")) { continue }
+            if !is_open_task(federapp.value.text(a, "status")) { continue }
+            let shown = if federapp.value.index_of(path, "/enter/") is .Some(i) { "${path[0..i]}/show/${path[i + 7..]}" } else { path.clone() }
+            add(mut out, area, path, shown, federapp.value.text(a, "name"), "Offene Aufgabe", .Null, true)
+        },
+        "email" => for m in federapp.value.list(raw, ["messages", "data", "items"]) {
+            let uid = uid_of(m)
+            let flags = m.get("flags") ?? std.json.Value.Null
+            let seen = federapp.value.on(m, "seen") || federapp.value.on(m, "read") || federapp.value.on(flags, "seen")
+            for f in federapp.value.items(flags) { if (f.as_str() ?? "") == "\\Seen" { seen = true } }
+            add(mut out, area, uid, uid, federapp.value.text(m, "subject"), "Neue E-Mail", m.get("date") ?? .Null, !seen)
+        },
+        _ => for r in federapp.value.entries(federapp.value.at(raw, "rooms.join") ?? .Null) {
+            let events = federapp.value.items(federapp.value.at(r.1, "timeline.events") ?? .Null)
+            if events.is_empty() { continue }
+            let e = events[events.len() - 1]
+            let kind = federapp.value.text(e, "type")
+            let sender = federapp.value.text(e, "sender")
+            if (kind != "m.room.message" && kind != "m.room.encrypted") || sender == "@$user" || sender.starts_with("@$user:") { continue }
+            let title = room_name(r.1)
+            let quiet = federapp.value.at(r.1, "unread_notifications.notification_count") is .Some(n) && n.as_f64() == .Some(0.0)
+            add(mut out, area, r.0, federapp.value.text(e, "event_id"), if title.is_empty() { sender } else { title }, "Neue Nachricht", e.get("origin_server_ts") ?? .Null, !quiet)
+        },
+    }
+    out
+}
+priv fn add(mut out: Vec<Activity>, area: str, target: str, id: str, title: str, label: str, move date: std.json.Value, alert: bool) {
+    if target.is_empty() || id.is_empty() { return }
+    let a = Activity { area: area.clone(), target: target.clone(), key: "$area:$id", title: if title.is_empty() { label.clone() } else { title.clone() }, label: label.clone(), date, alert }
+    for i in 0..out.len() { if out[i].key == a.key { out[i] = a; return } }
+    out.push(a)
+}
+/// `m.id?.uid ?? m.uid ?? ''`; die Zahl 0 ist keine Nummer.
+pub fn uid_of(m: std.json.Value) -> str {
+    for p in ["id.uid", "uid"] { if federapp.value.at(m, p) is .Some(u) && !u.is_null() { return if federapp.value.truthy(u) { federapp.value.string(u) } else { "" } } }
+    ""
+}
+pub fn room_name(room: std.json.Value) -> str {
+    for e in federapp.value.items(federapp.value.at(room, "state.events") ?? .Null) {
+        if federapp.value.text(e, "type") == "m.room.name" { return first(e, ["content.name"], "") }
+    }
+    ""
+}
+
+test "Pfade und Namen" {
+    let v = std.json.Value.parse(r#"{"id":"RmlsZXMvYS9iLnBkZg==","name":{"text":"b.pdf"},"path":"/x/iserv/file/-/Files/q/"}"#)?
+    assert file_path(v, "b.pdf") == "Files/a/b.pdf" && file_path(v, "c.txt") == "Files/q/c.txt"
+    assert thumbnail_ref(v, "Files/a/b.pdf") == "pdf:Files/a/b.pdf" && thumbnail_ref(v, "Files/.pdf") == ""
+    assert ext_of("a.b.PDF") == "pdf" && ext_of("a.") == "" && page_filename("Ä😀 1.pdf", "2") == "___ 1_Seite_2.jpg"
+}
+test "Kalender und Aufgaben" {
+    assert date_key(month_start(2026, 0)) == "2026-01-01" && date_key(month_start(2024, 2) - 1) == "2024-02-29"
+    assert ics("BEGIN:VEVENT\r\nSUMMARY:A\\, b\r\n c\r\nDTSTART;VALUE=DATE:20261225\r\nEND:VEVENT") == r#"[{"title":"A, bc","start":"2026-12-25","end":"","allDay":true,"location":"","description":""}]"#
+    assert is_open_task("status: offen.") && !is_open_task("offene veroffen") && is_task_path("/iserv/exercise/past/exercise/show/a-1") && !is_task_path("/iserv/exercise/show/")
+}

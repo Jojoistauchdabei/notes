@@ -1,0 +1,434 @@
+/// Ansichten der IServ-Bereiche. Nachrichten an `update` heissen `art:angabe`; die
+/// `data-*`-Attribute bleiben wie im Original, damit Tests und andere Module passen.
+namespace federapp.iserv_view
+
+/// Alles, was eine Ansicht ausser den geladenen Daten braucht.
+pub struct Ctx {
+    pub area: str = "folders",
+    pub folder: str = "",
+    pub folder_name: str = "Meine Dateien",
+    /// Uebergeordnete Ordner: ID, Name. Leere ID = Wurzel.
+    pub trail: Vec<(str, str)> = [],
+    pub room: str = "",
+    pub uid: str = "",
+    pub mailbox: str = "INBOX",
+    pub offset: u64 = 0,
+    pub task: str = "",
+    pub server: str = "",
+    /// Angehaengt an Bildadressen: Konto bzw. Konto und Zufallswert.
+    pub owner: str = "",
+    pub thumb: str = "",
+    /// Dokumentfunktionen eingeschaltet.
+    pub actions: bool = true,
+    pub attached: str = "",
+    pub compose: bool = false,
+    /// Abgabe einer Aufgabe laeuft.
+    pub busy: bool = false,
+    /// Bilder, die nicht geladen werden konnten.
+    pub bad: Vec<str> = [],
+    pub year: i64 = 1970,
+    /// Ab 0.
+    pub month: i64 = 0,
+    pub today: str = "",
+}
+
+pub fn n(tag: str, class: str, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node {
+    if class.is_empty() { federapp.dom.el(tag, [], kids) } else { federapp.dom.el(tag, [("class", class.clone())], kids) }
+}
+pub fn t(tag: str, class: str, s: str) -> federapp.dom.Node { federapp.dom.say(tag, class, s) }
+/// Kleine Schaltflaeche mit `type="button"`.
+pub fn mini(label: str, msg: str) -> federapp.dom.Node { federapp.dom.button("mini-button", label, msg) }
+
+priv fn text(v: std.json.Value, key: str) -> str { federapp.value.text(v, key) }
+priv fn first(v: std.json.Value, paths: Vec<str>, fallback: str) -> str { federapp.value.first(v, paths, fallback) }
+priv fn at(v: std.json.Value, path: str) -> std.json.Value { federapp.value.at(v, path) ?? .Null }
+
+/// Ansicht fuer `raw` = Inhalt der Antwort. `html` = Markup, das die Huelle nach dem
+/// Bereinigen in das Element mit `data-iserv-html` setzt.
+pub fn render(c: Ctx, raw: std.json.Value, mut html: str) -> Vec<federapp.dom.Node> {
+    let object = raw.is_object() || raw.is_array()
+    if c.area == "messages" && object { return if c.room.is_empty() && !at(raw, "rooms.join").is_null() { rooms(raw) } else { chat(c, raw) } }
+    if raw.get_view("fw_tasks") is .Some(tasks) { return task_view(c, tasks) }
+    if c.area == "email" && object { return if c.uid.is_empty() { mail_list(c, raw) } else { mail(c, raw, mut html) } }
+    if (c.area == "folders" || c.area == "wolke") && object { return files(c, raw) }
+    if c.area == "calendar" { return [toolbar(c), calendar(c, raw)] }
+    if object { return generic(raw) }
+    html = if raw.is_null() { "" } else { federapp.value.string(raw) }
+    [federapp.dom.el("article", [("class", "iserv-page"), ("data-iserv-html", "")], [])]
+}
+
+priv fn generic(raw: std.json.Value) -> Vec<federapp.dom.Node> {
+    let source = if raw.is_array() { raw.clone() } else {
+        let found = std.json.Value.parse("[]") ?? .Null
+        for k in ["items", "messages", "events"] { if raw.get_view(k) is .Some(x) && federapp.value.truthy(x) { found = x.to_owned() } }
+        found
+    }
+    if !source.is_array() { return [t("pre", "", std.json.format_pretty(raw.encode()) ?? "")] }
+    let rows: Vec<federapp.dom.Node> = []
+    for x in federapp.value.items(source) {
+        rows.push(n("article", "iserv-item", [
+            t("strong", "", first(x, ["subject", "title", "name.text", "name", "summary", "senderName"], "IServ-Eintrag")),
+            t("div", "", first(x, ["from.name", "sender", "start", "date.display", "path"], "")),
+            t("p", "", first(x, ["body", "preview", "description", "lastMessage.body"], "")),
+        ]))
+    }
+    if rows.is_empty() { rows.push(t("p", "", "Keine Einträge vorhanden.")) }
+    [n("div", "iserv-list", rows)]
+}
+
+// ---- Messenger ----
+
+const HIDDEN_TEXT: str = "Verschlüsselte Nachricht"
+priv fn is_message(e: std.json.Value) -> bool { let k = text(e, "type"); k == "m.room.message" || k == "m.room.encrypted" }
+
+priv fn rooms(raw: std.json.Value) -> Vec<federapp.dom.Node> {
+    let me = text(raw, "currentUserId")
+    let rows: Vec<federapp.dom.Node> = []
+    for r in federapp.value.entries(at(raw, "rooms.join")) {
+        let name = federapp.iserv.room_name(r.1)
+        if name.is_empty() {
+            for e in federapp.value.items(at(r.1, "state.events")) {
+                if text(e, "type") == "m.room.member" && text(e, "state_key") != me && first(e, ["content.membership"], "") == "join" {
+                    name = first(e, ["content.displayname", "state_key"], "")
+                    break
+                }
+            }
+        }
+        let last: str = ""
+        for e in federapp.value.items(at(r.1, "timeline.events")) {
+            if is_message(e) { last = if text(e, "type") == "m.room.encrypted" { HIDDEN_TEXT } else { first(e, ["content.body"], "") } }
+        }
+        rows.push(n("article", "iserv-item iserv-room", [
+            n("div", "", [t("strong", "", if name.is_empty() { r.0 } else { name }), t("p", "", last)]),
+            t("button", "mini-button", "Öffnen").attr("data-room", r.0).on("click", "room:${r.0}"),
+        ]).key(r.0))
+    }
+    if rows.is_empty() { rows.push(t("p", "", "Keine Messenger-Räume vorhanden.")) }
+    [n("div", "iserv-list", rows)]
+}
+
+pub fn message(e: std.json.Value, owner: str, bad: Vec<str>) -> federapp.dom.Node {
+    let hidden = text(e, "type") == "m.room.encrypted"
+    let body = if hidden { HIDDEN_TEXT } else { first(e, ["content.body"], "") }
+    let kids: Vec<federapp.dom.Node> = [t("strong", "", text(e, "sender")), t("p", "", body)]
+    if first(e, ["content.msgtype"], "") == "m.image" {
+        let file = at(e, "content.file")
+        let locked = text(file, "url")
+        let plain = match federapp.value.at(e, "content.url") { .Some(u) => u.as_str() ?? "", .None => "" }
+        let img: Vec<(str, str)> = [("class", "iserv-chat-image")]
+        if locked.starts_with("mxc://") && !bad.contains(locked) {
+            img.push(("data-encrypted-media", locked))
+            img.push(("data-encrypted-file", file.encode()))
+            img.push(("data-encrypted-mime", first(e, ["content.info.mimetype"], "application/octet-stream")))
+        } else if plain.starts_with("mxc://") && !locked.starts_with("mxc://") {
+            img.push(("src", "/api/iserv/messages/media?mxc=${federapp.value.uri(plain)}$owner"))
+        }
+        if img.len() > 1 {
+            img.push(("alt", body))
+            img.push(("loading", "lazy"))
+            kids.push(federapp.dom.el("img", img, []))
+        }
+    }
+    n("article", "iserv-chat-message", kids)
+}
+
+/// Schaltflaeche und Anzeige fuer eine angehaengte Dokumentseite.
+priv fn attach(c: Ctx, label: str) -> Vec<federapp.dom.Node> {
+    let b = guarded(c, mini(label, "attach-page").attr("data-attach-page", "")).attr("disabled", "${!c.actions}")
+    [b, federapp.dom.el("span", [("data-attachment-status", "")], [federapp.dom.text(if c.attached.is_empty() { "" } else { "Angehängt: ${c.attached}" })])]
+}
+/// Nur mit eingeschalteten Dokumentfunktionen sichtbar.
+priv fn guarded(c: Ctx, move b: federapp.dom.Node) -> federapp.dom.Node { b.attr("data-document-action", "").attr("hidden", "${!c.actions}") }
+
+priv fn chat(c: Ctx, raw: std.json.Value) -> Vec<federapp.dom.Node> {
+    let list: Vec<federapp.dom.Node> = []
+    let all = first_list(raw, ["chunk", "messages"])
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        if is_message(all[i]) { list.push(message(all[i], c.owner, c.bad).key(text(all[i], "event_id"))) }
+    }
+    let out: Vec<federapp.dom.Node> = [t("button", "mini-button", "← Räume").attr("data-room", "").on("click", "room:"), n("div", "iserv-chat", list)]
+    let state = text(raw, "roomEncryption")
+    if state == "encrypted" { out.push(t("p", "iserv-encryption-notice", "Ende-zu-Ende-verschlüsselt · Nachrichten werden auf diesem Gerät verschlüsselt.")) }
+    else if state != "unencrypted" {
+        let all: Vec<federapp.dom.Node> = [federapp.dom.text("Die Raumverschlüsselung konnte nicht geprüft werden. Nachrichten werden hier nicht gesendet. ")]
+        if !c.server.is_empty() { all.push(federapp.dom.el("a", [("href", "${c.server}/iserv/messenger/"), ("target", "_blank"), ("rel", "noopener")], [federapp.dom.text("Im IServ-Messenger öffnen")])) }
+        out.push(n("p", "iserv-encryption-notice", all))
+    }
+    if state != "encrypted" && state != "unencrypted" { return out }
+    let form: Vec<federapp.dom.Node> = []
+    let picker = attach(c, "Seite +")
+    let first_one = true
+    for k in move picker { form.push(if first_one { k.attr("title", "Dokumentseite anhängen") } else { k }); first_one = false }
+    form.push(federapp.dom.el("input", [("name", "message"), ("maxlength", "10000"), ("placeholder", "Nachricht schreiben …")], []))
+    form.push(t("button", "mini-button", "Senden"))
+    out.push(federapp.dom.el("form", [("id", "iservMessageForm"), ("class", "iserv-compose")], form).on("submit", "send-message"))
+    out
+}
+/// Erster wahrer Schluessel; ohne Treffer leer.
+priv fn first_list(v: std.json.Value, keys: Vec<str>) -> Vec<std.json.Value> {
+    for k in keys { if v.get_view(k) is .Some(x) && federapp.value.truthy(x) { return federapp.value.items(x) } }
+    []
+}
+
+// ---- Aufgaben ----
+
+priv fn task_button(path: str, label: str) -> federapp.dom.Node { mini(label, "task:$path").attr("data-task", path) }
+
+/// `v` ist der Auszug der Huelle aus der IServ-Seite: `links`, `title`, `sections`, `file`.
+priv fn task_view(c: Ctx, v: std.json.Value) -> Vec<federapp.dom.Node> {
+    let archived = c.task.starts_with(federapp.iserv.ARCHIVE)
+    if !c.task.is_empty() && c.task != federapp.iserv.ARCHIVE {
+        let kids: Vec<federapp.dom.Node> = [t("h2", "", first(v, ["title"], "Aufgabe"))]
+        for s in federapp.value.items(at(v, "sections")) { kids.push(federapp.dom.el("p", [("style", "white-space:pre-wrap")], [federapp.dom.text(s.as_str() ?? "")])) }
+        if federapp.value.on(v, "file") && !archived {
+            let form: Vec<federapp.dom.Node> = [
+                federapp.dom.el("label", [("for", "iservTaskComment")], [federapp.dom.text("Kommentar zur Abgabe")]),
+                federapp.dom.el("textarea", [("id", "iservTaskComment"), ("rows", "3"), ("maxlength", "10000")], []).on("input", "comment"),
+            ]
+            let extra = attach(c, "Dokumentseite anhängen")
+            for k in move extra { form.push(k) }
+            form.push(guarded(c, mini("Seite an Aufgabe abgeben", "submit-task").attr("data-submit-task", "")).attr("disabled", "${!c.actions || c.busy}"))
+            kids.push(federapp.dom.el("div", [("data-document-action", ""), ("hidden", "${!c.actions}")], form))
+        }
+        return [task_button(if archived { federapp.iserv.ARCHIVE } else { "" }, if archived { "← Archiv" } else { "← Aufgaben" }), n("article", "iserv-task-detail", kids)]
+    }
+    let seen: Vec<str> = []
+    let rows: Vec<federapp.dom.Node> = []
+    for a in federapp.value.items(at(v, "links")) {
+        let path = text(a, "path")
+        let name = text(a, "name")
+        if text(a, "origin") != c.server || !federapp.iserv.is_task_path(path) || name.is_empty() || seen.contains(path) { continue }
+        seen.push(path.clone())
+        let detail: Vec<str> = []
+        for cell in federapp.value.items(at(a, "cells")) { let s = cell.as_str() ?? ""; if !s.is_empty() && s != name { detail.push(s) } }
+        rows.push(n("article", "iserv-item", [t("strong", "", name), t("p", "", std.text.join(detail, " · ")), task_button(path, "Öffnen")]).key(path))
+    }
+    if rows.is_empty() { rows.push(t("p", "", if archived { "Keine vergangenen Aufgaben." } else { "Keine aktuellen Aufgaben." })) }
+    [if archived { task_button("", "← Aktuelle Aufgaben") } else { task_button(federapp.iserv.ARCHIVE, "Vergangene Aufgaben") }, n("div", "iserv-list", rows)]
+}
+
+// ---- E-Mail ----
+
+priv fn labelled(label: str, s: str) -> federapp.dom.Node { n("p", "", [t("b", "", label), federapp.dom.text(" $s")]) }
+
+priv fn mail(c: Ctx, raw: std.json.Value, mut html: str) -> Vec<federapp.dom.Node> {
+    let envelope = if federapp.value.on(raw, "envelope") { at(raw, "envelope") } else { raw.clone() }
+    html = federapp.iserv.mail_body(raw)
+    let kids: Vec<federapp.dom.Node> = [
+        t("h2", "", first(envelope, ["subject"], "E-Mail")),
+        labelled("Von:", federapp.iserv.address(at(envelope, "from"))),
+        labelled("Datum:", text(envelope, "date")),
+        federapp.dom.el("div", [("data-iserv-html", "")], []),
+    ]
+    let all = federapp.value.items(at(raw, "attachments"))
+    if !all.is_empty() {
+        let list: Vec<federapp.dom.Node> = [t("h3", "", "Anhänge")]
+        for a in all {
+            let part = first(a, ["data.partId", "data.part", "partId", "part", "id"], "")
+            if part.is_empty() { continue }
+            let own = federapp.iserv.number(match federapp.value.at(a, "data.size") { .Some(s) if federapp.value.truthy(s) => s, _ => at(a, "size") })
+            let size = if own > 0.0 { " · ${std.f64.ceil(own / 1024.0).to_i64()} KB" } else { "" }
+            let href = "/api/iserv/email/attachment?mailbox=${federapp.value.uri(c.mailbox)}&uid=${federapp.value.uri(c.uid)}&part=${federapp.value.uri(part)}"
+            list.push(federapp.dom.el("a", [("class", "mini-button"), ("href", href)], [federapp.dom.text("${first(a, ["data.filename", "data.name", "filename", "name"], "IServ-Anhang")}$size")]))
+        }
+        kids.push(n("section", "iserv-mail-attachments", list))
+    }
+    [t("button", "mini-button", "← Postfach").attr("data-email", "").on("click", "email:"), n("article", "iserv-mail-detail", kids).key(c.uid)]
+}
+
+priv fn mail_list(c: Ctx, raw: std.json.Value) -> Vec<federapp.dom.Node> {
+    let list = federapp.value.list(raw, ["messages", "data", "items"])
+    let count = list.len()
+    let total = federapp.iserv.number(match raw.get("total") ?? .Null { .Null => at(raw, "meta.total"), v => v })
+    if total != total { total = 0.0 }
+    let boxes: Vec<federapp.dom.Node> = []
+    for b in federapp.iserv.mailboxes(raw) {
+        let label = if b.unread.is_empty() { b.name.clone() } else { "${b.name} (${b.unread})" }
+        boxes.push(federapp.dom.button(if b.path == c.mailbox { "mini-button iserv-mail-folder-active" } else { "mini-button" }, label, "mailbox:${b.path}").attr("data-mailbox", b.path))
+    }
+    let seen_to = c.offset + count
+    let more = count >= 30 && (total == 0.0 || seen_to.to_f64() < total)
+    let span = "Nachrichten ${if count == 0 { 0 } else { c.offset + 1 }}–$seen_to${if total != 0.0 { " von ${federapp.value.number(total)}" } else { "" }}"
+    let bar = n("div", "iserv-mail-toolbar", [
+        t("button", "mini-button", "Neue E-Mail").attr("data-compose", "1").on("click", "compose"),
+        t("span", "", span),
+        mini("← Neuere", "email-page:-1").attr("data-email-page", "-1").attr("disabled", "${c.offset == 0}"),
+        mini("Ältere →", "email-page:1").attr("data-email-page", "1").attr("disabled", "${!more}"),
+    ])
+    let rows: Vec<federapp.dom.Node> = []
+    for m in list {
+        let uid = federapp.iserv.uid_of(m)
+        rows.push(n("article", "iserv-item iserv-mail-row", [
+            federapp.dom.el("button", [("data-email", uid.clone())], [t("strong", "", first(m, ["subject"], "(Ohne Betreff)")), t("span", "", federapp.iserv.address(at(m, "from"))), t("small", "", text(m, "date"))]).on("click", "email:$uid"),
+        ]).key(uid))
+    }
+    if rows.is_empty() { rows.push(t("p", "", "Keine E-Mails in diesem Postfach.")) }
+    let form: Vec<federapp.dom.Node> = [
+        t("label", "", "An"),
+        federapp.dom.el("input", [("name", "to"), ("type", "email"), ("multiple", ""), ("required", ""), ("placeholder", "name@schule.de, weitere@schule.de")], []),
+        t("label", "", "Betreff"),
+        federapp.dom.el("input", [("name", "subject"), ("required", ""), ("maxlength", "500")], []),
+        t("label", "", "Nachricht"),
+        federapp.dom.el("textarea", [("name", "text"), ("rows", "8"), ("maxlength", "100000")], []),
+    ]
+    let extra = attach(c, "Dokumentseite anhängen")
+    for k in move extra { form.push(k) }
+    form.push(t("button", "mini-button", "Senden"))
+    [
+        n("div", "iserv-mail-folders", boxes), bar, n("div", "iserv-list", rows),
+        federapp.dom.el("form", [("id", "iservEmailForm"), ("class", "iserv-mail-compose"), ("hidden", "${!c.compose}")], form).on("submit", "send-email"),
+    ]
+}
+
+// ---- Dateien ----
+
+pub fn folder_toolbar(c: Ctx) -> federapp.dom.Node {
+    let groups = federapp.value.to_base64("Groups")
+    // Der erste Eintrag der Spur ist die Wurzel oder, bei direktem Einstieg, die Gruppen.
+    let in_groups = c.folder == groups || (!c.trail.is_empty() && c.trail[0].0 == groups)
+    let kids: Vec<federapp.dom.Node> = []
+    if !c.folder.is_empty() { kids.push(mini("← Zurück", "folder-up").attr("data-folder-up", "")) }
+    kids.push(mini(if c.area == "wolke" { "Wolke" } else if in_groups { "Groups" } else { "Meine Dateien" }, "folder-root").attr("data-folder-root", ""))
+    for x in c.trail {
+        kids.push(federapp.dom.text(" "))
+        kids.push(t("span", "", "›"))
+        kids.push(federapp.dom.text(" ${x.1}"))
+    }
+    if !c.folder.is_empty() {
+        kids.push(federapp.dom.text(" "))
+        kids.push(t("span", "", "›"))
+        kids.push(federapp.dom.text(" "))
+        kids.push(t("strong", "", c.folder_name))
+    }
+    n("div", "iserv-folder-toolbar", kids)
+}
+
+priv fn files(c: Ctx, raw: std.json.Value) -> Vec<federapp.dom.Node> {
+    let rows: Vec<federapp.dom.Node> = []
+    let i: u64 = 0
+    for x in first_list(raw, ["data"]) {
+        let name = federapp.iserv.name_of(x, "Datei")
+        let folder = federapp.iserv.is_folder(x)
+        let path = federapp.iserv.file_path(x, name)
+        let r = federapp.iserv.thumbnail_ref(x, path)
+        let icon = if !folder && !r.is_empty() && !c.bad.contains(r) {
+            federapp.dom.el("img", [("class", "iserv-file-thumbnail"), ("data-thumb-ref", r.clone()), ("alt", ""), ("loading", "lazy"), ("src", thumb_url(r, c.thumb))], []).on("error", "bad:$r")
+        } else if !folder && !r.is_empty() { federapp.dom.text("") } else { t("span", "iserv-file-icon", if folder { "📁" } else { "📄" }) }
+        let id = text(x, "id")
+        let b = if folder { t("button", "mini-button", "Öffnen").attr("data-folder", id).attr("data-area", c.area).attr("data-name", name).on("click", "folder:$i") }
+            else { t("button", "mini-button", if federapp.iserv.has_ext(name, "excalidraw") { "In Excalidraw öffnen" } else { "Vorschau" }).attr("data-preview", path).attr("data-name", name).on("click", "preview:$i") }
+        rows.push(n("article", "iserv-file-item", [icon, n("div", "iserv-file-copy", [t("strong", "", name), t("small", "", first(x, ["date.display", "size"], ""))]), b]).key(if id.is_empty() { path } else { id }))
+        i += 1
+    }
+    if rows.is_empty() { rows.push(t("p", "", "Dieser Ordner ist leer.")) }
+    [folder_toolbar(c), n("div", "iserv-file-list", rows)]
+}
+pub fn thumb_url(r: str, suffix: str) -> str { "/api/iserv/thumbnail?ref=${federapp.value.uri(r)}$suffix" }
+
+// ---- Kalender ----
+
+pub fn toolbar(c: Ctx) -> federapp.dom.Node {
+    n("div", "iserv-calendar-toolbar", [
+        t("button", "mini-button", "←").attr("data-cal-shift", "-1").attr("aria-label", "Vorheriger Monat").on("click", "cal-shift:-1"),
+        t("strong", "", "${federapp.iserv.month_name(c.month.to_u64())} ${c.year}"),
+        t("button", "mini-button", "→").attr("data-cal-shift", "1").attr("aria-label", "Nächster Monat").on("click", "cal-shift:1"),
+        t("button", "mini-button", "Heute").attr("data-cal-today", "1").on("click", "cal-today"),
+    ])
+}
+
+/// `v.fw_events`: je Termin `raw` und, vom Browser in Ortszeit, `key`, `time`, `end`.
+pub fn calendar(c: Ctx, v: std.json.Value) -> federapp.dom.Node {
+    let events = federapp.value.items(at(v, "fw_events"))
+    let week: Vec<federapp.dom.Node> = []
+    for d in ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"] { week.push(t("span", "", d)) }
+    let first_day = federapp.iserv.month_start(c.year, c.month)
+    // Montag = 0; 1970-01-01 war ein Donnerstag.
+    let start = first_day - (first_day % 7 + 10) % 7
+    let last_day = if c.month == 11 { federapp.iserv.month_start(c.year + 1, 0) } else { federapp.iserv.month_start(c.year, c.month + 1) }
+    let days: Vec<federapp.dom.Node> = []
+    for i in 0..42 {
+        let day = start + i.to_i64()
+        let key = federapp.iserv.date_key(day)
+        let shown: Vec<federapp.dom.Node> = []
+        let count: u64 = 0
+        for e in events {
+            if text(e, "key") != key { continue }
+            count += 1
+            if count > 3 { continue }
+            let title = first(e, ["raw.title", "raw.subject", "raw.summary", "raw.SUMMARY"], "Termin")
+            let time = text(e, "time")
+            let when = if federapp.value.on(at(e, "raw"), "allDay") { "Ganztägig " } else if !federapp.value.on(e, "end") || time != "00:00" { "$time " } else { "" }
+            shown.push(federapp.dom.el("article", [("class", "iserv-calendar-event"), ("title", title.clone())], [t("small", "", when), federapp.dom.text(title)]))
+        }
+        if count > 3 { shown.push(t("small", "iserv-calendar-more", "+${count - 3} weitere")) }
+        let class = "iserv-calendar-day${if day < first_day || day >= last_day { " iserv-calendar-outside" } else { "" }}${if key == c.today { " iserv-calendar-today" } else { "" }}"
+        let label = if key.byte(8) == '0' { key[9..10].clone() } else { key[8..10].clone() }
+        days.push(n("section", class, [t("strong", "", label), n("div", "", shown)]).key(key))
+    }
+    n("div", "iserv-calendar-grid", [n("div", "iserv-weekdays", week), n("div", "iserv-calendar-days", days)])
+}
+
+// ---- Dateivorschau ----
+
+/// Geoeffnete Datei. Bild, HTML und PDF-Seiten malt die Huelle in das passende Element.
+pub struct Preview {
+    pub req: u64 = 0,
+    pub path: str = "",
+    pub name: str = "",
+    /// `pdf`, `image`, `docx`, `none` oder `text`.
+    pub kind: str = "",
+    pub page: u64 = 0,
+    pub pages: u64 = 0,
+    pub busy: bool = false,
+    pub note: str = "",
+}
+
+pub fn preview(p: Preview) -> Vec<federapp.dom.Node> {
+    let head = n("div", "iserv-preview-head", [t("button", "mini-button", "← Zurück zu Dateien").attr("id", "iservBackFiles").on("click", "preview-back"), t("strong", "", p.name)])
+    let body = match p.kind {
+        "pdf" => if p.pages == 0 { t("div", "iserv-pdf-preview", if p.note.is_empty() { "Lade PDF …" } else { p.note.clone() }) } else {
+            n("div", "iserv-pdf-preview", [
+                n("div", "iserv-pdf-page-controls", [
+                    mini("←", "pdf-page:-1").attr("aria-label", "Vorherige Seite").attr("disabled", "${p.busy || p.page <= 1}"),
+                    t("span", "", p.note).attr("role", "status"),
+                    mini("→", "pdf-page:1").attr("aria-label", "Nächste Seite").attr("disabled", "${p.busy || p.page >= p.pages}"),
+                ]),
+                federapp.dom.el("canvas", [("style", "display:block;max-width:100%;height:auto;margin:auto")], []),
+            ])
+        },
+        "image" => n("img", "iserv-image-preview", []),
+        "docx" => n("article", "iserv-docx-preview", []),
+        "none" => t("p", "", "Word-Vorschau ist nicht verfügbar."),
+        _ => federapp.dom.el("pre", [], []),
+    }
+    [head, body.key(p.kind)]
+}
+/// Ereignisse der Vorschau; `true`, wenn sie dazugehoerten.
+pub fn preview_event(mut p: Preview, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) -> bool {
+    let draw: Option<u64> = .None
+    let req = ("req", federapp.ui.num_of(p.req.to_f64()))
+    if (e.msg == "pdf-open" || e.msg == "pdf-drawn") && e.num("req") != .Some(p.req.to_f64()) { return true }
+    match e.msg {
+        "preview-shown" => if p.kind == "pdf" { fx.push(federapp.ui.fx("iserv-pdf-open", federapp.ui.obj([req.clone()]), "pdf-open")) },
+        "pdf-open" => {
+            p.pages = (e.num("pages") ?? 0.0).to_u64()
+            if p.pages == 0 { p.note = "Die PDF-Vorschau konnte nicht geladen werden." } else { p.page = 1; draw = .Some(1) }
+        },
+        "pdf-page:-1" => if !p.busy && p.page > 1 { draw = .Some(p.page - 1) },
+        "pdf-page:1" => if !p.busy && p.page < p.pages { draw = .Some(p.page + 1) },
+        "pdf-drawn" => {
+            p.busy = false
+            let k = (e.num("page") ?? 0.0).to_u64()
+            if e.flag("ok") { p.page = k; p.note = "Seite $k von ${p.pages}" } else { p.note = "Seite konnte nicht geladen werden." }
+        },
+        _ => return false,
+    }
+    if draw is .Some(k) {
+        p.busy = true
+        p.note = "Lade Seite $k …"
+        fx.push(federapp.ui.fx("iserv-pdf-draw", federapp.ui.obj([req.clone(), ("page", federapp.ui.num_of(k.to_f64()))]), "pdf-drawn"))
+    }
+    true
+}

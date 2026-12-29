@@ -1,0 +1,623 @@
+/// IServ-Fenster, Einstellungen und Hintergrundabgleich wie `js/iserv.js`.
+///
+/// Zugangsdaten, Anhaenge und Entschluesselung bleiben in der Huelle; hier liegen nur
+/// Namen und Zustaende. Antworten tragen die Nummer ihrer Anfrage, veraltete verfallen.
+namespace federapp.iserv_ui
+
+const DISABLED: str = "Dokumentfunktionen sind in den Einstellungen deaktiviert."
+
+enum Body { Empty, Loading, Raw(std.json.Value), Failed { text: str, reconnect: bool }, Shown(federapp.iserv_view.Preview) }
+
+/// Gewuenschter Bereich; `folder` = `.None`, wenn keiner genannt wurde.
+struct Wish { area: str = "folders", folder: Option<str> = .None, label: str = "" }
+
+pub struct State {
+    c: federapp.iserv_view.Ctx = federapp.iserv_view.Ctx {},
+    user: str = "",
+    status: str = "Noch nicht verbunden.",
+    /// Zeile im Fenster; sie zeigt nur, was seit dem ersten Oeffnen gemeldet wurde.
+    modal_status: str = "",
+    made: bool = false,
+    two_factor: bool = false,
+    open: bool = false,
+    body: Body = .Empty,
+    /// Fehler einer Vorschau, unter dem bisherigen Inhalt.
+    note: str = "",
+    /// Zwischenspeicher wurde schon gezeigt.
+    cached: bool = false,
+    comment: str = "",
+    sending: bool = false,
+    /// Nummer der sichtbaren Ansicht und des Kontos.
+    req: u64 = 0,
+    epoch: u64 = 0,
+    wish: Wish = Wish {},
+    // Abgleich
+    account: str = "",
+    gen: u64 = 0,
+    syncing: bool = false,
+    unavailable: bool = false,
+    last: f64 = 0.0,
+    open_jobs: u64 = 0,
+    counts: Vec<(str, u64)> = [],
+    activities: Vec<federapp.iserv.Activity> = [],
+    alerts: Vec<federapp.iserv.Activity> = [],
+    now: f64 = 0.0,
+    hidden: bool = false,
+}
+
+priv fn s_(s: str) -> std.json.Value { federapp.ui.str_of(s) }
+priv fn n_(n: u64) -> std.json.Value { federapp.ui.num_of(n.to_f64()) }
+priv fn job(run: str, move args: Vec<(str, std.json.Value)>, reply: str) -> federapp.ui.Fx { federapp.ui.fx(run, federapp.ui.obj(args), reply) }
+/// Teil hinter `prefix`, falls `msg` so beginnt.
+pub fn after(msg: str, prefix: str) -> Option<str> { if msg.starts_with(prefix) { .Some(msg[prefix.len()..].clone()) } else { .None } }
+pub fn index(s: str) -> u64 { std.num.parse_u64(s) ?? std.u64.MAX }
+
+priv fn State.say(mut s: State, text: str) {
+    s.status = text.clone()
+    if s.made { s.modal_status = text.clone() }
+}
+priv fn State.scope(s: State) -> str { if s.user.is_empty() && s.c.server.is_empty() { "unconnected" } else { "${s.c.server}|${s.user}" } }
+
+// ---- Bereiche ----
+
+priv fn State.ask_open(mut s: State, move w: Wish, mut fx: Vec<federapp.ui.Fx>) {
+    s.req += 1
+    s.wish = w
+    if s.c.server.is_empty() { fx.push(job("iserv-config", [("req", n_(s.req))], "open-config")); return }
+    s.show(mut fx)
+}
+
+priv fn State.show(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    let w = s.wish.clone()
+    let files = w.area == "folders" || w.area == "wolke"
+    let moved = match w.folder {
+        .None => false,
+        .Some(f) => (files && f != s.c.folder) || (w.area == "messages" && f != s.c.room) || (w.area == "tasks" && f != s.c.task),
+    }
+    if s.c.area != w.area || moved { s.drop_attachment(mut fx) }
+    s.c.area = w.area.clone()
+    let target = w.folder.clone() ?? ""
+    if files {
+        if w.folder.is_none() {
+            s.c.folder = ""
+            s.c.folder_name = if w.area == "wolke" { "Wolke" } else { "Meine Dateien" }
+            s.c.trail = []
+        } else if target != s.c.folder {
+            if !s.c.folder.is_empty() { s.c.trail.push((s.c.folder.clone(), s.c.folder_name.clone())) }
+            s.c.folder = target.clone()
+            s.c.folder_name = if w.label.is_empty() { "Ordner" } else { w.label.clone() }
+        }
+    }
+    if w.area == "messages" { s.c.room = target.clone() }
+    if w.area == "email" { s.c.uid = target.clone() }
+    if w.area == "tasks" { s.c.task = target.clone() }
+    s.open = true
+    s.made = true
+    s.body = .Loading
+    s.note = ""
+    s.cached = false
+    s.c.compose = false
+    s.c.busy = false
+    s.c.bad = []
+    s.comment = ""
+    s.sending = false
+    fx.push(job("iserv-cache", s.request(), "cached"))
+}
+
+/// Schluessel im Zwischenspeicher und Parameter der Anfrage.
+priv fn State.request(s: State) -> Vec<(str, std.json.Value)> {
+    let c = s.c
+    let sub: str = ""
+    let opts: Vec<(str, std.json.Value)> = []
+    match c.area {
+        "folders" | "wolke" => {
+            sub = if c.folder.is_empty() { "${c.area}-root" } else { c.folder.clone() }
+            opts.push(("folder", s_(if c.folder.is_empty() { federapp.value.to_base64(if c.area == "wolke" { "Wolke" } else { "Files" }) } else { c.folder.clone() })))
+        },
+        "calendar" => {
+            sub = "${c.year}-${c.month}"
+            let first = federapp.iserv.month_start(c.year, c.month)
+            let next = if c.month == 11 { federapp.iserv.month_start(c.year + 1, 0) } else { federapp.iserv.month_start(c.year, c.month + 1) }
+            opts.push(("start", s_(federapp.iserv.date_key(first))))
+            opts.push(("end", s_(federapp.iserv.date_key(next - 1))))
+        },
+        "messages" => {
+            sub = if c.room.is_empty() { "rooms" } else { c.room.clone() }
+            if !c.room.is_empty() { opts.push(("room", s_(c.room))) }
+        },
+        "email" => {
+            sub = if c.uid.is_empty() { "list:${c.mailbox}:${c.offset}" } else { "message:${c.mailbox}:${c.uid}" }
+            opts.push(("mailbox", s_(c.mailbox)))
+            if c.uid.is_empty() { opts.push(("limit", n_(30))); opts.push(("offset", n_(c.offset))) } else { opts.push(("uid", s_(c.uid))) }
+        },
+        "tasks" => {
+            sub = if c.task.is_empty() { "list" } else { c.task.clone() }
+            if !c.task.is_empty() { opts.push(("path", s_(c.task))) }
+        },
+        _ => {},
+    }
+    [("req", n_(s.req)), ("area", s_(c.area)), ("key", s_("${c.area}|$sub")), ("scope", s_(s.scope())), ("opts", federapp.ui.obj(opts)), ("room", s_(if c.area == "messages" { c.room.clone() } else { "" })), ("server", s_(c.server))]
+}
+
+priv fn State.current(s: State, e: federapp.ui.Event) -> bool { e.num("req") == .Some(s.req.to_f64()) }
+
+priv fn State.take(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    let raw = e.data.get("content") ?? std.json.Value.Null
+    let html: str = ""
+    let _ = federapp.iserv_view.render(s.c, raw, mut html)
+    let object = raw.is_object() || raw.is_array()
+    if !object || (s.c.area == "email" && !s.c.uid.is_empty()) { fx.push(job("iserv-html", [("html", s_(html))], "")) }
+    if s.c.area == "messages" { fx.push(job("iserv-media", [], "")) }
+    s.body = .Raw(raw)
+}
+priv fn failed(e: federapp.ui.Event) -> bool { !e.flag("ok") }
+priv fn status_of(e: federapp.ui.Event) -> f64 { e.num("status") ?? 0.0 }
+
+priv fn State.drop_attachment(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    if s.c.attached.is_empty() { return }
+    s.c.attached = ""
+    fx.push(job("iserv-detach", [], ""))
+}
+
+priv fn State.show_preview(mut s: State, path: str, name: str, mut fx: Vec<federapp.ui.Fx>) {
+    s.req += 1
+    s.note = ""
+    fx.push(preview_job(s.req, path, name, s.scope()))
+}
+pub fn preview_job(req: u64, path: str, name: str, scope: str) -> federapp.ui.Fx {
+    let drawing = federapp.iserv.has_ext(path, "excalidraw") || federapp.iserv.has_ext(name, "excalidraw")
+    job("iserv-preview", [("req", n_(req)), ("path", s_(path)), ("name", s_(name)), ("scope", s_(scope)), ("drawing", federapp.ui.bool_of(drawing))], "preview-loaded")
+}
+
+// ---- Konto ----
+
+priv fn State.adopt(mut s: State, c: std.json.Value) {
+    let on = federapp.value.on(c, "connected")
+    s.c.server = if on { federapp.value.text(c, "server") } else { "" }
+    s.user = if on { federapp.value.text(c, "username") } else { "" }
+}
+priv fn State.set_account(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    let next = if s.c.server.is_empty() { "" } else { "${s.c.server}|${s.user}" }
+    if next == s.account { return }
+    s.gen += 1
+    s.account = next.clone()
+    s.syncing = false
+    s.unavailable = false
+    s.last = 0.0
+    s.counts = []
+    s.activities = []
+    fx.push(job("iserv-account", [("account", s_(next))], "account-ready"))
+    if !next.is_empty() { s.sync(false, mut fx) }
+}
+/// Vergisst alles, was zum bisherigen Konto gehoert.
+priv fn State.reset(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    s.req += 1
+    s.epoch += 1
+    s.c = federapp.iserv_view.Ctx { area: s.c.area.clone(), actions: s.c.actions, owner: s.c.owner.clone(), thumb: s.c.thumb.clone(), year: s.c.year, month: s.c.month, today: s.c.today.clone() }
+    s.user = ""
+    s.open = false
+    s.body = .Empty
+    s.two_factor = false
+    fx.push(job("iserv-reset", [], ""))
+    s.set_account(mut fx)
+    s.say("Noch nicht verbunden.")
+}
+/// `then` ersetzt danach die Statuszeile.
+priv fn State.refresh_config(mut s: State, then: str, mut fx: Vec<federapp.ui.Fx>) {
+    fx.push(job("iserv-config", [("epoch", n_(s.epoch)), ("then", s_(then))], "config"))
+}
+priv fn State.say_unavailable(mut s: State, server: str) {
+    s.unavailable = true
+    s.say("IServ-Adresse nicht erreichbar. Prüfe $server in den Einstellungen. Neuer Versuch in fünf Minuten. ")
+}
+priv fn State.on_config(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    if e.num("epoch") != .Some(s.epoch.to_f64()) { return }
+    if failed(e) { s.say(e.text("error")) } else {
+        let c = e.data.get("data") ?? std.json.Value.Null
+        s.adopt(c)
+        s.set_account(mut fx)
+        let server = federapp.value.text(c, "server")
+        if s.unavailable { s.say_unavailable(server) }
+        else if s.c.server.is_empty() { s.say("Noch nicht verbunden.") }
+        else { s.say("Verbunden mit $server · verschlüsselt mit deinem Federwerk-Konto synchronisiert.${if federapp.value.on(c, "messengerConnected") { "" } else { " · Messenger-Modul für dieses Konto nicht verfügbar" }}") }
+        fx.push(job("iserv-login", [("server", s_(server)), ("username", s_(federapp.value.text(c, "username")))], ""))
+    }
+    if !e.text("then").is_empty() { s.say(e.text("then")) }
+}
+
+// ---- Abgleich ----
+
+priv fn State.sync(mut s: State, force: bool, mut fx: Vec<federapp.ui.Fx>) {
+    let wait = if s.unavailable { 300000.0 } else { 60000.0 }
+    if s.account.is_empty() || s.syncing || s.hidden || (!force && s.now - s.last < wait) { return }
+    s.syncing = true
+    s.last = s.now
+    fx.push(job("iserv-config", [("gen", n_(s.gen)), ("check", federapp.ui.bool_of(true))], "checked"))
+}
+priv fn State.fresh(s: State, e: federapp.ui.Event) -> bool { e.num("gen") == .Some(s.gen.to_f64()) }
+
+priv fn State.on_checked(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    if !s.fresh(e) { return }
+    if failed(e) {
+        s.syncing = false
+        if status_of(e) == 401.0 { s.reset(mut fx) }
+        return
+    }
+    let c = e.data.get("data") ?? std.json.Value.Null
+    let server = federapp.value.text(c, "server")
+    if !federapp.value.on(c, "connected") || "$server|${federapp.value.text(c, "username")}" != s.account {
+        s.reset(mut fx)
+        s.refresh_config("", mut fx)
+        return
+    }
+    if federapp.value.at(c, "addressAvailable") is .Some(a) && a.as_bool() == .Some(false) {
+        s.syncing = false
+        s.say_unavailable(server)
+        return
+    }
+    if s.unavailable { s.say("IServ-Adresse wieder erreichbar: $server") }
+    s.unavailable = false
+    s.alerts = []
+    s.open_jobs = 0
+    for r in federapp.iserv.roots() {
+        let id = federapp.value.to_base64(r.2)
+        s.pull(r.1, "${r.1}|${if r.2 == "Groups" { id.clone() } else { "${r.1}-root" }}", r.2, [("folder", s_(id))], mut fx)
+    }
+    s.pull("tasks", "", "", [], mut fx)
+    s.pull("email", "", "", [("mailbox", s_("INBOX")), ("limit", n_(30)), ("offset", n_(0))], mut fx)
+    if federapp.value.on(c, "messengerConnected") { s.pull("messages", "", "", [], mut fx) }
+}
+/// `root` ist der Schluessel einer Dateiablage oder leer.
+priv fn State.pull(mut s: State, area: str, key: str, root: str, move opts: Vec<(str, std.json.Value)>, mut fx: Vec<federapp.ui.Fx>) {
+    s.open_jobs += 1
+    fx.push(job("iserv-pull", [("gen", n_(s.gen)), ("area", s_(area)), ("key", s_(key)), ("root", s_(root)), ("scope", s_(s.account)), ("server", s_(s.c.server)), ("opts", federapp.ui.obj(opts))], "pulled"))
+}
+priv fn State.on_pulled(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    if !s.fresh(e) { return }
+    let root = e.text("root")
+    if !failed(e) {
+        if !root.is_empty() { s.count(root, (e.num("count") ?? 0.0).to_u64()) } else { s.collect(e, mut fx) }
+        fx.push(job("iserv-activities", [("rows", rows_json(s.activities)), ("counts", s.counts_json())], ""))
+    }
+    s.open_jobs = if s.open_jobs > 0 { s.open_jobs - 1 } else { 0 }
+    if s.open_jobs > 0 { return }
+    s.syncing = false
+    let alerts = std.mem.replace<Vec<federapp.iserv.Activity>>(mut s.alerts, [])
+    fx.push(job("iserv-synced", [("alerts", rows_json(alerts))], ""))
+}
+priv fn State.count(mut s: State, root: str, n: u64) {
+    for i in 0..s.counts.len() { if s.counts[i].0 == root { s.counts[i] = (root.clone(), n); return } }
+    s.counts.push((root.clone(), n))
+}
+priv fn State.counts_json(s: State) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = []
+    for c in s.counts { out.push((c.0.clone(), n_(c.1))) }
+    federapp.ui.obj(out)
+}
+priv fn rows_json(rows: Vec<federapp.iserv.Activity>) -> std.json.Value {
+    let out: str = "["
+    for a in rows {
+        if out.len() > 1 { out.push(",") }
+        out.push(federapp.ui.obj([("area", s_(a.area)), ("target", s_(a.target)), ("key", s_(a.key)), ("title", s_(a.title)), ("label", s_(a.label)), ("date", a.date.clone()), ("alert", federapp.ui.bool_of(a.alert))]).encode())
+    }
+    out.push("]")
+    std.json.Value.parse(out) ?? .Null
+}
+/// `seen` = schon gemeldete Schluessel; `null` beim ersten Mal, dann melden nur Aufgaben.
+priv fn State.collect(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    let area = e.text("area")
+    let rows = federapp.iserv.collect(area, e.data.get("content") ?? .Null, s.c.server, s.user)
+    let known: Set<str> = Set.new()
+    let before = e.data.get("seen") ?? std.json.Value.Null
+    let old = federapp.value.items(before)
+    for k in old { let _ = known.insert(k.as_str() ?? "") }
+    let keys: Vec<str> = []
+    let kept: Set<str> = Set.new()
+    for r in rows {
+        if !known.contains(r.key) && r.alert && (!before.is_null() || area == "tasks") { s.alerts.push(r.clone()) }
+        if kept.insert(r.key.clone()) { keys.push(std.json.encode(r.key)) }
+    }
+    for k in old { let key = k.as_str() ?? ""; if kept.insert(key.clone()) { keys.push(std.json.encode(key)) } }
+    if keys.len() > 1000 { keys = keys.slice(0, 1000) }
+    let next: Vec<federapp.iserv.Activity> = []
+    for a in s.activities { if a.area != area { next.push(a.clone()) } }
+    for r in move rows { next.push(move r) }
+    s.activities = next
+    fx.push(job("iserv-seen", [("area", s_(area)), ("scope", s_(s.account)), ("keys", std.json.Value.parse("[${std.text.join(keys, ",")}]") ?? .Null)], ""))
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        if e.num("now") is .Some(n) { s.now = n; s.hidden = e.flag("hidden"); s.c.today = e.text("today"); s.c.owner = e.text("owner") }
+        // Solange kein Konto bestaetigt ist, bleibt der Zufallswert der Bildadressen leer.
+        if s.c.thumb.is_empty() { s.c.thumb = "&scope=${s.c.owner}" }
+        match e.msg {
+            "init" => {
+                s.c.actions = e.flag("actions")
+                s.this_month()
+                s.refresh_config("", mut fx)
+            },
+            "account-ready" => s.c.thumb = e.text("thumb"),
+            "account-change" => { s.reset(mut fx); s.refresh_config("", mut fx) },
+            "refresh-config" => s.refresh_config("", mut fx),
+            "config" => s.on_config(e, mut fx),
+            "status" => s.say(e.text("text")),
+            "open" => s.ask_open(Wish { area: e.text("area"), folder: match e.data.get_view("folder") { .Some(f) => .Some(f.as_str() ?? ""), .None => .None }, label: e.text("label") }, mut fx),
+            "visit" => {
+                if e.text("area") == "email" { s.c.mailbox = "INBOX"; s.c.offset = 0 }
+                s.ask_open(Wish { area: e.text("area"), folder: .Some(e.text("target")) }, mut fx)
+            },
+            "open-config" => {
+                if !s.current(e) { return }
+                let c = e.data.get("data") ?? std.json.Value.Null
+                if federapp.value.on(c, "connected") { s.adopt(c); s.show(mut fx); return }
+                fx.push(job("iserv-settings", [], ""))
+                s.say("Verbinde zuerst ein IServ-Konto in den Einstellungen.")
+            },
+            "close" => { s.req += 1; s.open = false },
+            // `openIservSettings` hat das Fenster schon selbst geschlossen.
+            "hide" => s.open = false,
+            "cached" => {
+                if !s.current(e) { return }
+                if e.flag("hit") { s.cached = true; s.take(e, mut fx) }
+                fx.push(job("iserv-fetch", s.request(), "loaded"))
+            },
+            "loaded" => {
+                if !s.current(e) { return }
+                if !failed(e) { s.take(e, mut fx); return }
+                let code = status_of(e)
+                if !s.cached || code == 401.0 || code == 403.0 { s.body = .Failed { text: e.text("error"), reconnect: code == 401.0 } }
+            },
+            "preview-link" => s.show_preview(e.text("path"), e.text("name"), mut fx),
+            "preview-loaded" => {
+                if !s.current(e) { return }
+                if failed(e) { s.note = e.text("error"); return }
+                if e.text("kind") == "drawing" { fx.push(job("iserv-drawing", [], "")); return }
+                s.body = .Shown(federapp.iserv_view.Preview { req: s.req, path: e.text("path"), name: e.text("name"), kind: e.text("kind") })
+                fx.push(job("iserv-fill", [("req", n_(s.req))], "preview-shown"))
+            },
+            "preview-back" => s.ask_open(Wish { area: s.c.area.clone(), folder: .Some(s.c.folder.clone()) }, mut fx),
+            "connect" => {
+                s.epoch += 1
+                s.req += 1
+                s.c.attached = ""
+                s.open = false
+                s.say("Verbinde mit IServ …")
+                let server = federapp.text.trim(e.text("server"))
+                let low = std.text.ascii_lower_str(server)
+                if !low.starts_with("http://") && !low.starts_with("https://") { server = "https://$server" }
+                fx.push(job("iserv-connect", [("server", s_(server)), ("epoch", n_(s.epoch))], "connected"))
+            },
+            "connected" => s.on_connected(e, mut fx),
+            "disconnect" => {
+                s.epoch += 1
+                s.req += 1
+                s.c.server = ""
+                s.user = ""
+                s.c.attached = ""
+                s.open = false
+                s.body = .Empty
+                fx.push(job("iserv-disconnect", [], "disconnected"))
+            },
+            "disconnected" => if failed(e) { s.refresh_config(e.text("error"), mut fx) } else { s.set_account(mut fx); s.say("IServ getrennt.") },
+            "sync" => s.sync(false, mut fx),
+            "retry-address" => if !s.syncing && s.unavailable { s.sync(true, mut fx) },
+            "checked" => s.on_checked(e, mut fx),
+            "pulled" => s.on_pulled(e, mut fx),
+            "set-actions" => {
+                s.c.actions = e.flag("on")
+                if !s.c.actions { s.c.attached = "" }
+                fx.push(job("iserv-actions", [("on", federapp.ui.bool_of(s.c.actions))], ""))
+            },
+            "attached" => if s.c.actions { s.c.attached = e.text("name"); s.say("Dokumentseite angehängt. Sie wird beim Senden mitgeschickt.") } else { s.c.attached = ""; s.say(DISABLED) },
+            "attach-page" => if s.c.actions { fx.push(job("iserv-picker", [("mode", s_("attach")), ("area", s_(s.c.area))], "")) } else { s.say(DISABLED) },
+            "pick-document" => if s.c.actions { fx.push(job("iserv-picker", [("mode", s_("doc")), ("area", s_(s.c.area))], "")) } else { s.say(DISABLED) },
+            "compose" => s.c.compose = true,
+            "comment" => s.comment = e.text("value"),
+            "send-email" => {
+                let f = e.data.get("fields") ?? std.json.Value.Null
+                fx.push(job("iserv-email", [("to", s_(federapp.value.text(f, "to"))), ("subject", s_(federapp.value.text(f, "subject"))), ("text", s_(federapp.value.text(f, "text")))], "emailed"))
+            },
+            "emailed" => {
+                if failed(e) { s.say(e.text("error")); return }
+                s.c.attached = ""
+                s.c.offset = 0
+                s.say("E-Mail wurde versendet.")
+                s.ask_open(Wish { area: "email" }, mut fx)
+            },
+            "send-message" => {
+                if s.c.room.is_empty() || s.sending { return }
+                s.sending = true
+                let f = e.data.get("fields") ?? std.json.Value.Null
+                fx.push(job("iserv-send", [("room", s_(s.c.room)), ("text", s_(federapp.value.text(f, "message"))), ("req", n_(s.req)), ("epoch", n_(s.epoch))], "sent"))
+            },
+            "sent" => {
+                if s.current(e) { s.sending = false }
+                if e.num("epoch") != .Some(s.epoch.to_f64()) || e.flag("stale") { return }
+                if failed(e) { s.say(e.text("error")); return }
+                if !s.current(e) || s.c.room != e.text("room") { return }
+                if e.flag("used") { s.c.attached = "" }
+                if e.flag("same") { s.ask_open(Wish { area: "messages", folder: .Some(s.c.room.clone()) }, mut fx) }
+            },
+            "submit-task" => {
+                if !s.c.actions { s.say(DISABLED); return }
+                if s.c.attached.is_empty() { s.say("Bitte zuerst die aktuelle Dokumentseite anhängen."); return }
+                if s.c.busy { return }
+                s.c.busy = true
+                fx.push(job("iserv-submit", [("path", s_(s.c.task)), ("comment", s_(s.comment))], "submitted"))
+            },
+            "submitted" => {
+                s.c.busy = false
+                if failed(e) { s.say(e.text("error")); return }
+                s.c.attached = ""
+                s.say("Dokumentseite an IServ-Aufgabe abgegeben.")
+                s.ask_open(Wish { area: "tasks", folder: .Some(e.text("path")) }, mut fx)
+            },
+            "folder-root" => s.ask_open(Wish { area: s.c.area.clone() }, mut fx),
+            "folder-up" => {
+                let up = s.c.trail.pop() ?? { s.ask_open(Wish { area: s.c.area.clone() }, mut fx); return }
+                s.c.folder = up.0.clone()
+                s.c.folder_name = up.1.clone()
+                s.ask_open(Wish { area: s.c.area.clone(), folder: .Some(up.0.clone()) }, mut fx)
+            },
+            "cal-today" => { s.this_month(); s.ask_open(Wish { area: "calendar" }, mut fx) },
+            "reconnect" => fx.push(job("iserv-settings", [], "")),
+            _ => s.on_item(e, mut fx),
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        let line: Vec<federapp.dom.Node> = [federapp.dom.text(s.status)]
+        if s.unavailable && s.status.starts_with("IServ-Adresse nicht") { line.push(federapp.iserv_view.mini("Jetzt erneut prüfen", "retry-address").attr("disabled", "${s.syncing}")) }
+        let tabs: Vec<federapp.dom.Node> = []
+        for a in ["folders", "wolke", "messages", "email", "tasks", "calendar"] { tabs.push(federapp.dom.say("button", "mini-button", label_of(a)).on("click", "tab:$a")) }
+        let unused: str = ""
+        let kids: Vec<federapp.dom.Node> = match s.body {
+            .Empty => [],
+            .Loading => [federapp.dom.say("p", "", "Lade IServ …")],
+            .Raw(raw) => federapp.iserv_view.render(s.c, raw, mut unused),
+            .Failed { text, reconnect } => {
+                let out: Vec<federapp.dom.Node> = [federapp.dom.say("p", "", text)]
+                if reconnect { out.push(federapp.iserv_view.mini("IServ neu verbinden", "reconnect").attr("data-iserv-reconnect", "")) }
+                out
+            },
+            .Shown(p) => federapp.iserv_view.preview(p),
+        }
+        if !s.note.is_empty() { kids.push(federapp.dom.say("p", "", s.note).key("note")) }
+        federapp.dom.Elem { tag: "slots", kids: [
+            federapp.dom.el("#iservStatus", [], line),
+            federapp.dom.el("#iservTwoFactorWrap", [("hidden", "${!s.two_factor}")], []),
+            federapp.dom.el("#iservDocumentActions", [("checked", "${s.c.actions}")], []),
+            federapp.dom.el("#iservOverlay", [("class:active", "${s.open}")], []),
+            federapp.dom.el("#iservTitle", [], [federapp.dom.text(label_of(s.c.area))]),
+            federapp.dom.el("#iservClose", [], []).on("click", "close"),
+            federapp.dom.el("#iservTabs", [], tabs),
+            federapp.dom.el("#iservModalStatus", [], [federapp.dom.text(s.modal_status)]),
+            federapp.dom.el("#iservContent", [], kids),
+        ] }
+    }
+}
+
+priv fn label_of(area: str) -> str {
+    match area { "folders" => "Dateien", "wolke" => "Wolke", "messages" => "Messenger", "email" => "E-Mail", "tasks" => "Aufgaben", "calendar" => "Kalender", _ => "IServ" }
+}
+
+priv fn State.this_month(mut s: State) {
+    let d = std.time.parse_date(s.c.today) ?? return
+    s.c.year = d.year.to_i64()
+    s.c.month = d.month.to_i64() - 1
+}
+
+/// Nachrichten mit Angabe: `raum:…`, `folder:3`.
+priv fn State.on_item(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    if s.body is .Shown(p) {
+        let next = p.clone()
+        if federapp.iserv_view.preview_event(mut next, e, mut fx) { s.body = .Shown(next); return }
+    }
+    if after(e.msg, "tab:") is .Some(a) { s.ask_open(Wish { area: a }, mut fx); return }
+    if after(e.msg, "room:") is .Some(id) { s.ask_open(Wish { area: "messages", folder: .Some(id) }, mut fx); return }
+    if after(e.msg, "task:") is .Some(p) { s.ask_open(Wish { area: "tasks", folder: .Some(p) }, mut fx); return }
+    if after(e.msg, "email:") is .Some(uid) { s.ask_open(Wish { area: "email", folder: .Some(uid) }, mut fx); return }
+    if after(e.msg, "bad:") is .Some(r) { s.c.bad.push(r); return }
+    if after(e.msg, "mailbox:") is .Some(path) {
+        s.c.mailbox = path
+        s.c.offset = 0
+        s.ask_open(Wish { area: "email" }, mut fx)
+        return
+    }
+    if after(e.msg, "email-page:") is .Some(d) {
+        s.c.offset = if d == "1" { s.c.offset + 30 } else if s.c.offset > 30 { s.c.offset - 30 } else { 0 }
+        s.ask_open(Wish { area: "email" }, mut fx)
+        return
+    }
+    if after(e.msg, "cal-shift:") is .Some(d) {
+        s.c.month += if d == "1" { 1 } else { -1 }
+        if s.c.month < 0 { s.c.month = 11; s.c.year -= 1 }
+        if s.c.month > 11 { s.c.month = 0; s.c.year += 1 }
+        s.ask_open(Wish { area: "calendar" }, mut fx)
+        return
+    }
+    let .Some(x) = s.row(e.msg) else { return }
+    let name = federapp.iserv.name_of(x, "Datei")
+    if e.msg.starts_with("folder:") { s.ask_open(Wish { area: s.c.area.clone(), folder: .Some(federapp.value.text(x, "id")), label: name }, mut fx) }
+    else { s.show_preview(federapp.iserv.file_path(x, name), name, mut fx) }
+}
+/// Eintrag der Dateiliste zu `folder:<i>` oder `preview:<i>`.
+priv fn State.row(s: State, msg: str) -> Option<std.json.Value> {
+    let i = index(after(msg, "folder:") ?? after(msg, "preview:") ?? return .None)
+    match s.body { .Raw(raw) => federapp.value.at(raw, "data").and_then({ move d => d.at_view(i).cloned() }), _ => .None }
+}
+
+priv fn State.on_connected(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    if e.num("epoch") != .Some(s.epoch.to_f64()) { return }
+    if failed(e) {
+        s.say(e.text("error"))
+        let low = federapp.text.lower(s.status)
+        if low.contains("zwei-faktor") || low.contains("2-faktor") || low.contains("bestätigungscode") {
+            s.two_factor = true
+            fx.push(job("iserv-code-focus", [], ""))
+        }
+        return
+    }
+    let c = e.data.get("data") ?? std.json.Value.Null
+    s.two_factor = false
+    s.adopt(c)
+    if s.c.server.is_empty() { s.c.server = federapp.value.text(c, "server"); s.user = federapp.value.text(c, "username") }
+    let was = s.unavailable
+    s.set_account(mut fx)
+    if was && s.unavailable { s.unavailable = false; s.sync(true, mut fx) }
+    s.say("Verbunden mit ${s.c.server}${if federapp.value.on(c, "messengerConnected") { "" } else { " · Messenger nicht verfügbar" }}")
+    s.ask_open(Wish { area: "folders" }, mut fx)
+}
+
+/// Hinweis auf neue Aktivitaeten am Rand der App.
+pub struct Notice { rows: std.json.Value = .Null }
+
+impl federapp.ui.Component for Notice {
+    fn update(mut s: Notice, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "" => s.rows = e.data.get("rows") ?? .Null,
+            "go" => {
+                fx.push(job("iserv-notice-close", [], ""))
+                if s.rows.len() == 1 && s.rows.at_view(0) is .Some(r) { fx.push(job("iserv-visit", [("area", s_(federapp.value.text(r, "area"))), ("target", s_(federapp.value.text(r, "target")))], "")) }
+                else { fx.push(job("iserv-library", [("mode", s_("activity"))], "")) }
+            },
+            "close" => fx.push(job("iserv-notice-close", [], "")),
+            _ => {},
+        }
+    }
+    fn view(s: Notice) -> federapp.dom.Elem {
+        let one = if s.rows.at_view(0) is .Some(r) { federapp.value.text(r, "label") } else { "" }
+        let label = if s.rows.len() == 1 { one } else { "${s.rows.len()} neue IServ-Aktivitäten" }
+        federapp.dom.Elem { tag: "aside", kids: [
+            federapp.dom.say("button", "mini-button", label).on("click", "go"),
+            federapp.dom.say("button", "mini-button", "×").attr("aria-label", "Schließen").on("click", "close"),
+        ] }
+    }
+}
+
+/// Reine Helfer fuer die Huelle und Tests: `{"fn":…,"data":…}` -> Text oder JSON.
+pub fn pure(v: std.json.Value) -> Option<str> {
+    let data = v.get("data") ?? std.json.Value.Null
+    let today = federapp.value.text(v, "today")
+    let c = federapp.iserv_view.Ctx {
+        area: federapp.value.text(v, "area"), folder: federapp.value.text(v, "folder"), folder_name: federapp.value.text(v, "folder_name"),
+        room: federapp.value.text(v, "room"), uid: federapp.value.text(v, "uid"), mailbox: federapp.value.first(v, ["mailbox"], "INBOX"),
+        offset: (federapp.value.num(v, "offset") ?? 0.0).to_u64(), task: federapp.value.text(v, "task"), server: federapp.value.text(v, "server"),
+        owner: federapp.value.text(v, "owner"), today,
+    }
+    let d = std.time.parse_date(c.today) ?? std.time.civil_from_days(0)
+    c.year = d.year.to_i64()
+    c.month = d.month.to_i64() - 1
+    match federapp.value.text(v, "fn") {
+        "ics" => .Some(federapp.iserv.ics(data.as_str() ?? "")),
+        "rich" => .Some(federapp.iserv.decode_rich(data)),
+        "body" => .Some(federapp.iserv.mail_body(data)),
+        "message" => .Some(federapp.dom_html.html([federapp.iserv_view.message(data, c.owner, [])])),
+        "calendar" => .Some(federapp.dom_html.html([federapp.iserv_view.calendar(c, data)])),
+        "render" => { let html: str = ""; let out = federapp.dom_html.html(federapp.iserv_view.render(c, data, mut html)); .Some("[${std.json.encode(out)},${std.json.encode(html)}]") },
+        "path" => .Some(federapp.iserv.file_path(data, federapp.value.text(v, "name"))),
+        "collect" => .Some(rows_json(federapp.iserv.collect(c.area, data, c.server, federapp.value.text(v, "user"))).encode()),
+        _ => .None,
+    }
+}

@@ -16,12 +16,31 @@ for (const name of fs.readdirSync(repo)) if (!SKIP.has(name)) fs.cpSync(path.joi
 fs.symlinkSync(path.join(repo, 'node_modules'), path.join(src, 'node_modules'));
 for (const crate of ['craft-wasm', 'office-wasm']) if (fs.existsSync(path.join(repo, crate, 'dist'))) fs.cpSync(path.join(repo, crate, 'dist'), path.join(src, crate, 'dist'), { recursive: true });
 
+// Huellen ohne eigenes Original: laufen direkt nach dem genannten Modul.
+const AFTER = { 'learn.js': 'learn-ui.js' };
+/* Stand der Originale beim Portieren. Aendert sich js/<modul>.js, bricht der Bau ab, statt
+ * die Aenderung in der Blood-App still zu verlieren. Nach dem Nachziehen:
+ *   node assemble.cjs --accept <modul.js> */
+const originsFile = path.join(here, 'host', 'ORIGINS.json'), origins = JSON.parse(fs.readFileSync(originsFile, 'utf8'));
+const original = (name) => hash(fs.readFileSync(path.join(repo, 'js', name)));
+if (process.argv[2] === '--accept') {
+  for (const name of process.argv.slice(3)) origins[name] = original(name);
+  fs.writeFileSync(originsFile, JSON.stringify(Object.fromEntries(Object.entries(origins).sort()), null, 2) + '\n');
+  process.exit(0);
+}
+const drifted = [];
 const ported = [];
 for (const name of fs.readdirSync(path.join(here, 'host'))) {
-  if (RUNTIME.includes(name)) continue;
+  if (!name.endsWith('.js') || RUNTIME.includes(name) || Object.values(AFTER).includes(name)) continue;
   if (!fs.existsSync(path.join(repo, 'js', name))) throw new Error('host/' + name + ' hat kein Original in js/');
-  fs.copyFileSync(path.join(here, 'host', name), path.join(src, 'js', name));
+  const parts = [name, AFTER[name]].filter(Boolean).map((f) => fs.readFileSync(path.join(here, 'host', f), 'utf8'));
+  fs.writeFileSync(path.join(src, 'js', name), parts.join('\n;\n'));
+  if (origins[name] !== original(name)) drifted.push(name);
   ported.push(name);
+}
+if (drifted.length && !process.env.FW_ALLOW_DRIFT) {
+  console.error('Seit dem Portieren im Original geaendert: ' + drifted.join(', ') + '\nErst in host/ und src/ nachziehen, dann: node assemble.cjs --accept ' + drifted.join(' '));
+  process.exit(1);
 }
 
 /* Laufzeit und WASM daneben legen und die Skripte einer Seite ueber boot.js starten. */

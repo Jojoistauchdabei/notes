@@ -1,0 +1,197 @@
+/// IServ-Ordner in der Bibliothek: Ueberschrift, Pfad und Kacheln.
+namespace federapp.iserv_workspace
+
+pub struct State {
+    /// Geoeffnete Ordner ab dem Bereich: `{name, area, id}`.
+    path: Vec<std.json.Value> = [],
+    query: str = "",
+    scope: str = "",
+    thumb: str = "",
+    counts: std.json.Value = .Null,
+    rows: Option<std.json.Value> = .None,
+    error: str = "",
+    reconnect: bool = false,
+    bad: Vec<str> = [],
+    req: u64 = 0,
+    /// Offene Datei; `waiting`, bis sie geladen ist.
+    preview: Option<federapp.iserv_view.Preview> = .None,
+    waiting: bool = false,
+    preview_error: str = "",
+}
+
+struct Item { name: str, id: str, folder: bool, path: str, info: str, thumb: str }
+
+priv fn txt(v: std.json.Value, key: str) -> str { federapp.value.text(v, key) }
+priv fn s_(s: str) -> std.json.Value { federapp.ui.str_of(s) }
+priv fn job(run: str, move args: Vec<(str, std.json.Value)>, reply: str) -> federapp.ui.Fx { federapp.ui.fx(run, federapp.ui.obj(args), reply) }
+
+priv fn State.request(s: State) -> Vec<(str, std.json.Value)> {
+    let node = s.path[s.path.len() - 1]
+    let area = txt(s.path[0], "area")
+    let id = txt(node, "id")
+    let sub = if s.path.len() == 1 && txt(node, "name") != "Groups" { "$area-root" } else { id.clone() }
+    [("area", s_(area)), ("key", s_("$area|$sub")), ("scope", s_(s.scope)), ("opts", federapp.ui.obj([("folder", s_(id))]))]
+}
+
+priv fn State.items(s: State) -> Vec<Item> {
+    let out: Vec<Item> = []
+    if s.path.is_empty() {
+        for r in federapp.iserv.roots() {
+            let info = match s.counts.get_view(r.2) { .Some(n) => "${federapp.value.string(n)} Einträge", .None => "" }
+            out.push(Item { name: r.0.clone(), id: federapp.value.to_base64(r.2), folder: true, path: "", info, thumb: "" })
+        }
+        return out
+    }
+    let base: str = ""
+    for r in federapp.iserv.roots() { if federapp.value.to_base64(r.2) == txt(s.path[0], "id") { base = r.2.clone() } }
+    for i in 1..s.path.len() { base.push("/${txt(s.path[i], "name")}") }
+    for x in federapp.value.items(federapp.value.at(s.rows.clone() ?? .Null, "data") ?? .Null) {
+        let name = federapp.iserv.name_of(x, "Datei")
+        let path = if federapp.value.on(x, "path") { federapp.iserv.file_path(x, name) } else { "$base/$name" }
+        out.push(Item { id: txt(x, "id"), folder: federapp.iserv.is_folder(x), info: federapp.value.first(x, ["date.display"], ""), thumb: federapp.iserv.thumbnail_ref(x, path), name, path })
+    }
+    out
+}
+
+priv fn icon(id: str) -> federapp.dom.Node { federapp.dom.el("svg", [("class", "ico")], [federapp.dom.el("use", [("href", id.clone())], [])]) }
+priv fn span(class: str, s: str) -> federapp.dom.Node { federapp.dom.say("span", class, s) }
+
+priv fn State.card(s: State, x: Item, i: u64) -> federapp.dom.Node {
+    if x.folder {
+        return federapp.dom.el("button", [("type", "button"), ("class", "explorer-folder-card"), ("style", "--folder-tint:${federapp.iserv.tint(x.id)}")], [
+            federapp.iserv_view.n("span", "explorer-folder-icon", [icon("#i-folder")]),
+            span("explorer-folder-name", x.name),
+            span("explorer-folder-count", if x.info.is_empty() { "Ordner" } else { x.info.clone() }),
+        ]).on("click", "item:$i").key(x.id)
+    }
+    let inner: Vec<federapp.dom.Node> = if x.thumb.is_empty() { [icon("#i-pages")] } else if s.bad.contains(x.thumb) { [federapp.dom.text("")] }
+        else { [federapp.dom.el("img", [("loading", "lazy"), ("alt", ""), ("src", federapp.iserv_view.thumb_url(x.thumb, s.thumb))], []).on("error", "bad:${x.thumb}")] }
+        federapp.dom.el("button", [("type", "button"), ("class", "notebook-cover iserv-document")], [
+        span("notebook-spine", ""),
+        federapp.iserv_view.n("span", "notebook-body", [
+            span("notebook-title", x.name),
+            span("notebook-meta", if x.info.is_empty() { "Vorschau" } else { x.info.clone() }),
+            federapp.iserv_view.n("span", "notebook-preview", inner),
+        ]),
+    ]).on("click", "item:$i").key(if x.id.is_empty() { x.path } else { x.id })
+}
+
+priv fn State.grid(s: State) -> Vec<federapp.dom.Node> {
+    if s.preview is .Some(p) {
+        let inner: Vec<federapp.dom.Node> = if s.waiting { [federapp.dom.text("Vorschau wird geladen …")] }
+            else if !s.preview_error.is_empty() { [federapp.dom.say("button", "mini-button", "Zurück zum Ordner").on("click", "preview-back"), federapp.dom.say("p", "", s.preview_error)] }
+            else { federapp.iserv_view.preview(p) }
+        return [federapp.iserv_view.n("section", "iserv-inline-preview", inner).key("preview")]
+    }
+    let out: Vec<federapp.dom.Node> = []
+    if !s.error.is_empty() {
+        out.push(federapp.dom.say("p", "", s.error))
+        out.push(federapp.dom.say("button", "mini-button", if s.reconnect { "IServ neu verbinden" } else { "Erneut versuchen" }).on("click", if s.reconnect { "reconnect" } else { "again" }))
+    }
+    if !s.path.is_empty() && s.rows.is_none() {
+        if s.error.is_empty() { out.push(federapp.dom.text("Ordner wird geladen …")) }
+        return out
+    }
+    let query = federapp.text.lower(federapp.text.trim(s.query))
+    let folders: Vec<federapp.dom.Node> = []
+    let files: Vec<federapp.dom.Node> = []
+    let i: u64 = 0
+    for x in s.items() {
+        if federapp.text.lower(x.name).contains(query) { if x.folder { folders.push(s.card(x, i)) } else { files.push(s.card(x, i)) } }
+        i += 1
+    }
+    if folders.is_empty() && files.is_empty() { out.push(federapp.dom.text(if query.is_empty() { "Dieser Ordner ist leer." } else { "Keine Treffer in diesem Ordner." })) }
+    if !folders.is_empty() { out.push(federapp.iserv_view.n("div", "explorer-folder-grid", folders)) }
+    for f in move files { out.push(f) }
+    out
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        // Die Bibliothek zeigt inzwischen etwas anderes.
+        if e.flag("stale") { return }
+        match e.msg {
+            "" => {
+                s.path = federapp.value.items(e.data.get("path") ?? .Null)
+                s.query = e.text("query")
+                s.scope = e.text("scope")
+                s.thumb = e.text("thumb")
+                s.counts = e.data.get("counts") ?? .Null
+                if !s.path.is_empty() { fx.push(job("iserv-cache", s.request(), "cached")) }
+            },
+            "cached" => {
+                if e.flag("hit") { s.rows = e.data.get_view("content").cloned() }
+                fx.push(job("iserv-fetch", s.request(), "loaded"))
+            },
+            "loaded" => {
+                if s.preview.is_some() { return }
+                if e.flag("ok") { s.rows = e.data.get_view("content").cloned(); s.error = ""; return }
+                s.error = e.text("error")
+                s.reconnect = e.num("status") == .Some(401.0)
+            },
+            "preview-loaded" => {
+                if e.num("req") != .Some(s.req.to_f64()) { return }
+                s.waiting = false
+                if !e.flag("ok") { s.preview_error = e.text("error"); return }
+                if e.text("kind") == "drawing" { fx.push(job("iserv-drawing", [], "drawing-done")); return }
+                s.preview = .Some(federapp.iserv_view.Preview { req: s.req, path: e.text("path"), name: e.text("name"), kind: e.text("kind") })
+                fx.push(job("iserv-fill", [("req", federapp.ui.num_of(s.req.to_f64()))], "preview-shown"))
+            },
+            "preview-back" | "drawing-done" | "again" => fx.push(job("iserv-library", [("mode", s_("render"))], "")),
+            "reconnect" => fx.push(job("iserv-settings", [], "")),
+            "crumb:library" => fx.push(job("iserv-library", [("mode", s_("folders"))], "")),
+            _ => s.on_item(e, mut fx),
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        let trail: Vec<federapp.dom.Node> = [federapp.dom.say("button", "", "Arbeitsbereiche").on("click", "crumb:library"), federapp.dom.text(" / "), federapp.dom.say("button", "", "IServ").on("click", "crumb:0")]
+        for i in 0..s.path.len() {
+            trail.push(federapp.dom.text(" / "))
+            trail.push(federapp.dom.say("button", "", txt(s.path[i], "name")).on("click", "crumb:${i + 1}"))
+        }
+        federapp.dom.Elem { tag: "slots", kids: [
+            federapp.dom.el("#libraryHeading", [], [federapp.dom.text(if s.path.is_empty() { "IServ" } else { txt(s.path[s.path.len() - 1], "name") })]),
+            federapp.dom.el("#folderTrail", [], trail),
+            federapp.dom.el("#libraryGrid", [], s.grid()),
+        ] }
+    }
+}
+
+/// Oeffnet den Ordner mit diesem Pfad.
+priv fn go(path: Vec<std.json.Value>) -> federapp.ui.Fx {
+    let all: Vec<str> = []
+    for p in path { all.push(p.encode()) }
+    job("iserv-goto", [("path", std.json.Value.parse("[${std.text.join(all, ",")}]") ?? .Null)], "")
+}
+priv fn State.on_item(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    if s.preview is .Some(p) {
+        let next = p.clone()
+        if federapp.iserv_view.preview_event(mut next, e, mut fx) { s.preview = .Some(next); return }
+    }
+    if federapp.iserv_ui.after(e.msg, "bad:") is .Some(r) { s.bad.push(r); return }
+    if federapp.iserv_ui.after(e.msg, "crumb:") is .Some(k) {
+        let n = federapp.iserv_ui.index(k)
+        if n <= s.path.len() { fx.push(go(s.path.slice(0, n))) }
+        return
+    }
+    let i = federapp.iserv_ui.index(federapp.iserv_ui.after(e.msg, "item:") ?? return)
+    let all = s.items()
+    let .Some(x) = all.get_view(i) else { return }
+    if x.folder {
+        let area = if s.path.is_empty() { if x.name == "Wolke" { "wolke" } else { "folders" } } else { txt(s.path[0], "area") }
+        let path = s.path.clone()
+        path.push(federapp.ui.obj([("name", s_(x.name)), ("area", s_(area)), ("id", s_(x.id))]))
+        fx.push(go(path))
+        return
+    }
+    if federapp.iserv.has_ext(x.name, "py") || federapp.iserv.has_ext(x.name, "java") {
+        fx.push(job("iserv-code", [("path", s_(x.path)), ("name", s_(x.name)), ("lang", s_(if federapp.iserv.has_ext(x.name, "java") { "java" } else { "python" }))], ""))
+        return
+    }
+    s.req += 1
+    s.waiting = true
+    s.preview_error = ""
+    s.preview = .Some(federapp.iserv_view.Preview { path: x.path.clone(), name: x.name.clone() })
+    fx.push(federapp.iserv_ui.preview_job(s.req, x.path, x.name, s.scope))
+}

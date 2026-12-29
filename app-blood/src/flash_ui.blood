@@ -1,0 +1,795 @@
+/// Karteikarten: Karten verwalten, Lernen, Spiele und Auswertung wie `js/flash-ui.js`.
+///
+/// Karten und Spielstand sind Objekte der App. Die Huelle liefert davon einen Auszug
+/// (`flash-model`), je nach Modus; Ablauf, Liste und Ansicht liegen hier.
+namespace federapp.flash_ui
+
+struct Row {
+    id: str,
+    front: str,
+    back: str,
+    /// Klein geschriebener Suchtext.
+    text: str,
+    due_text: str,
+    maturity: str,
+    maturity_label: str,
+    accuracy: Option<f64>,
+    mastery: f64,
+    reps: str,
+    ease: str,
+    lapses: str,
+    suspended: bool,
+    reviewed: bool,
+    is_due: bool,
+    leech: bool,
+    due: f64,
+    created: f64,
+    interval: f64,
+    /// Platz in der Sortierung nach deutscher Schreibweise.
+    az: f64,
+}
+
+pub struct State {
+    deck: str = "",
+    open: bool = false,
+    /// `cards`, `learn`, `games` oder `stats`.
+    mode: str = "cards",
+    found: bool = true,
+    title: str = "",
+    model: std.json.Value = .Null,
+    rows: Vec<Row> = [],
+    // Formular; `form` zaehlt hoch, wenn es frisch entstehen soll.
+    editing: str = "",
+    front: str = "",
+    back: str = "",
+    form: u64 = 0,
+    limits: u64 = 0,
+    query: str = "",
+    applied: str = "",
+    query_no: u64 = 0,
+    filter: str = "all",
+    sort: str = "due",
+    // Lernsitzung
+    session: Vec<str> = [],
+    at: u64 = 0,
+    flipped: bool = false,
+    correct: u64 = 0,
+    graded: u64 = 0,
+    // Spiel
+    game: std.json.Value = .Null,
+    /// Rueckmeldung auf die letzte Antwort, bis "Weiter".
+    last: std.json.Value = .Null,
+    clock: f64 = 0.0,
+    /// Aufgedeckte Kacheln und die zuletzt getippten.
+    up: Vec<u64> = [],
+    tile: u64 = 0,
+    before: Option<u64> = .None,
+    flip_no: u64 = 0,
+}
+
+priv fn s_(s: str) -> std.json.Value { federapp.ui.str_of(s) }
+priv fn n_(n: u64) -> std.json.Value { federapp.ui.num_of(n.to_f64()) }
+priv fn job(run: str, move args: Vec<(str, std.json.Value)>, reply: str) -> federapp.ui.Fx { federapp.ui.fx(run, federapp.ui.obj(args), reply) }
+priv fn txt(v: std.json.Value, key: str) -> str { federapp.value.text(v, key) }
+priv fn num(v: std.json.Value, path: str) -> f64 { match federapp.value.at(v, path) { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 } }
+priv fn list(v: std.json.Value, path: str) -> Vec<std.json.Value> { federapp.value.items(federapp.value.at(v, path) ?? .Null) }
+priv fn show(x: f64) -> str { federapp.value.number(x) }
+/// Prozentwert mit Komma, ohne Wert ein Strich.
+priv fn percent(x: Option<f64>) -> str { match x { .Some(p) => "${show(p).replace(".", ",")} %", .None => "–" } }
+/// `Math.round`.
+priv fn round(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+priv fn read_row(v: std.json.Value) -> Row {
+    Row {
+        id: txt(v, "id"), front: txt(v, "front"), back: txt(v, "back"), text: txt(v, "text"), due_text: txt(v, "dueText"),
+        maturity: txt(v, "maturity"), maturity_label: txt(v, "label"), accuracy: federapp.value.num(v, "accuracy"), mastery: num(v, "mastery"),
+        reps: txt(v, "reps"), ease: txt(v, "ease"), lapses: txt(v, "lapses"),
+        suspended: federapp.value.on(v, "suspended"), reviewed: federapp.value.on(v, "reviewed"), is_due: federapp.value.on(v, "isDue"), leech: federapp.value.on(v, "leech"),
+        due: num(v, "due"), created: num(v, "created"), interval: num(v, "interval"), az: num(v, "az"),
+    }
+}
+
+// ---- Liste ----
+
+priv fn keep(r: Row, filter: str) -> bool {
+    match filter {
+        "all" => true,
+        "suspended" => r.suspended,
+        "due" => !r.suspended && r.is_due,
+        "new" => !r.suspended && !r.reviewed,
+        "leech" => !r.suspended && r.leech,
+        _ => !r.suspended && r.maturity == filter,
+    }
+}
+priv fn ascending(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+priv fn due_of(r: Row) -> f64 { if r.suspended { 9007199254740991.0 } else { r.due } }
+
+/// Nummern der passenden Karten: erst die gewaehlte Ordnung, dann Faelligkeit, dann Deckfolge.
+priv fn arranged(rows: Vec<Row>, query: str, filter: str, sort: str) -> Vec<u64> {
+    let q = federapp.text.trim(federapp.text.lower(query))
+    let out: Vec<u64> = []
+    for i in 0..rows.len() { if (q.is_empty() || rows[i].text.contains(q)) && keep(rows[i], filter) { out.push(i) } }
+    out.sort_by { (i: u64, j: u64) -> Ordering =>
+        let a = rows[i]
+        let b = rows[j]
+        let first = match sort {
+            "created" => ascending(b.created, a.created),
+            "interval" => ascending(b.interval, a.interval),
+            "mastery" => ascending(b.mastery, a.mastery),
+            "accuracy" => ascending(a.accuracy ?? -1.0, b.accuracy ?? -1.0),
+            "az" => ascending(a.az, b.az),
+            _ => Ordering.Equal,
+        }
+        if first != .Equal { return first }
+        let second = ascending(due_of(a), due_of(b))
+        if second != .Equal { return second }
+        i.cmp(j)
+    }
+    out
+}
+
+// ---- Ablauf ----
+
+/// Holt den Auszug fuer den aktuellen Modus neu.
+priv fn State.refresh(s: State, mut fx: Vec<federapp.ui.Fx>) {
+    let card = if s.mode == "learn" { s.session.get_cloned(s.at) ?? "" } else { "" }
+    fx.push(job("flash-model", [("deck", s_(s.deck)), ("mode", s_(s.mode)), ("card", s_(card)), ("playing", federapp.ui.bool_of(!s.game.is_null()))], "model"))
+}
+priv fn State.focus(s: State, id: str, mut fx: Vec<federapp.ui.Fx>) { fx.push(job("flash-focus", [("id", s_(id))], "")) }
+priv fn State.reset_form(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    s.editing = ""
+    s.front = ""
+    s.back = ""
+    s.form += 1
+    fx.push(job("flash-images-clear", [], ""))
+}
+priv fn State.stop_game(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    s.flip_no += 1
+    if txt(s.game, "id") == "speed" { fx.push(job("flash-clock", [("on", federapp.ui.bool_of(false))], "")) }
+    s.game = .Null
+    s.last = .Null
+    s.up = []
+}
+priv fn State.end_game(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    s.flip_no += 1
+    if txt(s.game, "id") == "speed" { fx.push(job("flash-clock", [("on", federapp.ui.bool_of(false))], "")) }
+    fx.push(job("flash-game-end", [("deck", s_(s.deck))], "game"))
+    s.refresh(mut fx)
+}
+priv fn State.item(s: State) -> std.json.Value { s.game.get("item") ?? .Null }
+priv fn State.playing(s: State) -> bool { !s.game.is_null() && !federapp.value.on(s.game, "finished") }
+priv fn State.answer(s: State, move args: Vec<(str, std.json.Value)>, mut fx: Vec<federapp.ui.Fx>) {
+    args.push(("deck", s_(s.deck)))
+    fx.push(job("flash-answer", args, "answered"))
+}
+/// Antwort auf eine Aufgabe; waehrend einer Rueckmeldung zaehlt nichts.
+priv fn State.reply(s: State, move args: Vec<(str, std.json.Value)>, mut fx: Vec<federapp.ui.Fx>) {
+    if s.game.is_null() || !s.last.is_null() || s.item().is_null() { return }
+    s.answer(args, mut fx)
+}
+priv fn State.exit_game(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    s.stop_game(mut fx)
+    s.mode = "cards"
+    s.form += 1
+    s.refresh(mut fx)
+}
+priv fn State.next(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    s.last = .Null
+    fx.push(job("flash-turn", [], ""))
+    s.refresh(mut fx)
+}
+priv fn State.start_learn(mut s: State, mut fx: Vec<federapp.ui.Fx>) { if !s.deck.is_empty() { fx.push(job("flash-session", [("deck", s_(s.deck))], "session")) } }
+priv fn State.flip(mut s: State) { if s.mode == "learn" && s.at < s.session.len() { s.flipped = true } }
+priv fn State.grade(mut s: State, grade: str, mut fx: Vec<federapp.ui.Fx>) {
+    let card = s.session.get_cloned(s.at) ?? return
+    if !s.flipped { return }
+    fx.push(job("flash-grade", [("deck", s_(s.deck)), ("id", s_(card)), ("grade", s_(grade))], ""))
+    s.graded += 1
+    if grade != "again" { s.correct += 1 }
+    s.at += 1
+    s.flipped = false
+    s.refresh(mut fx)
+}
+priv fn State.close(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    s.stop_game(mut fx)
+    s.open = false
+    s.deck = ""
+    s.session = []
+    fx.push(job("flash-closed", [], ""))
+}
+
+priv fn State.on_answered(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    let id = txt(s.game, "id")
+    let r = e.data.get("result") ?? std.json.Value.Null
+    if e.data.get_view("game") is .Some(g) && !g.is_null() { s.game = g.to_owned() }
+    if id == "memory" { s.on_tile(r, mut fx); return }
+    if r.is_null() { return }
+    if id == "match" { if federapp.value.on(r, "done") { s.end_game(mut fx) } else { s.refresh(mut fx) }; return }
+    if id == "speed" {
+        if federapp.value.on(s.game, "finished") { s.end_game(mut fx) } else { s.refresh(mut fx) }
+        return
+    }
+    s.last = r
+    s.refresh(mut fx)
+}
+priv fn State.cover(mut s: State, i: u64) {
+    let next: Vec<u64> = []
+    for k in s.up { if k != i { next.push(k) } }
+    s.up = next
+}
+/// Memory: der erste Tipp deckt auf, der zweite vergleicht; ein Fehlgriff bleibt kurz lesbar.
+priv fn State.on_tile(mut s: State, r: std.json.Value, mut fx: Vec<federapp.ui.Fx>) {
+    if r.is_null() { if (federapp.value.num(s.game, "sel")).is_none() { s.cover(s.tile) }; return }
+    let stage = txt(r, "stage")
+    if stage == "first" { return }
+    if federapp.value.on(r, "done") { s.end_game(mut fx); return }
+    let .Some(prev) = s.before else { return }
+    if prev == s.tile { return }
+    if stage == "reselect" { s.cover(prev); return }
+    if !federapp.value.on(r, "matched") {
+        fx.push(job("flash-wait", [("ms", n_(700)), ("no", n_(s.flip_no)), ("a", n_(prev)), ("b", n_(s.tile))], "flip-back"))
+    }
+}
+
+priv fn State.on_key(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    let key = e.text("key")
+    let prevent = federapp.ui.fx("prevent", .Null, "")
+    let typing = match e.text("tag") { "INPUT" | "TEXTAREA" | "SELECT" => true, _ => false }
+    if key == "Escape" {
+        fx.push(prevent)
+        if s.mode == "games" && !s.game.is_null() { s.exit_game(mut fx) } else { s.close(mut fx) }
+        return
+    }
+    if e.flag("ctrl") && key == "Enter" && e.flag("card") { fx.push(prevent); fx.push(job("flash-read-form", [], "save-form")); return }
+    if s.mode == "learn" {
+        if typing { return }
+        if e.text("code") == "Space" { fx.push(prevent); s.flip() }
+        let g = match key { "1" => "again", "2" => "hard", "3" => "good", "4" => "easy", _ => "" }
+        if !g.is_empty() { s.grade(g, mut fx) }
+        return
+    }
+    if s.mode != "games" || s.game.is_null() { return }
+    let id = txt(s.game, "id")
+    if !s.playing() { if key == "Enter" { fx.push(prevent); s.exit_game(mut fx) }; return }
+    if !s.last.is_null() { if key == "Enter" { fx.push(prevent); s.next(mut fx) }; return }
+    match id {
+        "cloze" => if key == "Enter" && e.text("tag") != "BUTTON" { fx.push(prevent); s.reply([("cloze", federapp.ui.bool_of(true))], mut fx) },
+        "truefalse" => {
+            let k = std.text.ascii_lower_str(key)
+            if k == "w" || k == "f" { fx.push(prevent); s.reply([("value", federapp.ui.bool_of(k == "w"))], mut fx) }
+        },
+        "match" | "memory" => {},
+        _ => {
+            let i: u64 = match std.text.ascii_upper_str(key) { "A" | "1" => 0, "B" | "2" => 1, "C" | "3" => 2, "D" | "4" => 3, _ => 99 }
+            if i < list(s.item(), "options").len() { fx.push(prevent); s.reply([("optionIndex", n_(i))], mut fx) }
+        },
+    }
+}
+
+/// `Math.max(1, Math.min(top, Math.round(Number(v) || fallback)))`.
+priv fn limit(v: str, fallback: f64, top: f64) -> f64 {
+    let x = federapp.iserv.number(s_(v))
+    std.f64.max(1.0, std.f64.min(top, round(if x != x || x == 0.0 { fallback } else { x })))
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "model" => {
+                s.found = e.flag("found")
+                if !s.found { return }
+                s.title = e.text("title")
+                s.model = e.data.clone()
+                if e.data.get_view("rows") is .Some(rows) { s.rows = [read_row(r) for r in federapp.value.items(rows)] }
+                if e.data.get_view("game") is .Some(g) && !s.game.is_null() { s.game = g.to_owned(); s.clock = num(g, "left") }
+                if s.mode == "games" && txt(s.game, "id") == "cloze" && s.playing() && s.last.is_null() { s.focus("gameClozeInput", mut fx) }
+            },
+            "refresh" => if s.open { s.refresh(mut fx) },
+            "open" => {
+                s.stop_game(mut fx)
+                s = State { deck: e.text("deck"), open: true, form: s.form + 1, limits: s.limits, query_no: s.query_no + 1, flip_no: s.flip_no }
+                fx.push(job("flash-images-clear", [], ""))
+                s.refresh(mut fx)
+            },
+            "close" => s.close(mut fx),
+            "mode" => {
+                let m = e.text("mode")
+                if s.mode == "games" && m != "games" { s.stop_game(mut fx) }
+                s.mode = match m { "learn" | "games" | "stats" => m, _ => "cards" }
+                s.form += 1
+                s.refresh(mut fx)
+            },
+            "search" => {
+                s.query = e.text("value")
+                s.query_no += 1
+                fx.push(job("flash-wait", [("ms", n_(150)), ("no", n_(s.query_no))], "searched"))
+            },
+            "searched" => if e.num("no") == .Some(s.query_no.to_f64()) { s.applied = s.query.clone() },
+            "filter" => { let v = e.text("value"); s.applied = s.query.clone(); s.filter = match v { "due" | "new" | "learning" | "young" | "mature" | "leech" | "suspended" => v, _ => "all" } },
+            "sort" => { let v = e.text("value"); s.applied = s.query.clone(); s.sort = match v { "created" | "interval" | "mastery" | "accuracy" | "az" => v, _ => "due" } },
+            // Karten
+            "edit" => fx.push(job("flash-edit", [("deck", s_(s.deck)), ("id", s_(e.text("id")))], "edit-ready")),
+            "edit-ready" => {
+                if !e.flag("ok") { return }
+                s.editing = e.text("id")
+                s.front = e.text("front")
+                s.back = e.text("back")
+                s.form += 1
+                s.mode = "cards"
+                s.refresh(mut fx)
+                s.focus("flashFront", mut fx)
+            },
+            "cancel" => { s.reset_form(mut fx); s.refresh(mut fx) },
+            "save" => fx.push(job("flash-read-form", [], "save-form")),
+            "save-form" => {
+                let front = federapp.text.trim(e.text("front"))
+                let back = federapp.text.trim(e.text("back"))
+                if front.is_empty() && back.is_empty() && !e.flag("images") { return }
+                fx.push(job("flash-store", [("deck", s_(s.deck)), ("id", s_(s.editing)), ("front", s_(front)), ("back", s_(back))], ""))
+                s.reset_form(mut fx)
+                s.refresh(mut fx)
+                s.focus("flashFront", mut fx)
+            },
+            "delete" => fx.push(job("flash-delete", [("deck", s_(s.deck)), ("id", s_(e.text("id")))], "deleted")),
+            "deleted" => {
+                if !e.flag("yes") { return }
+                if s.editing == e.text("id") { s.reset_form(mut fx) }
+                s.refresh(mut fx)
+            },
+            "suspend" | "reset" => {
+                fx.push(job("flash-change", [("deck", s_(s.deck)), ("id", s_(e.text("id"))), ("what", s_(e.msg))], ""))
+                s.refresh(mut fx)
+            },
+            "limits" => fx.push(job("flash-read-limits", [], "limits-read")),
+            "limits-read" => {
+                fx.push(job("flash-limits", [("deck", s_(s.deck)), ("new", federapp.ui.num_of(limit(e.text("new"), 20.0, 500.0))), ("max", federapp.ui.num_of(limit(e.text("max"), 100.0, 2000.0)))], ""))
+                s.limits += 1
+                s.refresh(mut fx)
+            },
+            "image-add" | "image-remove" => fx.push(job("flash-image", [("side", s_(e.text("id"))), ("add", federapp.ui.bool_of(e.msg == "image-add"))], "image-changed")),
+            "image-changed" => s.refresh(mut fx),
+            "export" => fx.push(job("flash-export", [("deck", s_(s.deck))], "")),
+            "import" => fx.push(job("flash-pick-csv", [], "")),
+            // Lernen
+            "learn" => s.start_learn(mut fx),
+            "session" => {
+                if !e.flag("ok") { return }
+                // Ein laufendes Spiel bleibt wie im Original im Hintergrund stehen.
+                s.session = [x.as_str() ?? "" for x in list(e.data, "ids")]
+                s.at = 0
+                s.flipped = false
+                s.correct = 0
+                s.graded = 0
+                s.mode = "learn"
+                s.refresh(mut fx)
+            },
+            "exit-learn" => { s.mode = "cards"; s.session = []; s.form += 1; s.refresh(mut fx) },
+            "flip" => s.flip(),
+            "grade" => s.grade(e.text("grade"), mut fx),
+            // Spiele
+            "play" => fx.push(job("flash-game-start", [("deck", s_(s.deck)), ("id", s_(e.text("id"))), ("cards", e.data.get("cards") ?? .Null)], "game-started")),
+            "game-started" => {
+                if !e.flag("ok") { return }
+                s.stop_game(mut fx)
+                s.game = e.data.get("game") ?? .Null
+                s.clock = num(s.game, "left")
+                s.mode = "games"
+                if txt(s.game, "id") == "speed" { fx.push(job("flash-clock", [("on", federapp.ui.bool_of(true))], "")) }
+                s.refresh(mut fx)
+            },
+            "game" => s.game = e.data.get("game") ?? .Null,
+            "clock" => {
+                if s.mode != "games" || !s.playing() { fx.push(job("flash-clock", [("on", federapp.ui.bool_of(false))], "")); return }
+                s.clock = e.num("left") ?? 0.0
+                if s.clock <= 0.0 { s.end_game(mut fx) }
+            },
+            "exit-game" => s.exit_game(mut fx),
+            "next" => if !s.game.is_null() { s.next(mut fx) },
+            "pick" => s.reply([("optionIndex", federapp.ui.num_of(e.num("index") ?? -1.0))], mut fx),
+            "true-false" => s.reply([("value", federapp.ui.bool_of(e.flag("value")))], mut fx),
+            "cloze" => s.reply([("cloze", federapp.ui.bool_of(true))], mut fx),
+            "match" => {
+                if !s.playing() { return }
+                let side = if e.text("side") == "left" { "lefts" } else { "rights" }
+                let i = (e.num("index") ?? -1.0).to_u64()
+                let tile = list(s.game, side).get_cloned(i) ?? return
+                if !federapp.value.on(tile, "done") { s.answer([("side", s_(side)), ("index", n_(i))], mut fx) }
+            },
+            "tile" => {
+                if !s.playing() { return }
+                let i = (e.num("index") ?? -1.0).to_u64()
+                let tile = list(s.game, "tiles").get_cloned(i) ?? return
+                if federapp.value.on(tile, "done") { return }
+                s.flip_no += 1
+                s.before = match federapp.value.num(s.game, "sel") { .Some(k) => .Some(k.to_u64()), .None => .None }
+                s.tile = i
+                if !s.up.contains(i) { s.up.push(i) }
+                s.answer([("side", s_("tiles")), ("index", n_(i))], mut fx)
+            },
+            "answered" => s.on_answered(e, mut fx),
+            "flip-back" => if e.num("no") == .Some(s.flip_no.to_f64()) { for k in ["a", "b"] { s.cover((e.num(k) ?? 0.0).to_u64()) } },
+            "key" => s.on_key(e, mut fx),
+            _ => {
+                // Klicks aus der Ansicht: `art:wert`.
+                let at = e.msg.find(":") ?? return
+                let kind = e.msg[0..at].clone()
+                let value = e.msg[at + 1..].clone()
+                let index = federapp.ui.num_of(std.num.parse_f64(value) ?? -1.0)
+                let data: Vec<(str, std.json.Value)> = match kind {
+                    "grade" => [("grade", s_(value))],
+                    "pick" | "tile" => [("index", index)],
+                    "left" | "right" => [("side", s_(kind)), ("index", index)],
+                    "true-false" => [("value", federapp.ui.bool_of(value == "true"))],
+                    _ => [("id", s_(value))],
+                }
+                let msg: str = if kind == "left" || kind == "right" { "match" } else { kind }
+                federapp.ui.Component.update(mut s, federapp.ui.Event { msg, data: federapp.ui.obj(data) }, mut fx)
+            },
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        let foot: str = ""
+        let body: Vec<federapp.dom.Node> = if s.deck.is_empty() || s.model.is_null() { [] } else if !s.found { [t("p", "", "Deck nicht gefunden.")] } else {
+            match s.mode { "learn" => s.learn(mut foot), "games" => s.games(mut foot), "stats" => s.dashboard(mut foot), _ => s.cards(mut foot) }
+        }
+        let kids: Vec<federapp.dom.Node> = [
+            federapp.dom.el("#flashOverlay", [("class:active", "${s.open}")], []),
+            federapp.dom.el("#flashTitle", [], [x(if s.title.is_empty() { "🂠 Deck" } else { "🂠 ${s.title}" })]),
+        ]
+        for m in [("Cards", "cards"), ("Learn", "learn"), ("Stats", "stats"), ("Games", "games")] { kids.push(federapp.dom.el("#flashTab${m.0}", [("class:picked", "${s.mode == m.1}")], [])) }
+        kids.push(federapp.dom.el("#flashBody", [], body))
+        let line: Vec<federapp.dom.Node> = if foot.is_empty() { [] } else { [federapp.dom.el("span", [("style", "font-size:12px;opacity:.75")], [x(foot)])] }
+        kids.push(federapp.dom.el("#flashFoot", [], line))
+        federapp.dom.Elem { tag: "slots", kids }
+    }
+}
+
+// ---- Ansicht ----
+
+priv fn n(tag: str, class: str, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.iserv_view.n(tag, class, kids) }
+priv fn t(tag: str, class: str, s: str) -> federapp.dom.Node { federapp.dom.say(tag, class, s) }
+priv fn x(s: str) -> federapp.dom.Node { federapp.dom.text(s) }
+/// Knopf ohne eigenen Text, dafuer mit Kindern.
+priv fn rich(class: str, msg: str, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el("button", [("class", class.clone()), ("type", "button")], kids).on("click", msg) }
+priv fn mini(label: str, msg: str) -> federapp.dom.Node { federapp.dom.button("mini-button", label, msg) }
+priv fn plain(label: str, msg: str) -> federapp.dom.Node { federapp.dom.button("", label, msg) }
+priv fn styled(tag: str, style: str, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el(tag, [("style", style.clone())], kids) }
+priv fn image(class: str, url: str, alt: str) -> federapp.dom.Node { n("img", class, []).attr("src", url).attr("alt", alt) }
+
+priv fn textarea(id: str, value: str, hint: str) -> federapp.dom.Node { federapp.dom.el("textarea", [("id", id.clone()), ("rows", "2"), ("placeholder", hint.clone()), ("value", value.clone())], []) }
+priv fn limit_field(label: str, id: str, max: str, value: str, width: str) -> federapp.dom.Node {
+    styled("label", "display:flex;gap:6px;align-items:center;margin:0", [x(label), federapp.dom.el("input", [("type", "number"), ("id", id.clone()), ("min", "1"), ("max", max.clone()), ("value", value.clone()), ("style", "width:$width")], [])])
+}
+priv fn or_dash(s: str) -> str { if s.is_empty() { "–" } else { s.clone() } }
+priv fn kpi_tile(title: str, value: str, label: str) -> federapp.dom.Node { n("div", "flash-kpi", [t("b", "", value), t("span", "", label)]).attr("title", title) }
+priv fn big_icon(icon: str) -> federapp.dom.Node { styled("div", "font-size:40px", [x(icon)]) }
+priv fn card_side(text: str, url: str, alt: str) -> Vec<federapp.dom.Node> {
+    let out: Vec<federapp.dom.Node> = []
+    if !text.is_empty() { out.push(t("p", "", text)) }
+    if !url.is_empty() { out.push(image("", url, alt)) }
+    out
+}
+priv fn pill_of(title: str, s: str) -> federapp.dom.Node { t("span", "game-pill", s).attr("title", title) }
+priv fn State.pair_column(s: State, side: str, key: str, title: str) -> federapp.dom.Node {
+    let kids: Vec<federapp.dom.Node> = [t("div", "game-col-title", title)]
+    let i: u64 = 0
+    for v in list(s.game, key) {
+        let done = federapp.value.on(v, "done")
+        let class = "game-pair${if done { " done" } else { "" }}${if federapp.value.on(v, "sel") { " sel" } else { "" }}"
+        kids.push(federapp.dom.button(class, txt(v, "text"), "$side:$i").attr("data-pair", txt(v, "pair")).attr("data-side", side).attr("disabled", "$done"))
+        i += 1
+    }
+    n("div", "game-col", kids)
+}
+
+priv fn State.stats(s: State) -> federapp.dom.Node {
+    let m = s.model.get("stats") ?? std.json.Value.Null
+    n("div", "flash-stats", [
+        t("span", "", "${show(num(m, "total"))} gesamt").attr("title", "Karten gesamt"),
+        t("span", "flash-due", "⏰ ${show(num(m, "due"))} fällig").attr("title", "Heute fällig"),
+        t("span", "", "✨ ${show(num(m, "fresh"))} neu").attr("title", "Neue Karten"),
+        t("span", "", "📚 ${show(num(m, "learned"))} gelernt").attr("title", "Gelernte Karten"),
+        t("span", "", "Quote ${percent(federapp.value.num(m, "retention"))}").attr("title", "Trefferquote"),
+    ])
+}
+
+priv fn options(all: Vec<(str, str)>) -> Vec<federapp.dom.Node> { [federapp.dom.el("option", [("value", o.0.clone())], [x(o.1)]) for o in all] }
+
+priv fn State.picture(s: State, side: str, id: str, alt: str) -> federapp.dom.Node {
+    let url = txt(s.model, side)
+    let kids: Vec<federapp.dom.Node> = if url.is_empty() { [styled("span", "opacity:.6", [x("Kein Bild")])] } else { [image("", url, alt), mini("✕", if side == "frontUrl" { "image-remove:front" } else { "image-remove:back" })] }
+    n("div", "flash-imgprev", kids).attr("id", id)
+}
+
+priv fn State.cards(s: State, mut foot: str) -> Vec<federapp.dom.Node> {
+    foot = "Strg oder ⌘ + Enter zum Speichern"
+    let edit = !s.editing.is_empty()
+    let form = n("div", "flash-form box", [
+        t("div", "section-title", if edit { "Karte bearbeiten" } else { "Neue Karte" }),
+        federapp.dom.el("label", [], [x("Vorderseite"), textarea("flashFront", s.front, "Frage / Begriff …")]),
+        n("div", "flash-imgrow", [s.picture("frontUrl", "flashFrontImgPrev", "Bild Vorderseite"), mini("🖼 Bild vorne", "image-add:front")]),
+        federapp.dom.el("label", [], [x("Rückseite"), textarea("flashBack", s.back, "Antwort …")]),
+        n("div", "flash-imgrow", [s.picture("backUrl", "flashBackImgPrev", "Bild Rückseite"), mini("🖼 Bild hinten", "image-add:back")]),
+        styled("div", "display:flex;gap:8px;flex-wrap:wrap", [
+            plain(if edit { "💾 Speichern" } else { "➕ Karte hinzufügen" }, "save").attr("id", "flashSaveBtn"),
+            federapp.dom.button("inactive", "Abbrechen", "cancel").attr("id", "flashCancelBtn").attr("style", if edit { "" } else { "display:none" }),
+        ]),
+    ]).key("form${s.form}")
+    let bar = n("div", "flash-toolbar", [
+        mini("▶ Lernen", "learn"), mini("⬇ CSV", "export"), mini("⬆ CSV-Import", "import"),
+        limit_field("Neu/Tag ", "flashNewPerDay", "500", show(num(s.model, "newPerDay")), "64px").key("new${s.limits}"),
+        limit_field("Max/Tag ", "flashMaxRev", "2000", show(num(s.model, "maxPerDay")), "72px").key("max${s.limits}"),
+        mini("💾 Limits", "limits"),
+    ])
+    let order = arranged(s.rows, s.applied, s.filter, s.sort)
+    let all = s.rows.len()
+    let count = if order.len() == all { "($all)" } else { "(${order.len()} / $all)" }
+    let filters = options([("all", "Alle"), ("due", "Fällig"), ("new", "Neu"), ("learning", "Lernend"), ("young", "Jung"), ("mature", "Reif"), ("leech", "⚠ Schwierig"), ("suspended", "Pausiert")])
+    let sorts = options([("due", "Fälligkeit ↑"), ("created", "Neueste zuerst"), ("interval", "Intervall ↓"), ("mastery", "Beherrschung ↓"), ("accuracy", "Trefferquote ↑"), ("az", "A–Z")])
+    let head = n("div", "flash-listhead", [
+        n("div", "section-title", [x("Lernstand "), t("span", "flash-count", count).attr("id", "flashListCount")]).attr("style", "margin:0"),
+        n("div", "flash-listcontrols", [
+            federapp.dom.el("input", [("type", "search"), ("id", "flashListQ"), ("placeholder", "Karten suchen …"), ("aria-label", "Karten suchen"), ("value", s.query.clone())], []).on("input", "search"),
+            federapp.dom.el("select", [("id", "flashListFilter"), ("aria-label", "Karten filtern"), ("value", s.filter.clone())], filters).on("change", "filter"),
+            federapp.dom.el("select", [("id", "flashListSort"), ("aria-label", "Karten sortieren"), ("value", s.sort.clone())], sorts).on("change", "sort"),
+        ]),
+    ])
+    let rows: Vec<federapp.dom.Node> = [row(s.rows[i]) for i in order]
+    if rows.is_empty() { rows.push(styled("p", "opacity:.7", [x(if all > 0 { "Keine Karte passt zu Filter/Suche." } else { "Noch keine Karten. Lege oben die erste an – oder importiere eine CSV (Vorderseite;Rückseite)." })])) }
+    [s.stats(), form, bar, head, n("div", "flash-list", rows).attr("id", "flashList")]
+}
+
+priv fn row(r: Row) -> federapp.dom.Node {
+    let reps = if r.reps.is_empty() { "0" } else { r.reps.clone() }
+    n("div", if r.suspended { "flash-row suspended" } else { "flash-row" }, [
+        n("div", "flash-row-text", [
+            t("b", "", or_dash(r.front)), t("span", "", or_dash(r.back)),
+            n("span", "flash-row-meta", [x("${r.due_text} · "), t("span", "flash-chip flash-m-${r.maturity}", r.maturity_label), x(" · wdh $reps · ease ${r.ease} · Quote ${percent(r.accuracy)}")]),
+            n("span", "flash-mastery", [styled("i", "width:${show(r.mastery)}%", [])]).attr("title", "Beherrschung aus Intervall (30+ Tage = 100 %)"),
+        ]),
+        n("div", "flash-row-actions", [
+            mini("✎", "edit:${r.id}").attr("title", "Karte bearbeiten"),
+            mini(if r.suspended { "▶" } else { "⏸" }, "suspend:${r.id}").attr("title", "Pausieren/Fortsetzen"),
+            mini("↺", "reset:${r.id}").attr("title", "Lernstand zurücksetzen"),
+            mini("🗑", "delete:${r.id}").attr("title", "Karte löschen"),
+        ]),
+    ]).key(r.id)
+}
+
+priv fn State.dashboard(s: State, mut foot: str) -> Vec<federapp.dom.Node> {
+    foot = "Reif = Intervall ≥ ${show(num(s.model, "matureDays"))} Tage · Schwierig = ≥ ${show(num(s.model, "leechLapses"))} Fehler oder Ease am Minimum"
+    let m = s.model.get("stats") ?? std.json.Value.Null
+    let active: f64 = 0.0
+    let levels: Vec<(str, str, f64)> = []
+    for l in list(s.model, "levels") {
+        let count = num(m, "maturity.${txt(l, "id")}")
+        active += count
+        levels.push((txt(l, "id"), txt(l, "label"), count))
+    }
+    active = std.f64.max(1.0, active)
+    let bar: Vec<federapp.dom.Node> = []
+    let legend: Vec<federapp.dom.Node> = []
+    let names: Vec<str> = []
+    for l in levels {
+        let pct = show(round(l.2 / active * 100.0))
+        bar.push(federapp.dom.el("i", [("class", "flash-bar-${l.0}"), ("style", "width:$pct%")], []))
+        legend.push(federapp.dom.el("span", [], [n("i", "flash-dot flash-m-${l.0}", []), x("${l.1} ${show(l.2)} ($pct %)")]))
+        names.push("${l.1} ${show(l.2)}")
+    }
+    let max: f64 = 1.0
+    for d in list(s.model, "days") { max = std.f64.max(max, num(d, "total")) }
+    let days: Vec<federapp.dom.Node> = []
+    for d in list(s.model, "days") {
+        let total = num(d, "total")
+        let good = if total > 0.0 { round(num(d, "correct") / total * 100.0) } else { 0.0 }
+        let label = txt(d, "label")
+        days.push(n("div", "flash-day", [t("b", "", show(total)), styled("i", "height:${show(round(total / max * 60.0))}px", []), t("span", "", label)]).attr("title", "$label: ${show(total)} Bewertungen, ${show(good)} % richtig"))
+    }
+    let hard: Vec<federapp.dom.Node> = []
+    let leeches = list(s.model, "leeches")
+    for v in leeches {
+        if hard.len() == 8 { break }
+        let r = read_row(v)
+        hard.push(rich("flash-leech-row", "edit:${r.id}", [
+            t("span", "", if r.front.is_empty() { "–" } else { r.front }),
+            t("span", "flash-row-meta", "Fehler ${if r.lapses.is_empty() { "0" } else { r.lapses }} · ease ${r.ease} · Quote ${percent(r.accuracy)}"),
+        ]))
+    }
+    let trouble = if hard.is_empty() {
+        n("div", "flash-panel", [t("div", "flash-panel-title", "Schwierige Karten"), styled("p", "opacity:.75;font-size:13px", [x("Keine auffälligen Karten. 🎉")])])
+    } else { n("div", "flash-panel", [t("div", "flash-panel-title", "Schwierige Karten (Top ${hard.len()})"), n("div", "flash-leech-list", hard)]) }
+    [n("div", "flash-dash", [
+        n("div", "flash-kpis", [
+            kpi_tile("Karten im Deck", show(num(m, "total")), "Karten"),
+            kpi_tile("Heute fällig", show(num(m, "due")), "fällig"),
+            kpi_tile("Lern-Streak in Tagen", show(num(m, "streak")), "Tage in Folge"),
+            kpi_tile("Bewertungen heute", show(num(m, "todayReviews")), "Bewertungen heute"),
+            kpi_tile("Trefferquote heute", percent(federapp.value.num(m, "todayAccuracy")), "Quote heute"),
+            kpi_tile("Trefferquote über alle Bewertungen", percent(federapp.value.num(m, "retention")), "Quote gesamt"),
+            kpi_tile("Bewertungen der letzten 7 Tage", show(num(m, "weekReviews")), "Bewertungen in 7 Tagen"),
+            kpi_tile("Schwierige Karten (viele Fehler / niedrige Ease)", show(num(m, "leeches")), "schwierig"),
+        ]),
+        n("div", "flash-panel", [t("div", "flash-panel-title", "Lernfortschritt nach Reife"), n("div", "flash-bar", bar).attr("title", std.text.join(names, " · ")), n("div", "flash-legend", legend)]),
+        n("div", "flash-panel", [t("div", "flash-panel-title", "Lernaktivität (14 Tage)"), n("div", "flash-days", days)]),
+        trouble,
+    ])]
+}
+
+priv fn State.learn(s: State, mut foot: str) -> Vec<federapp.dom.Node> {
+    if s.session.is_empty() {
+        let m = s.model.get("stats") ?? std.json.Value.Null
+        return [s.stats(), n("div", "flash-done", [
+            big_icon("🎉"),
+            federapp.dom.el("p", [], [t("b", "", "Nichts fällig!"), x(" ${show(num(m, "total"))} Karten im Deck, ${show(num(m, "learned"))} gelernt.")]),
+            styled("p", "opacity:.75;font-size:13px", [x("Neue Karten erscheinen nach Tages-Limit, Fällige nach SM-2-Plan.")]),
+            plain("← Zur Kartenliste", "exit-learn"),
+        ])]
+    }
+    if s.at >= s.session.len() {
+        let quote = if s.graded == 0 { 0.0 } else { round(s.correct.to_f64() / s.graded.to_f64() * 100.0) }
+        return [s.stats(), n("div", "flash-done", [
+            big_icon("✅"),
+            federapp.dom.el("p", [], [t("b", "", "Einheit geschafft:"), x(" ${s.graded} bewertet, ${s.correct} gewusst (${show(quote)} %).")]),
+            styled("div", "display:flex;gap:8px;justify-content:center;flex-wrap:wrap", [plain("← Zur Kartenliste", "exit-learn"), mini("↻ Weiter lernen", "learn")]),
+        ])]
+    }
+    foot = "Ehrlich bewerten – davon lebt SM-2. Tasten: Leertaste = umdrehen, 1–4 = bewerten."
+    let c = s.model.get("card") ?? std.json.Value.Null
+    let front = card_side(txt(c, "front"), txt(c, "frontUrl"), "Bild Vorderseite")
+    if front.is_empty() { front.push(styled("p", "opacity:.6", [x("(leere Vorderseite)")])) }
+    let inner: Vec<federapp.dom.Node> = [n("div", "flash-side", front)]
+    if s.flipped {
+        inner.push(federapp.dom.el("hr", [], []))
+        inner.push(n("div", "flash-side flash-back", card_side(txt(c, "back"), txt(c, "backUrl"), "Bild Rückseite")))
+    } else { inner.push(t("div", "flash-hint", "Antippen zum Umdrehen")) }
+    let card = n("div", "flash-card", inner)
+    let out: Vec<federapp.dom.Node> = [t("div", "flash-progress", "Karte ${s.at + 1} / ${s.session.len()} · heute ${s.graded} bewertet"), if s.flipped { card } else { card.on("click", "flip") }]
+    if !s.flipped { out.push(styled("div", "display:flex;justify-content:center", [plain("Umdrehen (Leertaste)", "flip")])); return out }
+    let grades: Vec<federapp.dom.Node> = []
+    for g in [("again", "✕ Nochmal"), ("hard", "Hart"), ("good", "Gut"), ("easy", "Leicht")] {
+        grades.push(rich("grade-${g.0}", "grade:${g.0}", [x(g.1), t("span", "", txt(c, g.0))]))
+    }
+    out.push(n("div", "flash-grades", grades))
+    out
+}
+
+// ---- Spiele ----
+
+priv fn State.games(s: State, mut foot: str) -> Vec<federapp.dom.Node> {
+    if s.game.is_null() { return s.choose(mut foot) }
+    let id = txt(s.game, "id")
+    if !s.playing() || (id != "match" && id != "memory" && s.item().is_null()) { return s.done() }
+    let out = s.game_head()
+    let board = match id { "match" => s.pairs(mut foot), "memory" => s.tiles(mut foot), _ => s.turn(id, mut foot) }
+    for k in move board { out.push(k) }
+    out
+}
+
+priv fn State.choose(s: State, mut foot: str) -> Vec<federapp.dom.Node> {
+    let all = list(s.model, "catalog")
+    if all.is_empty() { return [t("p", "", "Spielmodul fehlt.")] }
+    foot = "Spiele verändern den Lernstand genauso wie „Lernen“ – aber spielerisch."
+    let pool = num(s.model, "pool")
+    let grid: Vec<federapp.dom.Node> = []
+    for g in all {
+        let need = num(g, "minCards")
+        let ok = pool >= need
+        let desc = txt(g, "desc")
+        let b = rich(if ok { "game-tile" } else { "game-tile disabled" }, "play:${txt(g, "id")}", [t("span", "game-tile-icon", txt(g, "icon")), t("span", "game-tile-name", txt(g, "name")), t("span", "game-tile-desc", desc)])
+            .attr("title", if ok { desc.clone() } else { "$desc – braucht mindestens ${show(need)} Karten" }).attr("disabled", "${!ok}")
+        grid.push(if ok { b } else { b.attr("aria-disabled", "true") })
+    }
+    [s.stats(), t("div", "section-title", "Lernspiele"), n("div", "game-grid", grid),
+        styled("p", "font-size:12px;opacity:.75;margin-top:10px", [x("${show(pool)} Karten mit Text auf beiden Seiten bereit. Jede gespielte Karte wird wie im Lernmodus per SM-2 eingeplant.")])]
+}
+
+priv fn clock_text(left: f64) -> str {
+    let s = std.f64.ceil(std.f64.max(0.0, left) / 1000.0).to_u64()
+    "⏱ ${s / 60}:${if s % 60 < 10 { "0" } else { "" }}${s % 60}"
+}
+priv fn State.game_head(s: State) -> Vec<federapp.dom.Node> {
+    let g = s.game
+    let pct = show(num(g, "pct"))
+    let pills: Vec<federapp.dom.Node> = if txt(g, "id") == "speed" {
+        [t("span", "game-pill", clock_text(s.clock)).attr("id", "gameClock"), pill_of("Punkte", "★ ${show(num(g, "score"))}"), pill_of("Serie in Folge", "🔥 ${show(num(g, "streak"))}")]
+    } else { [pill_of("Fortschritt", "${show(num(g, "done"))} / ${show(num(g, "total"))}")] }
+    pills.push(pill_of("Fortschritt", "$pct %"))
+    [
+        n("div", "game-head", [t("span", "game-title", "${txt(g, "icon")} ${txt(g, "name")}"), n("span", "game-pills", pills), mini("✕ Ende", "exit-game")]).key("head"),
+        n("div", "game-progress", [styled("i", "width:$pct%", [])]).key("progress"),
+    ]
+}
+
+priv fn State.feedback(s: State) -> federapp.dom.Node {
+    let good = federapp.value.on(s.last, "correct")
+    let text: Vec<federapp.dom.Node> = [x(if good { "✓ Richtig." } else { "✕ " })]
+    if !good {
+        for k in ["expected", "correctAnswer", "expectedAnswer"] {
+            if s.last.get_view(k) is .Some(v) && !v.is_null() {
+                let word = t("b", "", federapp.value.string(v))
+                text = if k == "expectedAnswer" { [x("✕ Die Aussage ist "), word, x(".")] } else { [x("✕ Richtig wäre: "), word] }
+                break
+            }
+        }
+    }
+    n("div", if good { "game-feedback good" } else { "game-feedback bad" }, [federapp.dom.el("span", [], text), plain("Weiter →", "next")]).key("feedback")
+}
+
+/// Quiz, Luecken, Wahr/Falsch und Schnellfeuer.
+priv fn State.turn(s: State, id: str, mut foot: str) -> Vec<federapp.dom.Node> {
+    foot = match id { "truefalse" => "Tasten: W = wahr, F = falsch.", "cloze" => "Eingabe + Enter prüft.", _ => "Tasten: A–D wählen." }
+    let item = s.item()
+    let kids: Vec<federapp.dom.Node> = []
+    if !txt(item, "image").is_empty() { kids.push(image("game-qimg", txt(item, "image"), "Kartenbild")) }
+    kids.push(t("p", "game-prompt", txt(item, "prompt")))
+    if s.last.is_null() {
+        match id {
+            "truefalse" => kids.push(n("div", "game-tf", [federapp.dom.button("tf-yes", "✓ Wahr", "true-false:true"), federapp.dom.button("tf-no", "✕ Falsch", "true-false:false")])),
+            "cloze" => {
+                kids.push(n("div", "game-answer", [
+                    federapp.dom.el("input", [("type", "text"), ("id", "gameClozeInput"), ("placeholder", "fehlendes Wort …"), ("autocomplete", "off"), ("aria-label", "Fehlendes Wort")], []),
+                    plain("Prüfen", "cloze"),
+                ]))
+                kids.push(styled("p", "font-size:12px;opacity:.7", [x(txt(item, "hint"))]))
+            },
+            _ => {
+                let all: Vec<federapp.dom.Node> = []
+                let i: u64 = 0
+                let keys: str = "ABCD"
+                for o in list(item, "options") {
+                    all.push(rich("game-option", "pick:$i", [t("span", "game-option-key", if i < 4 { keys[i..i + 1].clone() } else { "" }), t("span", "", federapp.value.string(o))]))
+                    i += 1
+                }
+                kids.push(n("div", "game-options", all))
+            },
+        }
+    }
+    let out: Vec<federapp.dom.Node> = []
+    if !s.last.is_null() { out.push(s.feedback()) }
+    out.push(n("div", "game-turn", kids).key("turn${show(num(s.game, "index"))}${s.last.is_null()}"))
+    out
+}
+
+priv fn State.pairs(s: State, mut foot: str) -> Vec<federapp.dom.Node> {
+    foot = "Erst einen Begriff, dann die Bedeutung antippen."
+    [n("div", "game-match", [s.pair_column("left", "lefts", "Begriff"), s.pair_column("right", "rights", "Bedeutung")]).key("board")]
+}
+
+priv fn State.tiles(s: State, mut foot: str) -> Vec<federapp.dom.Node> {
+    foot = "Zwei Kacheln aufdecken und das Paar finden. Gefundene Paare bleiben offen."
+    let kids: Vec<federapp.dom.Node> = []
+    let i: u64 = 0
+    for v in list(s.game, "tiles") {
+        let done = federapp.value.on(v, "done")
+        let up = s.up.contains(i)
+        let label = if up || done { txt(v, "face") } else { "?" }
+        kids.push(rich(if done { "game-tile-card done" } else if up { "game-tile-card up" } else { "game-tile-card" }, "tile:$i", [t("span", "", label)])
+            .attr("data-pair", txt(v, "pair")).attr("data-face", txt(v, "side")).attr("disabled", "$done"))
+        i += 1
+    }
+    [n("div", "game-memory", kids).key("board")]
+}
+
+priv fn State.done(s: State) -> Vec<federapp.dom.Node> {
+    let r = s.game.get("result") ?? std.json.Value.Null
+    let kids: Vec<federapp.dom.Node> = [
+        styled("div", "font-size:40px", [x("🏆")]),
+        federapp.dom.el("p", [], [t("b", "", "${federapp.value.first(r, ["name"], "Spiel")} geschafft:"), x(" ${show(num(r, "answered"))} Aufgaben, ${show(num(r, "correct"))} richtig (${show(num(r, "accuracy"))} %).")]),
+    ]
+    if num(r, "score") != 0.0 {
+        let best = num(r, "bestStreak")
+        kids.push(federapp.dom.el("p", [], [x("★ "), t("b", "", show(num(r, "score"))), x(" Punkte${if best != 0.0 { " · beste Serie ${show(best)}" } else { "" }}")]))
+    }
+    let chips: Vec<federapp.dom.Node> = []
+    for g in [("again", "Nochmal"), ("hard", "Hart"), ("good", "Gut"), ("easy", "Leicht")] {
+        let c = num(r, "byGrade.${g.0}")
+        if c > 0.0 { chips.push(t("span", "flash-chip", "${g.1} ${show(c)}")) }
+    }
+    kids.push(n("div", "game-grades", chips))
+    kids.push(styled("p", "opacity:.75;font-size:13px", [x("Der Lernstand wurde bereits per SM-2 aktualisiert.")]))
+    kids.push(styled("div", "display:flex;gap:8px;justify-content:center;flex-wrap:wrap", [plain("← Zur Kartenliste", "exit-game"), mini("↻ Nochmal", "play:${txt(s.game, "id")}")]))
+    [n("div", "flash-done", kids).key("done")]
+}
+
+test "Restzeit" { assert clock_text(60000.0) == "⏱ 1:00" && clock_text(4001.0) == "⏱ 0:05" && clock_text(-5.0) == "⏱ 0:00" }

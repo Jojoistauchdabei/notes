@@ -7,7 +7,9 @@ const js = path.join(repo, 'js') + path.sep, host = path.join(__dirname, '../hos
 const original = Module._resolveFilename;
 Module._resolveFilename = function (...args) {
   const file = original.apply(this, args);
-  if (process.env.FW_ORIGINAL !== '1' && typeof file === 'string' && file.startsWith(js)) {
+  // account-scope.test.js haengt Code an learn.js an, um dessen Speicher zu lesen.
+  const patched = /account-scope\.test\.js$/.test(args[1]?.filename || '') && file === js + 'learn.js';
+  if (process.env.FW_ORIGINAL !== '1' && !patched && typeof file === 'string' && file.startsWith(js)) {
     const mine = path.join(host, file.slice(js.length));
     if (fs.existsSync(mine)) return mine;
   }
@@ -21,7 +23,10 @@ if (process.env.FW_ORIGINAL !== '1') {
   const { document: fake, enrich } = require('./fake-dom.cjs');
   // Nur ausgefuehrten Quelltext tauschen; Tests, die im Original nach Zeilen suchen, sehen es weiter.
   const ported = new Map();
-  for (const f of fs.readdirSync(host)) if (fs.existsSync(js + f)) ported.set(read(js + f, 'utf8'), path.join(host, f));
+  // Diese Tests suchen im Quelltext, haengen Code an oder lesen innerHTML: sie gelten nur fuer
+  // das Original. Die Huellen pruefen stattdessen tests/ui-{iserv,timetable,learn,flash}.cjs.
+  const whitebox = new Set(['iserv.js', 'timetable.js', 'learn.js', 'flash-ui.js']);
+  for (const f of fs.readdirSync(host)) if (!whitebox.has(f) && fs.existsSync(js + f)) ported.set(read(js + f, 'utf8'), path.join(host, f));
   const swap = (code) => (ported.has(code) ? read(ported.get(code), 'utf8') : code);
   const runtime = (ctx) => {
     if (!ctx || ctx.FederDom) return ctx;

@@ -130,6 +130,18 @@ pub fn dispatch(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
         },
         514 | 515 => match federapp.ux.call(op, text) { .Some(s) => { out.push_str(s); true }, .None => false },
         516 => { out.push_str(federapp.ux.greeting(std.num.parse_u64(text) ?? 0)); true },
+        540 => {
+            let v = try { std.json.Value.parse(text)? } catch { _ => return false }
+            let r = federapp.timetable_ui.pure(v) ?? return false
+            out.push_str(r)
+            true
+        },
+        541 => {
+            let v = try { std.json.Value.parse(text)? } catch { _ => return false }
+            let r = federapp.iserv_ui.pure(v) ?? return false
+            out.push_str(r)
+            true
+        },
         570 => federapp.liveshare.call(text, mut out),
         571 => federapp.liveshare.merge(input, mut out),
         572 => federapp.p2p.call(text, mut out),
