@@ -20,6 +20,9 @@
   const DB_NAME = 'grimoire-db', DB_VER = 1, KV = 'kv', BLOBS = 'blobs';
   const STATE_KEY = 'state';
   const LS_KEY = 'grimoire-dnd-v1'; // Backup + Legacy-Quelle für Migration
+  // savedAt des zuletzt geschriebenen Stands. Andere Tabs erkennen daran ohne
+  // Lesen der ganzen Bibliothek, dass sie nicht mehr aktuell sind.
+  const STAMP_KEY = 'grimoire-saved-at';
   const PLACEHOLDER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
   let dbPromise = null;
@@ -29,6 +32,9 @@
   const inflight = new Map(); // ref -> Promise
   const subs = [];
   let lastSavedAt = 0;
+  // Zuletzt gemeinsam gespeicherte Fassungen (ID -> Fassung). Nur damit lässt
+  // sich unterscheiden, ob dieser oder ein anderer Tab etwas geändert hat.
+  let known = { books: new Map(), folders: new Map() };
   // Gesetzt, solange IndexedDB existiert, beim Start aber nicht lesbar war:
   // {base: savedAt der Kopie, mit der die Sitzung begann, books: IDs der seither
   // geänderten Bücher}. Steht mit im localStorage, bis init() beide Stände kennt.
@@ -36,7 +42,7 @@
   let startVersions = new Map(); // Buch-ID -> updatedAt beim Start dieser Sitzung
 
   const Store = {
-    init, saveNow, saveVerified, importCopies,
+    init, saveNow, saveVerified, importCopies, mergeOtherTab, absorbOtherTab, STAMP_KEY,
     // IndexedDB war beim Start nicht lesbar: gezeigt und gespeichert wird nur die Zweitkopie.
     backupOnly: () => !!missed,
     putBlob, putDataUrl,
@@ -304,6 +310,83 @@
   }
   const savedAt = (state) => Number(state && state.savedAt) || 0;
 
+  /* ---------- Mehrere Tabs ----------
+   * Jeder Tab hält die ganze Bibliothek im Speicher und speichert sie am Stück.
+   * Ohne Abgleich überschreibt ein Tab, was ein anderer inzwischen geändert hat. */
+  const tabStorage = () => globalThis.FederwerkScope?.storage || localStorage;
+  const versions = {
+    books: b => JSON.stringify([b.updatedAt || 0, b.title || '', b.folderId || null]),
+    folders: f => JSON.stringify([f.updatedAt || 0, f.name || '', f.parentId || null]),
+  };
+  const listOf = (state, kind) => ((state && state[kind]) || []).filter(x => x && x.id && !x._guestSession);
+  function remember(state) {
+    for (const kind of ['books', 'folders']) {
+      known[kind] = new Map(listOf(state, kind).map(x => [x.id, versions[kind](x)]));
+    }
+  }
+  function readStamp() {
+    try { return Number(tabStorage().getItem(STAMP_KEY)) || 0; } catch { return 0; }
+  }
+  function writeStamp() {
+    try { tabStorage().setItem(STAMP_KEY, String(lastSavedAt)); } catch { /* voll: dann ohne Hinweis an andere Tabs */ }
+  }
+  // Bücher werden an Ort und Stelle ersetzt: Editor und Sync halten Verweise darauf.
+  function replaceInPlace(target, source) {
+    for (const key of Object.keys(target)) if (!(key in source) && key[0] !== '_') delete target[key];
+    Object.assign(target, source);
+  }
+  /* Führt den gespeicherten Stand eines anderen Tabs in state zusammen:
+   * übernommen wird, was nur dort geändert, angelegt oder gelöscht wurde.
+   * Haben beide dasselbe Buch geändert, bleiben beide Fassungen erhalten. */
+  function mergeSaved(state, other) {
+    const changed = new Set();
+    for (const kind of ['books', 'folders']) {
+      const version = versions[kind];
+      const own = new Map(listOf(state, kind).map(x => [x.id, x]));
+      const theirs = new Map(listOf(other, kind).map(x => [x.id, x]));
+      const copies = [], added = [];
+      for (const [id, x] of theirs) {
+        const mine = own.get(id), base = known[kind].get(id), v = version(x);
+        if (!mine) {
+          if (base === v) continue; // hier gelöscht, dort unverändert
+          added.push(x); changed.add(id);
+        } else if (v !== base && v !== version(mine)) {
+          if (version(mine) !== base) {
+            if (kind === 'folders') { if ((mine.updatedAt || 0) >= (x.updatedAt || 0)) continue; }
+            else { copies.push(conflictCopy(x)); continue; }
+          }
+          replaceInPlace(mine, x); changed.add(id);
+        }
+      }
+      const gone = new Set([...own].filter(([id, x]) => !theirs.has(id) && known[kind].get(id) === version(x)).map(([id]) => id));
+      for (const copy of copies) changed.add(copy.id);
+      for (const id of gone) changed.add(id);
+      if (added.length || copies.length || gone.size) {
+        state[kind] = [...copies, ...(state[kind] || []).filter(x => !gone.has(x?.id)), ...added];
+      }
+    }
+    remember(other);
+    lastSavedAt = savedAt(other);
+    return changed;
+  }
+  // Sofort, solange die Zweitkopie im localStorage aktuell ist. null = nichts Neues
+  // oder nur über IndexedDB lesbar (dann übernimmt absorbOtherTab).
+  function mergeOtherTab(state) {
+    const stamp = readStamp();
+    if (missed || stamp <= lastSavedAt) return null;
+    let other = null;
+    try { other = parseLegacy(tabStorage().getItem(LS_KEY)); } catch { return null; }
+    if (!other || savedAt(other) < stamp || other.idbMissed) return null;
+    return mergeSaved(state, other);
+  }
+  async function absorbOtherTab(state) {
+    const now = mergeOtherTab(state);
+    if (now || missed || readStamp() <= lastSavedAt) return now;
+    let other = null;
+    try { other = parseLegacy(await kvGet(STATE_KEY)); } catch { return null; }
+    return other && savedAt(other) > lastSavedAt ? mergeSaved(state, other) : null;
+  }
+
   // The new books, their images and the retry markers commit together.
   async function importCopies(state, {copies, blobs}, check, signal) {
     const db = await openDb();
@@ -322,6 +405,7 @@
       tx.oncomplete = () => {
         signal.removeEventListener('abort', abort);
         state.books.unshift(...added);
+        if (added.length) { remember(state); writeStamp(); }
         resolve(added.length);
       };
       const previous = kv.get(STATE_KEY);
@@ -358,13 +442,17 @@
       (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, backup);
       return backup;
     }
+    // Ohne neueren Stand eines anderen Tabs läuft bis zur Zweitkopie alles synchron.
+    if (!mergeOtherTab(state) && readStamp() > lastSavedAt) await absorbOtherTab(state);
     const json = stampedJson(state);
+    remember(state);
     // Ein sofortiger Reload kann die IDB-Transaktion abbrechen. Die lokale
     // Zweitkopie, sofern sie passt, muss schon vor dem ersten await stehen.
     let backupError;
-    try { (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, json); }
+    try { (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, json); writeStamp(); }
     catch (e) { backupError = e; }
     const inIdb = await idbPut(KV, STATE_KEY, json);
+    if (backupError && inIdb) writeStamp(); // erst jetzt ist der Stand für andere Tabs lesbar
     if (!inIdb && backupError) throw backupError;
     return json;
   }
@@ -379,8 +467,13 @@
     } catch { return false; }
   }
 
-  // Boot: neuere Kopie aus IDB und LS (+Migration) -> frisch. Migriert dataURLs zu Blobs.
   async function init() {
+    const state = await readLibrary();
+    remember(state);
+    return state;
+  }
+  // Boot: neuere Kopie aus IDB und LS (+Migration) -> frisch. Migriert dataURLs zu Blobs.
+  async function readLibrary() {
     missed = null;
     let fromIdb = null, unreadable = false, legacy = null;
     try { fromIdb = parseLegacy(await kvGet(STATE_KEY)); } catch { unreadable = true; }
@@ -421,15 +514,15 @@
     for (const book of books) {
       const own = state.books.find(b => b.id === book.id);
       if (own && own.updatedAt === book.updatedAt) continue;
-      if (own) {
-        book.id = bid();
-        // Titelform wie makeConflictTitle() in js/appwrite-sync.js; daran erkennt die Bibliothek Konfliktkopien.
-        book.title = `${book.title || 'Notizen'} (Konflikt ${new Date(now).toLocaleString('de-DE')})`;
-        book.updatedAt = now;
-        delete book.cloudRowId;
-      }
-      state.books.unshift(await extractBook(book));
+      state.books.unshift(await extractBook(own ? conflictCopy(book, now) : book));
     }
+  }
+  function conflictCopy(book, now = Date.now()) {
+    const copy = { ...book, id: bid(), updatedAt: now };
+    // Titelform wie makeConflictTitle() in js/appwrite-sync.js; daran erkennt die Bibliothek Konfliktkopien.
+    copy.title = `${book.title || 'Notizen'} (Konflikt ${new Date(now).toLocaleString('de-DE')})`;
+    delete copy.cloudRowId;
+    return copy;
   }
   function withDefaults(s) {
     s.openBookId = s.openBookId || null;

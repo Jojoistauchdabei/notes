@@ -1187,7 +1187,9 @@ function guestExportDenied(book) {
 function persistNow(origin) {
   clearTimeout(saveTimer);
   saveTimer = null;
+  let foreign = null;
   try {
+    foreign = GrimoireStore.mergeOtherTab?.(state);
     const next = contentRevision();
     if (origin !== 'sync' && libraryRevision !== next && typeof window !== 'undefined') {
       window.dispatchEvent?.(new CustomEvent('federwerk:local-change'));
@@ -1200,7 +1202,34 @@ function persistNow(origin) {
   } catch {
     setSaveStatus('⚠ Speicher voll (Bilder verkleinern)');
   }
+  if (foreign?.size) showOtherTabChanges(foreign);
 }
+/* Ein anderer Tab hat gespeichert: seine Änderungen übernehmen, damit dieser
+ * Tab sie weder verdeckt noch beim nächsten Speichern zurücknimmt. */
+async function adoptOtherTab() {
+  await window.federwerkReady;
+  // Nicht mitten im Strich: das Seitenobjekt darf sich da nicht ändern.
+  if (drawing) { setTimeout(adoptOtherTab, 300); return; }
+  if (globalThis.FederwerkScope && !globalThis.FederwerkScope.active()) return;
+  const changed = await GrimoireStore.absorbOtherTab(state);
+  if (changed?.size) showOtherTabChanges(changed);
+}
+function showOtherTabChanges(changed) {
+  libraryRevision = contentRevision();
+  // Rückgängig-Stände geänderter Bücher würden die fremde Änderung löschen.
+  for (const i of [0, 1]) if (changed.has(paneBookId(i))) {
+    if (i === activePaneIdx()) { undoStack = []; redoStack = []; }
+    if (paneUI[i]) { paneUI[i].undo = []; paneUI[i].redo = []; }
+  }
+  const inBook = $('viewBook').classList.contains('active');
+  if (inBook && !openBook()) { showLibrary(); setSaveStatus('Dokument wurde in einem anderen Tab gelöscht'); return; }
+  if (inBook) { invalidateRail(); renderAll(); }
+  else if ($('viewLibrary').classList.contains('active')) renderLibrary();
+  window.refreshInkEditor?.();
+}
+if (typeof window !== 'undefined') window.addEventListener?.('storage', e => {
+  if (e.key && e.key.endsWith(GrimoireStore.STAMP_KEY)) void adoptOtherTab();
+});
 function persistSoon() {
   setSaveStatus('● speichern…');
   clearTimeout(saveTimer);
