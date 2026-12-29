@@ -69,6 +69,54 @@ async function call(method, p, body, opts = {}) {
     ok(f + ' kommt als komprimierbarer Text', r.status === 200 && r.headers.get('content-type') === 'text/plain; charset=utf-8', r.headers.get('content-type'));
   }
 
+  console.log('\n== Statische Dateien (ETag) ==');
+  {
+    const dist = path.join(process.env.FW_APP_DIR, 'dist');
+    fs.mkdirSync(path.join(dist, 'js'), { recursive: true });
+    const shell = path.join(dist, 'index.html');
+    // Alte ctime laesst sich nicht setzen; nach gut 1 s wird der Hash gemerkt.
+    fs.writeFileSync(shell, '<p>alt</p>');
+    fs.writeFileSync(path.join(dist, 'js', 'app-0123456789ab.js'), 'x');
+    await new Promise((done) => setTimeout(done, 1100));
+    const get = (p, tag, method = 'GET') => fetch(base + p, { method, headers: tag ? { 'If-None-Match': tag } : {} });
+
+    r = await get('/index.html');
+    const etag = r.headers.get('etag');
+    const sha = crypto.createHash('sha256').update('<p>alt</p>').digest('hex');
+    ok('200 mit Inhalts-ETag', r.status === 200 && etag === `W/"${sha.slice(0, 32)}"` && await r.text() === '<p>alt</p>', etag);
+    ok('kein Last-Modified', !r.headers.has('last-modified'));
+    ok('Shell bleibt must-revalidate', r.headers.get('cache-control') === 'must-revalidate');
+    for (const [name, tag] of [['schwach', etag], ['stark', etag.slice(2)], ['Liste', `"x", ${etag}`], ['*', '*']]) {
+      r = await get('/index.html', tag);
+      ok(`304 bei ${name}`, r.status === 304 && await r.text() === '' && r.headers.get('etag') === etag &&
+        r.headers.get('cache-control') === 'must-revalidate' && !r.headers.has('last-modified'), 'status=' + r.status);
+    }
+    r = await get('/index.html', '"x"');
+    ok('200 bei fremdem ETag', r.status === 200 && await r.text() === '<p>alt</p>');
+
+    r = await get('/index.html', null, 'HEAD');
+    ok('HEAD liefert ETag und Laenge ohne Koerper', r.status === 200 && r.headers.get('etag') === etag &&
+      r.headers.get('content-length') === '10' && await r.text() === '');
+    r = await get('/index.html', etag, 'HEAD');
+    ok('HEAD 304', r.status === 304);
+    r = await get('/irgendwo');
+    ok('SPA-Fallback liefert die Shell', r.status === 200 && r.headers.get('etag') === etag && await r.text() === '<p>alt</p>');
+    r = await get('/irgendwo', etag);
+    ok('SPA-Fallback 304', r.status === 304);
+    r = await get('/js/app-0123456789ab.js');
+    ok('Hash-Datei bleibt immutable', r.headers.get('cache-control') === 'public, max-age=31536000, immutable' && r.headers.has('etag'));
+
+    const mtime = fs.statSync(shell).mtime;
+    fs.utimesSync(shell, new Date(), new Date(Date.now() + 60000));
+    r = await get('/index.html', etag);
+    ok('gleicher Inhalt mit neuer mtime 304', r.status === 304, 'status=' + r.status);
+    fs.writeFileSync(shell, '<p>neu</p>');
+    fs.utimesSync(shell, mtime, mtime);
+    r = await get('/index.html', etag);
+    ok('neuer Inhalt gleicher Groesse und mtime 200', r.status === 200 && r.headers.get('etag') !== etag &&
+      await r.text() === '<p>neu</p>', 'status=' + r.status);
+  }
+
   console.log('\n== Auth ==');
   r = await call('GET', '/api/docs');
   ok('ohne Cookie 401', r.status === 401, 'status=' + r.status);
