@@ -191,7 +191,29 @@ jobs:
           updaterJsonKeepUniversal: false
           # dist/ ist oben schon gebaut + gestempelt: beforeBuildCommand
           # wuerde es unveraendert ein zweites Mal erzeugen.
-          args: --config src-tauri/tauri.ci.conf.json
+          # Ohne createUpdaterArtifacts gibt es keine .sig-Dateien, und
+          # tauri-action laesst latest.json dann ohne Fehler weg.
+          args: --config src-tauri/tauri.ci.conf.json --config src-tauri/tauri.updater.conf.json
+
+  # Beide Desktop-Jobs schreiben in dieselbe latest.json. Erst danach steht
+  # fest, ob das Autoupdate fuer Linux und Windows wirklich etwas findet.
+  updater-check:
+    name: Autoupdate-Manifest prüfen
+    needs: [version, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Release-Tag auschecken
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+
+      - name: latest.json prüfen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          gh release download "$TAG" --pattern latest.json --dir "$RUNNER_TEMP" || true
+          node scripts/check-updater-manifest.js "$RUNNER_TEMP/latest.json"
 
   android:
     name: Android-APK (${{ matrix.abi }})
