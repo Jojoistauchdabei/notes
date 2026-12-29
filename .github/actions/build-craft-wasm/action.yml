@@ -12,12 +12,31 @@ description: >-
 runs:
   using: composite
   steps:
+    # Fertige Engine wiederverwenden: WASM ist plattformunabhaengig, ein Build
+    # reicht also fuer alle Runner. Schluessel ist der Git-Tree-Hash des
+    # Ordners (Quellen, Cargo.lock, build.sh) - anders als hashFiles() ist der
+    # auf Windows trotz CRLF-Checkout identisch.
+    - name: Engine-Schluessel
+      id: src
+      shell: bash
+      run: echo "tree=$(git rev-parse HEAD:craft-wasm)" >> "$GITHUB_OUTPUT"
+
+    - name: Fertige Engine (Cache)
+      id: engine
+      uses: actions/cache@v4
+      with:
+        path: craft-wasm/dist
+        key: craft-wasm-dist-${{ steps.src.outputs.tree }}
+        enableCrossOsArchive: true
+
     - name: Rust-Toolchain
+      if: steps.engine.outputs.cache-hit != 'true'
       uses: dtolnay/rust-toolchain@stable
       with:
         targets: wasm32-unknown-unknown
 
     - name: Cargo-Cache
+      if: steps.engine.outputs.cache-hit != 'true'
       uses: actions/cache@v4
       with:
         path: |
@@ -25,11 +44,12 @@ runs:
           ~/.cargo/git
           craft-wasm/target
           craft-wasm/.tooling
-        key: craft-wasm-${{ env.RUNNER_OS }}-${{ env.RUNNER_ARCH }}-${{ hashFiles('craft-wasm/Cargo.lock') }}
+        key: craft-wasm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('craft-wasm/Cargo.lock') }}
         restore-keys: |
-          craft-wasm-${{ env.RUNNER_OS }}-${{ env.RUNNER_ARCH }}-
+          craft-wasm-${{ runner.os }}-${{ runner.arch }}-
 
     - name: WASM bauen
+      if: steps.engine.outputs.cache-hit != 'true'
       # Ueber `bash`, nicht ./build.sh: core.filemode ist auf Windows-Checkouts
       # oft aus, dann fehlt im Checkout das Ausfuehrungsbit.
       shell: bash
