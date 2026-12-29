@@ -158,9 +158,10 @@ function parseMultipart(buf, boundary, limit) {
 
 /* ------------------------------------------------------------------ */
 
+const sessionOf = (req) => auth.parseCookies(req.headers.cookie)[auth.COOKIE];
+
 function requireUser(req) {
-  const cookies = auth.parseCookies(req.headers.cookie);
-  const user = auth.resolve(cookies[auth.COOKIE]);
+  const user = auth.resolve(sessionOf(req));
   if (!user) throw Object.assign(new Error('Nicht angemeldet.'), { status: 401 });
   const expected = req.headers['x-federwerk-account'];
   if (expected !== undefined && expected !== user.id) {
@@ -559,14 +560,14 @@ async function handleApi(req, res, u) {
   if (p === '/api/docs' && m === 'PUT') {
     const body = await readJson(req);
     const doc = docsApi.upsert(user.id, body);
-    events.notify(user.id, ['docs']);
+    events.notify(user.id, ['docs'], null, req.headers['x-federwerk-client'], sessionOf(req));
     return sendJson(res, 200, { doc });
   }
   const docId = /^\/api\/docs\/([^/]+)$/.exec(p);
   if (docId && m === 'GET') return sendJson(res, 200, { doc: docsApi.get(user.id, docId[1]) });
   if (docId && m === 'DELETE') {
     const r = docsApi.remove(user.id, docId[1]);
-    events.notify(user.id, ['docs']);
+    events.notify(user.id, ['docs'], null, req.headers['x-federwerk-client'], sessionOf(req));
     return sendJson(res, 200, r);
   }
 
@@ -575,13 +576,13 @@ async function handleApi(req, res, u) {
   if (p === '/api/folders' && m === 'PUT') {
     const body = await readJson(req);
     const folder = docsApi.upsertFolder(user.id, body);
-    events.notify(user.id, ['folders']);
+    events.notify(user.id, ['folders'], null, req.headers['x-federwerk-client'], sessionOf(req));
     return sendJson(res, 200, { folder });
   }
   const folderId = /^\/api\/folders\/([^/]+)$/.exec(p);
   if (folderId && m === 'DELETE') {
     const r = docsApi.removeFolder(user.id, folderId[1]);
-    events.notify(user.id, ['folders']);
+    events.notify(user.id, ['folders'], null, req.headers['x-federwerk-client'], sessionOf(req));
     return sendJson(res, 200, r);
   }
 
@@ -773,7 +774,7 @@ async function handleApi(req, res, u) {
     // vorher pruefen, sonst koennte ein Client einfach fremde Codes
     // "beobachten" und Ereignisse erraten.
     if (share) shares.readShare(user.id, share);
-    events.subscribe(res, user.id, raw.split(',').map((s) => s.trim()).filter(Boolean), share);
+    events.subscribe(res, user.id, raw.split(',').map((s) => s.trim()).filter(Boolean), share, u.searchParams.get('client'), sessionOf(req));
     return undefined;
   }
 
@@ -796,7 +797,7 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', allowed && origin === allowed ? allowed : origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Federwerk-Client');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
   }
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }

@@ -48,7 +48,11 @@ function notifyShare(shareId, userId) {
   return n;
 }
 
-function subscribe(res, userId, channels, shareId) {
+/* Kennung einer geladenen Seite. Kommt ungeprueft aus dem Browser, dient nur
+ * zum Weglassen des eigenen Echos und nie als Berechtigung. */
+const pageId = (v) => (/^[0-9a-f]{32}$/.test(v) ? v : null);
+
+function subscribe(res, userId, channels, shareId, page, session) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-store, no-transform',
@@ -57,7 +61,7 @@ function subscribe(res, userId, channels, shareId) {
   });
   res.write('retry: 5000\n\n');
 
-  const client = { id: nextId++, res, userId, channels, shareId: shareId || null, alive: true };
+  const client = { id: nextId++, res, userId, channels, shareId: shareId || null, page: pageId(page), session, alive: true };
   clients.add(client);
   if (client.shareId) addWatch(client.shareId, userId);
 
@@ -82,11 +86,17 @@ function drop(client) {
 
 /* An alle Clients eines Nutzers melden, auf denen der Kanal offen ist.
  * Fremde Nutzer werden nie erreicht - die Kanalzuordnung ist Teil des
- * subscribe-Aufrufs, nicht eine Filterung am Ende. */
-function notify(userId, channels, shareId) {
+ * subscribe-Aufrufs, nicht eine Filterung am Ende. Die Seite `sender` hat
+ * selbst geschrieben und wird ausgelassen - ausser ein weiterer Tab derselben
+ * Sitzung ist offen: Tabs teilen sich den Sync-Merkzettel im localStorage und
+ * ueberschreiben sich ohne das Echo endlos gegenseitig. */
+function notify(userId, channels, shareId, sender, session) {
+  let skip = pageId(sender);
+  if (skip && [...clients].some((c) => c.userId === userId && c.session === session && c.page !== skip)) skip = null;
   let n = 0;
   for (const c of [...clients]) {
     if (!c.alive || c.userId !== userId) continue;
+    if (skip && c.page === skip) continue;
     if (shareId && c.shareId && c.shareId !== shareId) continue;
     if (!channels.some((ch) => c.channels.includes(ch) || c.channels.includes('*'))) continue;
     try {
