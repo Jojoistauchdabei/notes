@@ -95,6 +95,12 @@ pub enum Any {
     IservWorkspace(federapp.iserv_workspace.State),
     Iserv(federapp.iserv_ui.State),
     IservNotice(federapp.iserv_ui.Notice),
+    LibraryGrid(federapp.library.Grid),
+    LibraryTools(federapp.library.Tools),
+    LibraryRecent(federapp.library.Recents),
+    LibraryActivity(federapp.library.Activity),
+    PageRail(federapp.app_views.Rail),
+    CraftApps(federapp.app_views.Apps),
 }
 
 priv fn create(name: str) -> Option<Any> {
@@ -130,6 +136,12 @@ priv fn create(name: str) -> Option<Any> {
         "learn" => .Some(.Learn(federapp.learn_ui.State {})),
         "flash" => .Some(.Flash(federapp.flash_ui.State {})),
         "timetable" => .Some(.Timetable(federapp.timetable_ui.State {})),
+        "library-grid" => .Some(.LibraryGrid(federapp.library.Grid {})),
+        "library-tools" => .Some(.LibraryTools(federapp.library.Tools {})),
+        "library-recent" => .Some(.LibraryRecent(federapp.library.Recents {})),
+        "library-activity" => .Some(.LibraryActivity(federapp.library.Activity {})),
+        "page-rail" => .Some(.PageRail(federapp.app_views.Rail {})),
+        "craft-apps" => .Some(.CraftApps(federapp.app_views.Apps {})),
         _ => .None,
     }
 }
@@ -166,6 +178,12 @@ priv fn Any.update(move a: Any, e: Event, mut fx: Vec<Fx>) -> Any {
         .Learn(s) => { Component.update(mut s, e, mut fx); .Learn(s) },
         .Flash(s) => { Component.update(mut s, e, mut fx); .Flash(s) },
         .Timetable(s) => { Component.update(mut s, e, mut fx); .Timetable(s) },
+        .LibraryGrid(s) => { Component.update(mut s, e, mut fx); .LibraryGrid(s) },
+        .LibraryTools(s) => { Component.update(mut s, e, mut fx); .LibraryTools(s) },
+        .LibraryRecent(s) => { Component.update(mut s, e, mut fx); .LibraryRecent(s) },
+        .LibraryActivity(s) => { Component.update(mut s, e, mut fx); .LibraryActivity(s) },
+        .PageRail(s) => { Component.update(mut s, e, mut fx); .PageRail(s) },
+        .CraftApps(s) => { Component.update(mut s, e, mut fx); .CraftApps(s) },
     }
 }
 priv fn Any.view(a: Any) -> federapp.dom.Elem {
@@ -201,6 +219,12 @@ priv fn Any.view(a: Any) -> federapp.dom.Elem {
         .Learn(s) => Component.view(s),
         .Flash(s) => Component.view(s),
         .Timetable(s) => Component.view(s),
+        .LibraryGrid(s) => Component.view(s),
+        .LibraryTools(s) => Component.view(s),
+        .LibraryRecent(s) => Component.view(s),
+        .LibraryActivity(s) => Component.view(s),
+        .PageRail(s) => Component.view(s),
+        .CraftApps(s) => Component.view(s),
     }
 }
 

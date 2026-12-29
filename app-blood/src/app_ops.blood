@@ -1,0 +1,72 @@
+/// Operationen 600-699: Bibliothek, Buchansicht und Verlauf (`host/app-core.js`).
+namespace federapp.app_ops
+
+priv fn one(mut out: std.bytes.Bytes, x: f64) -> bool { federapp.inkbuf.put(mut out, x); true }
+priv fn two(mut out: std.bytes.Bytes, p: (f64, f64)) -> bool {
+    federapp.inkbuf.put(mut out, p.0)
+    federapp.inkbuf.put(mut out, p.1)
+    true
+}
+priv fn num(b: [u8], i: u64) -> f64 { federapp.inkbuf.at(b, i) }
+priv fn int(b: [u8], i: u64) -> u64 { federapp.inkbuf.at(b, i).to_u64() }
+/// Text hinter einer fuehrenden Zahl.
+priv fn after(b: [u8]) -> str { if b.len() <= 8 { "" } else { std.text.from_utf8_lossy(b[8..b.len()]) } }
+
+@derive(std.Json)
+priv struct Titles { label: str, titles: Vec<str> }
+
+pub fn run(op: u32, b: [u8], mut out: std.bytes.Bytes) -> bool {
+    match op {
+        600 => one(mut out, federapp.app_history.trim(b).to_f64()),
+        601 => { federapp.app_history.replay(b, mut out); true },
+        602 => { federapp.app_history.changed(b, mut out); true },
+        603 => two(mut out, federapp.app_history.place(num(b, 0) == 1.0, num(b, 1))),
+        604 => one(mut out, federapp.app_history.page_size(b).to_f64()),
+        610 => federapp.app_persist.open(mut out),
+        611 => federapp.app_persist.compare(b, mut out),
+        612 => federapp.app_persist.commit(b),
+        613 => federapp.app_persist.flush(b, mut out),
+        614 => { federapp.app_persist.tombstones(b, mut out); true },
+        620 => {
+            let name = after(b)
+            out.push_str(match int(b, 0) { 1 => federapp.app_files.pdf_name(name), 2 => federapp.app_files.attachment_name(name), _ => federapp.app_files.plain_name(name) })
+            true
+        },
+        621 => one(mut out, federapp.app_files.route(std.text.from_utf8_lossy(b)).to_f64()),
+        622 => {
+            match try std.json.decode<Titles>(std.text.from_utf8_lossy(b)) {
+                .Ok(q) => one(mut out, federapp.app_files.next_number(q.label, q.titles)),
+                .Err(_) => false,
+            }
+        },
+        623 => { federapp.app_files.goodnotes_place(b, mut out); true },
+        624 => one(mut out, federapp.app_files.check_strokes(b).to_f64()),
+        630 => one(mut out, federapp.app_input.down(int(b, 0), int(b, 1), int(b, 2)).to_f64()),
+        631 => one(mut out, federapp.app_input.moved(int(b, 0), int(b, 1), int(b, 2), int(b, 3)).to_f64()),
+        632 => one(mut out, federapp.app_input.up(int(b, 0), int(b, 1), int(b, 2), num(b, 3) == 1.0).to_f64()),
+        633 => one(mut out, federapp.app_input.shortcut(after(b), int(b, 0)).to_f64()),
+        634 => { out.push_str(std.json.encode(federapp.app_input.toolbar(after(b), num(b, 0) == 1.0))); true },
+        635 => { federapp.app_input.lasso(b, mut out); true },
+        636 => { federapp.app_input.scratch(b, mut out); true },
+        637 => two(mut out, federapp.app_input.drag(b)),
+        640 => one(mut out, federapp.app_layout.toolbar_bottom(b)),
+        641 => one(mut out, federapp.app_layout.stage_height(b)),
+        642 => { federapp.app_layout.fit(b, mut out); true },
+        643 => one(mut out, federapp.app_layout.wheel(b)),
+        644 => one(mut out, federapp.app_layout.pinch(b)),
+        645 => {
+            let v = federapp.app_history.first(b, 6)
+            two(mut out, federapp.app_layout.dock_keep(v[4], v[5], v))
+        },
+        646 => two(mut out, federapp.app_layout.dock_restore(b)),
+        647 => one(mut out, federapp.app_layout.dock_edge(num(b, 0), num(b, 1), num(b, 2)).to_f64()),
+        648 => two(mut out, federapp.app_layout.dock_drop(b)),
+        650 => { federapp.library.sort(b, mut out); true },
+        651 => match federapp.library.heading(std.text.from_utf8_lossy(b)) { .Some(s) => { out.push_str(s); true }, .None => false },
+        652 => { out.push_str(federapp.library.ago(num(b, 0))); true },
+        653 => { out.push_str(federapp.library.tint(std.text.from_utf8_lossy(b))); true },
+        670 => { federapp.app_layout.graph(b, mut out); true },
+        671 => one(mut out, federapp.app_layout.graph_hit(b)),
+        _ => false,
+    }
+}

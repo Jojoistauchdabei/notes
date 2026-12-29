@@ -1,0 +1,128 @@
+/// Kleinere Oberflaechen der App: Seitenvorschau und Liste der ArtCraft-Apps.
+namespace federapp.app_views
+
+priv fn t(s: str) -> federapp.dom.Node { federapp.dom.text(s) }
+priv fn el(tag: str, move attrs: Vec<(str, str)>, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el(tag, attrs, kids) }
+
+// ---------- Seitenvorschau ----------
+
+@derive(std.Json)
+pub struct Pages { ids: Vec<str>, book: bool }
+/// Welche Seite markiert ist, weiss nur die Huelle: Das wechselt beim Scrollen staendig und
+/// darf nicht jedes Mal den ganzen Baum vergleichen. Auch die Leinwaende bemalt sie.
+pub struct Rail { ids: Vec<str> = [], book: bool = false }
+
+impl federapp.ui.Component for Rail {
+    fn update(mut s: Rail, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let i = e.msg.find(":") ?? e.msg.len()
+        let what = e.msg[0..i].clone()
+        let id = if i < e.msg.len() { e.msg[i + 1..e.msg.len()].clone() } else { "" }
+        match what {
+            "show" => {
+                let p = std.json.decode<Pages>(e.data.encode()) ?? return
+                s.book = p.book
+                s.ids = p.ids
+            },
+            "key" => {
+                let k = e.text("key")
+                if !e.flag("self") || (k != "Enter" && k != " ") { return }
+                fx.push(federapp.ui.Fx { run: "prevent", args: .Null, reply: "" })
+                ask(mut fx, "open", id)
+            },
+            "open" => ask(mut fx, "open", id),
+            "move" | "template" => {
+                fx.push(federapp.ui.Fx { run: "stop", args: .Null, reply: "" })
+                ask(mut fx, what, id)
+            },
+            _ => {},
+        }
+    }
+    fn view(s: Rail) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        for i in 0..s.ids.len() {
+            let id = s.ids[i]
+            let no = i + 1
+            kids.push(el("div", [("class", "page-thumb"), ("data-pid", id.clone()), ("tabindex", "0"), ("role", "button"), ("aria-label", "Seite $no"),
+                ("title", "Seite öffnen – ziehen zum Verschieben (Alt+Pfeiltasten)")], [
+                el("canvas", [], []),
+                federapp.dom.say("div", "thumb-label", "$no"),
+                el("button", [("type", "button"), ("class", "thumb-move"), ("title", "Seite verschieben …"), ("aria-label", "Seite $no verschieben")], [t("⋮")]).on("click", "move:$id"),
+            ]).on("click", "open:$id").on("keydown", "key:$id").key("p:$id"))
+        }
+        if s.book {
+            kids.push(el("button", [("type", "button"), ("class", "page-thumb page-thumb--template no-print"),
+                ("title", "Letzte Seite als leere Vorlage duplizieren (ohne Handschrift, Textfelder, Marker – nur Hintergrund)"),
+                ("aria-label", "Letzte Seite als leere Vorlage duplizieren (ohne Handschrift, Textfelder, Marker)")], [
+                el("span", [("class", "thumb-plus"), ("aria-hidden", "true")], [t("+")]),
+                el("span", [("class", "thumb-label")], [t("Vorlage"), el("br", [], []), t("∅ Handschrift/Text/Marker")]),
+            ]).on("click", "template").key("template"))
+        }
+        federapp.dom.Elem { tag: "div", kids }
+    }
+}
+priv fn ask(mut fx: Vec<federapp.ui.Fx>, what: str, id: str) {
+    let args = std.json.object()
+    args.push("act", std.json.Value.Str(what.clone()))
+    args.push("id", std.json.Value.Str(id.clone()))
+    fx.push(federapp.ui.Fx { run: "act", args: args.finish(), reply: "" })
+}
+
+// ---------- ArtCraft-Apps ----------
+
+@derive(std.Json)
+pub struct Doc { id: str, title: str }
+@derive(std.Json)
+pub struct App {
+    name: str,
+    role: str,
+    formats: Vec<str>,
+    /// Eigener Editor (Dokumentart), PDF-Notizbuch oder nur die Original-App.
+    kind: str,
+    pdf: bool,
+    web: str,
+    docs: Vec<Doc>,
+}
+@derive(std.Json)
+pub struct Shelf { apps: Vec<App> }
+pub struct Apps { apps: Vec<App> = [] }
+
+/// Klicks laufen wie bisher ueber die `data-craft-*`-Attribute.
+priv fn launch(name: str, value: str, label: str) -> federapp.dom.Node {
+    el("button", [("type", "button"), ("class", "mini-button"), (name.clone(), value.clone())], [t(label)])
+}
+priv fn app(a: App) -> federapp.dom.Node {
+    let badge = if !a.kind.is_empty() { "Editor integriert" } else if a.pdf { "PDF-Notizbuch – Raster" } else { "Original-App integriert" }
+    let formats: Vec<federapp.dom.Node> = []
+    for f in a.formats {
+        if !formats.is_empty() { formats.push(t(" ")) }
+        formats.push(federapp.dom.say("code", "craft-app__fmt", f))
+    }
+    let kids: Vec<federapp.dom.Node> = [
+        el("h3", [], [t("${a.name} "), federapp.dom.say("span", "craft-app__badge", badge)]),
+        federapp.dom.say("p", "craft-app__role", a.role),
+        el("p", [], formats),
+    ]
+    if a.pdf {
+        kids.push(launch("data-craft-pdf", "true", "PDF-Notizbuch importieren"))
+        kids.push(el("p", [], [t("Seiten annotieren und als neues Raster-PDF exportieren; Originaltext, Formulare und Signaturen bleiben nicht erhalten.")]))
+    } else if !a.kind.is_empty() { kids.push(launch("data-craft-create", a.kind, "Neues Dokument")) }
+    if !a.docs.is_empty() {
+        let docs: Vec<federapp.dom.Node> = []
+        for d in a.docs { docs.push(launch("data-craft-open", d.id, if d.title.is_empty() { "Ohne Titel" } else { d.title }).key(d.id)) }
+        kids.push(el("div", [("class", "craft-app__docs")], docs))
+    }
+    if !a.web.is_empty() { kids.push(launch("data-craft-launch", a.web, "Original-App starten")) }
+    el("section", [("class", "craft-app"), ("role", "listitem")], kids).key(a.name)
+}
+impl federapp.ui.Component for Apps {
+    fn update(mut s: Apps, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        if e.msg != "show" { return }
+        let next = std.json.decode<Shelf>(e.data.encode()) ?? return
+        s.apps = next.apps
+    }
+    fn view(s: Apps) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        for a in s.apps { kids.push(app(a)) }
+        federapp.dom.Elem { tag: "div", kids }
+    }
+}

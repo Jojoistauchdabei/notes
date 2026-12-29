@@ -148,9 +148,10 @@ pub fn route(req: http.Request, path: str, method: str) -> Option<federwerk.rout
         .Some(o) if o.https && !client.is_empty() && !key.is_empty() => o,
         _ => fail federwerk.web.err(503, NOT_CONFIGURED),
     }
-    let proto = req.header("X-Forwarded-Proto") ?? ""
+    // X-Forwarded-Proto sagt nichts aus: hinter dem Tunnel meldet der interne Proxy "http".
+    // Ueber echtes HTTP scheitert die Anmeldung am Secure-Cookie mit dem Nachweis.
     let given = req.header("Origin") ?? origin.clone()
-    if (req.header("Host") ?? "") != home.host || given != origin || (!proto.is_empty() && proto != "https") {
+    if (req.header("Host") ?? "") != home.host || given != origin {
         fail federwerk.web.err(403, "Herkunft nicht erlaubt.")
     }
     let redirect = "$origin/api/auth/workos/callback"

@@ -1,0 +1,149 @@
+/// Masse der Buchansicht, Werkzeug-Dock, Zoom und Graph-Ansicht aus `js/app.js`.
+namespace federapp.app_layout
+
+priv fn clamp(v: f64, lo: f64, hi: f64) -> f64 { hi.minimum(lo.maximum(v)) }
+
+/// Zahl der Werte hinter den ersten beiden.
+priv fn rest(b: [u8]) -> u64 {
+    let n = federapp.inkbuf.count(b)
+    if n > 2 { n - 2 } else { 0 }
+}
+
+/// Unterkante der Werkzeugleiste: Fensterhoehe, Kopfhoehe, Leiste (da, oben, Hoehe), sicherer Rand.
+pub fn toolbar_bottom(b: [u8]) -> f64 {
+    let v = federapp.app_history.first(b, 6)
+    let on_top = v[2] != 1.0 || v[3] < v[0] / 2.0
+    federapp.inkbuf.round(v[1] + (if on_top { v[4] } else { 0.0 }) + v[5])
+}
+/// Hoehe der Buehne: Fenster minus Kopf, Navigation, Leiste, Buchleiste, Vorschau, sicherer Rand.
+pub fn stage_height(b: [u8]) -> f64 {
+    let v = federapp.app_history.first(b, 7)
+    // 26 Statuszeile, 24 Reserve fuer Rahmen.
+    let avail = v[0] - v[1] - v[2] - v[3] - v[4] - v[5] - 26.0 - (24.0 + v[6])
+    (200.0f64).maximum(federapp.inkbuf.round(avail))
+}
+/// Seitenbreiten, bei denen jede Seite ganz sichtbar ist. Eingabe: Sichthoehe, freie Breite,
+/// je Seite (w, h). Ausgabe: Breite des Scrollers (NaN = lassen), dann je Seite (NaN = lassen).
+pub fn fit(b: [u8], mut out: std.bytes.Bytes) {
+    let view = federapp.inkbuf.at(b, 0)
+    let avail = federapp.inkbuf.at(b, 1)
+    let widths: Vec<f64> = []
+    let widest: f64 = 0.0
+    for i in 0..rest(b) / 2 {
+        let w = federapp.inkbuf.at(b, 2 + i * 2)
+        let h = federapp.inkbuf.at(b, 3 + i * 2)
+        if !(w > 0.0) || !(h > 0.0) { widths.push(std.f64.NAN); continue }
+        let x = (160.0f64).maximum((760.0f64).minimum((view - 26.0) * w / h).floor())
+        widths.push(x)
+        widest = widest.maximum(x)
+    }
+    federapp.inkbuf.put(mut out, if widest > 0.0 && avail > 0.0 { avail.minimum(widest + 22.0) } else { std.f64.NAN })
+    for x in widths { federapp.inkbuf.put(mut out, x) }
+}
+
+/// Mausrad-Zoom: bisher, deltaY, deltaMode, Rahmenhoehe -> neuer Faktor.
+pub fn wheel(b: [u8]) -> f64 {
+    let v = federapp.app_history.first(b, 4)
+    let delta = v[1] * (if v[2] == 1.0 { 16.0 } else if v[2] == 2.0 { v[3] } else { 1.0 })
+    zoom(v[0] * (-delta * 0.002).exp())
+}
+pub fn zoom(x: f64) -> f64 { (1.0f64).maximum((4.0f64).minimum(x)) }
+/// Zwei Finger: Abstand und Mitte am Anfang, jetzt, bisheriger Faktor, schon in Bewegung?
+/// -> neuer Faktor, 0 = noch Zittern.
+pub fn pinch(b: [u8]) -> f64 {
+    let v = federapp.app_history.first(b, 8)
+    let still = (v[3] - v[0]).abs() < 6.0 && federapp.app_input.hypot(v[4] - v[1], v[5] - v[2]) < 6.0
+    if v[7] != 1.0 && still { 0.0 } else { zoom(v[6] * v[3] / v[0]) }
+}
+
+/// Werkzeug-Dock. Kante: 0 frei, 1 links, 2 rechts.
+pub fn dock_keep(x: f64, y: f64, v: Vec<f64>) -> (f64, f64) {
+    (clamp(x, 0.0, (0.0f64).maximum(v[0] - v[2])), clamp(y, 0.0, (0.0f64).maximum(v[1] - v[3])))
+}
+/// Gemerkte Lage nach Neuladen oder Drehen: Fenster (w, h), Dock (w, h), Kante, x, y.
+pub fn dock_restore(b: [u8]) -> (f64, f64) {
+    let v = federapp.app_history.first(b, 7)
+    let x = if v[4] == 1.0 { 12.0 } else if v[4] == 2.0 { v[0] - v[2] - 12.0 } else { v[5] }
+    dock_keep(x, clamp(v[6], 12.0, (12.0f64).maximum(v[1] - v[3] - 12.0)), v)
+}
+/// Beim Loslassen: linke und rechte Kante des Docks, Fensterbreite.
+pub fn dock_edge(left: f64, right: f64, width: f64) -> u64 {
+    if left < 48.0 { 1 } else if right > width - 48.0 { 2 } else { 0 }
+}
+/// Ziel nach dem Ausrichten: Fenster (w, h), Dock neu (w, h), Kante, vorher links, oben, unten.
+pub fn dock_drop(b: [u8]) -> (f64, f64) {
+    let v = federapp.app_history.first(b, 8)
+    let right = v[0] - v[2] - 12.0
+    let low = v[1] - v[3] - 12.0
+    let x = if v[4] == 1.0 { 12.0 } else if v[4] == 2.0 { right } else { clamp(v[5], 12.0, (12.0f64).maximum(right)) }
+    let y = clamp(v[6], 12.0, (12.0f64).maximum(low))
+    if v[4] == 0.0 {
+        if v[6] < 48.0 { y = 12.0 } else if v[7] > v[1] - 48.0 { y = low }
+    }
+    dock_keep(x, y, v)
+}
+
+// ---------- Graph ----------
+
+priv const W: f64 = 800.0
+priv const H: f64 = 500.0
+
+/// Eingabe: lokal, Mitte (-1 = keine), Zahl der Knoten, je (Nummer, Tiefe), dann Kanten (von, nach).
+/// Ausgabe je Knoten: x, y, Radius. Global ein Kreis, lokal Ringe um die Mitte.
+pub fn graph(b: [u8], mut out: std.bytes.Bytes) {
+    let r = federapp.app_history.Reader {}
+    let local = r.num(b) == 1.0
+    let center = r.num(b)
+    let n = r.count(b)
+    let ids: Vec<f64> = []
+    let depths: Vec<f64> = []
+    let links: Map<u64, u64> = Map.new()
+    for _ in 0..n {
+        let id = r.num(b)
+        ids.push(id)
+        depths.push(r.num(b))
+        links.insert(id.to_u64(), 0)
+    }
+    while r.at + 1 < federapp.inkbuf.count(b) {
+        let _ = r.num(b)
+        let to = r.num(b).to_u64()
+        if links.lookup(to) is .Some(k) { links.insert(to, k + 1) }
+    }
+    let places: Map<u64, (f64, f64)> = Map.new()
+    if local && center >= 0.0 {
+        places.insert(center.to_u64(), (W / 2.0, H / 2.0))
+        let rings: Vec<f64> = []
+        for i in 0..n { if ids[i] != center && !rings.contains(depths[i]) { rings.push(depths[i]) } }
+        rings.sort_by { a, c => if a < c { .Less } else if a > c { .Greater } else { .Equal } }
+        for k in 0..rings.len() {
+            let ring: Vec<f64> = []
+            for i in 0..n { if ids[i] != center && depths[i] == rings[k] { ring.push(ids[i]) } }
+            circle(mut places, ring, (150.0 + k.to_f64() * 100.0).minimum(W.minimum(H) / 2.0 - 40.0), 0.85)
+        }
+    } else if n == 1 { places.insert(ids[0].to_u64(), (W / 2.0, H / 2.0)) }
+    else { circle(mut places, ids, W.minimum(H) / 2.0 - 60.0, 1.0) }
+    for id in ids {
+        let p = places.lookup(id.to_u64()) ?? (std.f64.NAN, std.f64.NAN)
+        federapp.inkbuf.put(mut out, p.0)
+        federapp.inkbuf.put(mut out, p.1)
+        federapp.inkbuf.put(mut out, (30.0f64).minimum(12.0 + 5.0 * (links.lookup(id.to_u64()) ?? 0).to_f64().sqrt()))
+    }
+}
+priv fn circle(mut places: Map<u64, (f64, f64)>, ids: Vec<f64>, radius: f64, squash: f64) {
+    for i in 0..ids.len() {
+        let a = (i.to_f64() / ids.len().to_f64()) * std.f64.PI * 2.0 - std.f64.PI / 2.0
+        places.insert(ids[i].to_u64(), (W / 2.0 + a.cos() * radius * 1.5, H / 2.0 + a.sin() * radius * squash))
+    }
+}
+/// Oberster Knoten unter dem Zeiger, -1 = keiner. Eingabe: x, y, je Knoten (x, y, Radius).
+pub fn graph_hit(b: [u8]) -> f64 {
+    let x = federapp.inkbuf.at(b, 0)
+    let y = federapp.inkbuf.at(b, 1)
+    let i = rest(b) / 3
+    while i > 0 {
+        i -= 1
+        let k = 2 + i * 3
+        if federapp.app_input.hypot(federapp.inkbuf.at(b, k) - x, federapp.inkbuf.at(b, k + 1) - y) <= federapp.inkbuf.at(b, k + 2) + 5.0 { return i.to_f64() }
+    }
+    -1.0
+}

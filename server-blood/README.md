@@ -19,4 +19,5 @@ mkdir .ref && cp -r ../server ../mcpserver ../js .ref/ && ln -s ../../node_modul
 node tests/compare-docs.mjs ./fwserver        # ebenso -shares, -webuntis, hang, bomb, echo
 node tests/iserv/compare.mjs ./fwserver routes  # und data; tests/iserv/smtp.sh, tests/ai/run.sh
 node tests/mcp/compare.mjs ./fwserver
+sh tests/drift.sh                             # hat sich der Node-Server seitdem geändert?
 ```

@@ -28,7 +28,14 @@ if (process.env.FW_ORIGINAL !== '1') {
   const whitebox = new Set(['iserv.js', 'timetable.js', 'learn.js', 'flash-ui.js']);
   for (const f of fs.readdirSync(host)) if (!whitebox.has(f) && fs.existsSync(js + f)) ported.set(read(js + f, 'utf8'), path.join(host, f));
   const swap = (code) => (ported.has(code) ? read(ported.get(code), 'utf8') : code);
+  // app.js wird in Ausschnitten ausgefuehrt: dort gleich beim Lesen die Huelle liefern und
+  // ihre Hilfe in jeden Kontext legen (auch global, fuer new Function).
+  if (fs.existsSync(path.join(host, 'app.js'))) {
+    fs.readFileSync = function (file, ...rest) { return read.call(this, typeof file === 'string' && path.resolve(file) === js + 'app.js' ? path.join(host, 'app.js') : file, ...rest); };
+    globalThis.FederwerkAppCore = require('../host/app-core.js');
+  }
   const runtime = (ctx) => {
+    if (ctx && globalThis.FederwerkAppCore && !('FederwerkAppCore' in ctx)) Object.defineProperty(ctx, 'FederwerkAppCore', { value: globalThis.FederwerkAppCore, configurable: true, writable: true });
     if (!ctx || ctx.FederDom) return ctx;
     const Dom = require('../host/dom.js');
     // Attrappen ohne echte Kindknoten bekommen den Baum in ein Ersatz-Element.

@@ -1,0 +1,135 @@
+/// Namen und Zuordnung beim Anlegen, Exportieren und Importieren, wie `js/app.js`.
+namespace federapp.app_files
+
+priv fn word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
+
+/// Dateiname fuer JSON und GoodNotes: `replace(/[^\wäöüÄÖÜß-]+/gi, '_')`.
+pub fn plain_name(s: str) -> str {
+    let out: str = ""
+    let gap = false
+    let i: u64 = 0
+    while i < s.len() {
+        let w = federapp.text.width(s.byte(i))
+        let ok = word(s.byte(i)) || s.byte(i) == '-' || umlaut(s, i)
+        if ok { out.push(s[i..i + w]) } else if !gap { out.push("_") }
+        gap = !ok
+        i += w
+    }
+    out
+}
+priv fn umlaut(s: str, i: u64) -> bool {
+    for u in ["ä", "ö", "ü", "Ä", "Ö", "Ü", "ß"] { if std.text.matches_at(s, i, u) { return true } }
+    false
+}
+/// PDF-Name: nur, was Dateisysteme verbieten.
+pub fn pdf_name(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        let bad = c == 0x5C || c == 0x2F || c == 0x3A || c == 0x2A || c == 0x3F || c == 0x22 || c == 0x3C || c == 0x3E || c == 0x7C
+        std.text.push_scalar(mut out, if bad { 0x5F } else { c })
+    }
+    out
+}
+/// Anhangsname: ASCII, ohne Bild-/PDF-Endung, hoechstens 196 Zeichen, immer `.jpg`.
+pub fn attachment_name(s: str) -> str {
+    let raw: str = ""
+    for c in (if s.is_empty() { "Federwerk-Seite.jpg" } else { s }).chars() {
+        let ok = c < 128 && (word(c.to_u8()) || c == 0x20 || c == 0x2E || c == 0x28 || c == 0x29 || c == 0x2D)
+        if ok { std.text.push_scalar(mut raw, c) } else { raw.push(if c > 0xFFFF { "__" } else { "_" }) }
+    }
+    let name = federapp.text.trim(raw)
+    for ext in [".png", ".jpg", ".jpeg", ".pdf"] {
+        if std.text.ascii_lower_str(name).ends_with(ext) { name = name[0..name.len() - ext.len()].clone(); break }
+    }
+    let end = name.len()
+    while end > 0 && (name.byte(end - 1) == ' ' || name.byte(end - 1) == '.') { end -= 1 }
+    if end > 196 { end = 196 }
+    if end == 0 { "Federwerk-Seite.jpg" } else { "${name[0..end]}.jpg" }
+}
+
+/// Weg einer Datei beim Import in die Bibliothek; 0 = als Seiten.
+pub fn route(name: str) -> u64 {
+    let s = std.text.ascii_lower_str(name)
+    if s.ends_with(".excalidraw") { 1 } else if s.ends_with(".json") { 2 } else if s.ends_with(".goodnotes") { 3 } else if s.ends_with(".pdf") { 4 } else { 0 }
+}
+
+/// Naechste freie Nummer nach dem hoechsten vorhandenen Titel "Label N".
+pub fn next_number(label: str, titles: Vec<str>) -> f64 {
+    let max: f64 = 0.0
+    for t in titles {
+        if numbered(t, label) is .Some(n) { max = max.maximum(n) }
+        else if federapp.text.trim(t) == label { max = max.maximum(1.0) }
+    }
+    max + 1.0
+}
+priv fn numbered(t: str, label: str) -> Option<f64> {
+    if !t.starts_with(label) { return .None }
+    let i = label.len()
+    let start = i
+    while i < t.len() {
+        let w = federapp.text.space(t, i)
+        if w == 0 { break }
+        i += w
+    }
+    if i == start || i == t.len() { return .None }
+    for k in i..t.len() { if !std.text.is_ascii_digit(t.byte(k)) { return .None } }
+    .Some(std.num.parse_f64(t[i..t.len()]) ?? return .None)
+}
+
+/// GoodNotes-Masse (132 dpi) in den festen A4-Raum 1000 x 1414.
+/// Eingabe: Breite, Hoehe, Zahl der Bilder, je (x, y, w), dann Texte je (x, y).
+pub fn goodnotes_place(b: [u8], mut out: std.bytes.Bytes) {
+    let r = federapp.app_history.Reader {}
+    let dpi: f64 = 132.0 / 72.0
+    let w = r.num(b)
+    let h = r.num(b)
+    let iw = (if w > 0.0 { w } else { 595.28 / dpi }) * dpi
+    let ih = (if h > 0.0 { h } else { 841.89 / dpi }) * dpi
+    let scale = 1000.0 / iw
+    let off = (1414.0 - ih * scale) / 2.0
+    let images = r.count(b)
+    for _ in 0..images {
+        federapp.inkbuf.put(mut out, four((r.num(b) * scale) / 1000.0))
+        federapp.inkbuf.put(mut out, four((r.num(b) * scale + off) / 1414.0))
+        federapp.inkbuf.put(mut out, four((r.num(b) * scale) / 1000.0))
+    }
+    while r.at + 1 < federapp.inkbuf.count(b) {
+        federapp.inkbuf.put(mut out, (0.0f64).maximum((0.9f64).minimum(r.num(b))))
+        federapp.inkbuf.put(mut out, (0.0f64).maximum((0.95f64).minimum(r.num(b))))
+    }
+}
+priv fn four(x: f64) -> f64 { federapp.inkbuf.round(x * 10000.0) / 10000.0 }
+
+/// Strichvorschau von Smart Ink: 0 = gut, 1 = ungueltig, 2 = ausserhalb, 3 = zu viele Punkte.
+/// Eingabe: Breite, Hoehe, je Strich (Form in Ordnung, Groesse, Punktzahl, x y p ...).
+pub fn check_strokes(b: [u8]) -> u64 {
+    let r = federapp.app_history.Reader {}
+    let w = r.num(b)
+    let h = r.num(b)
+    let total: u64 = 0
+    while r.at < federapp.inkbuf.count(b) {
+        let ok = r.num(b) == 1.0
+        let size = r.num(b)
+        let n = r.count(b)
+        if !ok || !size.is_finite() || size < 0.3 || size > 12.0 || n == 0 { return 1 }
+        for _ in 0..n {
+            let x = r.num(b)
+            let y = r.num(b)
+            let p = r.num(b)
+            if !(x >= 0.0 && x <= w && y >= 0.0 && y <= h && p >= 0.0 && p <= 1.0) { return 2 }
+            total += 1
+            if total > 50000 { return 3 }
+        }
+    }
+    0
+}
+
+test "Dateinamen" {
+    assert plain_name("Mathe 1/2: Übung – a_b") == "Mathe_1_2_Übung_a_b" && plain_name("😀😀x") == "_x"
+    assert pdf_name("a/b:c?") == "a_b_c_"
+    assert attachment_name("Heft Ä.PDF") == "Heft _.jpg" && attachment_name("") == "Federwerk-Seite.jpg" && attachment_name(" .. ") == "Federwerk-Seite.jpg"
+}
+test "freie Nummer" {
+    assert next_number("Dokument", ["Dokument 3", "Dokument", "Dokument 12x", "Mein Dokument 40"]) == 4.0
+    assert next_number("Dokument", []) == 1.0 && next_number("Dokument", [" Dokument "]) == 2.0
+}

@@ -1,0 +1,87 @@
+/// Wann `js/app.js` eine Aenderung meldet und speichert. Der Stand der Bibliothek ist ein
+/// kurzer Text (ID, Zeitstempel, Titel, Ordner je Buch plus Ordnerliste), nie der Inhalt.
+///
+/// Im Zweifel gilt "geaendert": einmal zu viel speichern kostet nichts, einmal zu wenig Daten.
+namespace federapp.app_persist
+
+/// `known` ist der zuletzt gespeicherte Stand, `waiting` verglichene, noch nicht bestaetigte.
+pub struct Saver { known: Option<str> = .None, waiting: Vec<str> = [] }
+
+/// Neuer Stand vor dem Speichern: Marke zum Bestaetigen und ob er sich unterscheidet.
+pub fn Saver.compare(mut s: Saver, revision: str) -> (u64, bool) {
+    let differs = s.differs(revision)
+    s.waiting.push(revision.clone())
+    (s.waiting.len() - 1, differs)
+}
+/// Erst nach der Meldung gilt der Stand als bekannt; ein verschachteltes Speichern dazwischen
+/// hat seine eigene Marke.
+pub fn Saver.commit(mut s: Saver, mark: u64) {
+    if s.waiting.get_view(mark) is .Some(r) { s.known = .Some(r.to_owned()) }
+    s.waiting.truncate(mark)
+}
+pub fn Saver.differs(s: Saver, revision: str) -> bool {
+    match s.known { .Some(k) => k != revision, .None => true }
+}
+
+pub fn open(mut out: std.bytes.Bytes) -> bool {
+    match std.hot.try_box_new(Saver {}) {
+        .Ok(h) => { out.push_u64_le(h); true },
+        .Err(_) => false,
+    }
+}
+/// 64 Bit roh: als Fliesskommazahl verloere das Handle Stellen.
+priv fn handle(b: [u8]) -> u64 { if b.len() < 8 { 0 } else { std.bytes.load_u64_le(b, 0) } }
+/// Text hinter den Zahlen am Anfang.
+priv fn tail(b: [u8], nums: u64) -> str {
+    if b.len() <= nums * 8 { return "" }
+    std.text.from_utf8_lossy(b[nums * 8..b.len()])
+}
+
+/// (Handle, Text) -> Marke, geaendert.
+pub fn compare(b: [u8], mut out: std.bytes.Bytes) -> bool {
+    let text = tail(b, 1)
+    let got = std.hot.try_with_box_mut<Saver, (u64, bool)>(handle(b)) { mut s => s.compare(text) }
+    match got {
+        .Some(r) => { federapp.inkbuf.put(mut out, r.0.to_f64()); federapp.inkbuf.put(mut out, if r.1 { 1.0 } else { 0.0 }); true },
+        .None => false,
+    }
+}
+/// (Handle, Marke).
+pub fn commit(b: [u8]) -> bool {
+    let mark = federapp.inkbuf.at(b, 1).to_u64()
+    std.hot.try_with_box_mut<Saver, bool>(handle(b)) { mut s => s.commit(mark); true } ?? false
+}
+/// (Handle, laeuft noch eine Wartezeit?, Text) -> vor dem Kontowechsel speichern?
+pub fn flush(b: [u8], mut out: std.bytes.Bytes) -> bool {
+    let text = tail(b, 2)
+    let pending = federapp.inkbuf.at(b, 1) == 1.0
+    let got = std.hot.try_with_box<Saver, bool>(handle(b), { s => pending || s.differs(text) })
+    match got { .Some(yes) => { federapp.inkbuf.put(mut out, if yes { 1.0 } else { 0.0 }); true }, .None => false }
+}
+
+/// Welche alten Loeschvermerke in den Ordner-Spiegel uebernommen werden: nur solche, deren
+/// Ordner es nicht mehr gibt. Eingabe: Zahl lebender IDs, die IDs, dann (ID, geloescht) alt.
+pub fn tombstones(b: [u8], mut out: std.bytes.Bytes) {
+    let r = federapp.app_history.Reader {}
+    let n = r.count(b)
+    let alive: Set<u64> = Set.new()
+    for _ in 0..n { let _ = alive.insert(r.num(b).to_u64()) }
+    let left = (federapp.inkbuf.count(b) - n - 1) / 2
+    for i in 0..left {
+        let id = r.num(b).to_u64()
+        let deleted = r.num(b) == 1.0
+        if deleted && !alive.contains(id) { federapp.inkbuf.put(mut out, i.to_f64()) }
+    }
+}
+
+test "Meldung erst nach Bestaetigung, verschachtelt gewinnt der aeussere Stand" {
+    let s = Saver {}
+    assert s.differs("a")
+    let outer = s.compare("a")
+    let inner = s.compare("b")
+    assert outer.1 && inner.1
+    s.commit(inner.0)
+    assert !s.differs("b")
+    s.commit(outer.0)
+    assert !s.differs("a") && s.differs("b") && s.waiting.len() == 0
+}

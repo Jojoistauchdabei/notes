@@ -1,0 +1,242 @@
+/// Stift, Finger, Auswahl und Tasten aus `js/app.js`: was ein Zeigerereignis bedeutet.
+/// Ausfuehren (Zeichnen, Capture, preventDefault) bleibt in der Huelle.
+namespace federapp.app_input
+
+// Werkzeugnummern: 1 Stift, 2 Marker, 3 Radierer, 4 Text, 5 Auswahl, 6 Laser, 0 anderes.
+// Laufende Eingabe: 0 keine, 1 Tinte, 2 Radieren, 3 Lasso, 4 Striche verschieben.
+// Zeiger: 0 Maus oder anderes, 1 Stift, 2 Finger.
+
+/// Merkmale des Aufsetzens als Bits, siehe `host/app-core.js`.
+priv fn bit(flags: u64, n: u64) -> bool { (flags >> n) & 1 == 1 }
+
+/// Aktion: 0 nichts, 1 Zweitfinger bricht ab, 2 Laser, 3 Tinte, 4 Radieren, 5 Auswahl, 6 Text.
+/// Dazu 16 = anderen Bereich aktivieren, 32 = Stiftkontakt merken, 64 = Browsergeste sperren.
+pub fn down(tool: u64, pointer: u64, flags: u64) -> u64 {
+    let pen_drawing = bit(flags, 0)
+    let visible = bit(flags, 1)
+    let other_pane = bit(flags, 2)
+    let primary = bit(flags, 3)
+    let palm = bit(flags, 4)
+    let wants_ink = bit(flags, 5)
+    if (pointer == 2 && pen_drawing) || !visible { return 0 }
+    let out: u64 = if other_pane { 16 } else { 0 }
+    if !primary { return out + 1 }
+    if pointer == 1 { out += 32 } else if pointer == 2 && palm { return out }
+    if tool == 6 { return out + 2 }
+    let ink = tool >= 1 && tool <= 3
+    if ink && !wants_ink { return out }
+    if ink && pointer == 1 { out += 64 }
+    out + match tool { 1 | 2 => 3, 3 => 4, 5 => 5, 4 => 6, _ => 0 }
+}
+
+/// Bewegung: 0 nichts, 1 Laser, 2 Stiftschatten, 3 Lasso, 4 Verschieben, 5 Radieren, 6 Tinte.
+pub fn moved(tool: u64, pointer: u64, drawing: u64, flags: u64) -> u64 {
+    let primary = bit(flags, 0)
+    let no_buttons = bit(flags, 1)
+    let foreign = bit(flags, 2)
+    if tool == 6 { return if primary { 1 } else { 0 } }
+    if drawing == 0 { return if pointer == 1 && no_buttons && (tool == 1 || tool == 2) { 2 } else { 0 } }
+    if !primary || (pointer == 2 && foreign) { return 0 }
+    match drawing { 3 => 3, 4 => 4, 2 => 5, _ => 6 }
+}
+
+/// Loslassen: 0 nichts, 1 Lasso, 2 Verschieben, 3 Radieren, 4 Tinte; 32 = Stiftkontakt merken.
+pub fn up(tool: u64, pointer: u64, drawing: u64, pen_drawing: bool) -> u64 {
+    if (pointer == 2 && pen_drawing) || tool == 6 { return 0 }
+    let out: u64 = if pointer == 1 { 32 } else { 0 }
+    out + match drawing { 3 => 1, 4 => 2, 2 => 3, 1 => 4, _ => 0 }
+}
+
+/// Tastenkuerzel der Buchansicht: 1 Teilen, 2 rechts, 3 links, 4 Laser, 5 Stift,
+/// 6 weiter, 7 zurueck, 8 erste, 9 letzte Seite. Bits: Strg/Cmd, Umschalt, Alt, Laser an, Seiten da.
+pub fn shortcut(key: str, flags: u64) -> u64 {
+    let ctrl = bit(flags, 0)
+    let shift = bit(flags, 1)
+    let alt = bit(flags, 2)
+    if ctrl && shift && (key == "b" || key == "B") { return 1 }
+    if ctrl && alt && key == "ArrowRight" { return 2 }
+    if ctrl && alt && key == "ArrowLeft" { return 3 }
+    let bare = !ctrl && !alt
+    if bare && (key == "l" || key == "L") { return 4 }
+    if bare && (key == "p" || key == "P") { return 5 }
+    if key == "Escape" && bit(flags, 3) { return 5 }
+    if !bare || !bit(flags, 4) { return 0 }
+    match key { "PageDown" => 6, "PageUp" => 7, "Home" => 8, "End" => 9, _ => 0 }
+}
+
+@derive(std.Json)
+pub struct Toolbar { pub status: str, pub label: str, pub short: str, pub title: str, pub aria: str }
+pub fn toolbar(tool: str, finger: bool) -> Toolbar {
+    let name = match tool { "pen" => "Stift", "marker" => "Marker", "eraser" => "Radierer", "text" => "Text", "move" => "Auswahl", "laser" => "Laser", _ => tool }
+    if finger {
+        return Toolbar {
+            status: "$name · Finger schreiben", label: "Schreiben: an", short: "✍ an",
+            title: "Finger SCHREIBEN – zum Scrollen mit dem Finger ausschalten",
+            aria: "Finger-Schreiben ist an – ausschalten, um mit dem Finger zu scrollen",
+        }
+    }
+    Toolbar {
+        status: "$name · Finger scrollen", label: "Schreiben: aus", short: "✍ aus",
+        title: "Finger SCROLLEN – zum Schreiben mit dem Finger einschalten",
+        aria: "Finger-Schreiben ist aus – einschalten, um mit dem Finger zu schreiben",
+    }
+}
+
+// ---------- Auswahl mit dem Lasso ----------
+
+@derive(std.Copy)
+priv struct P { x: f64, y: f64 }
+@derive(std.Copy)
+priv struct Area { left: f64, right: f64, top: f64, bottom: f64 }
+
+priv fn point(b: [u8], i: u64) -> P { P { x: federapp.inkbuf.at(b, i), y: federapp.inkbuf.at(b, i + 1) } }
+/// Umriss der endlichen Punkte.
+priv fn area(b: [u8], from: u64, n: u64) -> Option<Area> {
+    let a = Area { left: std.f64.INFINITY, right: std.f64.NEG_INFINITY, top: std.f64.INFINITY, bottom: std.f64.NEG_INFINITY }
+    for i in 0..n {
+        let p = point(b, from + i * 2)
+        if !p.x.is_finite() || !p.y.is_finite() { continue }
+        a.left = a.left.minimum(p.x)
+        a.right = a.right.maximum(p.x)
+        a.top = a.top.minimum(p.y)
+        a.bottom = a.bottom.maximum(p.y)
+    }
+    if a.left.is_finite() { .Some(a) } else { .None }
+}
+priv fn inside(p: P, b: [u8], from: u64, n: u64) -> bool {
+    let yes = false
+    let j = n - 1
+    for i in 0..n {
+        let a = point(b, from + i * 2)
+        let c = point(b, from + j * 2)
+        j = i
+        if (a.y > p.y) == (c.y > p.y) { continue }
+        let d = c.y - a.y
+        if p.x < (c.x - a.x) * (p.y - a.y) / (if d == 0.0 || d.is_nan() { 1e-9 } else { d }) + a.x { yes = !yes }
+    }
+    yes
+}
+priv fn cross(p: P, q: P, r: P) -> f64 { (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x) }
+priv fn within(p: P, q: P, r: P) -> bool {
+    p.x.minimum(q.x) - 1e-6 <= r.x && r.x <= p.x.maximum(q.x) + 1e-6 && p.y.minimum(q.y) - 1e-6 <= r.y && r.y <= p.y.maximum(q.y) + 1e-6
+}
+priv fn meet(a: P, b: P, c: P, d: P) -> bool {
+    let abc = cross(a, b, c)
+    let abd = cross(a, b, d)
+    let cda = cross(c, d, a)
+    let cdb = cross(c, d, b)
+    if abc.abs() < 1e-6 && within(a, b, c) { return true }
+    if abd.abs() < 1e-6 && within(a, b, d) { return true }
+    if cda.abs() < 1e-6 && within(c, d, a) { return true }
+    if cdb.abs() < 1e-6 && within(c, d, b) { return true }
+    ((abc < 0.0 && abd > 0.0) || (abc > 0.0 && abd < 0.0)) && ((cda < 0.0 && cdb > 0.0) || (cda > 0.0 && cdb < 0.0))
+}
+
+/// Lassopunkte, dann je Strich Punktzahl und Punkte -> ein Byte je Strich, 1 = getroffen.
+pub fn lasso(b: [u8], mut out: std.bytes.Bytes) {
+    let total = federapp.inkbuf.count(b)
+    let n = federapp.inkbuf.index(b, 0, total)
+    // Der Umriss des Lassos nimmt wie `Math.min(...)` jeden Wert, auch NaN.
+    let frame = Area { left: std.f64.INFINITY, right: std.f64.NEG_INFINITY, top: std.f64.INFINITY, bottom: std.f64.NEG_INFINITY }
+    for i in 0..n {
+        let p = point(b, 1 + i * 2)
+        frame.left = frame.left.minimum(p.x)
+        frame.right = frame.right.maximum(p.x)
+        frame.top = frame.top.minimum(p.y)
+        frame.bottom = frame.bottom.maximum(p.y)
+    }
+    let at = 1 + n * 2
+    while at < total {
+        let count = federapp.inkbuf.index(b, at, (total - at - 1) / 2)
+        out.push_byte(if n >= 3 && touched(b, 1, n, frame, at + 1, count) { 1 } else { 0 })
+        at += 1 + count * 2
+    }
+}
+priv fn touched(b: [u8], poly: u64, n: u64, f: Area, from: u64, count: u64) -> bool {
+    let .Some(s) = area(b, from, count) else { return false }
+    if s.right < f.left || s.left > f.right || s.bottom < f.top || s.top > f.bottom { return false }
+    for i in 0..count { if inside(point(b, from + i * 2), b, poly, n) { return true } }
+    for i in 1..count {
+        let p = point(b, from + i * 2 - 2)
+        let q = point(b, from + i * 2)
+        for j in 0..n { if meet(p, q, point(b, poly + j * 2), point(b, poly + ((j + 1) % n) * 2)) { return true } }
+    }
+    false
+}
+
+// ---------- Kritzeln mit dem Stift loescht ----------
+
+/// `Math.hypot` so gerundet wie in V8 (Kahan-Summe), damit die Abtastung gleich ausfaellt.
+pub fn hypot(x: f64, y: f64) -> f64 {
+    let a = x.abs()
+    let b = y.abs()
+    let max = a.maximum(b)
+    if max == 0.0 || !max.is_finite() { return max }
+    let p = (a / max) * (a / max)
+    let q = (b / max) * (b / max)
+    let sum = p
+    let lost: f64 = 0.0
+    let term = q - lost
+    let next = sum + term
+    next.sqrt() * max
+}
+
+/// Rohpunkte -> gegenlaeufige Zuege, je (Zahl der Proben, x y ...). Leer = kein Kritzeln.
+pub fn scratch(b: [u8], mut out: std.bytes.Bytes) {
+    let n = federapp.inkbuf.count(b) / 2
+    if n < 5 { return }
+    let min = point(b, 0)
+    let max = min
+    for i in 1..n {
+        let p = point(b, i * 2)
+        min = P { x: min.x.minimum(p.x), y: min.y.minimum(p.y) }
+        max = P { x: max.x.maximum(p.x), y: max.y.maximum(p.y) }
+    }
+    let span = max.x - min.x
+    if span < 18.0 || max.y - min.y > span * 1.25 { return }
+    let threshold = (9.0f64).maximum(span * 0.38)
+    let edge: u64 = 0
+    let direction: f64 = 0.0
+    let turns: Vec<u64> = [0]
+    for i in 1..n {
+        let dx = point(b, i * 2).x - point(b, edge * 2).x
+        if direction == 0.0 && dx.abs() >= threshold { direction = if dx > 0.0 { 1.0 } else { -1.0 } }
+        if direction * dx > 0.0 { edge = i }
+        else if direction * dx <= -threshold {
+            turns.push(edge)
+            direction = -direction
+            edge = i
+        }
+    }
+    turns.push(edge)
+    if turns.len() < 5 { return }
+    for k in 1..turns.len() {
+        let xs: Vec<P> = []
+        for j in turns[k - 1] + 1..turns[k] + 1 {
+            let p = point(b, j * 2 - 2)
+            let q = point(b, j * 2)
+            let steps = (1.0f64).maximum((hypot(q.x - p.x, q.y - p.y) / 4.0).ceil())
+            if !steps.is_finite() { continue }
+            let t: f64 = 1.0
+            while t <= steps {
+                xs.push(P { x: p.x + (q.x - p.x) * t / steps, y: p.y + (q.y - p.y) * t / steps })
+                t += 1.0
+            }
+        }
+        federapp.inkbuf.put(mut out, xs.len().to_f64())
+        for p in xs { federapp.inkbuf.put(mut out, p.x); federapp.inkbuf.put(mut out, p.y) }
+    }
+}
+
+/// Auswahl verschieben: Umriss, Seitengroesse, gewuenschter Weg -> erlaubter Weg.
+pub fn drag(b: [u8]) -> (f64, f64) {
+    let v = federapp.app_history.first(b, 8)
+    ((-v[0]).maximum((v[4] - v[1]).minimum(v[6])), (-v[2]).maximum((v[5] - v[3]).minimum(v[7])))
+}
+
+test "Handballen und Zweitfinger" {
+    // sichtbar + primaer + will zeichnen
+    assert down(1, 1, 0b101010) == 3 + 32 + 64 && down(1, 2, 0b111010) == 0 && down(1, 0, 0b001010) == 0
+    assert down(1, 2, 0b000010) == 1 && down(6, 2, 0b001110) == 16 + 2 && down(1, 1, 0b101000) == 0
+    assert moved(1, 1, 0, 0b11) == 2 && moved(1, 2, 1, 0b101) == 0 && up(1, 1, 1, true) == 36
+}

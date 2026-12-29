@@ -1,0 +1,486 @@
+/// Bibliothek und Startseite: Raster aus Ordnern und Karten, Filterleiste, "Zuletzt",
+/// Aktivitaet. Markup wie `js/app.js`; jeder Klick wird zum Auftrag `library`.
+///
+/// Herueber kommt je Buch nur, was die Karte zeigt. Welche Buecher das sind (Suche,
+/// Ordnerfilter), entscheiden weiterhin `search.js`, `ink-index.js` und `folders.js`.
+namespace federapp.library
+
+// ---------- Daten ----------
+
+/// `text` fehlt, wenn es gar keinen gibt; leer ist er bei einem leeren Textfeld.
+@derive(std.Json)
+pub struct Art { kind: str, ink: bool, text: Option<str> }
+@derive(std.Json, std.Copy)
+pub struct Deck { cards: f64, due: f64, learned: f64, mature: f64, young: f64, learning: f64, fresh: f64, streak: f64 }
+@derive(std.Json)
+pub struct Card {
+    id: str,
+    title: str,
+    /// Metazeile ohne Karteikasten: Zahl der Seiten (-1 = keine) oder Woerter, dazu das Datum.
+    pages: f64,
+    words: f64,
+    date: str,
+    folder: str,
+    folder_name: str,
+    matched: str,
+    snippet: str,
+    /// Trefferseite: ID und Nummer, 0 = keine.
+    page: str,
+    page_no: f64,
+    art: Art,
+    deck: Option<Deck>,
+    actions: Vec<str>,
+}
+@derive(std.Json)
+pub struct Folder { id: str, name: str, count: f64 }
+@derive(std.Json)
+pub struct Row { name: str, kind: str, detail: str, title: str }
+@derive(std.Json)
+pub struct Kind { id: str, label: str, plural: str, icon: str, hue: f64 }
+
+/// Beschriftung, Symbol und Farbton je Dokumentart; die Tabelle steht in `host/app.js`,
+/// weil auch `ux.js` und die Schnellsuche sie benutzen.
+priv fn kind_of(kinds: Vec<Kind>, id: str) -> Kind {
+    for k in kinds { if k.id == id { return k.clone() } }
+    Kind { id: id.clone(), label: "", plural: "", icon: "i-chat", hue: 0.0 }
+}
+
+// ---------- Rechnen ----------
+
+/// Erste UTF-16-Einheit eines Zeichens.
+priv fn unit(c: u32) -> u64 { if c > 0xFFFF { (0xD800 + ((c - 0x10000) >> 10)).to_u64() } else { c.to_u64() } }
+
+priv const TINTS: [str; 6] = ["#aecbe8", "#e8b8c8", "#c9bce8", "#b8d8b8", "#e8c8a8", "#efdcae"]
+/// Bleibende Pastellfarbe je Ordner.
+@overflow(wrap)
+pub fn tint(id: str) -> str {
+    let h: u32 = 0
+    for c in id.chars() {
+        h = h * 31 + unit(c).to_u32()
+        if c > 0xFFFF { h = h * 31 + 0xDC00 + ((c - 0x10000) & 0x3FF) }
+    }
+    TINTS[(h % 6).to_u64()].clone()
+}
+/// Bleibender Farbton je Notizbuch.
+pub fn hue(id: str) -> u64 {
+    let n: u64 = 0
+    for c in id.chars() { n += unit(c) }
+    let tones: [u64; 5] = [154, 216, 26, 272, 347]
+    tones[n % 5]
+}
+
+/// "vor 3 Std." fuer einen Abstand in Millisekunden; leer = als Datum schreiben.
+pub fn ago(ms: f64) -> str {
+    if !(ms >= 0.0) { return "" }
+    let min = (ms / 60000.0).floor()
+    if min < 1.0 { return "gerade eben" }
+    if min < 60.0 { return "vor ${min.to_u64()} Min." }
+    let h = (min / 60.0).floor()
+    if h < 24.0 { return "vor ${h.to_u64()} Std." }
+    let d = (h / 24.0).floor()
+    if d == 1.0 { return "gestern" }
+    if d < 7.0 { "vor ${d.to_u64()} Tagen" } else { "" }
+}
+
+/// Reihenfolge der Karten. Eingabe: 0 zuletzt | 1 Name | 2 Art, dann je Karte (Artrang,
+/// Namensrang aus `Intl.Collator`, Zeitstempel). Ausgabe: Stellen in neuer Reihenfolge.
+pub fn sort(b: [u8], mut out: std.bytes.Bytes) {
+    let mode = federapp.inkbuf.at(b, 0)
+    let n = federapp.inkbuf.count(b) / 3
+    let rows: Vec<(u64, f64, f64)> = []
+    for i in 0..n {
+        let kind = federapp.inkbuf.at(b, 1 + i * 3)
+        let name = federapp.inkbuf.at(b, 2 + i * 3)
+        rows.push((i, if mode == 0.0 { -federapp.inkbuf.at(b, 3 + i * 3) } else if mode == 2.0 { kind } else { name }, if mode == 0.0 { 0.0 } else { name }))
+    }
+    rows.sort_by { x, y => if x.1 < y.1 { .Less } else if x.1 > y.1 { .Greater } else if x.2 < y.2 { .Less } else if x.2 > y.2 { .Greater } else { .Equal } }
+    for r in rows { federapp.inkbuf.put(mut out, r.0.to_f64()) }
+}
+
+priv fn int(x: f64) -> str { "${x.to_i64()}" }
+priv fn plural(n: f64, one: str, many: str) -> str { "${int(n)} ${if n == 1.0 { one } else { many }}" }
+
+// ---------- Bausteine ----------
+
+priv fn t(s: str) -> federapp.dom.Node { federapp.dom.text(s) }
+priv fn el(tag: str, move attrs: Vec<(str, str)>, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el(tag, attrs, kids) }
+
+/// Titelbild einer Karte. Die Leinwand bemalt danach die Huelle (`data-art-book`).
+priv fn art(a: Art, id: str, kinds: Vec<Kind>) -> federapp.dom.Node {
+    if a.kind == "notebook" {
+        let paper = if a.ink { el("canvas", [("data-art-book", id.clone())], []) }
+            else if a.text is .Some(s) { el("span", [], [t(s)]) }
+            else { el("svg", [("class", "ico")], [el("use", [("href", "#i-pages")], [])]) }
+        return el("div", [("class", "book-art"), ("aria-hidden", "true"), ("style", "--hue:${hue(id)}")], [
+            el("div", [("class", "book-sheet")], [paper]),
+        ])
+    }
+    let k = kind_of(kinds, a.kind)
+    let text: str = match a.text { .Some(s) => s.clone(), .None => "" }
+    let kids: Vec<federapp.dom.Node> = [el("span", [("class", "book-kind")], [federapp.dom.icon(k.icon), t(k.label)])]
+    match a.kind {
+        "deck" => {
+            kids.push(el("i", [], []))
+            kids.push(el("i", [], []))
+            kids.push(el("div", [("class", "doc-sheet")], [el("span", [], [t(if text.is_empty() { "Noch keine Karten" } else { text })])]))
+        },
+        "drawing" => kids.push(el("div", [("class", "doc-sheet")], [el("svg", [("viewBox", "0 0 120 80"), ("aria-hidden", "true")], [
+            el("rect", [("x", "12"), ("y", "14"), ("width", "42"), ("height", "30"), ("rx", "5")], []),
+            el("circle", [("cx", "86"), ("cy", "30"), ("r", "17")], []),
+            el("path", [("d", "M20 66c14-12 24 8 38-4s20-6 42-2")], []),
+        ])])),
+        _ => {
+            let sheet: Vec<federapp.dom.Node> = []
+            if a.kind == "web" { sheet.push(el("b", [], [])) }
+            sheet.push(el("span", [], [t(text)]))
+            kids.push(el("div", [("class", "doc-sheet")], sheet))
+        },
+    }
+    el("div", [("class", "book-art doc-art"), ("data-kind", a.kind.clone()), ("aria-hidden", "true"), ("style", "--hue:${int(k.hue)}")], kids)
+}
+
+priv fn percent(part: f64, total: f64) -> str { int(federapp.inkbuf.round(part / total * 100.0)) }
+priv fn progress(d: Deck, mut kids: Vec<federapp.dom.Node>) {
+    let total = (1.0f64).maximum(d.mature + d.young + d.learning + d.fresh)
+    let done = percent(d.mature + d.young, total)
+    let bars: Vec<federapp.dom.Node> = []
+    for b in [("mature", d.mature), ("young", d.young), ("learning", d.learning), ("new", d.fresh)] {
+        bars.push(el("i", [("class", "deck-bar-${b.0}"), ("style", "width:${percent(b.1, total)}%")], []))
+    }
+    kids.push(el("div", [("class", "deck-progress"), ("title", "$done % gefestigt · ${int(d.learned)} gelernt · Reif ${int(d.mature)} · Jung ${int(d.young)} · Lernend ${int(d.learning)} · Neu ${int(d.fresh)}")], bars))
+    kids.push(el("div", [("class", "deck-progress-label")], [t("$done % gefestigt · ${if d.streak != 0.0 { "${int(d.streak)} Tage" } else { "noch kein Streak" }}")]))
+}
+
+priv fn meta(c: Card) -> str {
+    if c.deck is .Some(d) { return "${plural(d.cards, "Karte", "Karten")} · ${int(d.due)} fällig" }
+    if c.words >= 0.0 { return "${int(c.words)} Wörter · ${c.date}" }
+    if c.pages >= 0.0 { return "${plural(c.pages, "Seite", "Seiten")} · ${c.date}" }
+    c.date.clone()
+}
+
+/// Menuepunkt: Text, `title`, `aria-label`.
+priv fn action(name: str, due: f64) -> (str, str, str) {
+    match name {
+        "move" => ("Verschieben …", "", ""),
+        "learn" => (if due > 0.0 { "Lernen (${int(due)})" } else { "Lernen" }, "Lernmodus starten (fällige Karten)", ""),
+        "cards" => ("Karten", "Karten verwalten", ""),
+        "stats" => ("Auswertung", "Auswertungen und Lernfortschritt", ""),
+        "split" => ("Split", "Als zweites Dokument daneben öffnen (Split-Screen, ein Fenster)", ""),
+        "export" => ("Export", "", ""),
+        "goodnotes" => ("GoodNotes", "", "Buch als GoodNotes-Datei exportieren"),
+        "copy" => ("Duplizieren", "", ""),
+        "delete" => ("Löschen", "", ""),
+        _ => (name.clone(), "", ""),
+    }
+}
+priv fn menu(c: Card, open: bool) -> federapp.dom.Node {
+    let due = match c.deck { .Some(d) => d.due, .None => 0.0 }
+    let items: Vec<federapp.dom.Node> = []
+    for a in c.actions {
+        let label = action(a, due)
+        let b = el("button", [("class", "mini-button")], [t(label.0)])
+        if !label.1.is_empty() { b = b.attr("title", label.1) }
+        if !label.2.is_empty() { b = b.attr("aria-label", label.2) }
+        items.push(b.on("click", "do:$a:${c.id}").key(a))
+    }
+    el("div", [("class", "notebook-menu-anchor")], [
+        el("button", [("type", "button"), ("class", "notebook-menu-btn"), ("aria-haspopup", "menu"), ("aria-expanded", if open { "true" } else { "false" }), ("aria-label", "Aktionen für dieses Buch")], [t("⋯")]).on("click", "menu:${c.id}"),
+        el("div", [("class", "notebook-menu"), ("role", "menu")], items).flag("hidden", !open),
+    ])
+}
+
+priv fn card(c: Card, index: u64, searching: bool, open: bool, kinds: Vec<Kind>) -> federapp.dom.Node {
+    let title: Vec<federapp.dom.Node> = [t(c.title)]
+    // Beschriftung und Tastaturziel gehoeren hierher: Die Karte ueberlebt das Neuzeichnen,
+    // einmalig von `ux.js` gesetzt veraltete sie beim Umbenennen.
+    let spoken = c.title.clone()
+    if searching && !c.matched.is_empty() && c.matched != "none" {
+        let label = match c.matched { "tag" => "Tag", "title" => "Titel", _ => "Text" }
+        let at = if c.page_no > 0.0 { " · S. ${int(c.page_no)}" } else { "" }
+        title.push(el("span", [("style", "display:inline-block;font-size:11px;border:1px solid currentColor;border-radius:999px;padding:0 8px;margin-left:8px;opacity:.8"), ("title", "Suchtreffer")], [t("$label$at")]))
+        spoken.push("$label$at")
+    }
+    let body: Vec<federapp.dom.Node> = [
+        el("div", [("class", "notebook-title")], title),
+        el("div", [("class", "notebook-meta")], [
+            el("button", [("type", "button"), ("class", "folder-badge"), ("title", "Nach Ordner filtern")], [federapp.dom.icon("i-folder"), t(" ${c.folder_name}")]).on("click", "badge:${c.folder}"),
+            el("span", [], [t(meta(c))]),
+        ]),
+        el("div", [("class", "notebook-preview")], [art(c.art, c.id, kinds)]),
+    ]
+    if c.deck is .Some(d) && d.cards > 0.0 { progress(d, mut body) }
+    if searching && !c.snippet.is_empty() && c.matched != "title" {
+        body.push(el("div", [("style", "font-size:12px;opacity:.75;margin-top:2px")], [t(c.snippet)]))
+    }
+    body.push(menu(c, open))
+    let place: u64 = if index < 14 { index } else { 14 }
+    el("div", [("class", "notebook-cover ink-card"), ("data-kind", c.art.kind.clone()), ("style", "--i:$place"), ("data-book-id", c.id.clone()),
+        ("tabindex", "0"), ("role", "link"), ("aria-label", "${federapp.text.trim(spoken)} öffnen")], [
+        el("div", [("class", "notebook-spine")], []),
+        el("div", [("class", "notebook-body")], body),
+    ]).on("click", "open:${c.id}").key(c.id)
+}
+
+priv fn folder(f: Folder) -> federapp.dom.Node {
+    el("button", [("type", "button"), ("class", "explorer-folder-card"), ("data-folder-id", f.id.clone()), ("style", "--folder-tint:${tint(f.id)}"), ("title", "Ordner öffnen – ziehen zum Verschieben")], [
+        el("span", [("class", "explorer-folder-icon"), ("aria-hidden", "true")], [federapp.dom.icon("i-folder")]),
+        federapp.dom.say("span", "explorer-folder-name", if f.name.is_empty() { "Ordner" } else { f.name }),
+        federapp.dom.say("span", "explorer-folder-count", plural(f.count, "Dokument", "Dokumente")),
+    ]).on("click", "folder:${f.id}").on("dblclick", "folder:${f.id}").key("f:${f.id}")
+}
+
+priv fn rows(list: Vec<Row>, kinds: Vec<Kind>, limit: u64) -> Vec<federapp.dom.Node> {
+    if list.is_empty() { return [t("Noch keine Aktivität.")] }
+    let out: Vec<federapp.dom.Node> = []
+    for i in 0..list.len() {
+        if i >= limit { break }
+        let r = list[i]
+        out.push(el("button", [("class", "activity-row"), ("data-kind", r.kind.clone())], [
+            el("i", [("class", "activity-mark")], [federapp.dom.icon(kind_of(kinds, r.kind).icon)]),
+            el("span", [], [t(r.name), el("small", [("title", r.title.clone())], [t(r.detail)])]),
+        ]).on("click", "row:$i"))
+    }
+    out
+}
+
+/// Auftrag an die Huelle; `rest` ist die ID oder Zeilennummer.
+priv fn ask(mut fx: Vec<federapp.ui.Fx>, what: str, rest: str) {
+    let args = std.json.object()
+    args.push("act", std.json.Value.Str(what.clone()))
+    args.push("id", std.json.Value.Str(rest.clone()))
+    fx.push(federapp.ui.Fx { run: "library", args: args.finish(), reply: "" })
+}
+priv fn stop(mut fx: Vec<federapp.ui.Fx>) { fx.push(federapp.ui.Fx { run: "stop", args: .Null, reply: "" }) }
+/// "tun:rest" -> Teile; Doppelpunkte im Rest bleiben.
+priv fn parts(msg: str) -> (str, str) {
+    let i = msg.find(":") ?? return (msg.clone(), "")
+    (msg[0..i].clone(), msg[i + 1..msg.len()].clone())
+}
+priv fn read<T: std.Json>(e: federapp.ui.Event) -> Option<T> {
+    let raw = e.data.encode()
+    .Some(std.json.decode<T>(raw) ?? return .None)
+}
+
+// ---------- Raster ----------
+
+@derive(std.Json)
+pub struct Page {
+    /// Startseite oder Arbeitsbereiche: nur Ordnerkarten, dazu IServ und "Neu".
+    root: bool,
+    iserv: bool,
+    searching: bool,
+    hint: str,
+    folders: Vec<Folder>,
+    cards: Vec<Card>,
+    /// Nur auf der Aktivitaetsseite, sonst fehlt die Liste.
+    activity: Option<Vec<Row>>,
+    kinds: Vec<Kind>,
+}
+/// Nur, was sich ohne neue Suche aendert (IServ meldet sich spaeter).
+@derive(std.Json)
+priv struct Refresh { root: bool, iserv: bool, activity: Option<Vec<Row>> }
+
+priv fn refreshed(move page: Option<Page>, next: Option<Refresh>) -> Option<Page> {
+    let .Some(n) = next else { return page }
+    match move page {
+        .Some(p) => { p.root = n.root; p.iserv = n.iserv; p.activity = n.activity.clone(); .Some(p) },
+        .None => .None,
+    }
+}
+
+pub struct Grid { page: Option<Page> = .None, menu: str = "" }
+
+impl federapp.ui.Component for Grid {
+    fn update(mut s: Grid, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let (what, rest) = parts(e.msg)
+        match what {
+            "show" => {
+                let next: Option<Page> = read(e)
+                if next.is_some() { s.page = next; s.menu = "" }
+            },
+            "refresh" => {
+                let next: Option<Refresh> = read(e)
+                let before = std.mem.replace<Option<Page>>(mut s.page, .None)
+                s.page = refreshed(move before, next)
+            },
+            "menu" => { stop(mut fx); s.menu = if s.menu == rest { "" } else { rest } },
+            "toggle" => s.menu = if s.menu == rest { "" } else { rest },
+            "menu-close" => {
+                if !s.menu.is_empty() && e.flag("focus") { ask(mut fx, "focus-menu", s.menu) }
+                s.menu = ""
+            },
+            "open" => {
+                let page: str = ""
+                if s.page is .Some(p) { for c in p.cards { if c.id == rest { page = c.page.clone() } } }
+                let args = std.json.object()
+                args.push("act", std.json.Value.Str("open"))
+                args.push("id", std.json.Value.Str(rest))
+                args.push("page", std.json.Value.Str(page))
+                fx.push(federapp.ui.Fx { run: "library", args: args.finish(), reply: "" })
+            },
+            "badge" => { stop(mut fx); ask(mut fx, "folder", rest) },
+            "do" => { let (name, id) = parts(rest); stop(mut fx); ask(mut fx, name, id) },
+            "folder" => { stop(mut fx); ask(mut fx, "folder", rest) },
+            "" => {},
+            _ => ask(mut fx, what, rest),
+        }
+    }
+
+    fn view(s: Grid) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        if s.page is .Some(p) { grid(p, s.menu, mut kids) }
+        federapp.dom.Elem { tag: "div", kids }
+    }
+}
+priv fn grid(p: Page, open: str, mut kids: Vec<federapp.dom.Node>) {
+    if p.activity is .Some(list) {
+        kids.append_move(rows(list, p.kinds, std.u64.MAX))
+        return
+    }
+    if !p.hint.is_empty() {
+        kids.push(el("div", [("class", "library-hints")], [el("div", [("style", "font-size:12px;opacity:.75;margin-bottom:8px")], [t(p.hint)])]).key("hint"))
+    }
+    if !p.folders.is_empty() { kids.push(federapp.dom.say("div", "explorer-section-label", "Ordner").key("folders-label")) }
+    if p.root || !p.folders.is_empty() {
+        let list: Vec<federapp.dom.Node> = []
+        if p.root && p.iserv {
+            list.push(el("button", [("id", "dashIserv"), ("class", "explorer-folder-card"), ("style", "--folder-tint:#498ca4")], [
+                el("span", [("class", "explorer-folder-icon")], [el("svg", [("class", "ico")], [el("use", [("href", "#i-folder")], [])])]),
+                federapp.dom.say("span", "explorer-folder-name", "IServ"),
+                federapp.dom.say("span", "explorer-folder-count", "Home · Wolke · Groups"),
+            ]).on("click", "iserv").key("iserv"))
+        }
+        for f in p.folders { list.push(folder(f)) }
+        if p.root {
+            list.push(el("button", [("id", "dashNewWorkspace"), ("class", "explorer-folder-card dash-new-workspace"), ("aria-haspopup", "dialog"), ("aria-controls", "creationWheel")], [
+                federapp.dom.say("span", "dash-plus", "+"), t("Neu"),
+            ]).on("click", "new").key("new"))
+        }
+        kids.push(el("div", [("class", "explorer-folder-grid")], list).key("folders"))
+    }
+    if !p.folders.is_empty() && !p.cards.is_empty() { kids.push(federapp.dom.say("div", "explorer-section-label", "Dokumente").key("cards-label")) }
+    for i in 0..p.cards.len() { kids.push(card(p.cards[i], i, p.searching, p.cards[i].id == open, p.kinds)) }
+}
+
+// ---------- Filterleiste ----------
+
+@derive(std.Json)
+pub struct Sort { id: str, label: str }
+@derive(std.Json)
+pub struct Chips { total: f64, chosen: str, sort: str, searched: bool, counts: Vec<f64>, kinds: Vec<Kind>, sorts: Vec<Sort> }
+pub struct Tools { chips: Option<Chips> = .None }
+
+priv fn chip(id: str, label: str, icon: str, n: f64, on: bool) -> federapp.dom.Node {
+    let kids: Vec<federapp.dom.Node> = []
+    if !icon.is_empty() { kids.push(federapp.dom.icon(icon)) }
+    kids.push(t(label))
+    kids.push(el("span", [], [t(int(n))]))
+    el("button", [("type", "button"), ("class", "library-chip"), ("aria-pressed", if on { "true" } else { "false" })], kids).on("click", "kind:$id").key(id)
+}
+impl federapp.ui.Component for Tools {
+    fn update(mut s: Tools, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let (what, rest) = parts(e.msg)
+        match what {
+            "show" => s.chips = read(e),
+            "kind" => ask(mut fx, "kind", rest),
+            "sort" => ask(mut fx, "sort", e.text("value")),
+            _ => {},
+        }
+    }
+    fn view(s: Tools) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        // Erst ab zwei Dokumenten gibt es etwas zu filtern.
+        if s.chips is .Some(c) && c.total >= 2.0 {
+            let list: Vec<federapp.dom.Node> = []
+            let used: u64 = 0
+            for n in c.counts { if n > 0.0 { used += 1 } }
+            if used > 1 {
+                list.push(chip("all", "Alle", "", c.total, c.chosen == "all"))
+                for i in 0..c.kinds.len() {
+                    let n = c.counts.get_cloned(i) ?? 0.0
+                    if n > 0.0 { list.push(chip(c.kinds[i].id, c.kinds[i].plural, c.kinds[i].icon, n, c.chosen == c.kinds[i].id)) }
+                }
+            }
+            kids.push(el("div", [("class", "library-chips"), ("role", "group"), ("aria-label", "Nach Art filtern")], list))
+            if !c.searched {
+                let options: Vec<federapp.dom.Node> = []
+                for o in c.sorts { options.push(el("option", [("value", o.id.clone())], [t(o.label)])) }
+                kids.push(el("label", [("class", "library-sort")], [
+                    federapp.dom.say("span", "", "Sortieren"),
+                    el("select", [("id", "librarySort"), ("aria-label", "Sortierung"), ("value", c.sort.clone())], options).on("change", "sort"),
+                ]))
+            }
+        }
+        federapp.dom.Elem { tag: "div", attrs: if kids.is_empty() { [("hidden", "")] } else { [] }, kids }
+    }
+}
+
+// ---------- Startseite: zuletzt und Aktivitaet ----------
+
+@derive(std.Json)
+pub struct Recent { id: str, title: str, date: str, ago: str, art: Art }
+@derive(std.Json)
+pub struct Start { recent: Vec<Recent>, activity: Vec<Row>, kinds: Vec<Kind> }
+
+pub struct Recents { start: Option<Start> = .None }
+impl federapp.ui.Component for Recents {
+    fn update(mut s: Recents, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let (what, rest) = parts(e.msg)
+        match what { "show" => s.start = read(e), "open" => ask(mut fx, "open", rest), _ => {} }
+    }
+    fn view(s: Recents) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        if s.start is .Some(p) {
+            for i in 0..p.recent.len() {
+                let r = p.recent[i]
+                kids.push(el("button", [("class", "dash-recent-card"), ("data-book-id", r.id.clone()), ("data-kind", r.art.kind.clone()), ("style", "--i:$i")], [
+                    art(r.art, r.id, p.kinds),
+                    el("b", [], [t(r.title)]),
+                    el("small", [("title", r.date.clone())], [t("${kind_of(p.kinds, r.art.kind).label} · ${r.ago}")]),
+                ]).on("click", "open:${r.id}").key(r.id))
+            }
+        }
+        federapp.dom.Elem { tag: "div", kids }
+    }
+}
+pub struct Activity { start: Option<Start> = .None }
+impl federapp.ui.Component for Activity {
+    fn update(mut s: Activity, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let (what, rest) = parts(e.msg)
+        match what { "show" => s.start = read(e), "row" => ask(mut fx, "row", rest), _ => {} }
+    }
+    fn view(s: Activity) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        if s.start is .Some(p) { kids = rows(p.activity, p.kinds, 3) }
+        federapp.dom.Elem { tag: "div", kids }
+    }
+}
+
+// ---------- Kopf der Seite ----------
+
+@derive(std.Json)
+priv struct Where { remote: bool, conflicts: bool, searching: bool, folder: Option<str>, unsorted: bool, mode: str }
+/// Welche Seite zeigt die Bibliothek, wie heisst sie und welcher Navigationspunkt leuchtet?
+pub fn heading(input: str) -> Option<str> {
+    let w = std.json.decode<Where>(input) ?? return .None
+    let in_folder = w.folder.is_some() || w.unsorted
+    let page = if w.remote { "folder" } else if w.conflicts || w.searching { "files" } else if in_folder { "folder" } else { w.mode.clone() }
+    let title = if w.searching { "Suchergebnisse" } else if w.conflicts { "Konflikte" } else {
+        match page {
+            "home" => "Deine Arbeitsbereiche",
+            "folders" => "Arbeitsbereiche",
+            "files" => "Dateien",
+            "activity" => "Aktivität",
+            "folder" => match w.folder { .Some(n) if !n.is_empty() => n.clone(), _ => "Unsortiert" },
+            _ => "",
+        }
+    }
+    let out: Vec<str> = [page.clone(), title.clone(), if page == "folder" { "folders" } else { page.clone() }]
+    .Some(std.json.encode(out))
+}
+
+test "Zeit, Farbe, Reihenfolge" {
+    assert ago(59999.0) == "gerade eben" && ago(3600000.0) == "vor 1 Std." && ago(90000000.0) == "gestern" && ago(-1.0) == "" && ago(700000000.0) == ""
+    assert hue("") == 154 && tint("") == "#aecbe8"
+    assert parts("do:move:a:b") == ("do", "move:a:b") && parts("new") == ("new", "")
+}

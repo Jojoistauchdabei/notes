@@ -1,0 +1,189 @@
+/// Verlauf und Seitenoperationen aus `js/app.js`. Seiten selbst bleiben in JavaScript:
+/// herueber kommen Nummern statt IDs und die Auskunft, welche Seite noch welchem Stand
+/// gleicht. Alle Puffer sind Float64 (siehe `inkbuf`).
+namespace federapp.app_history
+
+priv const MAX_ENTRIES: u64 = 60
+priv const MAX_UNITS: f64 = 50331648.0
+
+/// Laengen der Eintraege, aelteste zuerst -> wie viele vorn entfallen.
+pub fn trim(b: [u8]) -> u64 {
+    let n = federapp.inkbuf.count(b)
+    let drop: u64 = if n > MAX_ENTRIES { n - MAX_ENTRIES } else { 0 }
+    let sum: f64 = 0.0
+    for i in drop..n { sum += federapp.inkbuf.at(b, i) }
+    while n - drop > 1 && sum > MAX_UNITS {
+        sum -= federapp.inkbuf.at(b, drop)
+        drop += 1
+    }
+    drop
+}
+
+/// Liest der Reihe nach aus dem Puffer.
+pub struct Reader { at: u64 = 0 }
+pub fn Reader.num(mut r: Reader, b: [u8]) -> f64 {
+    let x = federapp.inkbuf.at(b, r.at)
+    r.at += 1
+    x
+}
+pub fn Reader.count(mut r: Reader, b: [u8]) -> u64 {
+    let n = federapp.inkbuf.index(b, r.at, federapp.inkbuf.count(b))
+    r.at += 1
+    n
+}
+pub fn Reader.nums(mut r: Reader, b: [u8], n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for _ in 0..n { out.push(r.num(b)) }
+    out
+}
+
+/// Die ersten `n` Werte.
+pub fn first(b: [u8], n: u64) -> Vec<f64> {
+    let r = Reader {}
+    r.nums(b, n)
+}
+
+priv fn position(ids: Vec<f64>, id: f64) -> Option<u64> {
+    for i in 0..ids.len() { if ids[i] == id { return .Some(i) } }
+    .None
+}
+
+/// Vorher-IDs, Nachher-IDs mit Flag "geaendert", optional nur bestimmte Seiten ->
+/// betroffene IDs in der Reihenfolge vorher, dann neu.
+pub fn changed(b: [u8], mut out: std.bytes.Bytes) {
+    let r = Reader {}
+    let before_n = r.count(b)
+    let after_n = r.count(b)
+    let limited = r.num(b) == 1.0
+    let only_n = r.count(b)
+    let before = r.nums(b, before_n)
+    let after: Vec<f64> = []
+    let differs: Map<u64, bool> = Map.new()
+    for _ in 0..after_n {
+        let id = r.num(b)
+        let flag = r.num(b) == 1.0
+        after.push(id)
+        differs.insert(id.to_u64(), flag)
+    }
+    let only: Set<u64> = Set.new()
+    for _ in 0..only_n { let _ = only.insert(r.num(b).to_u64()) }
+    let known: Set<u64> = Set.new()
+    for id in before {
+        let k = id.to_u64()
+        let _ = known.insert(k)
+        // Fehlt die Seite nachher, ist sie geloescht und damit geaendert.
+        if (differs.lookup(k) ?? true) && (!limited || only.contains(k)) { federapp.inkbuf.put(mut out, id) }
+    }
+    for id in after {
+        let k = id.to_u64()
+        if !known.contains(k) && (!limited || only.contains(k)) { federapp.inkbuf.put(mut out, id) }
+    }
+}
+
+@derive(std.Copy)
+priv struct Live { id: f64, is_from: bool, is_to: bool }
+@derive(std.Copy)
+priv struct Change { id: f64, has_from: bool, has_to: bool }
+
+/// Seitenaktion zurueck- oder nachspielen, ohne spaetere fremde Aenderungen zu verlieren.
+/// Ausgabe: kept-Flag, dann je Schritt (0 ersetzen | 1 entfernen | 2 einfuegen, Stelle, Aenderung).
+pub fn replay(b: [u8], mut out: std.bytes.Bytes) {
+    let r = Reader {}
+    let order_n = r.count(b)
+    let to_n = r.count(b)
+    let change_n = r.count(b)
+    let live_n = r.count(b)
+    let order = r.nums(b, order_n)
+    let visit = order.clone()
+    for _ in 0..to_n { visit.push(r.num(b)) }
+    let changes: Vec<Change> = []
+    for _ in 0..change_n { changes.push(Change { id: r.num(b), has_from: r.num(b) == 1.0, has_to: r.num(b) == 1.0 }) }
+    let live: Vec<Live> = []
+    for _ in 0..live_n { live.push(Live { id: r.num(b), is_from: r.num(b) == 1.0, is_to: r.num(b) == 1.0 }) }
+
+    let steps: Vec<(f64, u64, u64)> = []
+    let kept = false
+    for id in visit {
+        let .Some(c) = changes.find_index({ x => x.id == id }) else { continue }
+        let at = live.find_index({ x => x.id == id })
+        let is_from = match at { .Some(i) => live[i].is_from, .None => !changes[c].has_from }
+        if is_from { continue }
+        let is_to = match at { .Some(i) => live[i].is_to, .None => !changes[c].has_to }
+        // Seither geaenderte, geloeschte oder schon vorhandene Seiten bleiben, wie sie sind.
+        if !is_to { kept = true; continue }
+        match at {
+            .Some(i) => {
+                if changes[c].has_from {
+                    steps.push((0.0, i, c))
+                    live[i] = Live { id, is_from: true, is_to: false }
+                } else if live.len() > 1 {
+                    steps.push((1.0, i, c))
+                    let _ = live.try_remove(i)
+                }
+            },
+            .None => {
+                let i = after_previous(order, live, id)
+                steps.push((2.0, i, c))
+                live.insert(i, Live { id, is_from: true, is_to: false }) ?? ()
+            },
+        }
+    }
+    federapp.inkbuf.put(mut out, if kept { 1.0 } else { 0.0 })
+    for s in steps {
+        federapp.inkbuf.put(mut out, s.0)
+        federapp.inkbuf.put(mut out, s.1.to_f64())
+        federapp.inkbuf.put(mut out, s.2.to_f64())
+    }
+}
+/// Hinter die naechste noch vorhandene Seite, die frueher davor stand, sonst an den Anfang.
+priv fn after_previous(order: Vec<f64>, live: Vec<Live>, id: f64) -> u64 {
+    let k = position(order, id) ?? (if order.len() > 0 { order.len() - 1 } else { 0 })
+    while k > 0 {
+        k -= 1
+        let want = order[k]
+        if live.find_index({ x => x.id == want }) is .Some(i) { return i + 1 }
+    }
+    0
+}
+
+/// Wo wird eingefuegt oder geloescht, welche Seite ist danach offen?
+/// `index` ist die Stelle der offenen Seite, -1 = unbekannt.
+pub fn place(removing: bool, index: f64) -> (f64, f64) {
+    if removing { (index, (0.0f64).maximum(index - 1.0)) } else { (index + 1.0, index + 1.0) }
+}
+
+/// Neues Seitenformat: Ziel, Buchvorlage, bisherige Masse, eigenes Format (0/1, w, h).
+/// Ergebnis: Bitmaske 1 = aendern, 2 = Striche umrechnen, 4 = Format an der Seite speichern.
+pub fn page_size(b: [u8]) -> u64 {
+    let v = first(b, 9)
+    let own_size = !(v[0] == v[2] && v[1] == v[3])
+    let same = v[4] == v[0] && v[5] == v[1]
+    let has = v[6] == 1.0
+    let stored = if own_size { has && v[7] == v[0] && v[8] == v[1] } else { !has }
+    if same && stored { return 0 }
+    1 + (if same { 0u64 } else { 2 }) + (if own_size { 4u64 } else { 0 })
+}
+
+priv fn buffer(xs: Vec<f64>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for x in xs { federapp.inkbuf.put(mut out, x) }
+    out
+}
+priv fn floats(b: std.bytes.Bytes) -> Vec<f64> { first(b.view_of(), b.len() / 8) }
+
+test "Budget laesst immer einen Eintrag stehen" {
+    let many: Vec<f64> = []
+    for _ in 0..75 { many.push(10.0) }
+    assert trim(buffer(many).view_of()) == 15
+    assert trim(buffer([60000000.0]).view_of()) == 0 && trim(buffer([]).view_of()) == 0
+    assert trim(buffer([30000000.0, 30000000.0, 5.0]).view_of()) == 1
+}
+test "geloeschte Seite kommt an ihre alte Stelle zurueck, geaenderte bleibt" {
+    let out = std.bytes.Bytes.new()
+    // Reihenfolge 1 2 3, jetzt 1 3; Seite 2 war geloescht worden.
+    replay(buffer([3.0, 2.0, 1.0, 2.0, 1.0, 2.0, 3.0, 1.0, 3.0, 2.0, 1.0, 0.0, 1.0, 0.0, 0.0, 3.0, 0.0, 0.0]).view_of(), mut out)
+    assert floats(out) == [0.0, 2.0, 1.0, 0.0]
+    let kept = std.bytes.Bytes.new()
+    replay(buffer([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0]).view_of(), mut kept)
+    assert floats(kept) == [1.0]
+}
