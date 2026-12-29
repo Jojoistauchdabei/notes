@@ -1059,7 +1059,7 @@
           const me = await api().session();
           lines.push(me ? `Session: OK (${me.email || me.id})` : 'Session: FEHLT – zuerst einloggen');
           if (me) {
-            const docs = await api().listDocs(0, 1000);
+            const docs = await api().listDocs(0, 1000, true);
             const folders = await api().listFolders();
             const files = await api().listFiles();
             lines.push(`Dokumente: ${docs.length}, Ordner: ${folders.length}, Dateien: ${files.length}`);
