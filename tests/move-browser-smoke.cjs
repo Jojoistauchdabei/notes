@@ -1,0 +1,222 @@
+'use strict';
+// node --test tests/move-browser-smoke.cjs (Playwright + Chromium).
+// No server, existing browser profile or network requests.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs');
+const { chromium } = require('playwright');
+
+async function fixture(t, width, height) {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  t.after(() => browser.close());
+  const touch = width < 800;
+  const page = await browser.newPage({ viewport: { width, height }, hasTouch: touch, isMobile: touch,
+    serviceWorkers: 'block', reducedMotion: 'reduce' });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  t.after(() => assert.deepEqual(errors, []));
+  const root = process.env.FW_TEST_APP_DIR || path.resolve(__dirname, '..');
+  const origin = 'http://127.0.0.1:48261';
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    const file = path.join(root, url.pathname === '/' ? 'index.html' : url.pathname);
+    if (url.origin !== origin || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return route.abort();
+    return route.fulfill({ path: file });
+  });
+  await page.goto(origin);
+  const ids = await page.evaluate(async () => {
+    await window.federwerkReady;
+    if (state.books.length || state.folders.length) throw Error('Expected blank profile');
+    const a = newBook('Feldstudien'), b = newBook('Archiv');
+    b.paper = 'blank-square';
+    a.pages.push(newPage(), newPage());
+    for (const [i,p] of [...a.pages, ...b.pages].entries()) {
+      p.title = 'Blatt ' + (i + 1);
+      p.texts.push({id:uid(), x:0.14, y:0.12, html:'Notiz ' + (i + 1)});
+      p.strokes.push({tool:'pen', color:'#2152ac', id:uid(), size:5,
+        points:[{x:130,y:240,p:0.6},{x:285,y:245+i*30,p:0.6},{x:470,y:210,p:0.6}]});
+    }
+    state.books.push(a,b);
+    const f = GrimoireFolders.createFolder(state.folders,'Sommer');
+    const g = GrimoireFolders.createFolder(state.folders,'Winter');
+    GrimoireFolders.createFolder(state.folders,'Juli', f.id);
+    persistNow();
+    libraryPage('files');
+    await lastLibraryWrite;
+    return {a:a.id,b:b.id,f:f.id,g:g.id};
+  });
+  const el = selector => page.locator(selector).first();
+  const click = selector => touch ? el(selector).tap() : el(selector).click();
+  async function shot(name) {
+    if (process.env.FW_SCREENSHOTS) {
+      await page.waitForTimeout(450); // Let the touch highlight fade for the optional screenshot.
+      await page.screenshot({path: path.join(process.env.FW_SCREENSHOTS, width + '-' + name + '.png')});
+    }
+  }
+  async function drag(from, to) {
+    const point = async selector => {
+      const r = await el(selector).boundingBox();
+      return { x:r.x + r.width * 0.4, y:r.y + r.height * 0.65 };
+    };
+    const a = await point(from);
+    if (touch) {
+      const session = await page.context().newCDPSession(page);
+      const send = (type, ...touchPoints) => session.send('Input.dispatchTouchEvent', {type, touchPoints});
+      await send('touchStart', a);
+      await el('.move-ghost').waitFor();
+      await send('touchMove', await point(to));
+      await send('touchEnd');
+      await session.detach();
+    } else {
+      await page.mouse.move(a.x, a.y);
+      await page.mouse.down();
+      await page.mouse.move(a.x + 12, a.y);
+      const b = await point(to);
+      await page.mouse.move(b.x, b.y, {steps: 10});
+      await page.mouse.up();
+    }
+    await el(to === '#moveTray' ? '#moveDialog' : '#moveToast button').waitFor();
+    await page.waitForFunction(() => !document.querySelector('.move-ghost'));
+  }
+  const pages = () => page.evaluate(() => state.books.map(b => b.pages.map(p => ({
+    title:p.title, text:p.texts.map(t => t.html), strokes:p.strokes, size:pageDimsOf(p,b.paper)
+  }))));
+  return { page, ids, el, click, shot, drag, pages };
+}
+
+const thumb = '#pageRail .page-thumb[data-pid]';
+const back = '.ink-nav [aria-label="Zur Bibliothek"]';
+const undo = '.ink-history button:first-child', redo = '.ink-history button:last-child';
+const overview = '[aria-label="Seitenübersicht umschalten"]';
+const transfer = '#moveDialog .move-list button';
+const toast = '#moveToast button';
+
+for (const [width, height] of [[320,568], [393,852], [1366,850]]) {
+  test('Bibliothek, Seiten und Rückgängig bei ' + width + ' px', async t => {
+    const {page, ids, el, click, shot, drag, pages} = await fixture(t,width,height);
+    const original = await pages();
+    const [[a,b,c],[d]] = original;
+    const book = '#libraryGrid [data-book-id="' + ids.a + '"]';
+    const target = '#libraryGrid [data-book-id="' + ids.b + '"]';
+    const folder = '[data-folder-id="' + ids.f + '"]';
+    await click('#viewLibrary [data-nav="folders"]');
+    await drag(folder, '[data-folder-id="' + ids.g + '"]');
+    assert.equal(await page.evaluate(() => state.folders.find(f => f.name === 'Sommer').parentId), ids.g);
+    await shot('ordner');
+    await click(toast);
+    await click(folder);
+    await click('#folderMove');
+    assert.doesNotMatch(await el('#moveDialog').innerText(), /Juli/);
+    await page.keyboard.press('Escape');
+    await click('#viewLibrary [data-nav="files"]');
+    const trigger = el(book + ' .notebook-menu-btn');
+    await trigger.press('Enter');
+    await page.keyboard.press('Escape');
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+    assert.equal(await el(book + ' .notebook-menu').isVisible(), false);
+    await click(book + ' .notebook-menu-btn');
+    await click(book + ' .notebook-menu button');
+    await click('#moveDialog .move-list button:enabled');
+    assert.match(await el(book).innerText(), /Sommer/);
+    await click(toast);
+    assert.match(await el(book).innerText(), /Unsortiert/);
+
+    await drag(book, '#moveTray');
+    await click('#moveDialog .move-list button:enabled');
+    assert.equal(await el('#moveDialog').isVisible(), false, 'Zielauswahl nach Drop');
+    assert.match(await el(book).innerText(), /Sommer/);
+    await page.reload();
+    await page.evaluate(() => window.federwerkReady);
+    await click('#viewLibrary [data-nav="files"]');
+    assert.match(await el(book).innerText(), /Sommer/);
+    assert.deepEqual(await pages(), original);
+    await click(target);
+    if (!await el(thumb).isVisible()) await click(overview);
+    await click('#pageRail .thumb-move');
+    assert.match(await el('#moveDialog').innerText(), /nur diese eine Seite/);
+    await page.keyboard.press('Escape');
+    await click(back);
+    await el(book).press('Enter');
+    if (!await el(thumb).isVisible()) await click(overview);
+    await drag(thumb, thumb + ':nth-child(2)');
+    assert.deepEqual(await pages(), [[b,a,c],[d]]);
+    await click(toast);
+    assert.deepEqual(await pages(), original);
+    await el(thumb).press('Alt+ArrowDown');
+    assert.deepEqual(await pages(), [[b,a,c],[d]]);
+    await page.keyboard.press('Alt+ArrowUp');
+    assert.deepEqual(await pages(), original);
+
+    await click('#pageRail .thumb-move');
+    const position = el('#moveDialog input[type=number]');
+    await position.fill('4');
+    await position.press('Enter');
+    assert.equal(await position.evaluate(input => input.validity.rangeOverflow), true);
+    assert.deepEqual(await pages(), original);
+    await click('#moveDialog .move-close');
+    await click('#pageRail .thumb-move');
+    await shot('dialog');
+    await click(transfer);
+    assert.deepEqual(await pages(), [[b,c],[d,a]]);
+    await click(undo);
+    assert.deepEqual(await pages(), original);
+    assert.equal(await el(toast).isVisible(), false);
+    await click(redo);
+    assert.deepEqual(await pages(), [[b,c],[d,a]]);
+    await click(undo);
+    await click(back);
+    await click(target);
+    assert.equal(await el(redo).isDisabled(), true);
+    await click(back);
+    await click(book);
+    if (!await el(thumb).isVisible()) await click(overview);
+    await click('#pageRail .thumb-move');
+    await click(transfer);
+    await click(back);
+    await click(toast);
+    assert.deepEqual(await pages(), original);
+    await shot('bibliothek');
+    assert.match(await el(book).innerText(), /3 Seiten/);
+    assert.match(await el(target).innerText(), /1 Seite /);
+
+    await page.keyboard.press('Control+k');
+    await el('#fxPaletteInput').fill('Feldstudien');
+    await page.keyboard.press('Enter');
+    await el('#viewBook.active').waitFor();
+    assert.equal(await el(redo).isEnabled(), true);
+    if (!await el(thumb).isVisible()) await click(overview);
+    await click('#pageRail .thumb-move');
+    await click(transfer);
+    await page.reload();
+    await page.evaluate(() => window.federwerkReady);
+    assert.deepEqual(await pages(), [[b,c],[d,a]]);
+    await click('#viewLibrary [data-nav="files"]');
+    await click(target);
+    assert.equal(await el(undo).isDisabled(), true);
+    if (!await el(thumb).isVisible()) await click(overview);
+    await click(thumb + ':nth-child(2)');
+    await page.waitForFunction(() => currentPage().title === 'Blatt 1');
+    await el('#stage').scrollIntoViewIfNeeded();
+    await el('#stage').getByText('Notiz 1').waitFor();
+    await shot('archiv');
+  });
+}
+
+test('Split: ältere Ziel-Historie darf die verschobene Seite nicht entfernen', async t => {
+  const {page, ids, el, click, drag, pages, shot} = await fixture(t,1366,850);
+  await click('#libraryGrid [data-book-id="' + ids.a + '"]');
+  await page.keyboard.press('Control+Shift+b');
+  await page.evaluate(() => addPage());
+  const [[a,b,c],[d,e]] = await pages();
+  await drag(thumb, '#pageRailB .page-thumb:nth-child(2)');
+  await page.keyboard.press('Control+Alt+ArrowRight');
+  await shot('split');
+  assert.equal(await el(undo).isDisabled(), true);
+  assert.deepEqual(await pages(), [[b,c],[d,e,a]]);
+  await page.evaluate(() => { openBook().pages.at(-1).texts[0].html = 'Ergänzt'; });
+  await click(toast);
+  assert.deepEqual(await pages(), [[a,b,c],[d,e,{...a,text:['Ergänzt']}]]);
+  assert.match(await el('#moveToast').innerText(), /beibehalten/);
+});

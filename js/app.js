@@ -1342,9 +1342,13 @@ function openBookView(id, pageId, paneIdx) {
   if (isFlashDeck(b0)) { openDeckView(id); return; }
   const target = (paneIdx === 1 || paneIdx === 0) ? paneIdx : activePaneIdx();
   const pid = pageId || (b0.pages[0] && b0.pages[0].id);
+  const switchingBooks = paneBookId(target) !== id;
   parkActiveUI();
   GrimoireSplit.setPaneDoc(split, target, id, pid);
   if (paneUI[target]) { paneUI[target].undo = []; paneUI[target].redo = []; paneUI[target].selBox = null; paneUI[target].selImg = null; }
+  // setActivePane parkt den aktuellen Verlauf erneut. Bei einem Buchwechsel
+  // im selben Bereich darf er den gerade geleerten Verlauf nicht überschreiben.
+  if (switchingBooks && target === activePaneIdx()) unparkActiveUI();
   if (target === 0) { state.openBookId = id; state.openPageId = pid; }
   setActivePane(target, true);
   $('viewLibrary').classList.remove('active');
@@ -2198,16 +2202,23 @@ function toggleNotebookMenu(btn) {
   const menu = wrap.querySelector('.notebook-menu');
   if (!menu) return;
   const open = menu.hidden;
+  closeNotebookMenus();
   menu.hidden = !open;
   if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
-document.addEventListener('click', (e) => {
-  const t = e.target;
-  if (t && t.closest && t.closest('.notebook-menu-btn')) return;
-  const menus = document.querySelectorAll('.notebook-menu');
-  for (let i = 0; i < menus.length; i++) {
-    if (!menus[i].hidden && !(t && menus[i].contains(t))) menus[i].hidden = true;
+function closeNotebookMenus(restoreFocus = false) {
+  for (const menu of document.querySelectorAll('.notebook-menu:not([hidden])')) {
+    const button = menu.parentElement.querySelector('.notebook-menu-btn');
+    menu.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) button.focus();
   }
+}
+document.addEventListener('click', e => {
+  if (!e.target.closest?.('.notebook-menu-btn,.notebook-menu')) closeNotebookMenus();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open]')) closeNotebookMenus(true);
 });
 
 /* ---------- Seiten (pane-bewusst: aktiver Pane) ---------- */
@@ -2222,10 +2233,10 @@ function setActivePageId(pid) {
   // Haupt-UI im geringsten veraendert.
   try { if (typeof window !== 'undefined' && window.FederwerkPresent) window.FederwerkPresent.onPage(pid); } catch { /* Praesentation optional */ }
 }
-function historyState(allPages = false) {
+function historyState(allPages = false, reorder = false) {
   const b = openBook(); if (!b) return null;
   const pid = activePageId();
-  if (allPages) return JSON.stringify({ bookId: b.id, pageId: pid, pages: b.pages });
+  if (allPages) return JSON.stringify({ bookId: b.id, pageId: pid, pages: b.pages, reorder });
   const p = b.pages.find(p => p.id === pid); if (!p) return null;
   return JSON.stringify({ bookId: b.id, pageId: p.id, page: p });
 }
@@ -2244,7 +2255,10 @@ function trimHistory(stack) {
   while (stack.length > 1 && bytes > UNDO_MAX_BYTES) bytes -= stack.shift().length;
 }
 function snapshot(allPages = false) {
-  const entry = historyState(allPages); if (!entry) return;
+  recordHistory(historyState(allPages));
+}
+function recordHistory(entry) {
+  if (!entry) return;
   undoStack.push(entry);
   trimHistory(undoStack);
   redoStack = [];
@@ -2268,7 +2282,12 @@ function restore(json) {
   selectedBox = null; selectedImg = null;
   selectedStrokeIds = []; selectedStrokePageId = null;
   try { clearOverlayFor(0); clearOverlayFor(1); } catch { /* optional */ }
-  touchBook(); persistSoon(); renderAll();
+  touchBook();
+  if (s.reorder) {
+    persistNow();
+    if ($('viewLibrary').classList.contains('active')) renderLibrary();
+  } else persistSoon();
+  renderAll();
 }
 function moveHistory(from, to) {
   if (!from.length) return;
@@ -2278,7 +2297,9 @@ function moveHistory(from, to) {
   // war – historyState() liest sie selbst. Damit holt ein Undo die Seite aus
   // der Historie und ein Redo die davor: Seitenwechsel sind Teil des Zustands,
   // den die Historie aufzeichnet (u.a. abgesichert in tests/app-history.test.js).
-  const inverse = historyState(!!s.pages); if (!inverse) return;
+  if (s.transfer) return FederwerkMove.replayTransfer(from, to, s, from === undoStack);
+  if (s.reorder) FederwerkMove.dismissMoveToast(entry);
+  const inverse = historyState(!!s.pages, s.reorder); if (!inverse) return;
   to.push(inverse);
   trimHistory(to); // auch die Gegen-Aufzeichnung budgetieren
   from.pop();

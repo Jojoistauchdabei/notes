@@ -358,9 +358,13 @@
       return backup;
     }
     const json = stampedJson(state);
-    const inIdb = await idbPut(KV, STATE_KEY, json);
+    // Ein sofortiger Reload kann die IDB-Transaktion abbrechen. Die lokale
+    // Zweitkopie, sofern sie passt, muss schon vor dem ersten await stehen.
+    let backupError;
     try { (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, json); }
-    catch (e) { if (!inIdb) throw e; } // Quota: IDB trägt
+    catch (e) { backupError = e; }
+    const inIdb = await idbPut(KV, STATE_KEY, json);
+    if (!inIdb && backupError) throw backupError;
     return json;
   }
   // Vor einem Neustart zählt nur, was sich danach wieder lesen lässt (die

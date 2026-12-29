@@ -8,7 +8,7 @@
 //   und damit auch kein Hell/Dunkel. Von den Theme-Stylesheets
 //   unter css/themes/ nimmt scripts/build-dist.js nur papier.css in den Precache
 //   auf; die anderen werden bei Bedarf gecacht (Stale-While-Revalidate unten).
-const CACHE = 'federwerk-v1.9.2-scope3-icons5-move1-ux1';
+const CACHE = 'federwerk-v1.9.2-scope3-icons5-move2-ux1';
 const ASSETS = ['.', 'index.html', 'css/epic.css', 'js/ux.js'];
 ASSETS.push("js/vendor/nspell.bundle.js","js/dictionaries/de.aff","js/dictionaries/de.dic","js/dictionaries/en.aff","js/dictionaries/en.dic","js/dictionaries/chat-words.json");
 // Pinned same-origin PDF renderer + font/CMap data, needed for first offline import.

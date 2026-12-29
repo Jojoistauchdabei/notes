@@ -714,9 +714,7 @@
       var button = card && card.querySelector('.notebook-menu-btn');
       if (!button) return;
       e.preventDefault();
-      var open = card.querySelector('.notebook-menu:not([hidden])');
-      grid.querySelectorAll('.notebook-menu:not([hidden])').forEach(function (m) { m.hidden = true; });
-      if (!open) call('toggleNotebookMenu', button);
+      call('toggleNotebookMenu', button);
     });
   }
 

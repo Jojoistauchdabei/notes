@@ -161,6 +161,12 @@ describe('store/IndexedDB', () => {
     await assert.rejects(Store.saveNow(state('nirgends')), /Quota/);
   });
 
+  it('die lokale Zweitkopie übersteht einen Reload vor dem IDB-Commit', async () => {
+    const pending = Store.saveNow(state('verschoben'));
+    assert.equal(JSON.parse(ls.data.get(LS_KEY)).books[0].title, 'verschoben');
+    await pending;
+  });
+
   it('init nimmt die neuere der beiden Kopien', async () => {
     await Store.saveNow(state('alt'));
     idb.full = true;

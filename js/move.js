@@ -39,7 +39,15 @@ const FederwerkMove = (() => {
 
   /* ---------- Rückmeldung mit „Rückgängig“ ---------- */
   let toastTimer = 0;
-  function toast(text, undoFn) {
+  function dismissMoveToast(entry) {
+    const el = document.getElementById('moveToast');
+    if (el && el.moveEntry === entry) {
+      el.hidden = true;
+      el.replaceChildren();
+      el.moveEntry = null;
+    }
+  }
+  function toast(text, undoFn, entry = null) {
     let el = document.getElementById('moveToast');
     if (!el) {
       el = document.createElement('div');
@@ -50,6 +58,7 @@ const FederwerkMove = (() => {
     }
     const label = document.createElement('span');
     label.textContent = text;
+    el.moveEntry = entry;
     el.replaceChildren(label);
     if (undoFn) {
       const b = document.createElement('button');
@@ -60,7 +69,7 @@ const FederwerkMove = (() => {
     }
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 8000);
+    toastTimer = setTimeout(() => dismissMoveToast(entry), 8000);
   }
 
   /* ---------- Aktionen ---------- */
@@ -96,21 +105,93 @@ const FederwerkMove = (() => {
     if (!book || locked(book)) return false;
     const next = book.pages.slice();
     if (!reorder(next, id, beforeId)) return false;
-    snapshot(true);
-    const mark = undoStack[undoStack.length - 1];
+    const mark = historyState(true, true);
+    recordHistory(mark);
     book.pages = next;
     setActivePageId(id);
-    touchBook(); persistSoon(); renderAll();
+    touchBook(); persistNow(); renderAll();
     window.refreshInkEditor?.();
     toast('Seite ist jetzt auf Platz ' + (next.findIndex(p => p.id === id) + 1), () => {
       // Nur, solange dieser Umzug der letzte Schritt ist.
       if (openBook() === book && undoStack[undoStack.length - 1] === mark) undo();
       else toast('Inzwischen wurde weitergearbeitet – bitte normales Undo benutzen.');
-    });
+    }, mark);
     return true;
   }
-  // Umzug in ein anderes Dokument. Die Seite bekommt dort neue IDs, damit ein
-  // späteres Undo im Quelldokument nie dieselbe Seite doppelt führt.
+
+  // Ein alter Gesamtstand im zweiten Bereich würde eine neu eingetroffene
+  // Seite entfernen oder eine zurückgeholte Seite wieder einfügen. Neuere
+  // Einzelbearbeitungen anderer Seiten bleiben rückgängig zu machen.
+  function protectPageList(book, pageId, owner) {
+    for (const i of [0, 1]) {
+      if (paneBook(i) !== book) continue;
+      const stacks = i === activePaneIdx() ? [undoStack, redoStack] : [paneUI[i].undo, paneUI[i].redo];
+      if (stacks.includes(owner)) continue;
+      for (const stack of stacks) {
+        for (let n = stack.length - 1; n >= 0; n--) {
+          const s = JSON.parse(stack[n]);
+          if (s.pages || s.pageId === pageId || s.transfer?.page.id === pageId) {
+            stack.splice(0, n + 1);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  function saveTransfer(source, target) {
+    for (const book of [source, target]) {
+      if (!book) continue;
+      book.updatedAt = Date.now();
+      window.GrimoireSearch?.dropCorpusCache(book);
+    }
+    renderAll();
+    persistNow();
+    if (document.getElementById('viewLibrary').classList.contains('active')) renderLibrary();
+    window.refreshInkEditor?.();
+  }
+
+  // Beide Undo-Wege verwenden denselben Eintrag. Nur die betroffene Seite
+  // anfassen, damit Änderungen an anderen Seiten des Ziels erhalten bleiben.
+  function replayTransfer(from, to, entry, reverse) {
+    const { targetId, page, copy, at, slot } = entry.transfer;
+    const source = bookById(entry.bookId), target = bookById(targetId);
+    if (locked(source)) return toast('Das ursprüngliche Dokument ist nicht verfügbar.');
+    const src = source.pages.findIndex(p => p.id === page.id);
+    const dst = takesPages(target) ? target.pages.findIndex(p => p.id === copy.id) : -1;
+    let kept = false;
+    if (reverse) {
+      if (src >= 0) return toast('Die Seite ist bereits im ursprünglichen Dokument.');
+      if (dst >= 0 && target.pages.length > 1 && JSON.stringify(target.pages[dst]) === JSON.stringify(copy)) {
+        target.pages.splice(dst, 1);
+      } else {
+        // Nie eine inzwischen bearbeitete oder die letzte Seite löschen.
+        kept = true;
+      }
+      source.pages.splice(at, 0, page);
+      if (openBook() === source && entry.pageId === page.id) setActivePageId(page.id);
+    } else {
+      if (!takesPages(target) || dst >= 0 || src < 0 || source.pages.length < 2 ||
+          JSON.stringify(source.pages[src]) !== JSON.stringify(page)) {
+        return toast('Die Seite oder das Ziel hat sich geändert. Verschieben nicht möglich.');
+      }
+      target.pages.splice(slot, 0, copy);
+      source.pages.splice(src, 1);
+      if (activePageId() === page.id) setActivePageId(source.pages[Math.min(src, source.pages.length - 1)].id);
+    }
+    dismissMoveToast(from[from.length - 1]);
+    protectPageList(source, page.id, from);
+    if (!kept) protectPageList(target, copy.id, from);
+    const mark = from.pop();
+    if (!kept) { to.push(mark); trimHistory(to); }
+    else {
+      // Spätere Redo-Schritte setzen den vollständigen Umzug voraus.
+      to.length = 0;
+      if (dst >= 0) toast('Original wiederhergestellt. Die Seite im Ziel wurde beibehalten.');
+    }
+    saveTransfer(source, kept ? null : target);
+  }
+
   function movePageToBook(pane, id, targetId, beforeId) {
     setActivePane(pane, true);
     const source = openBook(), target = bookById(targetId);
@@ -124,32 +205,23 @@ const FederwerkMove = (() => {
     // sonst verrutscht die Tinte auf anderem Papier.
     const from = pageDimsOf(page, source.paper), to = pageDimsOf(copy, target.paper);
     if (from.w !== to.w || from.h !== to.h) copy.size = { w: from.w, h: from.h };
-    const stamp = JSON.stringify(copy);
-    snapshot(true);
-    const slot = beforeId ? target.pages.findIndex(p => p.id === beforeId) : -1;
-    target.pages.splice(slot < 0 ? target.pages.length : slot, 0, copy);
+    const before = target.pages.findIndex(p => p.id === beforeId);
+    const slot = before < 0 ? target.pages.length : before;
+    const mark = JSON.stringify({ bookId: source.id, pageId: activePageId(),
+      transfer: { targetId, page, copy, at, slot } });
+    recordHistory(mark);
+    const history = undoStack, redo = redoStack;
+    protectPageList(source, id, history);
+    protectPageList(target, copy.id, history);
+    target.pages.splice(slot, 0, copy);
     source.pages.splice(at, 1);
-    if (!source.pages.some(p => p.id === activePageId())) setActivePageId(source.pages[Math.min(at, source.pages.length - 1)].id);
-    const save = () => {
-      source.updatedAt = target.updatedAt = Date.now();
-      try { GrimoireSearch.dropCorpusCache(source); GrimoireSearch.dropCorpusCache(target); } catch { /* Suche optional */ }
-      persistSoon(); renderAll();
-      window.refreshInkEditor?.();
-    };
-    save();
+    if (activePageId() === id) setActivePageId(source.pages[Math.min(at, source.pages.length - 1)].id);
+    saveTransfer(source, target);
     toast('Seite → ' + named(target), () => {
-      if (bookById(source.id) !== source || bookById(target.id) !== target) return;
-      const now = target.pages.findIndex(p => p.id === copy.id);
-      // Dort schon bearbeitet oder die letzte Seite: Kopie stehen lassen.
-      if (now >= 0 && target.pages.length > 1 && JSON.stringify(target.pages[now]) === stamp) {
-        target.pages.splice(now, 1);
-        for (const i of [0, 1]) if (paneBook(i) === target && panePageId(i) === copy.id) {
-          setPanePageAndRender(i, target.pages[Math.max(0, now - 1)].id);
-        }
-      }
-      if (!source.pages.some(p => p.id === id)) source.pages.splice(Math.min(at, source.pages.length), 0, page);
-      save();
-    });
+      if (history[history.length - 1] !== mark) return toast('Inzwischen wurde weitergearbeitet – bitte normales Undo benutzen.');
+      if (history === undoStack) undo();
+      else replayTransfer(history, redo, JSON.parse(mark), true);
+    }, mark);
     return true;
   }
 
@@ -215,7 +287,7 @@ const FederwerkMove = (() => {
   function pickForBook(id, ev) {
     ev?.stopPropagation();
     const book = bookById(id); if (!book) return;
-    document.querySelectorAll('.notebook-menu').forEach(m => { m.hidden = true; });
+    closeNotebookMenus(true);
     const dlg = openDialog(named(book) + ' verschieben');
     addList(dlg, folderItems('Unsortiert', book.folderId || null, () => true, fid => moveBook(id, fid)), 'Ordner suchen');
     dlg.showModal();
@@ -402,6 +474,8 @@ const FederwerkMove = (() => {
     drag = null;
   }
   document.addEventListener('pointerdown', e => {
+    // Der nächste bewusste Klick (z.B. auf „Rückgängig“) gehört nicht zum Drop.
+    swallowClick = false;
     if (drag) { if (e.pointerId !== drag.pointer) finish(false); return; }
     if (e.button !== 0 || !e.isPrimary) return;
     const src = sourceAt(e.target);
@@ -425,7 +499,7 @@ const FederwerkMove = (() => {
   document.addEventListener('pointercancel', e => { if (drag && e.pointerId === drag.pointer) finish(false); });
   window.addEventListener('blur', () => finish(false));
   document.addEventListener('click', e => {
-    if (!swallowClick) return;
+    if (!swallowClick || e.detail === 0) return;
     swallowClick = false;
     e.preventDefault(); e.stopPropagation();
   }, true);
@@ -450,7 +524,7 @@ const FederwerkMove = (() => {
     document.getElementById(id)?.addEventListener('touchmove', e => { if (drag?.on && e.cancelable) e.preventDefault(); }, { passive: false });
   }
 
-  return Object.assign(api, { moveBook, moveFolder, movePage, movePageToBook, pickForBook, pickForFolder, pickForPage });
+  return Object.assign(api, { replayTransfer, dismissMoveToast, moveBook, moveFolder, movePage, movePageToBook, pickForBook, pickForFolder, pickForPage });
 })();
 if (typeof window !== 'undefined') window.FederwerkMove = FederwerkMove;
 if (typeof module !== 'undefined' && module.exports) module.exports = FederwerkMove;
