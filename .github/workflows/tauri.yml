@@ -194,8 +194,18 @@ jobs:
           args: --config src-tauri/tauri.ci.conf.json
 
   android:
-    name: Android-APK
+    name: Android-APK (${{ matrix.abi }})
     needs: version
+    # Ein Job pro Architektur: die Builds teilen sich nichts und liefen vorher
+    # nacheinander auf demselben Runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { abi: arm64, target: aarch64, rust: aarch64-linux-android }
+          - { abi: arm, target: armv7, rust: armv7-linux-androideabi }
+          - { abi: x86, target: i686, rust: i686-linux-android }
+          - { abi: x86_64, target: x86_64, rust: x86_64-linux-android }
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -241,15 +251,15 @@ jobs:
       - name: Rust einrichten (mit Android-Zielen)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: ${{ matrix.rust }}
 
       # Cargo-Registry + Target-Cache (eigener Key, kein Mix mit Desktop):
-      # spart den kompletten Rebuild der 4 Android-Targets pro Lauf.
+      # spart den kompletten Rebuild des Android-Targets pro Lauf.
       - name: Rust-Build-Cache (Android)
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          shared-key: android
+          shared-key: android-${{ matrix.abi }}
 
       - name: Android-Plattform + NDK bereitstellen
         run: |
@@ -311,6 +321,7 @@ jobs:
             echo "::notice::Keine Android-Keystore-Secrets – es wird ein Debug-APK gebaut (Updates ggf. nur per Neuinstallation)."
           fi
 
+      # beforeBuildCommand leer: dist/ ist oben schon gebaut + gestempelt.
       # --split-per-abi: ein kleines APK pro Architektur statt einem
       # fetten Universal-APK (enthält sonst alle 4 Nativ-Libs).
       - name: APKs bauen (signiert, pro ABI)
@@ -320,11 +331,11 @@ jobs:
           TAURI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           TAURI_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           TAURI_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: npx --yes @tauri-apps/cli android build --apk --split-per-abi --ci
+        run: npx --yes @tauri-apps/cli android build --apk --split-per-abi --target ${{ matrix.target }} --ci --config '{"build":{"beforeBuildCommand":""}}'
 
       - name: APKs bauen (Debug-Fallback, pro ABI)
         if: steps.keystore.outputs.signed != 'true'
-        run: npx --yes @tauri-apps/cli android build --apk --debug --split-per-abi --ci
+        run: npx --yes @tauri-apps/cli android build --apk --debug --split-per-abi --target ${{ matrix.target }} --ci --config '{"build":{"beforeBuildCommand":""}}'
 
       - name: APKs einsammeln + umbenennen
         id: apk
