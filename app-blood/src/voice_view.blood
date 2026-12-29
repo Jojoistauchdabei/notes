@@ -1,0 +1,356 @@
+/// Replay einer Aufnahme: Uhr, Transport, Leiste und Transkript wie `js/voice-view.js`.
+///
+/// Mit Ton ist `audio.currentTime` die Uhr. Fehlt der Ton, laeuft dieselbe Zeitleiste stumm
+/// aus der Wanduhr: Bildfolgen ruhen in verborgenen Tabs, aufsummierte Abstaende blieben stehen.
+namespace federapp.voice_view
+
+priv struct Line { from: f64, text: str }
+
+pub struct State {
+    open: bool = false,
+    playing: bool = false,
+    silent: bool = false,
+    dur: f64 = 0.0,
+    t: f64 = 0.0,
+    rate: f64 = 1.0,
+    /// Wanduhr-Anker im Stummbetrieb.
+    base: f64 = 0.0,
+    t0: f64 = 0.0,
+    now: f64 = 0.0,
+    /// Stand des Tonelements in Sekunden, falls es eines gibt.
+    audio: Option<f64> = .None,
+    lines: Option<Vec<Line>> = .None,
+    /// Zuletzt gesuchter und hervorgehobener Satz; -1 = keiner.
+    last: f64 = -1.0,
+    lit: f64 = -1.0,
+    marks: f64 = 0.0,
+    loose: f64 = 0.0,
+    take_dur: f64 = 0.0,
+    mime: str = "",
+    stt: str = "",
+    no_speech: bool = false,
+    meta: str = "",
+    note: str = "",
+    /// Zuletzt angezeigte Zeit der Leiste.
+    bar: Option<f64> = .None,
+    models: Option<Vec<(str, str)>> = .None,
+}
+
+priv fn num(s: f64) -> std.json.Value { federapp.ui.num_of(s) }
+priv fn tell(mut fx: Vec<federapp.ui.Fx>, run: str, move arg: std.json.Value) { fx.push(federapp.ui.fx(run, arg, "")) }
+
+priv fn clock(s: State) -> f64 {
+    if s.silent {
+        let t = s.base + (s.now - s.t0) * s.rate
+        return s.dur.minimum((0.0f64).maximum(t))
+    }
+    match s.audio { .Some(a) => a * 1000.0, .None => s.t }
+}
+
+priv fn paint(mut s: State, t: f64, mut fx: Vec<federapp.ui.Fx>) {
+    tell(mut fx, "paint", num(t))
+    if !s.open { return }
+    let .Some(lines) = s.lines else { return }
+    if lines.is_empty() { return }
+    // Letzter Satz mit `from <= t`, binaer wie `segmentAt`.
+    let lo: u64 = 0
+    let hi = lines.len()
+    let hit = -1.0f64
+    while lo < hi {
+        let mid = (lo + hi - 1) / 2
+        if lines[mid].from <= t { hit = mid.to_f64(); lo = mid + 1 } else { hi = mid }
+    }
+    if hit == s.last { return }
+    s.last = hit
+    s.lit = hit
+    if hit >= 0.0 { tell(mut fx, "reveal", num(hit)) }
+}
+priv fn bar(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    let t = clock(s)
+    s.bar = .Some(t)
+    // Der Regler ist kein Teil der Ansicht: er kuerzt seinen Wert selbst, sobald `max` sinkt.
+    // Wie die Vorlage: unter 60 ms bleibt er stehen.
+    let knob = if t.abs() > 60.0 { num(federapp.inkbuf.round(t)) } else { std.json.Value.Null }
+    tell(mut fx, "bar", federapp.ui.obj([("t", num(t)), ("dur", num(s.dur)), ("max", num(federapp.inkbuf.round(s.dur))), ("knob", knob)]))
+}
+
+priv fn pause(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    if !s.playing { return }
+    s.playing = false
+    tell(mut fx, "halt", .Null)
+    if s.silent { s.t = clock(s) } else { tell(mut fx, "audio-pause", .Null) }
+    bar(mut s, mut fx)
+}
+/// Ein Bild; `beat` ist der Taktgeber fuer verborgene Tabs, der auch mit Ton `t` mitfuehrt.
+priv fn frame(mut s: State, beat: bool, mut fx: Vec<federapp.ui.Fx>) {
+    if !s.playing { return }
+    if s.silent || beat {
+        s.t = clock(s)
+        if s.t >= s.dur {
+            s.t = s.dur
+            pause(mut s, mut fx)
+            paint(mut s, s.t, mut fx)
+            bar(mut s, mut fx)
+            return
+        }
+    }
+    paint(mut s, clock(s), mut fx)
+    bar(mut s, mut fx)
+}
+priv fn play(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    if s.playing || !s.open { return }
+    s.playing = true
+    if s.silent {
+        s.base = s.t
+        s.t0 = s.now
+    } else { tell(mut fx, "audio-play", num(s.rate)) }
+    tell(mut fx, "run", federapp.ui.bool_of(s.silent))
+    frame(mut s, false, mut fx)
+    bar(mut s, mut fx)
+}
+priv fn seek(mut s: State, ms: f64, mut fx: Vec<federapp.ui.Fx>) {
+    let want = if ms.is_finite() { ms } else { 0.0 }
+    let t = (0.0f64).maximum(s.dur.minimum(want))
+    s.t = t
+    s.base = t
+    s.t0 = s.now
+    s.last = -1.0
+    if !s.silent {
+        tell(mut fx, "audio-seek", num(t / 1000.0))
+        if s.audio is .Some(_) { s.audio = .Some(t / 1000.0) }
+    }
+    paint(mut s, t, mut fx)
+    bar(mut s, mut fx)
+}
+priv fn close(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    pause(mut s, mut fx)
+    s.open = false
+    s.take_dur = 0.0
+    tell(mut fx, "closed", .Null)
+}
+
+/// Seitendaten: Zeitleiste, Aufnahme, Saetze.
+priv fn load(mut s: State, e: federapp.ui.Event) {
+    s.dur = e.num("dur") ?? s.dur
+    s.marks = e.num("marks") ?? 0.0
+    s.loose = e.num("loose") ?? 0.0
+    s.take_dur = e.num("takeDur") ?? 0.0
+    s.mime = e.text("mime")
+    s.stt = e.text("stt")
+    s.no_speech = e.flag("noSpeech")
+    let lines: Vec<Line> = []
+    for r in e.rows("segments") { lines.push(Line { from: r.num("from") ?? 0.0, text: r.text("text") }) }
+    s.lines = .Some(lines)
+    s.lit = -1.0
+    describe(mut s)
+}
+priv fn describe(mut s: State) {
+    let bits: Vec<str> = [
+        "🎙 ${federapp.voice.time(s.take_dur)}",
+        "${federapp.jsnum.show(s.marks)} Strich${if s.marks == 1.0 { "" } else { "e" }} zeitgestempelt",
+    ]
+    if s.loose > 0.0 { bits.push("${federapp.jsnum.show(s.loose)} ohne Zeitbezug") }
+    if !s.mime.is_empty() { bits.push(s.mime.clone()) }
+    bits.push(match s.stt { "whisper" => "Whisper (offline)", "webspeech" => "Web Speech (live)", "" => "kein Transkript", other => other.clone() })
+    if s.silent { bits.push("Stummbetrieb (Audio fehlt)") }
+    s.meta = std.text.join(bits, " · ")
+    let empty = match s.lines { .Some(l) => l.is_empty(), .None => true }
+    if s.note.is_empty() && s.no_speech && empty { s.note = "Dieser Browser kennt keine Web-Speech-API – Whisper unten ist der Offline-Weg." }
+}
+
+priv fn key(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    let k = e.text("key")
+    if !s.open || (e.flag("typing") && k != "Escape") { return }
+    if k == "Escape" { close(mut s, mut fx); return }
+    let far: f64 = if e.flag("shift") { 15000.0 } else { 5000.0 }
+    match k {
+        " " => if s.playing { pause(mut s, mut fx) } else { play(mut s, mut fx) },
+        "ArrowLeft" => seek(mut s, clock(s) - far, mut fx),
+        "ArrowRight" => seek(mut s, clock(s) + far, mut fx),
+        "Home" => seek(mut s, 0.0, mut fx),
+        _ => return,
+    }
+    tell(mut fx, "prevent", .Null)
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        if e.data.get_view("now") is .Some(n) {
+            s.now = n.as_f64() ?? s.now
+            s.audio = e.num("audio")
+        }
+        match e.msg {
+            "open" => {
+                s.silent = false
+                s.open = true
+                s.t = 0.0
+                s.last = -1.0
+                load(mut s, e)
+                tell(mut fx, "fit", .Null)
+                paint(mut s, 0.0, mut fx)
+                bar(mut s, mut fx)
+            },
+            "refresh" => {
+                load(mut s, e)
+                if e.flag("relight") { s.last = -1.0 }
+                paint(mut s, clock(s), mut fx)
+                if !e.flag("relight") { bar(mut s, mut fx) }
+            },
+            "models" => {
+                let all: Vec<(str, str)> = []
+                for r in e.rows("models") { all.push((r.text("id"), r.text("label"))) }
+                s.models = .Some(all)
+            },
+            "close" => close(mut s, mut fx),
+            "play" => play(mut s, mut fx),
+            "pause" => pause(mut s, mut fx),
+            "toggle" => if s.playing { pause(mut s, mut fx) } else { play(mut s, mut fx) },
+            "start" => seek(mut s, 0.0, mut fx),
+            "back" => seek(mut s, clock(s) - 5000.0, mut fx),
+            "forward" => seek(mut s, clock(s) + 5000.0, mut fx),
+            "seek" => seek(mut s, e.num("ms") ?? 0.0, mut fx),
+            "seek-share" => if s.dur > 0.0 { seek(mut s, (e.num("share") ?? 0.0) * s.dur, mut fx) },
+            "key" => key(mut s, e, mut fx),
+            "frame" => frame(mut s, false, mut fx),
+            "beat" => if s.open { frame(mut s, true, mut fx) },
+            "paint" => paint(mut s, e.num("t") ?? clock(s), mut fx),
+            "rate" => {
+                // Ein Tempowechsel darf die Position nicht verschieben.
+                let t = clock(s)
+                let v = e.num("rate") ?? 0.0
+                s.rate = if v > 0.0 { v } else { 1.0 }
+                s.t = t
+                s.base = t
+                s.t0 = s.now
+                tell(mut fx, "audio-rate", num(s.rate))
+                bar(mut s, mut fx)
+            },
+            "audio-meta" => {
+                let ms = federapp.inkbuf.round((e.num("duration") ?? 0.0) * 1000.0)
+                if (s.take_dur - ms).abs() > 400.0 {
+                    s.dur = ms
+                    fx.push(federapp.ui.fx("refine", num(ms), "refined"))
+                }
+                bar(mut s, mut fx)
+            },
+            "refined" => s.take_dur = e.num("dur") ?? 0.0,
+            "audio-time" => if s.open && !s.playing && !s.silent { paint(mut s, clock(s), mut fx) },
+            "audio-end" => {
+                s.playing = false
+                tell(mut fx, "halt", .Null)
+                bar(mut s, mut fx)
+            },
+            "audio-error" => {
+                // Anker beim Wechsel setzen, sonst spraenge die Stille um die gespielte Zeit.
+                s.silent = true
+                s.t = (s.audio ?? 0.0) * 1000.0
+                s.base = s.t
+                s.t0 = s.now
+                if s.open { describe(mut s) }
+                bar(mut s, mut fx)
+            },
+            "whisper" => {
+                s.note = "Whisper startet – das Modell wird einmalig geladen (${e.text("label")}), danach offline."
+                fx.push(federapp.ui.fx("transcribe", federapp.ui.str_of(e.text("model")), ""))
+            },
+            "whisper-step" => s.note = "🎙 ${e.text("text")}",
+            "whisper-failed" => s.note = "Whisper nicht möglich: ${e.text("text")}",
+            "peek" => tell(mut fx, "state", federapp.ui.obj([
+                ("dur", num(s.dur)), ("playing", .Bool(s.playing)), ("silent", .Bool(s.silent)), ("t", num(s.t)), ("rate", num(s.rate)),
+            ])),
+            "line" => {
+                let .Some(lines) = s.lines else { return }
+                let .Some(l) = lines.get_view((e.num("i") ?? 0.0).to_u64()) else { return }
+                let from = l.from
+                seek(mut s, from, mut fx)
+                play(mut s, mut fx)
+            },
+            _ => {},
+        }
+    }
+
+    /// Alle Plaetze sind vorhandene Elemente aus index.html. Ihre Klicks bindet die Huelle,
+    /// weil jedes Ereignis Wanduhr und Tonstand mitbringen muss.
+    fn view(s: State) -> federapp.dom.Elem {
+        let lines: Vec<federapp.dom.Node> = []
+        if s.lines is .Some(all) {
+            if all.is_empty() { lines.push(federapp.dom.say("div", "voice-empty", "Kein Transkript. Whisper (unten) erkennt den Text auf diesem Gerät.")) }
+            for i in 0..all.len() {
+                lines.push(federapp.dom.el("button", [("type", "button"), ("class", if s.lit == i.to_f64() { "voice-seg on" } else { "voice-seg" }), ("data-i", "$i")], [
+                    federapp.dom.say("span", "voice-seg-t", federapp.voice.time(all[i].from)),
+                    federapp.dom.say("span", "voice-seg-x", all[i].text),
+                ]))
+            }
+        }
+        let play_btn = federapp.dom.el("#voicePlayBtn", [], [])
+        // Bis zum ersten Abgleich steht hier derselbe Text wie in index.html.
+        let label = "▶ Abspielen"
+        let time = "0:00 / 0:00"
+        if s.bar is .Some(t) {
+            play_btn = play_btn.attr("aria-label", if s.playing { "Pausieren" } else { "Abspielen" })
+            if s.playing { label = "⏸ Pause" } else if t > 0.0 { label = "▶ Weiter" }
+            time = "${federapp.voice.time(t)} / ${federapp.voice.time(s.dur)}"
+        }
+        let models = federapp.dom.el("#voiceWhisperModel", [], [])
+        if s.models is .Some(all) {
+            let options: Vec<federapp.dom.Node> = []
+            for m in all { options.push(federapp.dom.el("option", [("value", m.0.clone())], [federapp.dom.text(m.1)])) }
+            models = federapp.dom.el("#voiceWhisperModel", [("hidden", if all.is_empty() { "true" } else { "false" })], options)
+        }
+        federapp.dom.Elem {
+            tag: "",
+            kids: [
+                federapp.dom.el("#voiceOverlay", [("class:active", if s.open { "true" } else { "false" })], []),
+                federapp.dom.el("#voiceMeta", [], if s.meta.is_empty() { [] } else { [federapp.dom.text(s.meta)] }),
+                federapp.dom.el("#voiceSttNote", [], if s.note.is_empty() { [] } else { [federapp.dom.text(s.note)] }),
+                federapp.dom.el("#voiceSegs", [], lines),
+                federapp.dom.el("#voiceTime", [], [federapp.dom.text(time)]),
+                play_btn,
+                federapp.dom.el("#voicePlayLabel", [], [federapp.dom.text(label)]),
+                models,
+            ],
+        }
+    }
+}
+
+/// `[Platz b, h, Seite w, h, Pixeldichte]` -> `[CSS-Breite, -Hoehe, Breite, Hoehe, Faktor]`.
+pub fn fit(b: [u8], mut out: std.bytes.Bytes) {
+    let w = federapp.inkbuf.at(b, 2)
+    let h = federapp.inkbuf.at(b, 3)
+    let dpr = federapp.inkbuf.at(b, 4)
+    let k = (0.05f64).maximum((federapp.inkbuf.at(b, 0) / w).minimum(federapp.inkbuf.at(b, 1) / h))
+    let cw = (1.0f64).maximum((w * k).floor())
+    let ch = (1.0f64).maximum((h * k).floor())
+    for v in [cw, ch, (1.0f64).maximum(federapp.inkbuf.round(cw * dpr)), (1.0f64).maximum(federapp.inkbuf.round(ch * dpr)), cw / w * dpr] { federapp.inkbuf.put(mut out, v) }
+}
+
+/// Zeitleiste: `[t, Dauer, Breite, Hoehe, p, Pegel*p, Marken…]` -> `[Abspielkopf, n, vergangene,
+/// Balkenhoehe*n, Markenstellen…]`. Ohne Pegel (z. B. nach einem Import) gleichmaessig flach.
+pub fn peaks(b: [u8], mut out: std.bytes.Bytes) {
+    let total = federapp.inkbuf.count(b)
+    let t = federapp.inkbuf.at(b, 0)
+    let dur = federapp.inkbuf.at(b, 1)
+    let w = federapp.inkbuf.at(b, 2)
+    let h = federapp.inkbuf.at(b, 3)
+    let p = federapp.inkbuf.index(b, 4, total.saturating_sub(5))
+    let n = (1.0f64).maximum((w / 3.0).floor().minimum(20000.0))
+    let bars = std.bytes.Bytes.new()
+    let past: f64 = 0.0
+    for i in 0..n.to_u64() {
+        let share = i.to_f64() / n
+        let v = if p == 0 { 0.12 } else {
+            let at = (share * p.to_f64()).floor().to_u64()
+            federapp.inkbuf.at(b, 5 + (if at < p { at } else { p - 1 }))
+        }
+        if share * dur <= t { past += 1.0 }
+        federapp.inkbuf.put(mut bars, (2.0f64).maximum(federapp.inkbuf.round(v * (h - 4.0))))
+    }
+    federapp.inkbuf.put(mut out, federapp.inkbuf.round(t / dur * w))
+    federapp.inkbuf.put(mut out, n)
+    federapp.inkbuf.put(mut out, past)
+    out.push_bytes(bars.view_of())
+    for i in 5 + p..total {
+        let x = federapp.inkbuf.round(federapp.inkbuf.at(b, i) / dur * w)
+        if x >= 0.0 && x < w { federapp.inkbuf.put(mut out, x) }
+    }
+}

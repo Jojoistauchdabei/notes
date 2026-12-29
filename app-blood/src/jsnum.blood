@@ -1,0 +1,58 @@
+/// Zahl zu Text wie `String(x)` in JavaScript.
+namespace federapp.jsnum
+
+pub fn show(x: f64) -> str {
+    if x.is_nan() { return "NaN" }
+    if x == 0.0 { return "0" }
+    if !x.is_finite() { return if x > 0.0 { "Infinity" } else { "-Infinity" } }
+    if x < 0.0 { return "-${show(-x)}" }
+    // Kuerzeste Ziffernfolge und Zehnerexponent, dann die Schreibweise von ECMAScript.
+    let raw: str = ""
+    raw.push_f64_shortest(x)
+    let digits: str = ""
+    let point: i64 = 0
+    let seen_dot = false
+    let exp: i64 = 0
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c == '.' { seen_dot = true; continue }
+        if c == 'e' || c == 'E' {
+            let tail = raw[i + 1..raw.len()].clone().replace("+", "")
+            exp = std.num.parse_i64(tail) ?? 0
+            break
+        }
+        digits.push(raw[i..i + 1])
+        if !seen_dot { point += 1 }
+    }
+    point += exp
+    let lead: u64 = 0
+    while lead + 1 < digits.len() && digits.byte(lead) == '0' { lead += 1; point -= 1 }
+    let end = digits.len()
+    while end > lead + 1 && digits.byte(end - 1) == '0' { end -= 1 }
+    let d = digits[lead..end].clone()
+    let k = d.len().to_i64()
+    if k <= point && point <= 21 { return "$d${zeros(point - k)}" }
+    if 0 < point && point <= 21 { return "${d[0..point.to_u64()]}.${d[point.to_u64()..d.len()]}" }
+    if -6 < point && point <= 0 { return "0.${zeros(-point)}$d" }
+    let e = point - 1
+    let sign = if e < 0 { "-" } else { "+" }
+    let mantissa = if k == 1 { d.clone() } else { "${d[0..1]}.${d[1..d.len()]}" }
+    "${mantissa}e$sign${if e < 0 { -e } else { e }}"
+}
+priv fn zeros(n: i64) -> str {
+    let out: str = ""
+    for _ in 0..n.to_u64() { out.push("0") }
+    out
+}
+
+/// `x.toFixed(stellen)`; ab 1e21 schreibt JavaScript die Zahl selbst.
+pub fn fixed(x: f64, places: u64) -> str {
+    if !x.is_finite() || x >= 1e21 || x <= -1e21 { return show(x) }
+    std.text.fmt_f64_fixed(x, places)
+}
+
+test "String(x)" {
+    assert show(1.0) == "1" && show(-0.0) == "0" && show(500.5) == "500.5" && show(1e21) == "1e+21" && show(1e20) == "100000000000000000000"
+    assert show(0.000001) == "0.000001" && show(1.5e-7) == "1.5e-7" && show(-12345.678) == "-12345.678"
+    assert fixed(2.5, 0) == "3" && fixed(1.45, 1) == "1.4" && fixed(3.0, 1) == "3.0"
+}

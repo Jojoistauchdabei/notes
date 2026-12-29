@@ -1,0 +1,409 @@
+/// Smart Ink: Dialog fuer Schreibproben und Einfuegen in eigener Handschrift, wie `js/smart-ink.js`.
+/// Die Proben selbst (bis 4 MB) bleiben in `host/smart-ink.js`; hier kommen nur Zaehler an.
+namespace federapp.smart_ink
+
+priv struct Count { name: str, n: u64 }
+
+pub struct State {
+    chars: Vec<Count> = [],
+    steps: Vec<Count> = [],
+    lesson: str = "",
+    profiles: Vec<(str, str)> = [],
+    selected: str = "",
+    words: u64 = 0,
+    word: str = "",
+    word_count: u64 = 0,
+    mode: str = "guide",
+    glyph: str = "a",
+    guide: str = "",
+    tab: str = "profiles",
+    load_error: str = "",
+    storage_note: str = "",
+    training_note: str = "",
+    insert_note: str = "",
+    /// Name des Profils, dessen Loeschung bestaetigt werden soll.
+    doomed: Option<str> = .None,
+    /// Eine gueltige Vorschau liegt bereit; nur dann darf eingefuegt werden.
+    previewed: bool = false,
+    size: str = "36",
+    gap: str = "2.1×",
+}
+
+priv const MAX_PROFILES: u64 = 12
+priv const MAX_SAMPLES: u64 = 8
+
+priv fn tell(mut fx: Vec<federapp.ui.Fx>, run: str, arg: str) { fx.push(federapp.ui.fx(run, federapp.ui.str_of(arg), "")) }
+priv fn ask(mut fx: Vec<federapp.ui.Fx>, run: str, reply: str) { fx.push(federapp.ui.fx(run, .Null, reply)) }
+priv fn fill(mut fx: Vec<federapp.ui.Fx>, at: str, value: str) {
+    fx.push(federapp.ui.fx("fill", federapp.ui.obj([("at", federapp.ui.str_of(at)), ("value", federapp.ui.str_of(value))]), ""))
+}
+
+priv fn counts(e: federapp.ui.Event, key: str) -> Vec<Count> {
+    let out: Vec<Count> = []
+    for r in e.rows(key) { out.push(Count { name: r.text("name"), n: (r.num("n") ?? 0.0).to_u64() }) }
+    out
+}
+priv fn facts(mut s: State, e: federapp.ui.Event) {
+    if e.data.get_view("profiles").is_none() { return }
+    s.profiles = []
+    for r in e.rows("profiles") { s.profiles.push((r.text("id"), r.text("name"))) }
+    s.selected = e.text("selected")
+    s.load_error = e.text("loadError")
+    s.lesson = e.text("lesson")
+    s.chars = counts(e, "chars")
+    s.steps = counts(e, "steps")
+    s.words = (e.num("words") ?? 0.0).to_u64()
+    s.word = e.text("word")
+    s.word_count = (e.num("wordCount") ?? 0.0).to_u64()
+}
+priv fn invalidate(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    ask(mut fx, "clear-preview", "")
+    if !s.previewed { return }
+    s.previewed = false
+    s.insert_note = "Text oder Stil geändert. Erstelle eine neue Vorschau."
+}
+/// Uebungsflaeche auf das aktuelle Ziel stellen.
+priv fn sync(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    if s.mode == "guide" && s.guide.is_empty() { s.guide = next_step(s, "") }
+    fx.push(federapp.ui.fx("reset-capture", .Bool(true), ""))
+}
+/// Erster ungeuebter Teil des Satzes, sonst `done`, sonst der erste.
+priv fn next_step(s: State, done: str) -> str {
+    for p in s.steps { if p.n == 0 { return p.name.clone() } }
+    if !done.is_empty() { return done.clone() }
+    match s.steps.get_view(0) { .Some(p) => p.name.clone(), .None => "" }
+}
+priv fn lists(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    s.storage_note = s.load_error.clone()
+    invalidate(mut s, mut fx)
+    s.doomed = .None
+    if !s.profiles.is_empty() { sync(mut s, mut fx) }
+}
+priv fn show_tab(mut s: State, tab: str) { s.tab = tab.clone(); s.doomed = .None }
+priv fn target(s: State) -> str { match s.mode { "guide" => s.guide.clone(), "glyph" => s.glyph.clone(), _ => s.word.clone() } }
+/// `target.length === 1`: ein Zeichen, das eine einzige UTF-16-Einheit belegt.
+priv fn single(t: str) -> bool { !t.is_empty() && federapp.text.width(t.byte(0)) == t.len() && t.len() < 4 }
+priv fn trained(s: State, t: str) -> u64 {
+    if s.mode == "word" { return s.word_count }
+    for c in s.steps { if c.name == t { return c.n } }
+    for c in s.chars { if c.name == t { return c.n } }
+    0
+}
+priv fn bad_word(t: str) -> bool {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        if federapp.text.space(t, i) > 0 { return true }
+        i += federapp.text.width(t.byte(i))
+        n += 1
+    }
+    n > 40
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let error = e.text("error")
+        match e.msg {
+            "" => facts(mut s, e),
+            "open-training" => {
+                s.guide = ""
+                facts(mut s, e)
+                lists(mut s, mut fx)
+                show_tab(mut s, "profiles")
+                ask(mut fx, "show", "")
+                if s.profiles.is_empty() { tell(mut fx, "focus", "[data-profile-name]") }
+            },
+            "open-insert" => {
+                s.guide = ""
+                facts(mut s, e)
+                lists(mut s, mut fx)
+                s.insert_note = error
+                show_tab(mut s, "insert")
+                ask(mut fx, "show", "")
+                tell(mut fx, "focus", "[data-insert-text]")
+            },
+            // Ein anderer Tab hat die Profile geaendert.
+            "reloaded" => { s.guide = ""; facts(mut s, e); lists(mut s, mut fx) },
+            "pick-profile" => fx.push(federapp.ui.fx("select", federapp.ui.str_of(e.text("value")), "reloaded")),
+            "tab-profiles" => show_tab(mut s, "profiles"),
+            "tab-insert" => show_tab(mut s, "insert"),
+            "go-training" => { show_tab(mut s, "profiles"); tell(mut fx, "focus", "[data-profile-name]") },
+            "close" => ask(mut fx, "close", ""),
+            "closed" => {
+                invalidate(mut s, mut fx)
+                ask(mut fx, "reset-capture", "")
+                ask(mut fx, "restore-focus", "")
+            },
+            "create" => ask(mut fx, "read-create", "create-with"),
+            "create-with" => {
+                if !s.load_error.is_empty() { s.storage_note = s.load_error.clone(); return }
+                let name = federapp.text.trim(e.text("name"))
+                if name.is_empty() {
+                    s.storage_note = "Gib dem Profil zuerst einen Namen."
+                    tell(mut fx, "focus", "[data-profile-name]")
+                } else if !e.flag("consent") {
+                    s.storage_note = "Bestätige bitte, dass du deine eigene Handschrift aufnimmst."
+                } else if s.profiles.len() >= MAX_PROFILES {
+                    s.storage_note = "Maximal $MAX_PROFILES lokale Profile möglich."
+                } else { fx.push(federapp.ui.fx("create", federapp.ui.str_of(name), "created")) }
+            },
+            "created" => {
+                if !error.is_empty() { s.storage_note = error; return }
+                s.guide = ""
+                s.mode = "guide"
+                facts(mut s, e)
+                lists(mut s, mut fx)
+                ask(mut fx, "created", "")
+                s.storage_note = "Profil angelegt."
+            },
+            "rename" => ask(mut fx, "read-rename", "rename-with"),
+            "rename-with" => {
+                let name = federapp.text.trim(e.text("name"))
+                if s.profiles.is_empty() || name.is_empty() { s.training_note = "Wähle ein Profil und gib einen neuen Namen ein." }
+                else if federapp.text.forward16(name, 0, 60) < name.len() { s.training_note = "Der Profilname darf höchstens 60 Zeichen umfassen." }
+                else { fx.push(federapp.ui.fx("rename", federapp.ui.str_of(name), "renamed")) }
+            },
+            "renamed" => {
+                if !error.is_empty() { s.training_note = error; return }
+                facts(mut s, e)
+                lists(mut s, mut fx)
+                s.training_note = "Profil umbenannt."
+                fill(mut fx, "[data-rename]", "")
+            },
+            "delete" => for p in s.profiles { if p.0 == s.selected {
+                s.doomed = .Some(p.1.clone())
+                tell(mut fx, "focus", "[data-cancel-delete]")
+            } },
+            "keep" => s.doomed = .None,
+            "remove" => ask(mut fx, "remove", "removed"),
+            "removed" => {
+                s.guide = ""
+                facts(mut s, e)
+                ask(mut fx, "reset-capture", "")
+                lists(mut s, mut fx)
+                s.storage_note = if error.is_empty() { "Profil und Schreibproben gelöscht." } else { error }
+            },
+            "mode-guide" => { s.mode = "guide"; sync(mut s, mut fx) },
+            "mode-glyph" => { s.mode = "glyph"; sync(mut s, mut fx) },
+            "mode-word" => { s.mode = "word"; sync(mut s, mut fx) },
+            "pick-glyph" => { s.glyph = e.text("value"); sync(mut s, mut fx) },
+            "word-input" => ask(mut fx, "read-word", "word"),
+            "word" => { s.word = e.text("word"); s.word_count = (e.num("wordCount") ?? 0.0).to_u64(); sync(mut s, mut fx) },
+            "clear" => { ask(mut fx, "reset-capture", ""); s.training_note = "Schreibfläche geleert." },
+            "save" => save(mut s, mut fx),
+            "saved" => {
+                if !error.is_empty() { s.training_note = error; return }
+                let t = target(s)
+                facts(mut s, e)
+                if s.mode == "guide" { s.guide = next_step(s, t) }
+                invalidate(mut s, mut fx)
+                sync(mut s, mut fx)
+                s.training_note = "Probe für „$t“ gespeichert (${federapp.jsnum.show(e.num("variants") ?? 0.0)} Variante(n))."
+            },
+            "try" => ask(mut fx, "ask-try", "try-yes"),
+            "try-yes" => if e.flag("yes") {
+                invalidate(mut s, mut fx)
+                fill(mut fx, "[data-insert-text]", s.lesson)
+                show_tab(mut s, "insert")
+                tell(mut fx, "focus", "[data-insert-text]")
+            },
+            "stale" => invalidate(mut s, mut fx),
+            "size" => { s.size = e.text("value"); invalidate(mut s, mut fx) },
+            "gap" => { s.gap = "${e.text("value")}×"; invalidate(mut s, mut fx) },
+            "preview" => ask(mut fx, "preview", "previewed"),
+            "previewed" => {
+                s.previewed = error.is_empty() && (e.num("strokes") ?? 0.0) > 0.0
+                if error.is_empty() {
+                    s.insert_note = "${federapp.jsnum.show(e.num("strokes") ?? 0.0)} editierbare Striche · ${federapp.jsnum.show(e.num("points") ?? 0.0)} Punkte · ${federapp.jsnum.show(federapp.inkbuf.round((e.num("bytes") ?? 0.0) / 1024.0))} KB Profil"
+                    ask(mut fx, "reveal-preview", "")
+                } else { s.insert_note = error; ask(mut fx, "clear-preview", "") }
+            },
+            "commit" => if s.previewed { ask(mut fx, "commit", "committed") } else { s.insert_note = "Erstelle zuerst eine Vorschau." },
+            "committed" => if error.is_empty() {
+                s.previewed = false
+                s.insert_note = "${federapp.jsnum.show(e.num("strokes") ?? 0.0)} Striche eingefügt. Mit Undo kannst du den gesamten Einsatz zurücknehmen."
+            } else { s.insert_note = error },
+            "chat" => ask(mut fx, "chat", "chat-answer"),
+            "chat-answer" => {
+                if e.text("text").is_empty() { s.insert_note = "Im aktuellen KI-Chat gibt es noch keine Antwort."; return }
+                invalidate(mut s, mut fx)
+                fill(mut fx, "[data-insert-text]", e.text("text"))
+                s.insert_note = "Letzte KI-Antwort übernommen. Prüfe den Text und erstelle die Vorschau."
+                tell(mut fx, "focus", "[data-insert-text]")
+            },
+            "paste" => ask(mut fx, "paste", "pasted"),
+            "pasted" => {
+                if !error.is_empty() { s.insert_note = error; return }
+                fill(mut fx, "[data-insert-text]", e.text("text"))
+                invalidate(mut s, mut fx)
+                s.insert_note = "Zwischenablage übernommen. Erstelle eine Vorschau."
+            },
+            m => {
+                let at = m.find(":") ?? return
+                let name = m[at + 1..m.len()].clone()
+                match m[0..at] {
+                    "step" => { s.guide = name; sync(mut s, mut fx) },
+                    "glyph" => { s.mode = "glyph"; s.glyph = name; sync(mut s, mut fx) },
+                    "learn" => { s.mode = "glyph"; s.glyph = name; sync(mut s, mut fx); ask(mut fx, "reveal-pad", "") },
+                    "suggest" => { fill(mut fx, "[data-word-input]", name); ask(mut fx, "read-word", "word") },
+                    _ => {},
+                }
+            },
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        federapp.dom.Elem { tag: "dialog", kids: [federapp.dom.el("form", [("method", "dialog"), ("class", "smart-ink-shell")], [
+            federapp.dom.el("header", [("class", "smart-ink-head")], [
+                federapp.dom.el("div", [], [federapp.dom.say("span", "smart-ink-eyebrow", "LOKAL AUF DIESEM GERÄT"), federapp.dom.say("h2", "", "Smart Ink").attr("id", "smartInkTitle")]),
+                btn("data-close", "✕", "close").attr("class", "mini-button").attr("aria-label", "Smart Ink schließen"),
+            ]),
+            federapp.dom.el("nav", [("class", "smart-ink-tabs"), ("aria-label", "Smart Ink Bereiche")], [tab(s, "profiles", "Profile & Training"), tab(s, "insert", "In meiner Handschrift")]),
+            training(s), insert(s),
+        ])] }
+    }
+}
+
+priv fn save(mut s: State, mut fx: Vec<federapp.ui.Fx>) {
+    if s.profiles.is_empty() { return }
+    let t = target(s)
+    if t.is_empty() { s.training_note = "Gib zuerst die Wortprobe ein."; return }
+    if s.mode == "word" && bad_word(t) { s.training_note = "Eine Wortprobe darf höchstens 40 Zeichen und keine Leerzeichen enthalten."; return }
+    fx.push(federapp.ui.fx("save-sample", federapp.ui.obj([("target", federapp.ui.str_of(t)), ("glyph", .Bool(s.mode == "glyph" || (s.mode == "guide" && single(t))))]), "saved"))
+}
+
+priv fn btn(mark: str, s: str, msg: str) -> federapp.dom.Node { federapp.dom.button("", s, msg).attr(mark, "") }
+priv fn field(tag: str, mark: str, move attrs: Vec<(str, str)>) -> federapp.dom.Node { federapp.dom.el(tag, attrs, []).attr(mark, "") }
+priv fn yes(b: bool) -> str { if b { "true" } else { "false" } }
+priv fn tab(s: State, name: str, label: str) -> federapp.dom.Node { federapp.dom.button("", label, "tab-$name").attr("data-tab", name).attr("aria-current", yes(s.tab == name)) }
+priv fn status(mark: str, note: str) -> federapp.dom.Node {
+    federapp.dom.el("div", [("class", "smart-ink-status"), (mark.clone(), ""), ("role", "status"), ("aria-live", "polite")], [federapp.dom.text(note)])
+}
+priv fn picker(s: State, mark: str, label: str) -> federapp.dom.Node {
+    let options: Vec<federapp.dom.Node> = []
+    if s.profiles.is_empty() { options.push(federapp.dom.say("option", "", "Noch kein Profil").attr("value", "")) }
+    for p in s.profiles { options.push(federapp.dom.say("option", "", p.1).attr("value", p.0).key(p.0)) }
+    federapp.dom.el("select", [(mark.clone(), ""), ("aria-label", label.clone()), ("value", s.selected.clone())], options).on("change", "pick-profile")
+}
+
+priv fn training(s: State) -> federapp.dom.Node {
+    let none = s.profiles.is_empty()
+    let doomed = match s.doomed { .Some(n) => "„$n“ und alle lokalen Proben löschen?", .None => "" }
+    federapp.dom.el("section", [("data-panel", "profiles"), ("class", "smart-ink-panel")], [
+        federapp.dom.say("p", "smart-ink-privacy", "Deine Schreibproben werden nur in diesem Browser gespeichert. Eingefügte Striche gehören zur Notiz und werden mit ihr geteilt oder synchronisiert. Lege nur ein Profil für deine eigene Handschrift an."),
+        federapp.dom.el("div", [("class", "smart-ink-profile-row")], [
+            federapp.dom.el("label", [], [federapp.dom.text("Aktives Profil"), picker(s, "data-profile-select", "Aktives Handschriftprofil")]),
+            btn("data-delete-profile", "Profil löschen", "delete").attr("class", "mini-button").flag("disabled", none),
+        ]).flag("hidden", none),
+        federapp.dom.el("div", [("data-confirm-delete", "")], [
+            federapp.dom.say("p", "", doomed), btn("data-cancel-delete", "Abbrechen", "keep"), federapp.dom.text(" "), btn("data-remove", "Endgültig löschen", "remove"),
+        ]).flag("hidden", s.doomed.is_none()),
+        federapp.dom.el("div", [("class", "smart-ink-profile-row")], [
+            federapp.dom.el("label", [], [federapp.dom.text("Profil umbenennen"), field("input", "data-rename", [("maxlength", "60"), ("placeholder", "Neuer Profilname")])]),
+            btn("data-rename-profile", "Umbenennen", "rename").attr("class", "mini-button"),
+        ]).flag("hidden", none),
+        status("data-storage-error", s.storage_note),
+        federapp.dom.el("div", [("class", "smart-ink-create")], [
+            federapp.dom.el("label", [], [federapp.dom.text("Profilname"), field("input", "data-profile-name", [("maxlength", "60"), ("placeholder", "z. B. Meine Handschrift")])]),
+            federapp.dom.el("label", [("class", "smart-ink-consent")], [field("input", "data-consent", [("type", "checkbox")]), federapp.dom.text(" Ich bestätige, dass ich meine eigene Handschrift aufnehme.")]),
+            btn("data-create-profile", "Eigenes Profil anlegen", "create"),
+        ]),
+        practice(s).flag("hidden", none),
+    ]).flag("hidden", s.tab != "profiles")
+}
+
+priv fn group(s: State, label: str, kind: u64) -> federapp.dom.Node {
+    let options: Vec<federapp.dom.Node> = []
+    for c in s.chars { if kind_of(c.name) == kind { options.push(federapp.dom.say("option", "", c.name).attr("value", c.name)) } }
+    federapp.dom.el("optgroup", [("label", label.clone())], options)
+}
+/// 0 klein, 1 gross, 2 Ziffer, 3 sonst.
+priv fn kind_of(c: str) -> u64 {
+    let b = c.byte(0)
+    if c.len() == 1 { return if b >= 'a' && b <= 'z' { 0 } else if b >= 'A' && b <= 'Z' { 1 } else if b >= '0' && b <= '9' { 2 } else { 3 } }
+    match c { "ä" | "ö" | "ü" | "ß" => 0, "Ä" | "Ö" | "Ü" => 1, _ => 3 }
+}
+
+priv fn practice(s: State) -> federapp.dom.Node {
+    let learned: Vec<federapp.dom.Node> = []
+    let missing: Vec<federapp.dom.Node> = []
+    let variants: u64 = 0
+    for c in s.chars {
+        variants += c.n
+        if c.n > 0 { learned.push(federapp.dom.button("", c.name, "glyph:${c.name}").attr("title", "${c.name}: ${c.n} Variante(n) · anklicken zum Nachtrainieren").key(c.name)) }
+        else { missing.push(federapp.dom.button("", c.name, "learn:${c.name}").attr("title", "${c.name} lernen").key(c.name)) }
+    }
+    let known = learned.len()
+    let percent = if s.chars.is_empty() { 0.0f64 } else { federapp.inkbuf.round(known.to_f64() / s.chars.len().to_f64() * 100.0) }
+    let steps: Vec<federapp.dom.Node> = []
+    let open: u64 = 0
+    for p in s.steps {
+        if p.n == 0 { open += 1 }
+        steps.push(federapp.dom.button("", p.name, "step:${p.name}").attr("data-count", "${p.n}").attr("aria-current", yes(p.name == s.guide)))
+    }
+    let suggestions: Vec<federapp.dom.Node> = []
+    for w in ["und", "ich", "der", "die", "das", "ist", "für", "mit"] { suggestions.push(federapp.dom.button("", w, "suggest:$w")) }
+    let modes: Vec<federapp.dom.Node> = []
+    for m in [("guide", "Übungssatz"), ("glyph", "Zeichen"), ("word", "Wort")] { modes.push(federapp.dom.button("", m.1, "mode-${m.0}").attr("data-mode", m.0).attr("aria-pressed", yes(s.mode == m.0))) }
+    let t = target(s)
+    let next = trained(s, t) + 1
+    let label: Vec<federapp.dom.Node> = if t.is_empty() { [federapp.dom.text("Gib ein Wort ein.")] } else {
+        [federapp.dom.text("Schreibe "), federapp.dom.say("strong", "", t), federapp.dom.text(" · Variante ${if next > MAX_SAMPLES { MAX_SAMPLES } else { next }} von bis zu $MAX_SAMPLES")]
+    }
+    federapp.dom.el("div", [("data-training", "")], [
+        federapp.dom.say("div", "smart-ink-coverage", "$known von ${s.chars.len()} Einzelzeichen · ${federapp.jsnum.show(percent)} % abgedeckt · $variants Zeichenvarianten · ${s.words} Wortproben").attr("role", "status").attr("aria-live", "polite"),
+        federapp.dom.el("div", [("class", "smart-ink-mode")], modes),
+        federapp.dom.el("div", [("data-guide", "")], [
+            federapp.dom.say("strong", "", "${s.lesson} · ${s.steps.len() - open}/${s.steps.len()}").attr("data-lesson", ""),
+            federapp.dom.say("p", "smart-ink-hint", "Schreibe jeweils den markierten Teil auf die Grundlinie. Verbundene Wörter bleiben als Ganzes erhalten. Für andere Texte übst du einzelne Zeichen."),
+            federapp.dom.el("div", [("data-steps", "")], steps),
+            btn("data-try", "Satz ausprobieren", "try").flag("hidden", open > 0),
+        ]).flag("hidden", s.mode != "guide"),
+        federapp.dom.el("label", [("data-glyph-label", "")], [
+            federapp.dom.text("Zu üben "),
+            federapp.dom.el("select", [("data-glyph-select", ""), ("aria-label", "Zeichen zum Üben"), ("value", s.glyph.clone())], [
+                group(s, "Kleinbuchstaben", 0), group(s, "Großbuchstaben", 1), group(s, "Ziffern", 2), group(s, "Zeichen", 3),
+            ]).on("change", "pick-glyph"),
+        ]).flag("hidden", s.mode != "glyph"),
+        federapp.dom.el("label", [("data-word-label", "")], [federapp.dom.text("Wortprobe "), field("input", "data-word-input", [("maxlength", "40"), ("placeholder", "z. B. und")]).on("input", "word-input")]).flag("hidden", s.mode != "word"),
+        federapp.dom.el("div", [("class", "smart-ink-sample-label"), ("data-sample-label", "")], label),
+        federapp.dom.el("canvas", [("class", "smart-ink-pad"), ("data-training-canvas", ""), ("width", if single(t) { "300" } else { "600" }), ("height", "180"), ("aria-label", "Schreibprobe aufnehmen")], []),
+        federapp.dom.el("div", [("class", "smart-ink-training-actions")], [
+            btn("data-clear-sample", "Leeren", "clear").attr("class", "mini-button"),
+            federapp.dom.el("label", [("class", "smart-ink-replace")], [field("input", "data-replace-sample", [("type", "checkbox")]), federapp.dom.text(" Letzte Variante ersetzen")]),
+            btn("data-save-sample", "Probe speichern", "save"),
+        ]),
+        federapp.dom.el("div", [("class", "smart-ink-word-suggestions"), ("data-word-suggestions", ""), ("aria-label", "Häufige Wortproben")], suggestions).flag("hidden", s.mode != "word"),
+        status("data-training-status", s.training_note),
+        federapp.dom.el("div", [("class", "smart-ink-char-grid"), ("data-char-grid", ""), ("aria-label", "Gelehrte Zeichen")], learned),
+        federapp.dom.el("details", [("class", "smart-ink-missing")], [federapp.dom.say("summary", "", "Alle Zeichen und fehlende Zeichen"), federapp.dom.el("div", [("data-missing-grid", "")], missing)]),
+    ])
+}
+
+priv fn insert(s: State) -> federapp.dom.Node {
+    let none = s.profiles.is_empty()
+    federapp.dom.el("section", [("data-panel", "insert"), ("class", "smart-ink-panel")], [
+        federapp.dom.el("div", [("data-insert-controls", "")], [
+            federapp.dom.el("label", [], [federapp.dom.text("Profil"), picker(s, "data-insert-profile", "Profil für Einfügen")]),
+            federapp.dom.el("label", [], [federapp.dom.text("Text"), field("textarea", "data-insert-text", [("maxlength", "5000"), ("rows", "5"), ("placeholder", "Text eingeben oder aus dem Zwischenspeicher einfügen.")]).on("input", "stale")]),
+            federapp.dom.el("div", [("class", "smart-ink-insert-actions")], [btn("data-paste", "Aus Zwischenablage einfügen", "paste").attr("class", "mini-button"), btn("data-chat", "Letzte KI-Antwort übernehmen", "chat").attr("class", "mini-button")]),
+            federapp.dom.el("div", [("class", "smart-ink-options")], [
+                federapp.dom.el("label", [], [federapp.dom.text("Größe "), field("input", "data-size", [("type", "range"), ("min", "18"), ("max", "72"), ("value", "36")]).on("input", "size"), federapp.dom.say("output", "", s.size).attr("data-size-label", "")]),
+                federapp.dom.el("label", [], [federapp.dom.text("Farbe "), field("input", "data-color", [("type", "color"), ("value", "#172033")]).on("input", "stale")]),
+                federapp.dom.el("label", [], [federapp.dom.text("Zeilenabstand "), field("input", "data-line-gap", [("type", "range"), ("min", "1.2"), ("max", "2.4"), ("step", "0.1"), ("value", "2.1")]).on("input", "gap"), federapp.dom.say("output", "", s.gap).attr("data-line-label", "")]),
+            ]),
+            federapp.dom.el("div", [("class", "smart-ink-placement")], [
+                federapp.dom.el("label", [], [federapp.dom.text("Position X "), field("input", "data-x", [("type", "number"), ("min", "0"), ("step", "1"), ("value", "60")])]),
+                federapp.dom.el("label", [], [federapp.dom.text("Grundlinie Y "), field("input", "data-y", [("type", "number"), ("min", "0"), ("step", "1"), ("value", "120")])]),
+            ]),
+            btn("data-preview", "Vorschau erstellen", "preview"),
+            federapp.dom.el("canvas", [("class", "smart-ink-preview"), ("data-preview-canvas", ""), ("width", "640"), ("height", "240"), ("aria-label", "Vorschau der Handschrift")], []),
+            status("data-insert-status", s.insert_note),
+            federapp.dom.say("div", "smart-ink-footnote", "Vorschau und Einfügen sind lokal und reproduzierbar. Eingefügte Striche lassen sich einzeln mit Stiftwerkzeugen, Radierer, Auswahl sowie Rückgängig/Wiederherstellen bearbeiten. Nach der Umwandlung gibt es keine automatische semantische Textbearbeitung."),
+            btn("data-commit", "Striche in aktuelle Seite einfügen", "commit").flag("disabled", !s.previewed),
+        ]).flag("hidden", none),
+        federapp.dom.el("div", [("data-insert-no-profile", ""), ("class", "smart-ink-no-profile")], [
+            federapp.dom.say("p", "", "Für deine Handschrift gibt es noch kein lokales Profil."), btn("data-go-training", "Einstellungen und Training öffnen", "go-training"),
+        ]).flag("hidden", !none),
+    ]).flag("hidden", s.tab != "insert")
+}

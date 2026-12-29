@@ -1,0 +1,239 @@
+/// Grenzpruefungen und Umwandlung fremder Dateien: PSD-Vorschau, SVG-Regeln, PDF-Geruest,
+/// isolierte HTML-Vorschau. Verhalten wie `js/craft-notebook-import.js`, `js/pdf-workspace.js`
+/// und `js/web-document.js`.
+namespace federapp.imports
+
+/// `psd`, `svg`, `idml` nach Dateiendung, sonst leer.
+pub fn kind(name: str) -> str {
+    let low = std.text.ascii_lower_str(name)
+    for k in ["psd", "svg", "idml"] { if low.ends_with(".$k") { return k.clone() } }
+    ""
+}
+
+priv fn u16_at(b: [u8], i: u64) -> u64 { b[i].to_u64() * 256 + b[i + 1].to_u64() }
+priv fn u32_at(b: [u8], i: u64) -> u64 { u16_at(b, i) * 65536 + u16_at(b, i + 2) }
+
+priv const MAX_PSD: u64 = 33554432
+priv const MAX_PIXELS: u64 = 12000000
+
+/// Zusammengesetztes Bild einer PSD-Datei; Ebenen werden uebersprungen.
+/// Ausgabe: Breite und Hoehe als u32 (little endian), dann RGBA. Bei Fehlern die Meldung.
+pub fn psd(b: [u8]) -> Result<std.bytes.Bytes, str> {
+    let n = b.len()
+    if n > MAX_PSD || n < 28 { return .Err("PSD ist zu groß oder abgeschnitten") }
+    if u32_at(b, 0) != 0x38425053 || u16_at(b, 4) != 1 { return .Err("Nur gültige PSD-Dateien, kein PSB") }
+    let channels = u16_at(b, 12)
+    let height = u32_at(b, 14)
+    let width = u32_at(b, 18)
+    let mode = u16_at(b, 24)
+    if width == 0 || height == 0 || width > 16384 || height > 16384 || width * height > MAX_PIXELS || channels < 1 || channels > 8 { return .Err("PSD-Abmessungen oder Kanalzahl nicht unterstützt") }
+    if u16_at(b, 22) != 8 || !(mode == 1 || mode == 3) || (mode == 3 && channels < 3) { return .Err("PSD: Vorschau unterstützt 8-Bit-Graustufen und RGB") }
+    let pixels = width * height
+    // Farbtabelle, Ressourcen, Ebenen: drei Abschnitte mit Laengenangabe.
+    let pos: u64 = 26
+    for _ in 0..3 {
+        if pos + 4 > n { return .Err("PSD-Abschnitt abgeschnitten") }
+        let len = u32_at(b, pos)
+        pos += 4
+        if len > n - pos { return .Err("PSD-Abschnitt ungültig") }
+        pos += len
+    }
+    if pos + 2 > n { return .Err("PSD-Bilddaten fehlen") }
+    let compression = u16_at(b, pos)
+    pos += 2
+    if compression > 1 { return .Err("PSD: ZIP-Kompression wird nicht unterstützt; bitte als PNG exportieren") }
+    let colors: u64 = if mode == 3 { 3 } else { 1 }
+    let planes: Vec<u8> = Vec.filled<u8>(pixels * colors, 0)
+    if compression == 0 {
+        if pixels * channels > n - pos { return .Err("PSD-Pixeldaten abgeschnitten") }
+        for i in 0..pixels * colors { planes[i] = b[pos + i] }
+    } else {
+        let rows = channels * height
+        let table = pos
+        if rows * 2 > n - pos { return .Err("PSD-RLE-Tabelle abgeschnitten") }
+        pos += rows * 2
+        for row in 0..rows {
+            let end = pos + u16_at(b, table + 2 * row)
+            if end > n { return .Err("PSD-RLE-Zeile abgeschnitten") }
+            // Deckkraft und weitere Kanaele zeigt die Vorschau nicht.
+            if row >= colors * height { pos = end; continue }
+            let base = row * width
+            let x: u64 = 0
+            while pos < end {
+                let c = b[pos].to_u64()
+                pos += 1
+                if c == 128 { continue }
+                let count = if c < 128 { c + 1 } else { 257 - c }
+                if x + count > width || (if c < 128 { pos + count > end } else { pos >= end }) { return .Err("PSD-RLE-Zeile ungültig") }
+                if c < 128 {
+                    for k in 0..count { planes[base + x + k] = b[pos + k] }
+                    pos += count
+                } else {
+                    let v = b[pos]
+                    pos += 1
+                    for k in 0..count { planes[base + x + k] = v }
+                }
+                x += count
+            }
+            if x != width { return .Err("PSD-RLE-Zeile unvollständig") }
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(8 + pixels * 4)
+    out.push_u32_le(width.to_u32())
+    out.push_u32_le(height.to_u32())
+    let green = if colors == 3 { pixels } else { 0 }
+    for i in 0..pixels {
+        let rgba = planes[i].to_u32() | (planes[green + i].to_u32() << 8) | (planes[green * 2 + i].to_u32() << 16) | 0xFF000000
+        out.push_u32_le(rgba)
+    }
+    .Ok(out)
+}
+
+/// `#name` mit unverfaenglichen Zeichen, ab `i`; liefert das Ende oder `i`.
+priv fn fragment(s: str, i: u64) -> u64 {
+    if i >= s.len() || s.byte(i) != '#' { return i }
+    let at = i + 1
+    while at < s.len() {
+        let c = s.byte(at)
+        if !(std.text.is_ascii_alnum(c) || c == '_' || c == '.' || c == ':' || c == '-') { break }
+        at += 1
+    }
+    if at == i + 1 { i } else { at }
+}
+priv fn skip_space(s: str, i: u64) -> u64 {
+    let at = i
+    while at < s.len() {
+        let w = federapp.text.space(s, at)
+        if w == 0 { break }
+        at += w
+    }
+    at
+}
+/// Stelle hinter `url\s*(` ab `i`, sonst `.None`.
+priv fn url_open(s: str, i: u64) -> Option<u64> {
+    if i + 3 > s.len() || std.text.ascii_lower(s.byte(i)) != 'u' || std.text.ascii_lower(s.byte(i + 1)) != 'r' || std.text.ascii_lower(s.byte(i + 2)) != 'l' { return .None }
+    let at = skip_space(s, i + 3)
+    if at < s.len() && s.byte(at) == '(' { .Some(at + 1) } else { .None }
+}
+priv fn has_url(s: str) -> bool {
+    for i in 0..s.len() { if url_open(s, i) is .Some(_) { return true } }
+    false
+}
+/// Genau `url(#name)`: ein Verweis innerhalb der Datei.
+priv fn local_url(s: str) -> bool {
+    if s.len() < 4 || s.byte(3) != '(' { return false }
+    let open = url_open(s, 0) ?? return false
+    let from = skip_space(s, open)
+    let to = fragment(s, from)
+    if to == from { return false }
+    let end = skip_space(s, to)
+    end + 1 == s.len() && s.byte(end) == ')'
+}
+
+priv const ALLOWED: str = " svg g defs symbol use path rect circle ellipse line polyline polygon text tspan title desc linearGradient radialGradient stop clipPath mask pattern "
+
+/// Elemente und Attribute in Dokumentfolge: `["e", name]`, bei fremdem Namensraum `["!", name]`,
+/// Attribute `["a", name, wert]`. Liefert die erste Meldung oder leer; `.None` = unlesbar.
+pub fn svg(input: str) -> Option<str> {
+    let rows = std.json.decode<Vec<Vec<str>>>(input) ?? return .None
+    for r in rows {
+        if r.len() < 2 { return .None }
+        if r[0] == "e" || r[0] == "!" {
+            if r[0] == "!" || r[1].contains(" ") || !ALLOWED.contains(" ${r[1]} ") { return .Some("SVG-Element nicht unterstützt: ${r[1]}") }
+            continue
+        }
+        if r.len() < 3 { return .None }
+        let name = std.text.ascii_lower_str(r[1])
+        let value = federapp.text.trim(r[2])
+        if name.starts_with("on") || name == "base" || name == "style" || name == "src" { return .Some("SVG enthält nicht unterstützte aktive Attribute oder CSS") }
+        if name == "href" && (value.is_empty() || fragment(value, 0) != value.len()) { return .Some("SVG enthält einen externen Verweis") }
+        if has_url(value) && !local_url(value) { return .Some("SVG enthält eine externe oder komplexe Ressource") }
+    }
+    .Some("")
+}
+
+/// PDF um JPEG-Seiten herum: `[Breite, Hoehe, Bytes]*` -> n+1 Laengen (Float64), dann die Stuecke;
+/// Bild i gehoert zwischen Stueck i und i+1. Eine ungueltige Seite traegt 0 Bytes.
+pub fn pdf(b: [u8], mut out: std.bytes.Bytes) -> str {
+    let n = federapp.inkbuf.count(b) / 3
+    if n == 0 || n > 200 { return "PDF unterstützt 1–200 Seiten" }
+    let parts: Vec<std.bytes.Bytes> = []
+    let part = std.bytes.Bytes.new()
+    let offsets: Vec<u64> = []
+    let images: u64 = 0
+    let length: u64 = 0
+    part.push_str("%PDF-1.4\n")
+    part.push_bytes([37, 226, 227, 207, 211, 10])
+    offsets.push(part.len())
+    part.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    offsets.push(part.len())
+    let kids: Vec<str> = []
+    for i in 0..n { kids.push("${3 + 3 * i} 0 R") }
+    part.push_str("2 0 obj\n<< /Type /Pages /Count $n /Kids [${std.text.join(kids, " ")}] >>\nendobj\n")
+    for i in 0..n {
+        let w = federapp.inkbuf.at(b, i * 3)
+        let h = federapp.inkbuf.at(b, i * 3 + 1)
+        let size = federapp.inkbuf.at(b, i * 3 + 2)
+        if !(w >= 1.0 && w <= 2400.0 && h >= 1.0 && h <= 2400.0 && size >= 4.0) || w.floor() != w || h.floor() != h { return "Ungültiges PDF-Seitenbild" }
+        images += size.to_u64()
+        if images > 67108864 { return "PDF-Export über 64 MB; bitte Seitenbereich reduzieren" }
+        let p = 3 + 3 * i
+        let pw = federapp.jsnum.fixed(w * 0.6, 2)
+        let ph = federapp.jsnum.fixed(h * 0.6, 2)
+        offsets.push(length + part.len())
+        part.push_str("$p 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $pw $ph] /Resources << /XObject << /Im0 ${p + 1} 0 R >> >> /Contents ${p + 2} 0 R >>\nendobj\n")
+        offsets.push(length + part.len())
+        part.push_str("${p + 1} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${w.to_u64()} /Height ${h.to_u64()} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${size.to_u64()} >>\nstream\n")
+        length += part.len() + size.to_u64()
+        parts.push(std.mem.replace(mut part, std.bytes.Bytes.new()))
+        part.push_str("\nendstream\nendobj\n")
+        offsets.push(length + part.len())
+        let ops = "q\n$pw 0 0 $ph 0 0 cm\n/Im0 Do\nQ\n"
+        part.push_str("${p + 2} 0 obj\n<< /Length ${ops.len()} >>\nstream\n${ops}endstream\nendobj\n")
+    }
+    let xref = length + part.len()
+    let count = offsets.len() + 1
+    part.push_str("xref\n0 $count\n0000000000 65535 f \n")
+    for o in offsets {
+        let digits = "$o"
+        for _ in digits.len()..10 { part.push_str("0") }
+        part.push_str("$digits 00000 n \n")
+    }
+    part.push_str("trailer\n<< /Size $count /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+    parts.push(part)
+    for x in parts { federapp.inkbuf.put(mut out, x.len().to_f64()) }
+    for x in parts { out.push_bytes(x.view_of()) }
+    ""
+}
+
+priv const POLICY: str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'"
+/// Richtlinie vor jedem fremden Markup; eine zweite im Dokument kann nur verschaerfen.
+pub fn policy_head() -> str { "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"$POLICY\"><meta name=\"referrer\" content=\"no-referrer\">" }
+
+/// Aeusseres `srcdoc`: das Dokument steckt maskiert in einem zweiten, ebenso gesperrten Rahmen.
+/// So gilt `frame-src 'none'` auch, wenn das innere Dokument weiternavigiert.
+pub fn framed(html: [u8], mut out: std.bytes.Bytes) {
+    out.push_str(policy_head())
+    out.push_str("<style>html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0}</style><iframe sandbox=\"allow-scripts\" title=\"HTML-Dokument\" referrerpolicy=\"no-referrer\" srcdoc=\"")
+    escape(std.bytes.of_str(policy_head()), mut out)
+    escape(html, mut out)
+    out.push_str("\"></iframe>")
+}
+priv fn escape(b: [u8], mut out: std.bytes.Bytes) {
+    let run: u64 = 0
+    for i in 0..b.len() {
+        let with: view str = match b[i] { '&' => "&amp;", '"' => "&quot;", '<' => "&lt;", '>' => "&gt;", _ => "" }
+        if with.is_empty() { continue }
+        out.push_bytes(b[run..i])
+        out.push_str(with)
+        run = i + 1
+    }
+    out.push_bytes(b[run..b.len()])
+}
+
+test "SVG-Verweise" {
+    assert local_url("url( #a-b )") && !local_url("url(#a) x") && !local_url("url (#a)") && !local_url("url(http://x)") && has_url("x URL \t(") && !has_url("curl")
+    assert svg("[[\"e\",\"svg\"],[\"a\",\"HREF\",\"#x\"],[\"a\",\"onclick\",\"1\"]]") == .Some("SVG enthält nicht unterstützte aktive Attribute oder CSS")
+    assert svg("[[\"e\",\"svg\"],[\"a\",\"href\",\"#x\"],[\"a\",\"fill\",\" url(#g) \"]]") == .Some("")
+    assert kind("a.PSD") == "psd" && kind("psd") == ""
+}

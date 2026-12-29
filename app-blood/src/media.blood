@@ -1,0 +1,81 @@
+/// Operationen 700-799: Sprache, Lernspiele, Dateien, Importe und eingebettete Editoren.
+namespace federapp.media
+
+pub fn run(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
+    match op {
+        700 => { federapp.voice.order(input, mut out); true },
+        701 => { federapp.inkbuf.put(mut out, federapp.voice.duration(federapp.inkbuf.at(input, 0), federapp.inkbuf.at(input, 1), federapp.inkbuf.at(input, 2))); true },
+        702 => { federapp.voice.grow(input, mut out); true },
+        703 => { federapp.voice.plan(input, mut out); true },
+        704 => { federapp.inkbuf.put(mut out, federapp.voice.upto(input, false).to_f64()); true },
+        705 => { federapp.inkbuf.put(mut out, federapp.voice.keep(federapp.inkbuf.at(input, 0), federapp.inkbuf.at(input, 1))); true },
+        706 => federapp.voice.segments(input, mut out),
+        707 => federapp.voice.transcript(std.text.from_utf8_lossy(input), mut out),
+        708 => federapp.voice.peaks(input, mut out),
+        709 => { federapp.voice.bbox(input, mut out); true },
+        710 => { federapp.inkbuf.put(mut out, federapp.voice.hit(input)); true },
+        711 => { out.push_str(federapp.voice.time(federapp.inkbuf.at(input, 0))); true },
+        712 => { out.push_str(federapp.voice.size(federapp.inkbuf.at(input, 0))); true },
+        713 => { federapp.inkbuf.put(mut out, federapp.voice.upto(input, true).to_f64()); true },
+        720 => { federapp.inkbuf.put(mut out, federapp.voice_rec.loudness(input)); true },
+        721 => { federapp.inkbuf.put(mut out, federapp.voice_rec.refined(federapp.inkbuf.at(input, 0), federapp.inkbuf.at(input, 1))); true },
+        722 => federapp.voice_rec.boxed(std.text.from_utf8_lossy(input), mut out),
+        725 => { federapp.voice_view.fit(input, mut out); true },
+        726 => { federapp.voice_view.peaks(input, mut out); true },
+        730 => { federapp.games.shuffle(input, mut out); true },
+        731 => federapp.games.distinct(std.text.from_utf8_lossy(input), mut out),
+        732 => federapp.games.cloze(std.text.from_utf8_lossy(input), mut out),
+        733 => { out.push_str(if federapp.games.accepts(std.text.from_utf8_lossy(input)) { "1" } else { "0" }); true },
+        734 => federapp.games.turn(std.text.from_utf8_lossy(input), mut out),
+        735 => { federapp.games.pair(input, mut out); true },
+        736 => { federapp.inkbuf.put(mut out, federapp.games.progress(federapp.inkbuf.at(input, 0), federapp.inkbuf.at(input, 1), federapp.inkbuf.at(input, 2), federapp.inkbuf.at(input, 3))); true },
+        740 => { federapp.inkbuf.put(mut out, federapp.float.axis(input)); true },
+        741 => { federapp.float.drag(input, mut out); true },
+        742 => { federapp.float.popover(input, mut out); true },
+        743 => { federapp.float.menu_room(input, mut out); true },
+        744 => { federapp.float.menu_place(input, mut out); true },
+        745 => { federapp.float.rescue(input, mut out); true },
+        750 => {
+            let made = std.bytes.Bytes.new()
+            let error = federapp.imports.pdf(input, mut made)
+            answer(error, made.view_of(), mut out)
+            true
+        },
+        751 => {
+            match federapp.imports.psd(input) { .Ok(b) => answer("", b.view_of(), mut out), .Err(e) => answer(e, [], mut out) }
+            true
+        },
+        752 => { out.push_str(federapp.imports.kind(std.text.from_utf8_lossy(input))); true },
+        753 => { out.push_str(federapp.imports.policy_head()); true },
+        754 => { federapp.imports.framed(input, mut out); true },
+        755 => { out.push_str(federapp.imports.svg(std.text.from_utf8_lossy(input)) ?? return false); true },
+        756 => { out.push_str(federapp.notes_search.strip(std.text.from_utf8_lossy(input))); true },
+        757 => { out.push_str(std.json.encode(federapp.notes_search.tokens(std.text.from_utf8_lossy(input)))); true },
+        758 => federapp.notes_search.search(std.text.from_utf8_lossy(input), mut out),
+        759 => {
+            // `[Text, Laenge, Suchwoerter…]`
+            let v = std.json.decode<Vec<str>>(std.text.from_utf8_lossy(input)) ?? return false
+            if v.len() < 2 { return false }
+            out.push_str(federapp.notes_search.snippet(v[0], v.slice(2, v.len()), std.num.parse_u64(v[1]) ?? 160))
+            true
+        },
+        760 => federapp.crafthost.receive(std.text.from_utf8_lossy(input), mut out),
+        761 => { out.push_str(if federapp.crafthost.standalone(std.text.from_utf8_lossy(input)) { "1" } else { "0" }); true },
+        762 => { out.push_str(federapp.crafthost.file_name(std.text.from_utf8_lossy(input))); true },
+        763 => { out.push_str(federapp.crafthost.graphics_hint()); true },
+        770 => { out.push_str(federapp.account.mime(std.text.from_utf8_lossy(input))); true },
+        771 => { out.push_str(federapp.account.data_head(std.text.from_utf8_lossy(input))); true },
+        772 => { out.push_str(std.json.encode(federapp.account.register(std.text.from_utf8_lossy(input)) ?? return false)); true },
+        773 => { federapp.inkbuf.put(mut out, federapp.account.strength(std.text.from_utf8_lossy(input)).to_f64()); true },
+        774 => { out.push_bytes(std.crypto.sha256(input)); true },
+        780 => { federapp.handlines.group(input, mut out); true },
+        _ => false,
+    }
+}
+
+/// Fehlertext oder Nutzdaten: erstes Byte 1 = Text folgt, 0 = Daten ab Byte 8 (ausgerichtet).
+priv fn answer(error: str, data: [u8], mut out: std.bytes.Bytes) {
+    out.push_u64_le(if error.is_empty() { 0 } else { 1 })
+    out.push_str(error)
+    out.push_bytes(data)
+}

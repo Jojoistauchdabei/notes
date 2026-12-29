@@ -1,0 +1,131 @@
+/// Suche der lokalen MCP-Bruecke ueber Notizbuecher, wie `js/mcp.js`.
+namespace federapp.notes_search
+
+@derive(std.Json)
+priv struct Request { books: Vec<Vec<str>>, titles: Vec<str>, query: str }
+@derive(std.Json)
+priv struct Hit { at: u64, score: u64, snippet: str }
+
+/// `toLowerCase()`; `İ` waechst dabei um eine Einheit. Schluss-Sigma ist fuer die Suche egal:
+/// Suchwoerter bestehen nur aus a-z, 0-9, ä, ö, ü, ß und #.
+priv fn lower(s: str) -> str { if s.contains("İ") { std.text.lower(s.replace("İ", "i\u{307}")) } else { std.text.lower(s) } }
+
+/// Leerraum gebuendelt, Raender weg.
+priv fn flat(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let i: u64 = 0
+    let run: u64 = 0
+    let gap = false
+    while i < s.len() {
+        let w = federapp.text.space(s, i)
+        if w == 0 {
+            if gap && !out.is_empty() { out.push(" ") }
+            gap = false
+            run = i
+            while i < s.len() && federapp.text.space(s, i) == 0 { i += federapp.text.width(s.byte(i)) }
+            out.push(s[run..i])
+        } else { gap = true; i += w }
+    }
+    out
+}
+pub fn strip(h: str) -> str {
+    let out = std.text.with_capacity(h.len())
+    let done: u64 = 0
+    while done < h.len() {
+        let i = h.find_from("<", done) ?? break
+        let end = h.find_from(">", i) ?? break
+        out.push(h[done..i])
+        out.push(" ")
+        done = end + 1
+    }
+    out.push(h[done..h.len()])
+    flat(out)
+}
+pub fn tokens(q: str) -> Vec<str> {
+    let low = lower(q)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    let chars: u64 = 0
+    while i <= low.len() {
+        let w: u64 = if i == low.len() { 0 } else { word_char(low, i) }
+        if w > 0 { i += w; chars += 1; continue }
+        if chars >= 2 { out.push(low[from..i].clone()) }
+        i += if i == low.len() { 1 } else { federapp.text.width(low.byte(i)) }
+        from = i
+        chars = 0
+    }
+    out
+}
+priv fn word_char(s: str, i: u64) -> u64 {
+    let c = s.byte(i)
+    if std.text.is_ascii_alnum(c) || c == '#' { return 1 }
+    for u in ["ä", "ö", "ü", "ß"] { if std.text.matches_at(s, i, u) { return 2 } }
+    0
+}
+priv fn units(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += if c >= 0x10000 { 2 } else { 1 } }
+    n
+}
+/// `s.slice(from, from + n)` in UTF-16-Einheiten; ein halbes Emoji wird zu U+FFFD.
+priv fn slice(s: str, from: u64, n: u64) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    for c in s.chars() {
+        let w: u64 = if c >= 0x10000 { 2 } else { 1 }
+        if at >= from + n { break }
+        if at >= from && at + w <= from + n { std.text.push_scalar(mut out, c) } else if at + w > from { out.push("\u{FFFD}") }
+        at += w
+    }
+    out
+}
+/// Ausschnitt um den fruehesten Treffer. Die Stelle zaehlt im ungebuendelten Text, wie in der Vorlage.
+pub fn snippet(text: str, words: Vec<str>, max: u64) -> str {
+    let low = lower(text)
+    let first: Option<u64> = .None
+    for w in words {
+        let i = low.find(w) ?? continue
+        if first is .Some(f) && f <= i { continue }
+        first = .Some(i)
+    }
+    let body = flat(text)
+    if units(body) <= max { return body }
+    let .Some(byte) = first else { return "${slice(body, 0, max)} …" }
+    let at = units(low[0..byte].clone())
+    let from = if at > 60 { at - 60 } else { 0 }
+    "${if from > 0 { "… " } else { "" }}${slice(body, from, max)} …"
+}
+
+pub fn search(input: str, mut out: std.bytes.Bytes) -> bool {
+    let r = std.json.decode<Request>(input) ?? return false
+    let words = tokens(r.query)
+    let hits: Vec<Hit> = []
+    for b in 0..r.books.len() {
+        if words.is_empty() || b >= r.titles.len() { break }
+        let text = book(r.titles[b], r.books[b])
+        let title = lower(r.titles[b])
+        let body = lower(text)
+        let score: u64 = 0
+        for w in words {
+            if title.contains(w) { score += 3 }
+            if body.contains(w) { score += 2 }
+        }
+        if score > 0 { hits.push(Hit { at: b, score, snippet: snippet(text, words, 160) }) }
+    }
+    out.push_str(std.json.encode(hits))
+    true
+}
+/// Titel und sichtbarer Text aller Bausteine, zeilenweise.
+pub fn book(title: str, parts: Vec<str>) -> str {
+    let all: Vec<str> = []
+    if !title.is_empty() { all.push(title.clone()) }
+    for p in parts { all.push(strip(p)) }
+    std.text.join(all, "\n")
+}
+
+test "Suchwoerter und Ausschnitt" {
+    assert tokens("Der ÄPFEL-Baum, x #tag") == ["der", "äpfel", "baum", "#tag"]
+    assert strip(" <b>a</b>\n&nbsp; c<") == "a &nbsp; c<"
+    assert slice("a😀b", 0, 2) == "a\u{FFFD}" && slice("a😀b", 1, 2) == "😀"
+}

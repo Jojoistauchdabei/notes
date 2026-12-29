@@ -64,6 +64,9 @@ pub trait Component {
 
 /// Alle Bauteile. Neue hier eintragen; der Name steht in `host/dom.js` beim Einhaengen.
 pub enum Any {
+    VoiceRec(federapp.voice_rec.State),
+    SmartInk(federapp.smart_ink.State),
+    VoiceView(federapp.voice_view.State),
     SyncStatus(federapp.sync_status.State),
     LiveDialog(federapp.live_view.Dialog),
     LiveBar(federapp.live_view.Bar),
@@ -106,6 +109,9 @@ pub enum Any {
 priv fn create(name: str) -> Option<Any> {
     match name {
         "sync-status" => .Some(.SyncStatus(federapp.sync_status.State {})),
+        "voice-view" => .Some(.VoiceView(federapp.voice_view.State {})),
+        "smart-ink" => .Some(.SmartInk(federapp.smart_ink.State {})),
+        "voice-rec" => .Some(.VoiceRec(federapp.voice_rec.State {})),
         "live-dialog" => .Some(.LiveDialog(federapp.live_view.Dialog {})),
         "live-bar" => .Some(.LiveBar(federapp.live_view.Bar {})),
         "live-cursors" => .Some(.LiveCursors(federapp.live_view.Cursors {})),
@@ -148,6 +154,9 @@ priv fn create(name: str) -> Option<Any> {
 priv fn Any.update(move a: Any, e: Event, mut fx: Vec<Fx>) -> Any {
     match move a {
         .SyncStatus(s) => { Component.update(mut s, e, mut fx); .SyncStatus(s) },
+        .VoiceRec(s) => { Component.update(mut s, e, mut fx); .VoiceRec(s) },
+        .SmartInk(s) => { Component.update(mut s, e, mut fx); .SmartInk(s) },
+        .VoiceView(s) => { Component.update(mut s, e, mut fx); .VoiceView(s) },
         .LiveDialog(s) => { Component.update(mut s, e, mut fx); .LiveDialog(s) },
         .LiveBar(s) => { Component.update(mut s, e, mut fx); .LiveBar(s) },
         .LiveCursors(s) => { Component.update(mut s, e, mut fx); .LiveCursors(s) },
@@ -189,6 +198,9 @@ priv fn Any.update(move a: Any, e: Event, mut fx: Vec<Fx>) -> Any {
 priv fn Any.view(a: Any) -> federapp.dom.Elem {
     match a {
         .SyncStatus(s) => Component.view(s),
+        .VoiceRec(s) => Component.view(s),
+        .SmartInk(s) => Component.view(s),
+        .VoiceView(s) => Component.view(s),
         .LiveDialog(s) => Component.view(s),
         .LiveBar(s) => Component.view(s),
         .LiveCursors(s) => Component.view(s),

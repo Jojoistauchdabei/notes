@@ -1,0 +1,172 @@
+/// Lernspiele ueber Karteikarten: Mischen, Luecken, Wertung wie `js/flash-games.js`.
+/// Spielzustand und Kacheln bleiben Objekte der Huelle, weil die Oberflaeche sie per
+/// Identitaet vergleicht; hier steht, was eine Antwort an ihnen aendert.
+namespace federapp.games
+
+/// Zufallszahlen fuer die Plaetze n-1..1 -> Reihenfolge der n Eintraege (Fisher-Yates).
+pub fn shuffle(b: [u8], mut out: std.bytes.Bytes) {
+    let n = federapp.inkbuf.count(b) + 1
+    let order: Vec<u64> = []
+    for i in 0..n { order.push(i) }
+    let i = n - 1
+    while i > 0 {
+        let j = federapp.inkbuf.at(b, n - 1 - i) * (i + 1).to_f64()
+        let to = if j >= 0.0 { j.floor().to_u64() } else { 0 }
+        order.swap(i, if to > i { i } else { to })
+        i -= 1
+    }
+    for x in order { federapp.inkbuf.put(mut out, x.to_f64()) }
+}
+
+/// `[Antwort, andere Antworten…]`, alle kleingeschrieben -> Stellen der brauchbaren falschen
+/// Antworten: nicht leer, nicht die richtige, jede nur einmal.
+pub fn distinct(input: str, mut out: std.bytes.Bytes) -> bool {
+    let all = std.json.decode<Vec<str>>(input) ?? return false
+    let seen = std.Set.new<str>()
+    if all.len() == 0 { return false }
+    let _ = seen.insert(all[0].clone())
+    for i in 1..all.len() {
+        if !all[i].is_empty() && seen.insert(all[i].clone()) { federapp.inkbuf.put(mut out, (i - 1).to_f64()) }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Gap { back: str, holes: Vec<u64>, roll: f64 }
+@derive(std.Json)
+priv struct Cloze { text: str, answers: Vec<str> }
+
+/// Hoechstens so viele Luecken je Karte.
+priv const HOLES: u64 = 2
+
+/// Laenge in UTF-16-Einheiten, nur Buchstaben A-Z, U+00C0..U+024F und Ziffern.
+priv fn weight(w: str) -> u64 {
+    let n: u64 = 0
+    for c in w.chars() { if (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) || (c >= 0xC0 && c <= 0x24F) { n += 1 } }
+    n
+}
+priv fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let w = federapp.text.space(s, i)
+        if w == 0 { i += federapp.text.width(s.byte(i)); continue }
+        if i > from { out.push(s[from..i].clone()) }
+        i += w
+        from = i
+    }
+    if s.len() > from { out.push(s[from..s.len()].clone()) }
+    out
+}
+
+/// Versteckt die genannten Woerter der Rueckseite, sonst ein zufaelliges langes.
+/// Antwort `null`, wenn es kein Wort gibt.
+pub fn cloze(input: str, mut out: std.bytes.Bytes) -> bool {
+    let g = std.json.decode<Gap>(input) ?? return false
+    let all = words(g.back)
+    let holes: Vec<u64> = []
+    if g.holes.is_empty() && all.len() > 0 {
+        // Laengere Woerter bevorzugt: auffaelliger als "der" oder "und".
+        let long: Vec<u64> = []
+        for i in 0..all.len() { if weight(all[i]) >= 4 { long.push(i) } }
+        let count = if long.is_empty() { all.len() } else { long.len() }
+        let at = if g.roll > 0.0 { (g.roll * count.to_f64()).floor().to_u64() } else { 0 }
+        if at >= count { at = count - 1 }
+        holes.push(if long.is_empty() { at } else { long[at] })
+    }
+    for h in g.holes { if h < all.len() && holes.len() < HOLES { holes.push(h) } }
+    if holes.is_empty() { out.push_str("null"); return true }
+    let shown: Vec<str> = []
+    for i in 0..all.len() { shown.push(if holes.contains(i) { "____" } else { all[i].clone() }) }
+    let answers: Vec<str> = []
+    for h in holes { answers.push(all[h].clone()) }
+    out.push_str(std.json.encode(Cloze { text: std.text.join(shown, " "), answers }))
+    true
+}
+
+/// Die ersten drei UTF-16-Einheiten; `.None`, wenn es weniger sind.
+priv fn stem(s: str) -> Option<(u32, u32, u32)> {
+    let u: Vec<u32> = []
+    for ch in s.chars() {
+        let c: u32 = ch
+        if c >= 0x10000 {
+            u.push(0xD800 + ((c - 0x10000) >> 10))
+            u.push(0xDC00 + ((c - 0x10000) & 0x3FF))
+        } else { u.push(c) }
+        if u.len() >= 3 { return .Some((u[0], u[1], u[2])) }
+    }
+    .None
+}
+/// `[Eingabe, erwartet…]`, schon normalisiert: gleich oder gleicher Wortstamm (3 Zeichen),
+/// damit Beugungen gelten.
+pub fn accepts(input: str) -> bool {
+    let all = std.json.decode<Vec<str>>(input) ?? return false
+    if all.len() == 0 { return false }
+    let mine = stem(all[0])
+    for i in 1..all.len() {
+        if all[i].is_empty() { continue }
+        if all[i] == all[0] { return true }
+        if mine is .Some(a) && stem(all[i]) is .Some(b) && a.0 == b.0 && a.1 == b.1 && a.2 == b.2 { return true }
+    }
+    false
+}
+
+priv fn grade(correct: bool, fast: bool, slow: bool) -> str {
+    if !correct { "again" } else if fast { "easy" } else if slow { "hard" } else { "good" }
+}
+
+/// Eine Antwort auf eine Einzelaufgabe. Zaehler kommen als f64, weil sie aus JavaScript stammen.
+@derive(std.Json)
+priv struct Turn {
+    speed: bool, right: bool, fast: bool, slow: bool, elapsed: f64, limit: f64,
+    answered: f64, correct: f64, index: f64, total: f64, score: f64, streak: f64, best: f64, finished: bool,
+}
+@derive(std.Json)
+priv struct Turned { grade: str, answered: f64, correct: f64, index: f64, score: f64, streak: f64, best: f64, finished: bool }
+
+pub fn turn(input: str, mut out: std.bytes.Bytes) -> bool {
+    let t = std.json.decode<Turn>(input) ?? return false
+    if t.speed {
+        t.fast = t.right && t.elapsed <= 3000.0
+        t.slow = t.right && t.elapsed > t.limit * 0.7
+        if t.right {
+            // Die Serie waechst vor der Punktzahl, sonst zahlte sie sich nie aus.
+            let late = (9.0f64).minimum((t.elapsed / 1000.0).floor())
+            t.streak += 1.0
+            if t.streak > t.best { t.best = t.streak }
+            t.score += (1.0f64).maximum(10.0 - late) + (0.0f64).maximum(t.streak - 1.0)
+        } else { t.streak = 0.0 }
+    }
+    let index = t.index + 1.0
+    out.push_str(std.json.encode(Turned {
+        grade: grade(t.right, t.fast, t.slow), answered: t.answered + 1.0, correct: if t.right { t.correct + 1.0 } else { t.correct },
+        index, score: t.score, streak: t.streak, best: t.best, finished: t.finished || index >= t.total,
+    }))
+    true
+}
+
+/// Zwei Kacheln: `[gewaehlt?, dieselbe?, gleiche Seite?, gleiches Paar?, gefundene, alle Paare]`
+/// -> `[Ausgang, fertig]`. 0 erste, 1 dieselbe Kachel, 2 Auswahl wandert, 3 Paar, 4 Fehlgriff.
+pub fn pair(b: [u8], mut out: std.bytes.Bytes) {
+    let yes: [bool; 4] = [federapp.inkbuf.at(b, 0) == 1.0, federapp.inkbuf.at(b, 1) == 1.0, federapp.inkbuf.at(b, 2) == 1.0, federapp.inkbuf.at(b, 3) == 1.0]
+    let stage = if !yes[0] { 0.0f64 } else if yes[1] { 1.0 } else if yes[2] { 2.0 } else if yes[3] { 3.0 } else { 4.0 }
+    federapp.inkbuf.put(mut out, stage)
+    federapp.inkbuf.put(mut out, if stage == 3.0 && federapp.inkbuf.at(b, 4) + 1.0 >= federapp.inkbuf.at(b, 5) { 1.0 } else { 0.0 })
+}
+
+/// `[erledigt, gesamt, verbrauchte ms, Zeitlimit]` -> 0..1; Zeitlimit 0 = ohne Uhr.
+pub fn progress(done: f64, total: f64, used: f64, limit: f64) -> f64 {
+    if total == 0.0 { return 0.0 }
+    let p = (0.0f64).maximum(done / total)
+    if limit > 0.0 { p = p.maximum((0.0f64).maximum(used) / limit) }
+    (1.0f64).minimum(p)
+}
+
+test "Wertung und Luecken" {
+    assert accepts("[\"gabels\",\"gabel\"]") && !accepts("[\"baum\",\"gabel\"]") && !accepts("[\"x\",\"gabel\"]") && accepts("[\"x\",\"\",\"x\"]")
+    let out = std.bytes.Bytes.new()
+    assert cloze(r#"{"back":"der Hund","holes":[],"roll":0.9}"#, mut out)
+    assert (out.to_str() ?? "") == r#"{"text":"der ____","answers":["Hund"]}"#
+    assert progress(1.0, 4.0, 30000.0, 60000.0) == 0.5 && progress(0.0, 0.0, 1.0, 1.0) == 0.0
+}

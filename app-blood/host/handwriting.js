@@ -1,0 +1,255 @@
+/* Huelle um Blood (src/handlines.blood). Verhalten wie js/handwriting.js.
+ * Zeilen und Abschnitte bildet Blood; Dialog, Worker und Rasterung bleiben hier. */
+(() => {
+  const panel = document.createElement('dialog');
+  panel.id = 'handwriting';
+  panel.setAttribute('aria-label','Handschrift prüfen');
+  panel.innerHTML = `
+    <header><strong>Handschrift prüfen</strong><button aria-label="Schließen" data-close>×</button></header>
+    <p>Die Erkennung läuft auf diesem Gerät. Beim ersten Mal wird ein Sprachmodell geladen. Die Originalschrift bleibt erhalten.</p>
+    <div><button data-read>Diese Seite erkennen</button><button data-all>Buch für Suche erfassen</button></div>
+    <p role="status"></p>
+    <label>Erkannter Text<textarea rows="5" spellcheck="false" placeholder="Hier kannst du Lesefehler berichtigen."></textarea></label>
+    <div><select aria-label="Wörterbuch"><option value="de">Deutsch</option><option value="en">Englisch</option></select>
+    <button data-check>Rechtschreibung prüfen</button></div>
+    <section aria-live="polite"></section>
+    <footer><button data-save>Für die Suche speichern</button></footer>`;
+  document.body.append(panel);
+  const el = selector => panel.querySelector(selector);
+  const input = el('textarea'), status = el('[role=status]'), findings = el('section');
+  let worker, workerSeq = 0, pending = new Map(), modelLoaded = false;
+  let run = 0, book, page, source;
+
+  function busy(value) {
+    for (const control of panel.querySelectorAll('button:not([data-close]),textarea,select')) control.disabled = value;
+  }
+  function failPending(error) {
+    for (const job of pending.values()) {
+      clearTimeout(job.timer);
+      job.reject(error);
+    }
+    pending.clear();
+  }
+  function cancelWorker(message = 'Erkennung abgebrochen.') {
+    const dead = worker;
+    worker = null;
+    modelLoaded = false;
+    failPending(new Error(message));
+    try { dead?.terminate(); } catch { /* ignore */ }
+  }
+  function stop() {
+    run++;
+    cancelWorker();
+    busy(false);
+  }
+  panel.onclose = stop;
+  el('[data-close]').onclick = () => panel.close();
+
+  window.openHandwriting = () => {
+    book = openBook();
+    page = currentPage();
+    if (!book || !page || liveReadonly() || book._guestSession) return alert('Nur in eigenen Notizbüchern verfügbar.');
+    source = signature(page);
+    input.value = window.inkTranscript(page);
+    findings.replaceChildren();
+    const lang = window.GrimoireInkIndex?.getBookLang?.(book) || book.lang;
+    el('select').value = lang === 'en' ? 'en' : 'de';
+    status.textContent = 'Seite ' + (book.pages.indexOf(page)+1) + ' von ' + book.pages.length
+      + (input.value ? ' · Suchtext geladen' : '');
+    panel.showModal();
+  };
+
+  // Keep the search record small and invalidate it when the ink changes.
+  const H = window.FederwerkHandwritingCore;
+  const signature = H.signature;
+  function save(p,key,text) {
+    if (!p || !state.books.includes(book) || !book.pages.includes(p) || signature(p)!==key || liveReadonly())
+      throw new Error('Das Dokument wurde geändert. Bitte erneut öffnen.');
+    const clean = String(text || '').trim();
+    if (clean) p.handwriting = {source:key,text:clean};
+    else delete p.handwriting;
+    book.updatedAt = Date.now();
+    window.GrimoireSearch?.dropCorpusCache?.(book);
+    persistSoon();
+  }
+
+  // Das Modell liest eine Zeile auf einmal; die Aufteilung rechnet Blood.
+  function lines(p) {
+    const strokes = (p.strokes || []).filter((s) => s.points?.length && s.tool !== 'marker' && !s.closed && !s.fill);
+    const input = new Float64Array(strokes.reduce((n, s) => n + 1 + s.points.length * 2, 0));
+    let at = 0;
+    for (const s of strokes) { input[at++] = s.points.length; for (const pt of s.points) { input[at++] = pt.x; input[at++] = pt.y; } }
+    const out = new Float64Array(globalThis.FederBlood.callBytes(780, new Uint8Array(input.buffer)).buffer), chunks = [];
+    for (let i = 0; i < out.length;) {
+      const [first, l, r, t, b, n] = out.subarray(i, i + 6);
+      chunks.push({ l, r, t, b, items: Array.from(out.subarray(i + 6, i + 6 + n), (k) => strokes[k]), separator: first ? '\n' : ' ' });
+      i += 6 + n;
+    }
+    return chunks;
+  }
+
+  function ensureWorker() {
+    if (worker) return worker;
+    const next = new Worker('js/vendor/handwriting-worker.js', { type: 'module' });
+    next.onmessage = ({ data }) => {
+      if (!data || !data.id) return;
+      const job = pending.get(data.id);
+      if (!job) return;
+      if (data.type === 'progress') { job.onProgress?.(data); return; }
+      clearTimeout(job.timer);
+      pending.delete(data.id);
+      if (data.error) job.reject(new Error(data.error));
+      else job.resolve(typeof data.text === 'string' ? data.text : '');
+    };
+    const failed = () => {
+      if (worker === next) cancelWorker('Erkennungsmodell nicht verfügbar. Verbindung prüfen.');
+    };
+    next.onerror = failed;
+    next.onmessageerror = failed;
+    worker = next;
+    return next;
+  }
+
+  function recognize(line, onProgress) {
+    const canvas = document.createElement('canvas');
+    const pad = Math.max(6,(line.b-line.t)*.18);
+    const w = Math.max(1,line.r-line.l+2*pad), h = Math.max(1,line.b-line.t+2*pad);
+    const scale = Math.min(4,1600/w,320/h);
+    canvas.width = Math.max(1,Math.ceil(w*scale));
+    canvas.height = Math.max(1,Math.ceil(h*scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return Promise.reject(new Error('Canvas nicht verfügbar.'));
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.scale(scale,scale);
+    ctx.translate(pad-line.l,pad-line.t);
+    for (const stroke of line.items) drawStroke(ctx,{...stroke,size:Math.max(2,stroke.size||2),color:'#111',alpha:1});
+    const pixels = ctx.getImageData(0,0,canvas.width,canvas.height).data;
+    let target;
+    try { target = ensureWorker(); }
+    catch { return Promise.reject(new Error('Erkennungsmodell nicht verfügbar. Verbindung prüfen.')); }
+    return new Promise((resolve,reject) => {
+      const id = ++workerSeq;
+      const timer = setTimeout(() => {
+        if (!pending.has(id)) return;
+        pending.delete(id);
+        reject(new Error('Zeitüberschreitung beim Laden oder Erkennen. Bitte erneut versuchen.'));
+        if (!pending.size) cancelWorker();
+      }, 120000);
+      pending.set(id,{resolve,reject,onProgress,timer});
+      try { target.postMessage({id,pixels,width:canvas.width,height:canvas.height},[pixels.buffer]); }
+      catch (error) { clearTimeout(timer); pending.delete(id); reject(new Error('Erkennung konnte nicht gestartet werden.')); }
+    });
+  }
+
+  async function read(all) {
+    if (input.value.trim() !== window.inkTranscript(page)) {
+      status.textContent='Bitte zuerst deine Änderungen speichern.';
+      return;
+    }
+    if (!all && input.value) {
+      const before = run;
+      const ok = await FederwerkDialog.confirm('Gespeicherten Suchtext durch neue Erkennung ersetzen?', { okLabel: 'Ersetzen' }).catch(() => false);
+      if (!ok || before !== run) return;
+    }
+    const token = ++run;
+    busy(true);
+    findings.replaceChildren();
+    let done = 0;
+    try {
+      for (const p of (all ? book.pages : [page])) {
+        if (token !== run) return;
+        if (all && window.inkTranscript(p)) continue;
+        const key = signature(p), chunks = lines(p);
+        if (!chunks.length) continue;
+        let text = '';
+        for (const [i,line] of chunks.entries()) {
+          if (token !== run) return;
+          const position = 'Seite ' + (book.pages.indexOf(p)+1) + ' · Zeile ' + (i+1) + ' von ' + chunks.length;
+          status.textContent = position + (modelLoaded ? '' : ' · Modell wird geladen …');
+          const result = await recognize(line, (info) => {
+            if (token !== run) return;
+            if (info.status === 'progress' && info.total) {
+              const pct = Math.max(0,Math.min(100,Math.round(info.loaded/info.total*100)));
+              status.textContent = position + ' · Modell wird geladen (' + pct + ' %)';
+            } else if (info.status === 'inference') {
+              status.textContent = position + ' · erkenne …';
+            }
+          });
+          if (token !== run) return;
+          modelLoaded = true;
+          if (result) text += line.separator + result;
+        }
+        if (!text.trim()) continue;
+        save(p,key,text);
+        if (p === page) { input.value = text.trim(); source = key; }
+        done++;
+      }
+      if (token !== run) return;
+      status.textContent = done ? done + (done === 1 ? ' Seite' : ' Seiten') + ' für die Suche gespeichert.' : 'Keine neue Handschrift erkannt.';
+      if (input.value.trim()) check();
+    } catch (e) {
+      if (token === run) {
+        modelLoaded = false;
+        status.textContent = 'Erkennung unterbrochen. ' + e.message;
+      }
+    } finally {
+      if (token === run) busy(false);
+    }
+  }
+
+  function check() {
+    findings.replaceChildren();
+    if (!panel.open) return;
+    const words=[...input.value.matchAll(/\p{L}[\p{L}’'-]*/gu)];
+    if (!words.length) { findings.textContent='Zuerst Text erkennen oder eingeben.'; return; }
+    const dict = window.FWAutoCorrect?.dictionary(el('select').value);
+    if (!dict) {
+      findings.textContent = 'Wörterbuch wird geladen …';
+      window.FWAutoCorrect?.whenReady?.((ok) => {
+        if (!panel.open) return;
+        if (!ok) { findings.textContent = 'Wörterbuch nicht verfügbar.'; return; }
+        if (input.value.trim()) check();
+      });
+      return;
+    }
+    const known = word => window.FWAutoCorrect.knows(dict,word);
+    const seen = new Set();
+    for (const hit of words) {
+      const word = hit[0], key = word.toLocaleLowerCase();
+      if (word.length<2 || word.length>60 || seen.has(key) || known(word)) continue;
+      seen.add(key);
+      const row=document.createElement('div'), label=document.createElement('button');
+      label.textContent=word; label.className='suspect';
+      label.onclick=()=>{ input.focus(); input.setSelectionRange(hit.index,hit.index+word.length); };
+      row.append(label);
+      const suggestions = dict.suggest(word)
+        .filter(s => s && s !== word && !/^-|-$/.test(s))
+        .slice(0,3);
+      for (const suggestion of suggestions) {
+        const button=document.createElement('button');
+        button.textContent=suggestion;
+        button.title='Vorschlag übernehmen';
+        button.onclick=()=>{
+          input.focus();
+          input.setRangeText(suggestion,hit.index,hit.index+word.length,'end');
+          check();
+          status.textContent='Änderungen noch speichern.';
+        };
+        row.append(button);
+      }
+      findings.append(row);
+      if (seen.size===10) break;
+    }
+    if (!seen.size) findings.textContent='Keine auffälligen Wörter gefunden.';
+  }
+  input.oninput=()=>{ findings.replaceChildren(); status.textContent='Änderungen noch speichern.'; };
+  el('select').onchange=check;
+  el('[data-check]').onclick=check;
+  el('[data-read]').onclick=()=>read(false);
+  el('[data-all]').onclick=()=>read(true);
+  el('[data-save]').onclick=()=>{
+    try { save(page,source,input.value); status.textContent='Suchtext gespeichert.'; findings.replaceChildren(); }
+    catch (e) { status.textContent=e.message; }
+  };
+})();

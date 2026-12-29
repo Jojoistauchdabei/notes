@@ -1,0 +1,97 @@
+/// Platzierung der schwebenden Werkzeugleisten, wie `js/ink-editor.js`.
+/// Rechtecke kommen als `[links, oben, rechts, unten]` in CSS-Pixeln.
+namespace federapp.float
+
+@derive(Copy)
+priv struct Box { l: f64, t: f64, r: f64, b: f64 }
+
+priv fn read(b: [u8], i: u64) -> Box { Box { l: federapp.inkbuf.at(b, i), t: federapp.inkbuf.at(b, i + 1), r: federapp.inkbuf.at(b, i + 2), b: federapp.inkbuf.at(b, i + 3) } }
+priv fn put(mut out: std.bytes.Bytes, vs: [f64]) { for v in vs { federapp.inkbuf.put(mut out, v) } }
+priv fn between(lo: f64, v: f64, hi: f64) -> f64 { lo.maximum(hi.minimum(v)) }
+
+/// Leiste liegt quer, wenn der Zeiger deutlich naeher am oberen/unteren Rand ist.
+/// `[x, y, Fensterbreite, -hoehe]` -> 1 quer, 0 hochkant, -1 unveraendert.
+pub fn axis(b: [u8]) -> f64 {
+    let x = federapp.inkbuf.at(b, 0)
+    let y = federapp.inkbuf.at(b, 1)
+    let side = x.minimum(federapp.inkbuf.at(b, 2) - x)
+    let end = y.minimum(federapp.inkbuf.at(b, 3) - y)
+    if (side - end).abs() > 18.0 { if end < side { 1.0 } else { 0.0 } } else { -1.0 }
+}
+
+/// Haelt den Griff unter dem Zeiger: `[x, y, Fensterbreite, -hoehe, Leiste, Griff]` -> `[left, top]`.
+pub fn drag(b: [u8], mut out: std.bytes.Bytes) {
+    let p = read(b, 4)
+    let h = read(b, 8)
+    let x = federapp.inkbuf.at(b, 0) - (h.l - p.l + (h.r - h.l) / 2.0)
+    let y = federapp.inkbuf.at(b, 1) - (h.t - p.t + (h.b - h.t) / 2.0)
+    put(mut out, [(0.0f64).maximum(x).minimum((0.0f64).maximum(federapp.inkbuf.at(b, 2) - (p.r - p.l))), (0.0f64).maximum(y).minimum((0.0f64).maximum(federapp.inkbuf.at(b, 3) - (p.b - p.t)))])
+}
+
+priv fn overlaps(x: f64, y: f64, w: f64, h: f64, o: Box) -> bool {
+    o.r != o.l && o.b != o.t && x < o.r && x + w > o.l && y < o.b && y + h > o.t
+}
+
+/// Stifteinstellungen neben ihren Ausloeser, moeglichst ohne ihn oder die Uhr zu verdecken:
+/// `[Breite, Hoehe, sichtbarer Bereich, Ausloeser, Uhr]` -> `[left, top]`.
+pub fn popover(b: [u8], mut out: std.bytes.Bytes) {
+    let w = federapp.inkbuf.at(b, 0)
+    let h = federapp.inkbuf.at(b, 1)
+    let v = read(b, 2)
+    let r = read(b, 6)
+    let clock = read(b, 10)
+    let gap: f64 = 8.0
+    let x = (r.l + r.r - w) / 2.0
+    let y = (r.t + r.b - h) / 2.0
+    let spots = [
+        (x, r.b + gap), (x, r.t - h - gap), (r.l - w - gap, y), (r.r + gap, y),
+        (clock.l - w - gap, r.b + gap), (clock.r + gap, r.b + gap), (x, clock.b + gap), (x, clock.t - h - gap),
+    ]
+    let best = std.f64.INFINITY
+    let at = (v.l, v.t)
+    for s in spots {
+        let px = between(v.l, s.0, v.r - w)
+        let py = between(v.t, s.1, v.b - h)
+        let score = (if overlaps(px, py, w, h, clock) { 100000.0f64 } else { 0.0 }) + (if overlaps(px, py, w, h, r) { 10000.0f64 } else { 0.0 })
+            + ((px - x) * (px - x) + (py - y) * (py - y)).sqrt()
+        if score < best { best = score; at = (px, py) }
+    }
+    put(mut out, [at.0, at.1])
+}
+
+/// Seitenmenue ueber oder unter seinen Ausloeser: `[Ausloeser, Fensterbreite, -hoehe, Inhaltshoehe]`
+/// -> `[nach oben?, hoechste Hoehe]`. Die Lage folgt erst danach, weil die Hoehe sie bestimmt.
+pub fn menu_room(b: [u8], mut out: std.bytes.Bytes) {
+    let r = read(b, 0)
+    let below = federapp.inkbuf.at(b, 5) - r.b - 20.0
+    let above = r.t - 20.0
+    let up = below < federapp.inkbuf.at(b, 6) && above > below
+    put(mut out, [if up { 1.0 } else { 0.0 }, (0.0f64).maximum(if up { above } else { below })])
+}
+/// `[Ausloeser, Fensterbreite, nach oben?, Breite, Hoehe]` -> `[left, top]`.
+pub fn menu_place(b: [u8], mut out: std.bytes.Bytes) {
+    let r = read(b, 0)
+    let width = federapp.inkbuf.at(b, 4)
+    let w = federapp.inkbuf.at(b, 6)
+    let left = if r.l > width / 2.0 { r.r - w } else { r.l }
+    let top = if federapp.inkbuf.at(b, 5) == 1.0 { r.t - 10.0 - federapp.inkbuf.at(b, 7) } else { r.b + 10.0 }
+    put(mut out, [between(10.0, left, width - w - 10.0), top])
+}
+
+/// Verschiebung, die eine Leiste zurueck ins Bild holt: `[Leiste, sichtbarer Bereich]` -> `[dx, dy]`;
+/// Bruchteile bis 0,1 px bleiben liegen.
+pub fn rescue(b: [u8], mut out: std.bytes.Bytes) {
+    let r = read(b, 0)
+    let v = read(b, 4)
+    let dx = (v.l + 6.0).maximum(r.l.minimum(v.r - (r.r - r.l) - 6.0)) - r.l
+    let dy = (v.t + 6.0).maximum(r.t.minimum(v.b - (r.b - r.t) - 6.0)) - r.t
+    put(mut out, [if dx.abs() > 0.1 { dx } else { 0.0 }, if dy.abs() > 0.1 { dy } else { 0.0 }])
+}
+
+test "Zurueck ins Bild und Achse" {
+    let input = std.bytes.Bytes.new()
+    put(mut input, [900.0, 700.0, 1000.0, 740.0, 0.0, 50.0, 800.0, 600.0])
+    let out = std.bytes.Bytes.new()
+    rescue(input.view_of(), mut out)
+    assert federapp.inkbuf.at(out.view_of(), 0) == -206.0 && federapp.inkbuf.at(out.view_of(), 1) == -146.0
+}

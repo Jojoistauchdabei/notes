@@ -1,0 +1,80 @@
+/// Schreibzeilen einer Seite fuer die Erkennung, wie `lines` in `js/handwriting.js`.
+/// Das Modell liest eine Zeile auf einmal: Striche werden nach senkrechter Ueberlappung
+/// gruppiert, sehr lange Zeilen an waagerechten Luecken geteilt.
+namespace federapp.handlines
+
+@derive(Copy)
+priv struct Box { at: u64, l: f64, r: f64, t: f64, b: f64 }
+priv struct Row { t: f64, b: f64, items: Vec<Box> }
+
+priv fn order(a: f64, i: u64, b: f64, j: u64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else if i < j { .Less } else if i > j { .Greater } else { .Equal }
+}
+priv fn mid(b: Box) -> f64 { (b.t + b.b) / 2.0 }
+
+/// `(n, (x, y)*n)*` -> je Stueck `[neue Zeile?, l, r, t, b, k, Strich*k]`.
+/// Ein Strich mit fehlenden Koordinaten (`NaN`) bleibt aussen vor.
+pub fn group(input: [u8], mut out: std.bytes.Bytes) {
+    let total = federapp.inkbuf.count(input)
+    let boxes: Vec<Box> = []
+    let i: u64 = 0
+    let at: u64 = 0
+    while i < total {
+        let n = federapp.inkbuf.index(input, i, (total - i - 1) / 2)
+        i += 1
+        let o = Box { at, l: std.f64.INFINITY, r: -std.f64.INFINITY, t: std.f64.INFINITY, b: -std.f64.INFINITY }
+        for _ in 0..n {
+            let x = federapp.inkbuf.at(input, i)
+            let y = federapp.inkbuf.at(input, i + 1)
+            o.l = o.l.minimum(x)
+            o.r = o.r.maximum(x)
+            o.t = o.t.minimum(y)
+            o.b = o.b.maximum(y)
+            i += 2
+        }
+        if (o.l + o.r + o.t + o.b).is_finite() { boxes.push(o) }
+        at += 1
+    }
+    boxes.sort_by({ a, b => order(mid(a), a.at, mid(b), b.at) })
+    let rows: Vec<Row> = []
+    for o in boxes {
+        let last = rows.len()
+        if last == 0 || mid(o) > rows[last - 1].b + (4.0f64).maximum((rows[last - 1].b - rows[last - 1].t) * 0.22) {
+            rows.push(Row { t: o.t, b: o.b, items: [o] })
+            continue
+        }
+        rows[last - 1].items.push(o)
+        rows[last - 1].t = rows[last - 1].t.minimum(o.t)
+        rows[last - 1].b = rows[last - 1].b.maximum(o.b)
+    }
+    for row in rows {
+        let h = (12.0f64).maximum(row.b - row.t)
+        // Gleicher linker Rand: Reihenfolge der Zeile, also zuerst nach Hoehe.
+        let items: Vec<(Box, u64)> = []
+        for k in 0..row.items.len() { items.push((row.items[k], k)) }
+        items.sort_by({ a, b => order(a.0.l, a.1, b.0.l, b.1) })
+        let members: Vec<u64> = []
+        let c = Box { at: 0, l: 0.0, r: 0.0, t: 0.0, b: 0.0 }
+        let first = true
+        for it in items {
+            let o = it.0
+            if !members.is_empty() && ((o.l - c.l > h * 12.0 && o.l - c.r > h * 0.18) || o.l - c.l > h * 20.0) {
+                emit(first, c, members, mut out)
+                first = false
+                members.clear()
+            }
+            if members.is_empty() { c = o } else {
+                c.l = c.l.minimum(o.l)
+                c.r = c.r.maximum(o.r)
+                c.t = c.t.minimum(o.t)
+                c.b = c.b.maximum(o.b)
+            }
+            members.push(o.at)
+        }
+        emit(first, c, members, mut out)
+    }
+}
+priv fn emit(first: bool, c: Box, members: Vec<u64>, mut out: std.bytes.Bytes) {
+    for v in [if first { 1.0f64 } else { 0.0 }, c.l, c.r, c.t, c.b, members.len().to_f64()] { federapp.inkbuf.put(mut out, v) }
+    for m in members { federapp.inkbuf.put(mut out, m.to_f64()) }
+}

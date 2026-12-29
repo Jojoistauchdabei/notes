@@ -1,0 +1,245 @@
+/// Zeitachse zwischen Sprachaufnahme und Strichen, Verhalten wie `js/voice.js`.
+/// Zahlen kommen als Float64-Puffer; `NaN` steht fuer "keine Marke".
+namespace federapp.voice
+
+/// Sichtbarer Schweif nach dem letzten Strich in ms.
+priv const TAIL: f64 = 600.0
+
+priv fn clamp(v: f64, lo: f64, hi: f64) -> f64 { if v < lo { lo } else if v > hi { hi } else { v } }
+
+@derive(Copy)
+priv struct Mark { t: f64, i: u64 }
+
+priv fn earlier(a: f64, i: u64, b: f64, j: u64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else if i < j { .Less } else if i > j { .Greater } else { .Equal }
+}
+
+/// Je Strich eine Zeit -> Indizes der Marken in zeitlicher Reihenfolge; gleiche Zeit nach Index.
+pub fn order(input: [u8], mut out: std.bytes.Bytes) {
+    let marks: Vec<Mark> = []
+    for i in 0..federapp.inkbuf.count(input) {
+        let t = federapp.inkbuf.at(input, i)
+        if !t.is_nan() { marks.push(Mark { t, i }) }
+    }
+    marks.sort_by({ a, b => earlier(a.t, a.i, b.t, b.i) })
+    for m in marks { federapp.inkbuf.put(mut out, m.i.to_f64()) }
+}
+
+/// Gemessene Dauer, sonst letzter Strich mit Schweif oder Ende des Transkripts.
+pub fn duration(measured: f64, last: f64, spoken: f64) -> f64 {
+    if measured > 0.0 { return measured }
+    let tail = if last > 0.0 { last + TAIL } else { 0.0 }
+    if spoken > tail { spoken } else { tail }
+}
+
+/// Fenster `[min, max, tail]` ab Stelle `o`, in dem ein Strich sichtbar waechst.
+priv fn window(b: [u8], o: u64, t: f64, next: Option<f64>) -> f64 {
+    let gap = match next { .Some(n) => n - t, .None => federapp.inkbuf.at(b, o + 2) }
+    clamp(gap, federapp.inkbuf.at(b, o), federapp.inkbuf.at(b, o + 1))
+}
+priv fn share(now: f64, t: f64, w: f64) -> f64 { clamp((now - t) / (if w == 0.0 || w.is_nan() { 1.0 } else { w }), 0.0, 1.0) }
+
+/// `[t, min, max, tail, Marke, naechste?]` -> `[Fenster, Anteil]`.
+pub fn grow(b: [u8], mut out: std.bytes.Bytes) {
+    let mark = federapp.inkbuf.at(b, 4)
+    let w = window(b, 1, mark, if federapp.inkbuf.count(b) > 5 { .Some(federapp.inkbuf.at(b, 5)) } else { .None })
+    federapp.inkbuf.put(mut out, w)
+    federapp.inkbuf.put(mut out, share(federapp.inkbuf.at(b, 0), mark, w))
+}
+
+/// `[t, min, max, tail, Marken…]` -> `[fertige, angefangener oder -1, Anteil]`.
+pub fn plan(b: [u8], mut out: std.bytes.Bytes) {
+    let n = federapp.inkbuf.count(b)
+    let now = federapp.inkbuf.at(b, 0)
+    let done: u64 = 0
+    let partial = -1.0f64
+    let frac: f64 = 0.0
+    for i in 4..n {
+        let t = federapp.inkbuf.at(b, i)
+        if t > now { break }
+        let f = share(now, t, window(b, 1, t, if i + 1 < n { .Some(federapp.inkbuf.at(b, i + 1)) } else { .None }))
+        if f >= 1.0 { done += 1; continue }
+        partial = (i - 4).to_f64()
+        frac = f
+        break
+    }
+    for v in [done.to_f64(), partial, frac] { federapp.inkbuf.put(mut out, v) }
+}
+
+/// Wie viele Punkte ein Strich bei diesem Anteil zeigt.
+pub fn keep(frac: f64, points: f64) -> f64 {
+    let n = federapp.inkbuf.round(clamp(frac, 0.0, 1.0) * points)
+    if n < 1.0 { 1.0 } else { n }
+}
+
+/// `[t, aufsteigend…]` -> Anzahl der Werte `<= t`, binaer gesucht. `low` waehlt bei gerader
+/// Anzahl die untere Mitte: `countUpTo` und `segmentAt` der Vorlage suchen verschieden, was
+/// nur bei unsortierten Listen auffaellt.
+pub fn upto(b: [u8], low: bool) -> u64 {
+    let t = federapp.inkbuf.at(b, 0)
+    let lo: u64 = 1
+    let hi = federapp.inkbuf.count(b)
+    while lo < hi {
+        let mid = (if low { lo + hi - 3 } else { lo + hi - 2 }) / 2 + 1
+        if federapp.inkbuf.at(b, mid) <= t { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { 0 } else { lo - 1 }
+}
+
+/// Ein Satz; `at` ist seine Stelle in der urspruenglichen Liste.
+pub struct Segment { pub at: u64, pub from: f64, pub to: f64, pub text: str }
+
+/// Sortiert, gerundet, auf `dur` begrenzt, Leeres entfernt, gleiche Nachbarn verschmolzen.
+pub fn normalize(move list: Vec<Segment>, dur: f64) -> Vec<Segment> {
+    let all: Vec<Segment> = []
+    for s in list {
+        let text = federapp.text.trim(s.text)
+        if text.is_empty() { continue }
+        all.push(Segment { at: s.at, from: (0.0f64).maximum(federapp.inkbuf.round(s.from)), to: (0.0f64).maximum(federapp.inkbuf.round(s.to)), text })
+    }
+    all.sort_by({ x, y => earlier(x.from, x.at, y.from, y.at) })
+    let kept: Vec<Segment> = []
+    for s in move all {
+        if dur > 0.0 && s.from >= dur { continue }
+        if s.to > 0.0 && s.to <= s.from { s.to = s.from }
+        if dur > 0.0 && s.to > dur { s.to = federapp.inkbuf.round(dur) }
+        let last = kept.len()
+        if last > 0 && kept[last - 1].text == s.text {
+            if s.to > kept[last - 1].to { kept[last - 1].to = s.to }
+            continue
+        }
+        kept.push(s)
+    }
+    kept
+}
+
+/// `[dur, n, (from, to, Bytes)*n]`, dahinter die Texte -> `[Index, from, to]*`.
+pub fn segments(b: [u8], mut out: std.bytes.Bytes) -> bool {
+    let n = federapp.inkbuf.index(b, 1, b.len())
+    let at = 16 + n * 24
+    let all: Vec<Segment> = []
+    for i in 0..n {
+        let len = federapp.inkbuf.index(b, 4 + i * 3, b.len())
+        if at + len > b.len() { return false }
+        all.push(Segment { at: i, from: federapp.inkbuf.at(b, 2 + i * 3), to: federapp.inkbuf.at(b, 3 + i * 3), text: std.text.from_utf8_lossy(b[at..at + len]) })
+        at += len
+    }
+    for s in normalize(move all, federapp.inkbuf.at(b, 0)) { for v in [s.at.to_f64(), s.from, s.to] { federapp.inkbuf.put(mut out, v) } }
+    true
+}
+
+/// `[Trenner, Texte…]` als JSON -> verbundener Text ohne leere Saetze.
+pub fn transcript(input: str, mut out: std.bytes.Bytes) -> bool {
+    let all = std.json.decode<Vec<str>>(input) ?? return false
+    let first = true
+    for i in 1..all.len() {
+        let s = federapp.text.trim(all[i])
+        if s.is_empty() { continue }
+        if !first { out.push_str(all[0]) }
+        first = false
+        out.push_str(s)
+    }
+    true
+}
+
+/// Lautester Pegel je Balken, 0..1.
+pub fn bars(samples: Vec<f64>, count: f64) -> Vec<f64> {
+    let n = samples.len()
+    let size = n.to_f64()
+    let out: Vec<f64> = []
+    for i in 0..count.to_u64() {
+        let from = (i.to_f64() * size / count).floor().to_u64()
+        let to = ((i.to_f64() + 1.0) * size / count).floor().to_u64()
+        if to <= from { to = from + 1 }
+        let top: f64 = 0.0
+        for j in from..(if to < n { to } else { n }) {
+            let v = clamp(samples[j], 0.0, 1.0)
+            if v > top { top = v }
+        }
+        out.push(top)
+    }
+    out
+}
+/// `[Balken, Pegel…]` -> Balken.
+pub fn peaks(b: [u8], mut out: std.bytes.Bytes) -> bool {
+    let count = federapp.inkbuf.at(b, 0)
+    if !(count >= 1.0 && count <= 4000000.0) { return false }
+    let samples = Vec.with_capacity<f64>(federapp.inkbuf.count(b))
+    for i in 1..federapp.inkbuf.count(b) { samples.push(federapp.inkbuf.at(b, i)) }
+    for v in bars(samples, count) { federapp.inkbuf.put(mut out, v) }
+    true
+}
+
+@derive(Copy)
+priv struct Bounds { x0: f64, y0: f64, x1: f64, y1: f64 }
+
+/// Umriss von `n` Punkten `(x, y)` ab Stelle `o`.
+priv fn bounds(b: [u8], o: u64, n: u64) -> Bounds {
+    let r = Bounds { x0: std.f64.INFINITY, y0: std.f64.INFINITY, x1: -std.f64.INFINITY, y1: -std.f64.INFINITY }
+    for i in 0..n {
+        let x = federapp.inkbuf.at(b, o + i * 2)
+        let y = federapp.inkbuf.at(b, o + i * 2 + 1)
+        if x < r.x0 { r.x0 = x }
+        if x > r.x1 { r.x1 = x }
+        if y < r.y0 { r.y0 = y }
+        if y > r.y1 { r.y1 = y }
+    }
+    r
+}
+/// `[Dicke, n, (x, y)*n]` -> `[x, y, w, h]`, ohne Punkte leer.
+pub fn bbox(b: [u8], mut out: std.bytes.Bytes) {
+    let n = federapp.inkbuf.count(b).saturating_sub(2) / 2
+    if n == 0 { return }
+    let r = bounds(b, 2, n)
+    let size = federapp.inkbuf.at(b, 0)
+    for v in [r.x0 - size, r.y0 - size, (r.x1 - r.x0) + 2.0 * size, (r.y1 - r.y0) + 2.0 * size] { federapp.inkbuf.put(mut out, v) }
+}
+
+/// `[x, y, Rand, (Dicke, n, (x, y)*n)*]` -> oberster getroffener Strich oder -1.
+pub fn hit(b: [u8]) -> f64 {
+    let x = federapp.inkbuf.at(b, 0)
+    let y = federapp.inkbuf.at(b, 1)
+    let pad = federapp.inkbuf.at(b, 2)
+    let total = federapp.inkbuf.count(b)
+    let at: u64 = 3
+    let stroke: f64 = 0.0
+    let found = -1.0f64
+    while at + 1 < total {
+        let size = federapp.inkbuf.at(b, at)
+        let n = federapp.inkbuf.index(b, at + 1, (total - at - 2) / 2)
+        if n > 0 {
+            let r = bounds(b, at + 2, n)
+            let left = r.x0 - size
+            let top = r.y0 - size
+            let w = (r.x1 - r.x0) + 2.0 * size
+            let h = (r.y1 - r.y0) + 2.0 * size
+            if x >= left - pad && x <= left + w + pad && y >= top - pad && y <= top + h + pad { found = stroke }
+        }
+        at += 2 + n * 2
+        stroke += 1.0
+    }
+    found
+}
+
+priv fn two(n: f64) -> str { if n < 10.0 { "0${federapp.jsnum.show(n)}" } else { federapp.jsnum.show(n) } }
+
+/// 0:07 / 1:23 / 1:02:03
+pub fn time(ms: f64) -> str {
+    let raw = federapp.inkbuf.round(ms / 1000.0)
+    let total = if raw > 0.0 { raw } else { 0.0 }
+    let h = (total / 3600.0).floor()
+    let m = (total % 3600.0 / 60.0).floor()
+    let s = total % 60.0
+    if h > 0.0 { "${federapp.jsnum.show(h)}:${two(m)}:${two(s)}" } else { "${federapp.jsnum.show(m)}:${two(s)}" }
+}
+pub fn size(b: f64) -> str {
+    if b < 1024.0 { return "${federapp.jsnum.show(b)} B" }
+    if b < 1048576.0 { return "${federapp.jsnum.show(federapp.inkbuf.round(b / 1024.0))} KB" }
+    "${federapp.jsnum.fixed(b / 1048576.0, 1)} MB"
+}
+
+test "Zeit, Groesse, Dauer" {
+    assert time(0.0) == "0:00" && time(83000.0) == "1:23" && time(3723000.0) == "1:02:03" && time(-5.0) == "0:00"
+    assert size(500.0) == "500 B" && size(2048.0) == "2 KB" && size(3145728.0) == "3.0 MB"
+    assert duration(0.0, 3000.0, 0.0) == 3600.0 && duration(0.0, 3000.0, 8000.0) == 8000.0 && duration(10.0, 3000.0, 0.0) == 10.0
+}

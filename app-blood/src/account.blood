@@ -1,0 +1,74 @@
+/// Pruefungen rund um Konto und Dateien, wie `js/appwrite-files.js`.
+namespace federapp.account
+
+/// Ohne Parameter, klein geschrieben, `image/jpg` berichtigt.
+pub fn mime(raw: str) -> str {
+    let low = std.text.lower(raw.replace("İ", "i\u{307}"))
+    let end = low.find(";") ?? low.len()
+    let m = federapp.text.trim(low[0..end].clone())
+    if m == "image/jpg" { "image/jpeg" } else { m }
+}
+/// Kopf einer data-URL (alles vor dem ersten Komma) -> `mime` und `;base64`-Kennung davor,
+/// oder leer, wenn es keine ist.
+pub fn data_head(head: str) -> str {
+    if !head.starts_with("data:") { return "" }
+    let rest = head[5..head.len()].clone()
+    let kind = rest[0..(rest.find(";") ?? rest.len())].clone()
+    "${if rest.ends_with(";base64") { "b" } else { "t" }}${mime(if kind.is_empty() { "image/jpeg" } else { kind })}"
+}
+
+priv fn long(s: str, units: u64) -> bool { federapp.text.forward16(s, 0, units) < s.len() }
+priv fn at_least(s: str, units: u64) -> bool { units == 0 || long(s, units - 1) }
+
+/// `^[^\s@]+@[^\s@]+\.[^\s@]+$`
+priv fn is_email(s: str) -> bool {
+    let at = s.find("@") ?? return false
+    if at == 0 { return false }
+    let i: u64 = 0
+    let dot = false
+    while i < s.len() {
+        if federapp.text.space(s, i) > 0 || (s.byte(i) == '@' && i != at) { return false }
+        // Punkt mit mindestens einem Zeichen davor und dahinter.
+        if s.byte(i) == '.' && i > at + 1 && i + 1 < s.len() { dot = true }
+        i += federapp.text.width(s.byte(i))
+    }
+    dot
+}
+
+@derive(std.Json)
+priv struct Form { name: str, email: str, password: str, confirm: str }
+
+pub fn register(input: str) -> Option<Vec<str>> {
+    let f = std.json.decode<Form>(input) ?? return .None
+    let out: Vec<str> = []
+    if !is_email(federapp.text.trim(f.email)) { out.push("Bitte eine gültige E-Mail-Adresse angeben.") }
+    if !at_least(f.password, 8) { out.push("Passwort muss mindestens 8 Zeichen haben.") }
+    if f.confirm != f.password { out.push("Passwörter stimmen nicht überein.") }
+    if long(federapp.text.trim(f.name), 128) { out.push("Name ist zu lang (max. 128 Zeichen).") }
+    .Some(out)
+}
+
+/// Punktzahl 0-4; -1 = noch nichts eingegeben.
+pub fn strength(pw: str) -> i64 {
+    if pw.is_empty() { return -1 }
+    let lower = false
+    let upper = false
+    let digit = false
+    let other = false
+    for i in 0..pw.len() {
+        let c = pw.byte(i)
+        if c >= 'a' && c <= 'z' { lower = true } else if c >= 'A' && c <= 'Z' { upper = true } else if c >= '0' && c <= '9' { digit = true } else { other = true }
+    }
+    let n: i64 = 0
+    if at_least(pw, 8) { n += 1 }
+    if at_least(pw, 12) { n += 1 }
+    if lower && upper { n += 1 }
+    if digit && other { n += 1 }
+    n
+}
+
+test "Konto" {
+    assert is_email("a@b.c") && !is_email("a@b") && !is_email("a@@b.c") && !is_email("a b@c.d") && !is_email("a@.c") && is_email("a@b..c")
+    assert strength("") == -1 && strength("abc") == 0 && strength("Abcdefgh1!xy") == 4
+    assert data_head("data:image/JPG;x=1;base64") == "bimage/jpeg" && data_head("data:;base64") == "bimage/jpeg" && data_head("x") == ""
+}

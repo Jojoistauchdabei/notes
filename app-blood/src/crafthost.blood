@@ -1,0 +1,62 @@
+/// Nachrichten eingebetteter Editoren, wie `js/artcraft-host.js`.
+///
+/// Absender (`event.source`) und Herkunft (`event.origin`) prueft die Huelle mit `===`, BEVOR
+/// etwas hierher gelangt: Fensteridentitaet gibt es nur dort, und eine Herkunft darf keine
+/// Textwandlung durchlaufen. Hier wird nur noch entschieden, was eine zugelassene Nachricht bewirkt.
+namespace federapp.crafthost
+
+@derive(std.Json)
+priv struct Message { app: str, ext: str, r#type: str, error: str, name: Option<str>, dirty: bool, binary: bool, save_as: bool, ready: bool, unsaved: bool, saving: bool }
+@derive(std.Json)
+priv struct Action { act: str, text: str }
+
+priv const HINT: str = "WordCraft benötigt WebGL 2 oder WebGPU. Aktiviere die Grafikbeschleunigung oder verwende einen anderen Browser."
+pub fn graphics_hint() -> str { HINT }
+
+priv fn decide(m: Message) -> Action {
+    let word = m.app == "wordcraft"
+    let kind = if m.r#type.starts_with("${m.app}:") { m.r#type[m.app.len() + 1..m.r#type.len()].clone() } else { "" }
+    if kind == "failed" {
+        if word && !m.ready && !m.unsaved && !m.saving {
+            let low = std.text.ascii_lower_str(m.error)
+            let graphics = low.contains("webgl") || low.contains("wgpu") || low.contains("webgpu") || low.contains("surface")
+            return Action { act: "recover", text: if graphics { HINT } else { "Bitte prüfe die Verbindung und versuche es erneut." } }
+        }
+        return Action { act: "status", text: if word { "Dokument konnte nicht geladen werden." } else if m.error.is_empty() { "Editor konnte nicht starten." } else { m.error.clone() } }
+    }
+    if kind == "ready" && !m.ready { return Action { act: "open", text: "" } }
+    if kind == "dirty" { return Action { act: if m.dirty { "dirty" } else { "clean" }, text: "Ungespeichert" } }
+    if kind == "save" && m.binary {
+        let name = (m.name ?? "").clone()
+        // Andere Formate bleiben Downloads; nur das Office-Format wird zum Dokument.
+        if !std.text.ascii_lower_str(name).ends_with(".${m.ext}") { return Action { act: "download", text: name } }
+        return Action { act: "save", text: if m.save_as { file_name(name[0..name.len() - m.ext.len() - 1].clone()) } else { "" } }
+    }
+    Action { act: "", text: "" }
+}
+/// Ordnertrenner sind in Dateinamen und Titeln nicht erlaubt.
+pub fn file_name(s: str) -> str { s.replace("\\", "-").replace("/", "-") }
+
+pub fn receive(input: str, mut out: std.bytes.Bytes) -> bool {
+    let m = std.json.decode<Message>(input) ?? return false
+    out.push_str(std.json.encode(decide(m)))
+    true
+}
+
+/// Apps ohne Dokumentbruecke, die eigenstaendig im Rahmen laufen duerfen.
+pub fn standalone(app: str) -> bool {
+    match app {
+        "anicraft" | "photocraft" | "vectorcraft" | "pdfcraft" | "filmcraft" | "lightcraft" | "designcraft" | "effectcraft" | "figcraft"
+        | "texturecraft" | "materialcraft" | "soundcraft" | "cadcraft" | "stencilcraft" | "craft-anything" => true,
+        _ => false,
+    }
+}
+
+test "Nachrichten" {
+    let m = Message { app: "wordcraft", ext: "docx", r#type: "wordcraft:save", error: "", name: .Some("a/b.DOCX"), dirty: false, binary: true, save_as: true, ready: true, unsaved: false, saving: false }
+    assert decide(m).act == "save" && decide(m).text == "a-b"
+    m.binary = false
+    assert decide(m).act == ""
+    m.r#type = "gridcraft:failed"
+    assert decide(m).act == "" && standalone("pdfcraft") && !standalone("../x") && !standalone("wordcraft")
+}
