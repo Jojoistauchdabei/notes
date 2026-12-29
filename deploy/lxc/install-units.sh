@@ -73,6 +73,7 @@ if [ ! -f /etc/federwerk/backup.env ]; then
   log "Lege /etc/federwerk/backup.env an (QNAP-Ziel noch leer)"
   cat > /etc/federwerk/backup.env <<'EOF'
 # Ziel auf der QNAS. Erst ausfuellen, wenn das Share wirklich gemountet ist:
+# Kalendertage, die je Ort bleiben (ein Satz pro Lauf, heute zaehlt mit).
 FW_BACKUP_KEEP_DAYS=14
 # FW_BACKUP_REMOTE=/mnt/qnap/federwerk-backups
 EOF

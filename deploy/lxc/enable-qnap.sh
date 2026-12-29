@@ -11,6 +11,7 @@ mkdir -p "$R"; chmod 0770 "$R"
 
 log "Setze FW_BACKUP_REMOTE=$R"
 cat > /etc/federwerk/backup.env <<EOF
+# Kalendertage, die je Ort bleiben (ein Satz pro Lauf, heute zaehlt mit).
 FW_BACKUP_KEEP_DAYS=14
 FW_BACKUP_REMOTE=$R
 EOF
