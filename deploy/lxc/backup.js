@@ -8,14 +8,24 @@
  * laufender Schreibzugriffe verwendet werden (VACUUM INTO waere hier nicht
  * noetig und wuerde die Quelle exklusiv sperren).
  *
- * Anschliessend wird jeder Snapshot auf <remote> (QNAP-Share) gespiegelt und
- * die Aufbewahrung durchgesetzt. Ohne --remote bzw. ohne gemountetes Ziel
- * bleibt der Lauf ein reiner Lokalsnapshot - gedacht als Sicherheitsnetz,
- * falls die NAS gerade nicht erreichbar ist.
+ * Jeder Lauf legt einen EIGENEN, datierten Satz an (Zeit in UTC):
  *
- * Aufbewahrung: Loescht Snapshots, die aelter als --keep Tage sind, in BEIDEN
- * Zielen. Der lokale Snapshot bleibt auch dann erhalten, wenn die NAS
- * ausfaellt - sonst haette man bei stoerender NAS am Ende nichts.
+ *   <out>/snapshot-2026-01-31T021700Z/snapshot.json   Dateiliste mit Groessen
+ *   <out>/snapshot-2026-01-31T021700Z/auth.db
+ *   <out>/snapshot-2026-01-31T021700Z/users/<userId>/docs.db
+ *
+ * Geschrieben wird in "<name>.partial"; erst der fertige, gepruefte Satz
+ * bekommt per rename seinen Namen. Ein abgebrochener Lauf kann deshalb nie
+ * einen frueheren Satz beschaedigen. Dasselbe gilt fuer die Kopie auf
+ * <remote> (QNAP-Share). Ohne --remote bzw. ohne gemountetes Ziel bleibt der
+ * Lauf ein reiner Lokalsnapshot - gedacht als Sicherheitsnetz, falls die NAS
+ * gerade nicht erreichbar ist.
+ *
+ * Aufbewahrung: --keep Kalendertage (UTC, heute mitgezaehlt), an beiden
+ * Zielen, und nur nach einem fehlerfreien Lauf. Geloescht werden
+ * ausschliesslich Saetze, die dieses Skript selbst angelegt hat (Name UND
+ * Dateiliste passen); der neueste Satz bleibt immer. Haendische Sicherungen
+ * und die alten undatierten Dateien (<out>/auth.db ...) fasst es nie an.
  */
 'use strict';
 
@@ -36,6 +46,16 @@ const OUT = path.resolve(arg('out', process.env.FW_BACKUP_DIR || '/srv/federwerk
 const REMOTE = arg('remote', process.env.FW_BACKUP_REMOTE || '');
 const KEEP_DAYS = Number(arg('keep', process.env.FW_BACKUP_KEEP_DAYS || '14'));
 
+/* Gleiches Muster wie in restore.js. Beide Skripte bleiben bewusst ohne
+ * gemeinsames Modul: auf dem LXC liegt backup.js allein in bin/. */
+const SET_NAME = /^snapshot-(\d{4}-\d{2}-\d{2})T\d{6}Z$/;
+const PARTIAL_NAME = /^snapshot-(\d{4}-\d{2}-\d{2})T\d{6}Z\.partial$/;
+const MANIFEST = 'snapshot.json';
+const DAY = 86400000;
+/* Bleibt immer frei: lokal liegen die laufenden Datenbanken auf derselben
+ * Platte, und eine volle Platte wuerde die App selbst anhalten. */
+const RESERVE = 256 * 1024 * 1024;
+
 function log(msg) { console.log(`[backup] ${msg}`); }
 
 function fail(msg) { console.error(`[backup] FEHLER: ${msg}`); process.exit(1); }
@@ -51,7 +71,12 @@ function findDatabases(dir, prefix = '') {
   const out = [];
   let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
-  catch { return out; }
+  catch (e) {
+    // Nur ein inzwischen geloeschter Ordner ist harmlos. Alles andere ergaebe
+    // einen unvollstaendigen Satz, der sich als vollstaendig ausgibt.
+    if (e.code === 'ENOENT') return out;
+    throw e;
+  }
   for (const e of entries) {
     const full = path.join(dir, e.name);
     const rel = prefix ? `${prefix}/${e.name}` : e.name;
@@ -61,63 +86,127 @@ function findDatabases(dir, prefix = '') {
   return out;
 }
 
-async function snapshotOne(srcPath, rel) {
-  const destDir = path.join(OUT, path.dirname(rel));
-  fs.mkdirSync(destDir, { recursive: true });
-  const dest = path.join(destDir, path.basename(rel));
-  const tmp = dest + '.partial';
-  fs.rmSync(tmp, { force: true });
+const mb = (bytes) => Math.ceil(bytes / 1048576) + ' MB';
+const sizeOf = (p) => fs.statSync(p, { throwIfNoEntry: false })?.size || 0;
+
+function requireSpace(root, need) {
+  const st = fs.statfsSync(root);
+  const free = st.bavail * st.bsize;
+  if (free < need + RESERVE) {
+    throw new Error(`Zu wenig Speicherplatz in ${root}: ${mb(free)} frei, noetig sind ${mb(need)} plus ${mb(RESERVE)} Reserve. `
+      + 'Es wurde nichts geloescht - bitte Platz schaffen oder FW_BACKUP_KEEP_DAYS senken.');
+  }
+}
+
+function flush(file) {
+  const fd = fs.openSync(file, 'r+');
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+/* Fuellt <root>/<name>.partial und benennt erst danach um. Scheitert fill(),
+ * verschwindet nur der eigene unfertige Ordner. */
+async function writeSet(root, name, fill) {
+  const final = path.join(root, name);
+  const partial = final + '.partial';
+  if (fs.existsSync(final)) throw new Error(`Satz existiert bereits: ${final}`);
+  fs.mkdirSync(partial); // ohne recursive: ein fremder Lauf in derselben Sekunde scheitert hier
+  try {
+    const result = await fill(partial);
+    fs.renameSync(partial, final);
+    return result;
+  } catch (e) {
+    try { fs.rmSync(partial, { recursive: true, force: true }); } catch { /* raeumt ein spaeterer Lauf weg */ }
+    throw e;
+  }
+}
+
+async function snapshotOne(srcPath, rel, dir) {
+  const dest = path.join(dir, rel);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
 
   // srcPath ist der absolute Pfad der Quelle (nicht das Objekt aus
   // findDatabases) - der Aufrufer loest .abs bereits auf.
   const src = new DatabaseSync(srcPath, { readOnly: true });
   try {
-    await backup(src, tmp);
+    await backup(src, dest);
   } finally {
     src.close();
   }
 
   // Snapshot pruefen, BEVOR er als gut gilt. Eine kaputte Sicherung, die
   // erst beim Restore auffaellt, ist keine Sicherung.
-  const check = new DatabaseSync(tmp, { readOnly: true });
+  const check = new DatabaseSync(dest, { readOnly: true });
   try {
     const row = check.prepare('PRAGMA integrity_check').get();
     const verdict = row && (row.integrity_check || row['integrity_check']);
-    if (verdict !== 'ok') fail(`Integritaet von ${rel} schlecht: ${verdict}`);
+    if (verdict !== 'ok') throw new Error(`Integritaet von ${rel} schlecht: ${verdict}`);
   } finally {
     check.close();
   }
+  // Das lesende Oeffnen einer WAL-Datenbank hinterlaesst leere Begleitdateien.
+  for (const ext of ['-wal', '-shm']) fs.rmSync(dest + ext, { force: true });
 
-  fs.renameSync(tmp, dest); // atomar auf dem selben Dateisystem
+  flush(dest);
   const size = fs.statSync(dest).size;
-  log(`Snapshot ${rel} -> ${dest} (${Math.round(size / 1024)} KB)`);
-  return { rel, dest, size };
+  log(`Snapshot ${rel} (${Math.round(size / 1024)} KB)`);
+  return { rel, size };
 }
 
-function copyTo(dest, remote, rel) {
-  const target = path.join(remote, rel);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.rmSync(target, { force: true });
-  fs.copyFileSync(dest, target);
+function copySet(from, to, files) {
+  const all = [...files, { rel: MANIFEST, size: fs.statSync(path.join(from, MANIFEST)).size }];
+  for (const f of all) {
+    const target = path.join(to, f.rel);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(from, f.rel), target);
+    flush(target);
+    const size = fs.statSync(target).size;
+    if (size !== f.size) throw new Error(`Kopie von ${f.rel} unvollstaendig: ${size} statt ${f.size} Bytes`);
+  }
+}
+
+/* Gehoert der Ordner wirklich uns? Nur wenn er exakt die Dateien aus seiner
+ * eigenen Liste enthaelt. Hat jemand etwas dazugelegt, bleibt alles liegen. */
+function isOwnSet(dir) {
+  let expected;
+  try {
+    expected = new Set(JSON.parse(fs.readFileSync(path.join(dir, MANIFEST), 'utf8')).files.map((f) => f.rel));
+  } catch { return false; }
+  expected.add(MANIFEST);
+  return fs.readdirSync(dir, { recursive: true, withFileTypes: true }).every((e) => {
+    if (e.isDirectory()) return true;
+    const rel = path.relative(dir, path.join(e.parentPath, e.name)).split(path.sep).join('/');
+    return e.isFile() && expected.has(rel.replace(/-(wal|shm)$/, ''));
+  });
 }
 
 function prune(root, keepDays) {
-  if (!fs.existsSync(root)) return;
-  const cutoff = Date.now() - keepDays * 86400000;
+  const today = Math.floor(Date.now() / DAY);
+  const age = (day) => today - Date.parse(day) / DAY; // Kalendertage, NaN bei Unsinn
+  const dirs = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
+
+  // Reste abgeschossener Laeufe. Einen Tag Abstand, damit ein parallel
+  // laufender Lauf seinen Ordner behaelt.
+  for (const name of dirs) {
+    const m = PARTIAL_NAME.exec(name);
+    if (m && age(m[1]) > 1) fs.rmSync(path.join(root, name), { recursive: true, force: true });
+  }
+
+  const sets = dirs.filter((name) => SET_NAME.test(name));
+  const own = sets.filter((name) => isOwnSet(path.join(root, name)));
   let n = 0;
-  (function walk(dir) {
-    let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) walk(full);
-      else if (e.isFile() && e.name.endsWith('.db') && fs.statSync(full).mtimeMs < cutoff) {
-        fs.rmSync(full, { force: true });
-        n++;
-      }
-    }
-  })(root);
-  if (n) log(`Aufraeumen: ${n} Snapshot(s) aelter als ${keepDays} Tage aus ${root}`);
+  for (const name of own.slice(0, -1)) { // der neueste Satz bleibt immer
+    if (!(age(SET_NAME.exec(name)[1]) >= keepDays)) continue;
+    // Erst umbenennen: ein Abbruch mitten im Loeschen darf keinen halben Satz
+    // hinterlassen, der noch wie ein vollstaendiger aussieht.
+    const partial = path.join(root, name + '.partial');
+    fs.renameSync(path.join(root, name), partial);
+    fs.rmSync(partial, { recursive: true, force: true });
+    n++;
+  }
+  for (const name of sets) {
+    if (!own.includes(name)) log(`WARNUNG: ${path.join(root, name)} enthaelt fremde Dateien oder keine lesbare Dateiliste - wird nie automatisch geloescht.`);
+  }
+  if (n) log(`Aufraeumen: ${n} Satz/Saetze ausserhalb der ${keepDays} Tage aus ${root}`);
 }
 
 (async () => {
@@ -147,16 +236,34 @@ function prune(root, keepDays) {
     }
   }
 
-  const results = [];
-  for (const db of dbs) results.push(await snapshotOne(db.abs, db.rel));
+  const name = `snapshot-${new Date().toISOString().slice(0, 19).replace(/:/g, '')}Z`;
+  fs.mkdirSync(OUT, { recursive: true });
+  // Obergrenze: der Snapshot enthaelt auch, was noch im WAL steht.
+  requireSpace(OUT, dbs.reduce((s, db) => s + sizeOf(db.abs) + sizeOf(db.abs + '-wal'), 0));
+  const files = await writeSet(OUT, name, async (dir) => {
+    const done = [];
+    for (const db of dbs) done.push(await snapshotOne(db.abs, db.rel, dir));
+    fs.writeFileSync(path.join(dir, MANIFEST), JSON.stringify({ files: done }, null, 2) + '\n');
+    flush(path.join(dir, MANIFEST));
+    return done;
+  });
 
-  const total = results.reduce((s, r) => s + r.size, 0);
-  log(`${results.length} Datenbank(en), ${Math.round(total / 1024)} KB gesamt.`);
+  const total = files.reduce((s, f) => s + f.size, 0);
+  log(`${files.length} Datenbank(en), ${Math.round(total / 1024)} KB gesamt -> ${path.join(OUT, name)}`);
   if (remoteOk) {
-    for (const r of results) copyTo(r.dest, REMOTE, r.rel);
-    log(`Gespiegelt nach ${REMOTE}`);
+    try {
+      requireSpace(REMOTE, total);
+      await writeSet(REMOTE, name, (dir) => copySet(path.join(OUT, name), dir, files));
+    } catch (e) {
+      throw new Error(`Spiegeln nach ${REMOTE} fehlgeschlagen: ${e.message} Der lokale Satz ${name} ist vollstaendig, aeltere Saetze bleiben an beiden Orten.`, { cause: e });
+    }
+    log(`Gespiegelt nach ${path.join(REMOTE, name)}`);
   }
 
+  // Erst hier, nach allem, was scheitern kann.
+  if (!Number.isInteger(KEEP_DAYS) || KEEP_DAYS < 1) {
+    fail('FW_BACKUP_KEEP_DAYS / --keep muss eine ganze Zahl ab 1 sein. Der Satz ist gesichert, es wurde nichts geloescht.');
+  }
   prune(OUT, KEEP_DAYS);
   if (remoteOk) prune(REMOTE, KEEP_DAYS);
 })().catch((e) => fail(e && e.stack ? e.stack : String(e)));
