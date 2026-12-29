@@ -93,7 +93,7 @@ function upsert(userId, input) {
   // Compare and write synchronously. An identical retry is already committed.
   if (input.expectedUpdatedAt !== undefined) {
     const current = prev && get(userId, id);
-    if (!input.deletedAt && current && !current.deletedAt && current.content === content &&
+    if (current && !input.deletedAt === !current.deletedAt && current.content === content &&
         current.title === input.title && current.folderId === (input.folderId || null)) return current;
     if ((prev?.updated_at || 0) !== input.expectedUpdatedAt) {
       throw Object.assign(new Error('Dokument wurde parallel geändert. Erneut synchronisieren.'), {status:409});

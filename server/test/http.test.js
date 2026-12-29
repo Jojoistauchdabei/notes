@@ -554,6 +554,67 @@ async function call(method, p, body, opts = {}) {
   ok('SSE liefert ein change-Ereignis', /event: change/.test(gesammelt), JSON.stringify(gesammelt.slice(0, 150)));
   ok('Ereignis traegt keine Nutzdaten', !/sse-test/.test(gesammelt), 'Nutzlast im Kanal waere ein Leck');
 
+  console.log('\n== Live-Kanal ohne eigenes Echo ==');
+  {
+    const page = 'a'.repeat(32), other = 'b'.repeat(32), mine = cookie;
+    const account = async (action, email) => {
+      const res = await fetch(base + '/api/auth/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: 'passwort123', name: 'Y' }) });
+      return res.headers.get('set-cookie').split(';')[0];
+    };
+    const device = await account('login', 'x@example.org');
+    const stranger = await account('register', 'echo@example.org');
+    const listen = async (ck, client) => {
+      const stop = new AbortController();
+      const res = await fetch(base + '/api/events?channels=docs,folders' + (client ? '&client=' + client : ''),
+        { headers: { cookie: ck }, signal: stop.signal });
+      const l = { text: '', close: () => stop.abort() };
+      (async () => { for await (const part of res.body) l.text += Buffer.from(part); })().catch(() => {});
+      return l;
+    };
+    const pause = () => new Promise((res) => setTimeout(res, 150));
+    // Schreibt mit `client` und liefert je Verbindung die Zahl der Ereignisse.
+    const count = async (list, client, write = ['PUT', '/api/docs', { id: 'echo', title: 'E', content: 'x' }]) => {
+      await pause();
+      for (const l of list) l.text = '';
+      const w = await call(...write, { headers: client ? { 'X-Federwerk-Client': client } : {} });
+      await pause();
+      return w.status + ':' + list.map((l) => l.text.split('event: change').length - 1).join();
+    };
+
+    const list = [await listen(mine, page), await listen(device, other), await listen(device), await listen(stranger, page)];
+    for (const write of [undefined, ['DELETE', '/api/docs/echo', undefined],
+      ['PUT', '/api/folders', { id: 'echo', name: 'E' }], ['DELETE', '/api/folders/echo', undefined]]) {
+      const got = await count(list, page, write);
+      ok('eigene Seite still, Zweitgeraet und Client ohne Kennung gemeldet: ' + (write || ['PUT', '/api/docs']).slice(0, 2).join(' '),
+         got === '200:0,1,1,0', got);
+    }
+    let got = await count(list);
+    ok('Schreiben ohne Kennung meldet an alle eigenen Verbindungen', got === '200:1,1,1,0', got);
+    cookie = stranger;
+    got = await count(list, page);
+    ok('gleiche Kennung bei anderem Nutzer laesst nur dessen Seite aus', got === '200:0,0,0,0', got);
+    got = await count(list, other);
+    ok('anderer Nutzer wird normal gemeldet', got === '200:0,0,0,1', got);
+    cookie = mine;
+    const tab = await listen(mine, other);
+    got = await count([...list, tab], page);
+    ok('zweiter Tab derselben Sitzung behaelt das Echo', got === '200:1,1,1,0,1', got);
+    tab.close();
+    got = await count(list, page);
+    ok('nach dem Schliessen des Tabs wieder still', got === '200:0,1,1,0', got);
+    for (const l of list) l.close();
+
+    for (const bad of ['kurz', 'A'.repeat(32), 'a'.repeat(33), 'a'.repeat(4000)]) {
+      const l = await listen(mine, bad);
+      got = await count([l], bad);
+      ok('ungueltige Kennung ignoriert (' + bad.length + ' Zeichen)', got === '200:1', got);
+      l.close();
+    }
+    r = await fetch(base + '/api/docs', { method: 'OPTIONS', headers: { origin: base } });
+    ok('Preflight erlaubt die Kennung', /X-Federwerk-Client/.test(r.headers.get('access-control-allow-headers')));
+  }
+
   console.log('\n== Fremde Herkunft ==');
   r = await fetch(base + '/api/docs', { headers: { cookie, origin: 'https://boese.example' } });
   ok('fremde Herkunft 403', r.status === 403, 'status=' + r.status);

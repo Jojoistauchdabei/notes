@@ -74,7 +74,7 @@ test('late response body is rejected without retry after an account switch', asy
   const reading = new Promise(resolve => { started = resolve; });
   const window = {};
   vm.runInNewContext(fs.readFileSync(require.resolve('../js/api.js'), 'utf8'), {
-    window, FederwerkScope:scope, FormData, URLSearchParams, location:{search:''},
+    window, FederwerkScope:scope, FormData, URLSearchParams, crypto, location:{search:''},
     fetch: async (url, opts) => {
       requests++;
       assert.equal(opts.headers['X-Federwerk-Account'],'A');
