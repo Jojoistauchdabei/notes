@@ -64,6 +64,36 @@ und wird über den bestehenden Cloudflare-Tunnel veröffentlicht
   und `IServ/Wolke`. Die gemeinsame `auth.db` verwaltet Konten und Sitzungen.
   Das Secret signiert Versionskennungen und ist kein Anmeldetoken.
 
+### Sicherungen
+
+`federwerk-backup.timer` startet jede Nacht `backup.js`. Jeder Lauf legt einen
+eigenen Satz `snapshot-<Datum>T<Uhrzeit>Z/` (UTC) unter `FW_BACKUP_DIR` und, falls
+gesetzt, unter `FW_BACKUP_REMOTE` an. `FW_BACKUP_KEEP_DAYS` (Standard 14) zählt
+Kalendertage einschließlich heute. Gelöscht werden nur eigene Sätze und nur nach
+einem fehlerfreien Lauf. Händische Sicherungen und die früheren undatierten
+Dateien bleiben liegen. Der Platzbedarf je Ort ist etwa Satzgröße × 14, während
+des Laufs ein Satz mehr, dazu 256 MB Reserve.
+
+`install-units.sh` kopiert `backup.js` nach `/srv/federwerk/bin`; Auto-Update und
+`deploy-app.sh` tun das nicht. Nach einer Änderung also von Hand:
+`install -m 755 deploy/lxc/backup.js /srv/federwerk/bin/backup.js`.
+
+Wiederherstellen (als root, im Repo-Checkout):
+
+```bash
+node deploy/lxc/restore.js --list
+systemctl stop federwerk
+node deploy/lxc/restore.js                     # neuester Satz
+node deploy/lxc/restore.js --date 2026-01-31   # bestimmter Tag
+node deploy/lxc/restore.js --undated           # alte Ablage ohne Datum
+chown -R federwerk:federwerk /srv/federwerk/data
+systemctl start federwerk
+```
+
+Der Dienst muss vorher sauber beendet sein: Liegt neben einer Zieldatenbank noch
+eine Datei `*.db-wal`, spielt SQLite deren Änderungen über den wiederhergestellten
+Stand. Solche Reste vor dem Restore beiseitelegen.
+
 Das Web-ZIP am Release bleibt als portables Artefakt für andere Hosts erhalten.
 
 ## Web-Build-Größe

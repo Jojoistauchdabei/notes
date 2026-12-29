@@ -46,3 +46,25 @@ test('Dokument-Sync wiederholt fehlerhafte 502-Antworten', async () => {
     global.fetch = originalFetch;
   }
 });
+
+test('Schreibzugriffe und Live-Kanal tragen dieselbe Seitenkennung', async () => {
+  const original = { fetch: global.fetch, EventSource: global.EventSource };
+  const seen = [];
+  let url;
+  global.fetch = async (path, { method, headers }) => {
+    seen.push([method, headers['X-Federwerk-Client']]);
+    return Response.json({ items: [] });
+  };
+  global.EventSource = class { constructor(u) { url = u; } addEventListener() {} };
+  try {
+    Api.subscribe(['docs'], null, () => {});
+    const id = new URL(url, 'http://test.invalid').searchParams.get('client');
+    assert.match(id, /^[0-9a-f]{32}$/);
+    await Api.listDocs(0);
+    await Api.putDoc({ id: 'a' }); await Api.deleteDoc('a');
+    await Api.putFolder({ id: 'a' }); await Api.deleteFolder('a');
+    assert.deepEqual(seen, [['GET', undefined], ['PUT', id], ['DELETE', id], ['PUT', id], ['DELETE', id]]);
+  } finally {
+    Object.assign(global, original);
+  }
+});

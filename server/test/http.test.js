@@ -19,6 +19,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'federwerk-http-'));
 process.env.FW_DATA_DIR = TMP;
 process.env.FW_FILES_DIR = path.join(TMP, 'files');
 process.env.FW_ARCHIVE_DIR = path.join(TMP, 'archive');
+process.env.FW_APP_DIR = path.join(TMP, 'app');
 process.env.FW_PORT = '0'; // freier Port
 process.env.FW_HOST = '127.0.0.1';
 fs.mkdirSync(process.env.FW_FILES_DIR, { recursive: true });
@@ -59,6 +60,68 @@ async function call(method, p, body, opts = {}) {
   let r = await call('GET', '/api/health');
   ok('health antwortet', r.status === 200 && r.data.ok === true, JSON.stringify(r.data));
   ok('Hash-Pruefung aktiv', r.data.filesVerified === true);
+
+  console.log('\n== Woerterbuecher ==');
+  fs.mkdirSync(path.join(TMP, 'app', 'dist'), { recursive: true });
+  for (const f of ['de.dic', 'de.aff']) {
+    fs.writeFileSync(path.join(TMP, 'app', 'dist', f), 'Wörter\n');
+    r = await call('GET', '/' + f);
+    ok(f + ' kommt als komprimierbarer Text', r.status === 200 && r.headers.get('content-type') === 'text/plain; charset=utf-8', r.headers.get('content-type'));
+  }
+
+  console.log('\n== Statische Dateien (ETag) ==');
+  {
+    const dist = path.join(process.env.FW_APP_DIR, 'dist');
+    fs.mkdirSync(path.join(dist, 'js'), { recursive: true });
+    const shell = path.join(dist, 'index.html');
+    // Alte ctime laesst sich nicht setzen; nach gut 1 s wird der Hash gemerkt.
+    fs.writeFileSync(shell, '<p>alt</p>');
+    fs.writeFileSync(path.join(dist, 'js', 'app-0123456789ab.js'), 'x');
+    await new Promise((done) => setTimeout(done, 1100));
+    const get = (p, tag, method = 'GET') => fetch(base + p, { method, headers: tag ? { 'If-None-Match': tag } : {} });
+
+    r = await get('/index.html');
+    const etag = r.headers.get('etag');
+    const sha = crypto.createHash('sha256').update('<p>alt</p>').digest('hex');
+    ok('200 mit Inhalts-ETag', r.status === 200 && etag === `W/"${sha.slice(0, 32)}"` && await r.text() === '<p>alt</p>', etag);
+    ok('kein Last-Modified', !r.headers.has('last-modified'));
+    ok('Shell bleibt must-revalidate', r.headers.get('cache-control') === 'must-revalidate');
+    for (const [name, tag] of [['schwach', etag], ['stark', etag.slice(2)], ['Liste', `"x", ${etag}`], ['*', '*']]) {
+      r = await get('/index.html', tag);
+      ok(`304 bei ${name}`, r.status === 304 && await r.text() === '' && r.headers.get('etag') === etag &&
+        r.headers.get('cache-control') === 'must-revalidate' && !r.headers.has('last-modified'), 'status=' + r.status);
+    }
+    r = await get('/index.html', '"x"');
+    ok('200 bei fremdem ETag', r.status === 200 && await r.text() === '<p>alt</p>');
+
+    r = await get('/index.html', null, 'HEAD');
+    ok('HEAD liefert ETag und Laenge ohne Koerper', r.status === 200 && r.headers.get('etag') === etag &&
+      r.headers.get('content-length') === '10' && await r.text() === '');
+    r = await get('/index.html', etag, 'HEAD');
+    ok('HEAD 304', r.status === 304);
+    r = await get('/irgendwo');
+    ok('SPA-Fallback liefert die Shell', r.status === 200 && r.headers.get('etag') === etag && await r.text() === '<p>alt</p>');
+    r = await get('/irgendwo', etag);
+    ok('SPA-Fallback 304', r.status === 304);
+    r = await get('/js/app-0123456789ab.js');
+    ok('Hash-Datei bleibt immutable', r.headers.get('cache-control') === 'public, max-age=31536000, immutable' && r.headers.has('etag'));
+
+    const gone = new (require('stream').Writable)();
+    gone.writeHead = () => {};
+    gone.destroy();
+    r = await require('../index.js').serveStatic({ method: 'GET', headers: {} }, gone, '/index.html').catch((e) => e);
+    ok('abgebrochener Abruf wirft nicht', r === true, String(r));
+
+    const mtime = fs.statSync(shell).mtime;
+    fs.utimesSync(shell, new Date(), new Date(Date.now() + 60000));
+    r = await get('/index.html', etag);
+    ok('gleicher Inhalt mit neuer mtime 304', r.status === 304, 'status=' + r.status);
+    fs.writeFileSync(shell, '<p>neu</p>');
+    fs.utimesSync(shell, mtime, mtime);
+    r = await get('/index.html', etag);
+    ok('neuer Inhalt gleicher Groesse und mtime 200', r.status === 200 && r.headers.get('etag') !== etag &&
+      await r.text() === '<p>neu</p>', 'status=' + r.status);
+  }
 
   console.log('\n== Auth ==');
   r = await call('GET', '/api/docs');
@@ -496,6 +559,67 @@ async function call(method, p, body, opts = {}) {
 
   ok('SSE liefert ein change-Ereignis', /event: change/.test(gesammelt), JSON.stringify(gesammelt.slice(0, 150)));
   ok('Ereignis traegt keine Nutzdaten', !/sse-test/.test(gesammelt), 'Nutzlast im Kanal waere ein Leck');
+
+  console.log('\n== Live-Kanal ohne eigenes Echo ==');
+  {
+    const page = 'a'.repeat(32), other = 'b'.repeat(32), mine = cookie;
+    const account = async (action, email) => {
+      const res = await fetch(base + '/api/auth/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: 'passwort123', name: 'Y' }) });
+      return res.headers.get('set-cookie').split(';')[0];
+    };
+    const device = await account('login', 'x@example.org');
+    const stranger = await account('register', 'echo@example.org');
+    const listen = async (ck, client) => {
+      const stop = new AbortController();
+      const res = await fetch(base + '/api/events?channels=docs,folders' + (client ? '&client=' + client : ''),
+        { headers: { cookie: ck }, signal: stop.signal });
+      const l = { text: '', close: () => stop.abort() };
+      (async () => { for await (const part of res.body) l.text += Buffer.from(part); })().catch(() => {});
+      return l;
+    };
+    const pause = () => new Promise((res) => setTimeout(res, 150));
+    // Schreibt mit `client` und liefert je Verbindung die Zahl der Ereignisse.
+    const count = async (list, client, write = ['PUT', '/api/docs', { id: 'echo', title: 'E', content: 'x' }]) => {
+      await pause();
+      for (const l of list) l.text = '';
+      const w = await call(...write, { headers: client ? { 'X-Federwerk-Client': client } : {} });
+      await pause();
+      return w.status + ':' + list.map((l) => l.text.split('event: change').length - 1).join();
+    };
+
+    const list = [await listen(mine, page), await listen(device, other), await listen(device), await listen(stranger, page)];
+    for (const write of [undefined, ['DELETE', '/api/docs/echo', undefined],
+      ['PUT', '/api/folders', { id: 'echo', name: 'E' }], ['DELETE', '/api/folders/echo', undefined]]) {
+      const got = await count(list, page, write);
+      ok('eigene Seite still, Zweitgeraet und Client ohne Kennung gemeldet: ' + (write || ['PUT', '/api/docs']).slice(0, 2).join(' '),
+         got === '200:0,1,1,0', got);
+    }
+    let got = await count(list);
+    ok('Schreiben ohne Kennung meldet an alle eigenen Verbindungen', got === '200:1,1,1,0', got);
+    cookie = stranger;
+    got = await count(list, page);
+    ok('gleiche Kennung bei anderem Nutzer laesst nur dessen Seite aus', got === '200:0,0,0,0', got);
+    got = await count(list, other);
+    ok('anderer Nutzer wird normal gemeldet', got === '200:0,0,0,1', got);
+    cookie = mine;
+    const tab = await listen(mine, other);
+    got = await count([...list, tab], page);
+    ok('zweiter Tab derselben Sitzung behaelt das Echo', got === '200:1,1,1,0,1', got);
+    tab.close();
+    got = await count(list, page);
+    ok('nach dem Schliessen des Tabs wieder still', got === '200:0,1,1,0', got);
+    for (const l of list) l.close();
+
+    for (const bad of ['kurz', 'A'.repeat(32), 'a'.repeat(33), 'a'.repeat(4000)]) {
+      const l = await listen(mine, bad);
+      got = await count([l], bad);
+      ok('ungueltige Kennung ignoriert (' + bad.length + ' Zeichen)', got === '200:1', got);
+      l.close();
+    }
+    r = await fetch(base + '/api/docs', { method: 'OPTIONS', headers: { origin: base } });
+    ok('Preflight erlaubt die Kennung', /X-Federwerk-Client/.test(r.headers.get('access-control-allow-headers')));
+  }
 
   console.log('\n== Fremde Herkunft ==');
   r = await fetch(base + '/api/docs', { headers: { cookie, origin: 'https://boese.example' } });

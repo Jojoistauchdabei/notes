@@ -405,4 +405,8 @@ test('docs: Löschung setzt die bekannte Revision voraus, auch bei leerem Dokume
   assert.throws(() => docs.upsert(id, deletion), {status:409});
   assert.deepStrictEqual(docs.get(id, 'book'), newer);
   assert.equal(docs.upsert(id, {...deletion, expectedUpdatedAt:newer.updatedAt}).deletedAt, 300);
+  // Antwort verloren: Die Wiederholung derselben Löschung ist bereits erledigt.
+  const deleted = docs.get(id, 'book');
+  assert.deepStrictEqual(docs.upsert(id, {...deletion, expectedUpdatedAt:newer.updatedAt}), deleted);
+  assert.throws(() => docs.upsert(id, {...first, expectedUpdatedAt:newer.updatedAt}), {status:409});
 });

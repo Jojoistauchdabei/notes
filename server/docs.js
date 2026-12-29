@@ -93,7 +93,7 @@ function upsert(userId, input) {
   // Compare and write synchronously. An identical retry is already committed.
   if (input.expectedUpdatedAt !== undefined) {
     const current = prev && get(userId, id);
-    if (!input.deletedAt && current && !current.deletedAt && current.content === content &&
+    if (current && !input.deletedAt === !current.deletedAt && current.content === content &&
         current.title === input.title && current.folderId === (input.folderId || null)) return current;
     if ((prev?.updated_at || 0) !== input.expectedUpdatedAt) {
       throw Object.assign(new Error('Dokument wurde parallel geändert. Erneut synchronisieren.'), {status:409});
@@ -113,29 +113,38 @@ function upsert(userId, input) {
     return get(userId, id);
   }
 
-  d.prepare(
-    `INSERT INTO docs (id, title, folder_id, content, created_at, updated_at, deleted_at)
-     VALUES (?,?,?,?,?,?,?)
-     ON CONFLICT(id) DO UPDATE SET
-       title      = excluded.title,
-       folder_id  = excluded.folder_id,
-       content    = excluded.content,
-       updated_at = excluded.updated_at,
-       deleted_at = excluded.deleted_at`
-  ).run(
-    id,
-    String((input && input.title) || '').slice(0, 500),
-    input && input.folderId ? validId(input.folderId) : null,
-    content,
-    prev ? prev.created_at : now,
-    now,
-    input && input.deletedAt ? Number(input.deletedAt) || now : null
-  );
+  // Dokument und Referenzindex gemeinsam oder gar nicht: sonst gilt ein Retry
+  // nach halbem Schreiben als erledigt, und gc.js haelt benutzte Bilder fuer verwaist.
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    d.prepare(
+      `INSERT INTO docs (id, title, folder_id, content, created_at, updated_at, deleted_at)
+       VALUES (?,?,?,?,?,?,?)
+       ON CONFLICT(id) DO UPDATE SET
+         title      = excluded.title,
+         folder_id  = excluded.folder_id,
+         content    = excluded.content,
+         updated_at = excluded.updated_at,
+         deleted_at = excluded.deleted_at`
+    ).run(
+      id,
+      String((input && input.title) || '').slice(0, 500),
+      input && input.folderId ? validId(input.folderId) : null,
+      content,
+      prev ? prev.created_at : now,
+      now,
+      input && input.deletedAt ? Number(input.deletedAt) || now : null
+    );
 
-  // Referenzindex mitziehen. Ohne das wuesste gc.js nicht, welche Datei noch
-  // gebraucht wird, und wuerde bei leerem Index alles als verwaist melden.
-  const refs = files.hashesFromContent(content);
-  if (refs.length || prev) files.setRefs(userId, id, refs);
+    // Referenzindex mitziehen. Ohne das wuesste gc.js nicht, welche Datei noch
+    // gebraucht wird, und wuerde bei leerem Index alles als verwaist melden.
+    const refs = files.hashesFromContent(content);
+    if (refs.length || prev) files.setRefs(userId, id, refs);
+    d.exec('COMMIT');
+  } catch (e) {
+    if (d.isTransaction) d.exec('ROLLBACK');
+    throw e;
+  }
 
   return get(userId, id);
 }

@@ -6,9 +6,8 @@
  *
  * - Dedupe: Dateiname = `fw` + SHA-256 (32 Zeichen). Existiert die Datei
  *   remote schon (409 beim Upload), wird nichts doppelt hochgeladen.
- * - Recompress: Bilder werden vor dem Upload auf max. 1600px lange Kante
- *   skaliert; opake Bilder als JPEG (0.82), mit Alpha als WebP/PNG.
- *   Was nicht kleiner wird, wird unverändert hochgeladen.
+ * - Upload unverändert: Dokumente verweisen per Hash auf genau diese Bytes.
+ *   Verkleinert wird vorher, beim Einlagern (js/store.js).
  * - Orphan-Cleanup: Remote-Dateien ohne lokale Referenz werden (auf
  *   Wunsch) gelöscht; lokale fileMap-Einträge ohne Referenz verfallen.
  * - Offline-first: Fehlgeschlagene Uploads landen in einer Queue und werden
@@ -31,6 +30,7 @@
   // sein, solange der Client nie daraus einen Pfad baut - und das tut er nicht.
   const FILE_PREFIX = 'fw';
   const MAX_LONG_EDGE = 1600;
+  const MAX_UPLOAD = 64 * 1024 * 1024 - 4096; // MAX_BODY in server/index.js minus Multipart-Rahmen
   const JPEG_Q = 0.82;
   const WEBP_Q = 0.85;
 
@@ -415,15 +415,19 @@
   /* Upload. Der Server dedupliziert selbst ueber den SHA-256 des Inhalts und
    * meldt es im Feld deduplicated - es gibt kein 409-Signal mehr, mit dem man
    * einen zweiten Hochladen unterdruecken muesste. Und weil der Name serverseitig
-   * der Hash ist, prueft er den Inhalt: passt er nicht, kommt 422. */
+   * der Hash ist, prueft er den Inhalt: passt er nicht, kommt 422. Deshalb hier
+   * nie neu komprimieren. */
   async function uploadEntry(hash, bytes, mime) {
-    const opt = await optimizeImage(bytes, mime);
-    const r = await api().putFile(hash, opt.mime, opt.bytes);
+    // Ueber MAX_BODY trennt der Server die Verbindung, und putFile wuerde das
+    // als Netzfehler endlos wiederholen.
+    if (bytes.length > MAX_UPLOAD) {
+      throw Object.assign(new Error(`Datei zu groß für den Sync (${Math.ceil(bytes.length / 1048576)} MB, erlaubt sind knapp 64 MB).`), { status: 413 });
+    }
+    const r = await api().putFile(hash, normalizeMime(mime), bytes);
     return {
       fileId: fileIdForHash(hash),
       dedup: !!r.deduplicated,
-      optimized: opt.optimized,
-      size: opt.bytes.length,
+      size: bytes.length,
     };
   }
   async function downloadEntry(sha256) {
@@ -497,7 +501,7 @@
       const remote = await listAllFiles();
       const plan = planFileSync(local, remote);
       const map = loadMap();
-      let up = 0, down = 0, dedup = 0, opt = 0;
+      let up = 0, down = 0, dedup = 0;
       const errors = [];
       let queue = loadQueue();
       // Queue zuerst (alte Versuche)
@@ -509,7 +513,7 @@
           const r = await uploadEntry(qe.hash, bytes, mime);
           map[qe.hash] = { fileId: r.fileId, mime, size: r.size, at: new Date().toISOString() };
           queue = queue.filter(x => x.hash !== qe.hash);
-          up++; if (r.dedup) dedup++; if (r.optimized) opt++;
+          up++; if (r.dedup) dedup++;
         } catch (err) { errors.push('queue ' + qe.hash.slice(0, 8) + ': ' + err.message); }
       }
       for (const hash of plan.upload) {
@@ -520,7 +524,7 @@
           const r = await uploadEntry(hash, bytes, mime);
           map[hash] = { fileId: r.fileId, mime, size: r.size, at: new Date().toISOString() };
           queue = queue.filter(x => x.hash !== hash);
-          up++; if (r.dedup) dedup++; if (r.optimized) opt++;
+          up++; if (r.dedup) dedup++;
         } catch (err) {
           errors.push('upload ' + hash.slice(0, 8) + ': ' + err.message);
           queue = queueAdd(queue, { hash, ref: e.ref });
@@ -552,7 +556,7 @@
       }
       saveMap(map); saveQueue(queue);
       return {
-        uploaded: up, downloaded: down, dedupHits: dedup, optimized: opt,
+        uploaded: up, downloaded: down, dedupHits: dedup,
         upToDate: plan.upToDate.length, queued: queue.length, errors,
         report: storageReport(local, remote),
       };
@@ -707,7 +711,6 @@
           const r = await Files.syncNow(s => UI._say('☁ ' + s));
           let s = `☁ Dateien fertig: ⬆${r.uploaded} ⬇${r.downloaded} ✓(${r.upToDate})`;
           if (r.dedupHits) s += `, ${r.dedupHits}× Dedupe`;
-          if (r.optimized) s += `, ${r.optimized}× optimiert`;
           if (r.queued) s += `, ${r.queued} in Queue`;
           if (r.errors.length) s += ` | ⚠ ${r.errors.length} Fehler (Konsole)`;
           UI._say(s + ' · ' + new Date().toLocaleTimeString('de-DE'));
