@@ -106,6 +106,12 @@ async function call(method, p, body, opts = {}) {
     r = await get('/js/app-0123456789ab.js');
     ok('Hash-Datei bleibt immutable', r.headers.get('cache-control') === 'public, max-age=31536000, immutable' && r.headers.has('etag'));
 
+    const gone = new (require('stream').Writable)();
+    gone.writeHead = () => {};
+    gone.destroy();
+    r = await require('../index.js').serveStatic({ method: 'GET', headers: {} }, gone, '/index.html').catch((e) => e);
+    ok('abgebrochener Abruf wirft nicht', r === true, String(r));
+
     const mtime = fs.statSync(shell).mtime;
     fs.utimesSync(shell, new Date(), new Date(Date.now() + 60000));
     r = await get('/index.html', etag);
