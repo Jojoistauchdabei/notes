@@ -118,8 +118,11 @@ test('learning stats stay local to the same account across an offline restart', 
   const {boot,localStorage} = fixture();
   const learn = user => {
     const window = {FederwerkScope:boot(user).scope,localStorage};
-    vm.runInNewContext(fs.readFileSync(require.resolve('../js/learn.js'),'utf8'), {window});
-    return window.FederwerkLearn;
+    // The page keeps its stats private, so expose them for this test only.
+    const source = fs.readFileSync(require.resolve('../js/learn.js'),'utf8');
+    const end = source.lastIndexOf('})();');
+    vm.runInNewContext(source.slice(0,end) + 'window.stats = {saveStats, getStats:() => stats};\n' + source.slice(end), {window});
+    return window.stats;
   };
   localStorage.setItem('federwerkLearnStats', '{"xp":123}');
   learn('A').saveStats({xp:42});
@@ -141,7 +144,7 @@ test('offline logout immediately locks the library and anonymous retries never r
   function client(scope) {
     const window = {};
     vm.runInNewContext(fs.readFileSync(require.resolve('../js/api.js'),'utf8'), {
-      window, FederwerkScope:scope, FormData, URLSearchParams, location:{search:''},
+      window, crypto, FederwerkScope:scope, FormData, URLSearchParams, location:{search:''},
       navigator:{onLine:false}, fetch:async () => { throw Error('offline'); }
     });
     return window.FederwerkApi;

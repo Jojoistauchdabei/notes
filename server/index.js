@@ -397,7 +397,9 @@ async function handleApi(req, res, u) {
       return reject(403, 'WorkOS hat kein bestätigtes Nutzerkonto geliefert.');
     if (account && (auth.resolve(token)?.id !== account.id || auth.getUserByEmail(result.user.email)?.id !== account.id))
       return reject(409, 'Konto gewechselt.');
-    const user = account || auth.createFederatedUser(result.user.email,
+    // Auch fuer angemeldete Konten: nur dieser Weg bestaetigt die Adresse und
+    // entwertet Zugaenge, die vor der Bestaetigung entstanden sind.
+    const user = auth.createFederatedUser(result.user.email,
       [result.user.firstName, result.user.lastName].filter(Boolean).join(' ') || result.user.email);
     const session = auth.issue(user.id, req.headers['user-agent']);
     if (account) auth.logout(token);

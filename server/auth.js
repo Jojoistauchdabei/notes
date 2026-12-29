@@ -193,6 +193,11 @@ function revokeAccess(userId) {
   a.prepare('UPDATE users SET email_verified_at = ? WHERE id = ?').run(Date.now(), userId);
 }
 
+function getUserByEmail(email) {
+  const row = db.auth().prepare('SELECT id FROM users WHERE email = ?').get(normMail(email));
+  return row ? getUser(row.id) : null;
+}
+
 function getUser(id) {
   const row = db.auth().prepare('SELECT id, email, name, created_at FROM users WHERE id = ?').get(id);
   return row ? { id: row.id, email: row.email, name: row.name } : null;
@@ -297,7 +302,7 @@ function cookieHeader(token, maxAgeSeconds) {
 const clearCookie = () => cookieHeader('', 0);
 
 module.exports = {
-  COOKIE, createUser, createFederatedUser, getUser, login, logout, resolve,
+  COOKIE, createUser, createFederatedUser, getUser, getUserByEmail, login, logout, resolve,
   issue, parseCookies, cookieHeader, clearCookie, httpError, validateCredentials,
   purgeSessions,
   /* Nur fuer Tests und Diagnose: die Limiter selbst und ein Zuruecksetzen.

@@ -33,9 +33,10 @@ function client() {
   let cookie = '';
   return {
     async call(method, p, body) {
-      const headers = { 'Content-Type': 'application/json' };
+      const form = body instanceof FormData;
+      const headers = form ? {} : { 'Content-Type': 'application/json' };
       if (cookie) headers.cookie = cookie;
-      const r = await fetch(base + p, { method, headers, body: JSON.stringify(body) });
+      const r = await fetch(base + p, { method, headers, body: form ? body : JSON.stringify(body) });
       const sc = r.headers.get('set-cookie');
       if (sc) cookie = sc.split(';')[0];
       const ct = r.headers.get('content-type') || '';

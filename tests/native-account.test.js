@@ -19,8 +19,8 @@ const auth = require('../server/auth');
 const { handleApi } = require('../server/index');
 const sessions = {};
 for (const id of ['A','B']) {
-  db.auth().prepare('INSERT INTO users VALUES (?,?,?,?,?,?)')
-    .run(id, id.toLowerCase() + '@example.invalid', id, '', '', Date.now());
+  db.auth().prepare('INSERT INTO users (id,email,name,pass_hash,pass_salt,created_at,email_verified_at) VALUES (?,?,?,?,?,?,?)')
+    .run(id, id.toLowerCase() + '@example.invalid', id, '', '', Date.now(), Date.now());
   sessions[id] = auth.COOKIE + '=' + auth.issue(id, 'synthetic').token;
 }
 test.after(() => { db.closeAll(); fs.rmSync(tmp, {recursive:true,force:true}); });
@@ -106,7 +106,7 @@ test('Expo never sends an unpaired queue or writes A’s offline draft under coo
   assert.equal((await sync.syncNow()).ok, false);
   assert.equal(queueSize(), 1);
   assert.deepEqual((await (await local('B','/api/mobile/notes')).json()).items, []);
-  await assert.rejects(backend.listLearningProgress(), /Konto gewechselt/);
+  await assert.rejects(backend.loadLearningProgress(), /Konto gewechselt/);
   cookie = 'A';
   assert.equal((await sync.syncNow()).ok, true);
   assert.equal(queueSize(), 0);
@@ -137,6 +137,7 @@ test('account dialog sends nothing on cancel and never requests deletion for a c
   let cookie = 'B', confirmed = false, changeCookie = false;
   const messages = {style:{}}, posts = [];
   const window = {
+    crypto,
     FederwerkScope: {id:'B', base:'', active:()=>true},
     FederwerkDialog: {confirm: async text => {
       assert.match(text,/b@example.invalid/);
@@ -298,6 +299,13 @@ test('WorkOS callback binds HTTPS origin, browser, session, state and S256 proof
   assert.equal((await call(refresh.url,refresh.cookie)).status,302);
   assert.equal((await local('workos','/api/auth/me')).status,401);
   assert.equal((await local('A','/api/auth/me')).status,200);
+  // An unconfirmed address: the first confirmed login revokes everything older.
+  sessions.old = auth.COOKIE + '=' + auth.issue('A','old-device').token;
+  db.auth().prepare("UPDATE users SET email_verified_at = NULL WHERE id = 'A'").run();
+  const confirm = await begin('a-confirm','A');
+  assert.equal((await call(confirm.url,confirm.cookie)).status,302);
+  assert.equal((await local('old','/api/auth/me')).status,401);
+  sessions.A = auth.COOKIE + '=' + auth.issue('A','synthetic').token;
   const expired = await begin('a-expired');
   const now = Date.now();
   t.mock.method(Date,'now',()=>now+300001);
