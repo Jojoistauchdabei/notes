@@ -4,6 +4,9 @@
 // laufen überall. updater + process sind Desktop-only (Autoupdate/Neustart)
 // und werden auf Mobilgeräten bewusst NICHT gelinkt (kleineres Binary;
 // Capabilities dafür liegen in capabilities/mobile.json).
+#[cfg(desktop)]
+mod update;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -14,41 +17,14 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build());
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Shared::default())
+        .invoke_handler(tauri::generate_handler![
+            update::update_prepare,
+            update::update_install,
+            update::update_restart
+        ]);
     builder
-        .setup(|app| {
-            // Desktop-Autoupdate: beim Start einmal prüfen, im Hintergrund
-            // laden + installieren und danach neustarten. Still schlägt
-            // fehl, wenn offline oder kein Update vorhanden – kein Dialog,
-            // die Web-UI (js/updater.js) zeigt den Status als Banner.
-            #[cfg(desktop)]
-            {
-                use tauri_plugin_updater::UpdaterExt;
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    match handle.updater() {
-                        Ok(updater) => match updater.check().await {
-                            Ok(Some(update)) => {
-                                let version = update.version.clone();
-                                eprintln!("Federwerk-Update gefunden: v{version} – lade …");
-                                if let Err(e) =
-                                    update.download_and_install(|_, _| {}, || {}).await
-                                {
-                                    eprintln!("Federwerk-Update fehlgeschlagen: {e}");
-                                    return;
-                                }
-                                eprintln!("Federwerk-Update v{version} installiert – starte neu …");
-                                handle.request_restart();
-                            }
-                            Ok(None) => eprintln!("Federwerk ist aktuell."),
-                            Err(e) => eprintln!("Update-Check fehlgeschlagen (offline?): {e}"),
-                        },
-                        Err(e) => eprintln!("Updater nicht verfügbar: {e}"),
-                    }
-                });
-            }
-            Ok(())
-        })
         .run(app_context())
         .expect("Fehler beim Start von Federwerk");
 }

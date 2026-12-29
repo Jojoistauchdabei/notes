@@ -176,7 +176,7 @@ jobs:
           LEN=$(printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" | wc -c)
           echo "Signierschlüssel-Format OK ($LEN Zeichen, Inhalt nicht angezeigt)."
 
-      - name: Tauri bauen + an Release hängen (inkl. latest.json für Autoupdate)
+      - name: Tauri bauen + an Release hängen (signiert für Autoupdate)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -187,18 +187,24 @@ jobs:
           releaseName: ${{ needs.version.outputs.tag }}
           releaseDraft: false
           prerelease: false
-          includeUpdaterJson: true
-          updaterJsonKeepUniversal: false
+          # latest.json baut der Job updater-manifest aus beiden Builds.
+          includeUpdaterJson: false
           # dist/ ist oben schon gebaut + gestempelt: beforeBuildCommand
           # wuerde es unveraendert ein zweites Mal erzeugen.
-          # Ohne createUpdaterArtifacts gibt es keine .sig-Dateien, und
-          # tauri-action laesst latest.json dann ohne Fehler weg.
+          # tauri.updater.conf.json schaltet die .sig-Dateien fuer das Update ein.
           args: --config src-tauri/tauri.ci.conf.json --config src-tauri/tauri.updater.conf.json
 
-  # Beide Desktop-Jobs schreiben in dieselbe latest.json. Erst danach steht
-  # fest, ob das Autoupdate fuer Linux und Windows wirklich etwas findet.
-  updater-check:
-    name: Autoupdate-Manifest prüfen
+      - name: Update-Signaturen weitergeben
+        uses: actions/upload-artifact@v4
+        with:
+          name: updater-signatures-${{ matrix.platform }}
+          path: src-tauri/target/release/bundle/**/*.sig
+          if-no-files-found: error
+
+  # latest.json entsteht erst, wenn beide Desktop-Builds ihre Pakete
+  # hochgeladen haben. Fehlt etwas, wird der Lauf rot.
+  updater-manifest:
+    name: latest.json (Desktop-Autoupdate)
     needs: [version, desktop]
     runs-on: ubuntu-latest
     steps:
@@ -207,13 +213,20 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.tag }}
 
-      - name: latest.json prüfen
+      - name: Signaturen holen
+        uses: actions/download-artifact@v4
+        with:
+          pattern: updater-signatures-*
+          path: signatures
+
+      - name: latest.json bauen + an Release hängen
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.version.outputs.tag }}
         run: |
-          gh release download "$TAG" --pattern latest.json --dir "$RUNNER_TEMP" || true
-          node scripts/check-updater-manifest.js "$RUNNER_TEMP/latest.json"
+          gh release view "$TAG" --json assets --jq '.assets[].name' > assets.txt
+          node scripts/updater-manifest.js signatures assets.txt > latest.json
+          gh release upload "$TAG" latest.json --clobber
 
   android:
     name: Android-APK (${{ matrix.abi }})

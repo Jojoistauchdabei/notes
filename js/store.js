@@ -31,7 +31,7 @@
   let saveTimer = null;
 
   const Store = {
-    init, saveSoon, saveNow, importCopies,
+    init, saveSoon, saveNow, saveVerified, importCopies,
     putBlob, putDataUrl,
     url, dataUrl,
     inlineBook, extractBook,
@@ -440,6 +440,16 @@
     const json = persistJson(state); // ein Durchlauf statt drei
     await kvSet(STATE_KEY, json); // IDB (falls verfügbar)
     try { (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, json); } catch { /* Quota: IDB trägt */ }
+  }
+  // Vor einem Neustart: saveNow meldet Fehler nicht. Hier zaehlt nur, was sich
+  // danach wieder lesen laesst (die Lesetransaktion wartet auf den Commit).
+  async function saveVerified(state) {
+    const json = persistJson(state);
+    await saveNow(state);
+    try {
+      return json === (hasIdb() ? await kvGet(STATE_KEY)
+        : (globalThis.FederwerkScope?.storage || localStorage).getItem(LS_KEY));
+    } catch { return false; }
   }
   function saveSoon(state) {
     clearTimeout(saveTimer);
