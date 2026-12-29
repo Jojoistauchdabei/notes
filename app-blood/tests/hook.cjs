@@ -14,22 +14,32 @@ Module._resolveFilename = function (...args) {
   return file;
 };
 
-/* Manche Tests lesen js/<modul>.js als Text und fuehren ihn in einem eigenen vm-Kontext aus:
- * auch dort die Huelle liefern und ihr die Laufzeit als Globale mitgeben. */
+/* Tests, die ein Modul als Quelltext in einer vm ausfuehren: auch dort host/<modul>.js
+ * nehmen und die Laufzeit (FederBlood, FederDom) in den Kontext legen. */
 if (process.env.FW_ORIGINAL !== '1') {
-  const vm = require('vm'), read = fs.readFileSync, create = vm.createContext;
-  fs.readFileSync = function (file, ...rest) {
-    const full = typeof file === 'string' ? path.resolve(file) : '';
-    const mine = full.startsWith(js) ? path.join(host, full.slice(js.length)) : '';
-    return read.call(this, mine && fs.existsSync(mine) ? mine : file, ...rest);
-  };
-  const inject = (ctx) => {
-    for (const [name, file] of [['FederBlood', 'bridge.js'], ['FederDom', 'dom.js'], ['FederPack', 'pack.js']]) {
-      if (!(name in ctx) && fs.existsSync(path.join(host, file))) Object.defineProperty(ctx, name, { value: require(path.join(host, file)), configurable: true, writable: true });
-    }
+  const vm = require('vm'), read = fs.readFileSync, create = vm.createContext, runIn = vm.runInContext, runNew = vm.runInNewContext;
+  const { document: fake, enrich } = require('./fake-dom.cjs');
+  // Nur ausgefuehrten Quelltext tauschen; Tests, die im Original nach Zeilen suchen, sehen es weiter.
+  const ported = new Map();
+  for (const f of fs.readdirSync(host)) if (fs.existsSync(js + f)) ported.set(read(js + f, 'utf8'), path.join(host, f));
+  const swap = (code) => (ported.has(code) ? read(ported.get(code), 'utf8') : code);
+  const runtime = (ctx) => {
+    if (!ctx || ctx.FederDom) return ctx;
+    const Dom = require('../host/dom.js');
+    // Attrappen ohne echte Kindknoten bekommen den Baum in ein Ersatz-Element.
+    const mount = (el, ...a) => Dom.mount(typeof el.replaceChildren === 'function' ? el : fake.createElement('div'), ...a);
+    ctx.FederBlood = require('../host/bridge.js');
+    ctx.FederDom = { ...Dom, mount };
+    for (const [name, file] of [['FederPack', 'pack.js'], ['FederImport', 'import-pack.js']]) if (fs.existsSync(path.join(host, file))) ctx[name] = require(path.join(host, file));
     return ctx;
   };
-  vm.createContext = function (ctx = {}, ...rest) { return create.call(this, inject(ctx), ...rest); };
-  const runNew = vm.runInNewContext;
-  vm.runInNewContext = function (code, ctx = {}, ...rest) { return runNew.call(this, code, inject(ctx), ...rest); };
+  vm.createContext = (ctx, ...rest) => create(runtime(ctx), ...rest);
+  vm.runInContext = (code, ...rest) => runIn(swap(code), ...rest);
+  vm.runInNewContext = (code, ctx, ...rest) => runNew(swap(code), runtime(ctx), ...rest);
+  // dialog.test.js legt seine Attrappe vor dem require an: fehlende DOM-Methoden ergaenzen.
+  const resolve = Module._resolveFilename;
+  Module._resolveFilename = function (request, ...rest) {
+    if (/dialog\.js$/.test(request) && globalThis.document) enrich(globalThis.document);
+    return resolve.call(this, request, ...rest);
+  };
 }

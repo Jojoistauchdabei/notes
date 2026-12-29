@@ -1,0 +1,250 @@
+/// Update-Hinweise (Tauri-Desktop, Android-APK, Service Worker), Entscheidungen wie `js/updater.js`.
+namespace federapp.updater
+
+const DAY_MS: f64 = 86400000.0
+const BUTTON_CSS: str = "border:1px solid #faf6ee;color:#fff;border-radius:6px;padding:4px 12px;cursor:pointer"
+const BAR_CSS: str = "position:sticky;top:0;z-index:9999;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;padding:8px 12px;font-size:14px;background:#3b2b1a;color:#faf6ee;border-bottom:2px solid #8b5a2b;"
+
+/// `parseInt(s, 10)` fuer die gespeicherten Zeitstempel; `.None` = NaN.
+priv fn leading_int(s: str) -> Option<f64> {
+    let t = federapp.text.trim(s)
+    let neg = t.starts_with("-")
+    let i: u64 = if neg || t.starts_with("+") { 1 } else { 0 }
+    let from = i
+    let n: f64 = 0.0
+    while i < t.len() && t.byte(i) >= '0' && t.byte(i) <= '9' {
+        n = n * 10.0 + (t.byte(i) - '0').to_f64()
+        i += 1
+    }
+    if i == from { return .None }
+    .Some(if neg { -n } else { n })
+}
+
+/// Zahlenteile von `v1.2.3-rc1`; was keine Zahl ist, zaehlt 0.
+priv fn parts(v: str) -> Vec<f64> {
+    let bare: str = if v.starts_with("v") { v[1..].clone() } else { v.clone() }
+    let out: Vec<f64> = []
+    for p in bare.split(".") { out.push(leading_int(p) ?? 0.0) }
+    out
+}
+/// Ist `a` aelter als `b`?
+priv fn older(a: str, b: str) -> bool {
+    let x = parts(a)
+    let y = parts(b)
+    for i in 0..std.num.max(x.len(), y.len()) {
+        let l = x.get_cloned(i) ?? 0.0
+        let r = y.get_cloned(i) ?? 0.0
+        if l != r { return l < r }
+    }
+    false
+}
+
+/// Laenge von `\d+\.\d+\.\d+` am Anfang, 0 = keine Version.
+priv fn version_len(s: str) -> u64 {
+    let i: u64 = 0
+    for k in 0u64..3 {
+        if k > 0 {
+            if i >= s.len() || s.byte(i) != '.' { return 0 }
+            i += 1
+        }
+        let from = i
+        while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1 }
+        if i == from { return 0 }
+    }
+    i
+}
+/// Nur ein unverdaechtiges Tag anzeigen, sonst die geprueft gelesene Version.
+priv fn safe_tag(tag: str, latest: str) -> str {
+    let bare: str = if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }
+    let n = version_len(bare)
+    let ok = n > 0 && (n == bare.len() || (n + 1 < bare.len() && (bare.byte(n) == '-' || bare.byte(n) == '+')))
+    if ok && n < bare.len() {
+        for i in n + 1..bare.len() {
+            let c = bare.byte(i)
+            let word = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '-'
+            if !word { ok = false }
+        }
+    }
+    if ok { tag.clone() } else { "v$latest" }
+}
+/// `host` kommt vom URL-Parser des Browsers und ist leer, wenn die Adresse nicht https ist.
+priv fn trusted(host: str) -> bool {
+    host == "github.com" || host == "www.github.com" || host == "githubusercontent.com" || host.ends_with(".githubusercontent.com")
+}
+
+@derive(std.Json)
+struct Asset { name: str, url: str, host: str }
+@derive(std.Json)
+struct Release { tag: str, name: str, assets: Vec<Asset> }
+
+/// Telefone laufen fast immer arm64; "universal" ist zweite Wahl, dann irgendeine APK.
+priv fn pick(assets: Vec<Asset>) -> Option<str> {
+    let best: Option<str> = .None
+    let rank: u64 = 0
+    for a in assets {
+        let name = federapp.text.lower(a.name)
+        if !name.ends_with(".apk") || !trusted(a.host) { continue }
+        let r: u64 = if name.contains("arm64") { 3 } else if name.contains("universal") { 2 } else { 1 }
+        if r > rank { rank = r; best = .Some(a.url.clone()) }
+    }
+    best
+}
+
+enum Bar {
+    Hidden
+    Release { tag: str, current: str, apk: Option<str> }
+    /// Neue Seite vom Service Worker.
+    Reload
+    /// Desktop: Text, dazu Schaltflaechen oder (waehrend der Installation) keine.
+    Desktop { text: str, buttons: bool }
+}
+
+pub struct State { bar: Bar = .Hidden }
+
+priv fn visible(mut s: State, move bar: Bar, mut fx: Vec<federapp.ui.Fx>) {
+    let on = !(bar is .Hidden)
+    let busy = match bar { .Desktop { buttons, .. } => !buttons, _ => false }
+    s.bar = bar
+    fx.push(federapp.ui.fx("update-visible", federapp.ui.obj([("on", federapp.ui.bool_of(on)), ("inert", federapp.ui.bool_of(busy))]), ""))
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            // Hoechstens eine Abfrage am Tag.
+            "check" => {
+                let last = leading_int(e.text("last"))
+                if last is .Some(at) && (e.num("now") ?? 0.0) - at < DAY_MS { return }
+                fx.push(federapp.ui.fx("update-release", .Null, "release"))
+            },
+            "release" => {
+                let r = try { std.json.decode<Release>(e.data.encode())? } catch { std.json.Bad { .. } => return }
+                let raw = if r.tag.is_empty() { r.name } else { r.tag }
+                let latest: str = if raw.starts_with("v") { raw[1..].clone() } else { raw.clone() }
+                let current = e.text("current")
+                if version_len(latest) == 0 || !older(current, latest) || !(s.bar is .Hidden) { return }
+                visible(mut s, .Release { tag: safe_tag(r.tag, latest), current, apk: pick(r.assets) }, mut fx)
+            },
+            "reload-ready" => if s.bar is .Hidden { visible(mut s, .Reload, mut fx) },
+            "desktop" => visible(mut s, .Desktop { text: e.text("text"), buttons: e.flag("buttons") }, mut fx),
+            "close" => visible(mut s, .Hidden, mut fx),
+            "restart" | "later" | "reload" => fx.push(federapp.ui.fx("update-${e.msg}", .Null, "")),
+            _ => {},
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        match s.bar {
+            .Hidden => {},
+            .Release { tag, current, apk } => {
+                let head: Vec<federapp.dom.Node> = [federapp.dom.text("⬆ Federwerk "), federapp.dom.say("b", "", tag)]
+                match apk {
+                    .Some(url) => {
+                        head.push(federapp.dom.text(" verfügbar (installiert: v$current)."))
+                        kids.push(federapp.dom.el("span", [], head))
+                        kids.push(federapp.dom.el("a", [("href", url.clone()), ("rel", "noopener noreferrer"), ("style", "color:#ffd98a;font-weight:bold")], [federapp.dom.text("APK laden & installieren")]))
+                    },
+                    .None => {
+                        head.push(federapp.dom.text(" verfügbar – siehe GitHub-Releases."))
+                        kids.push(federapp.dom.el("span", [], head))
+                    },
+                }
+                kids.push(close_button())
+            },
+            .Reload => {
+                kids.push(federapp.dom.say("span", "", "Neue Federwerk-Version geladen."))
+                kids.push(federapp.dom.button("", "Neu laden", "reload").attr("id", "fw-sw-reload").attr("style", "background:#8b5a2b;border:none;color:#fff;border-radius:6px;padding:4px 12px;cursor:pointer"))
+                kids.push(close_button())
+            },
+            .Desktop { text, buttons } => {
+                kids.push(federapp.dom.say("span", "", text))
+                if buttons {
+                    kids.push(federapp.dom.button("", "Jetzt neu starten", "restart").attr("style", "background:#8b5a2b;$BUTTON_CSS"))
+                    kids.push(federapp.dom.button("", "Später", "later").attr("style", "background:transparent;$BUTTON_CSS"))
+                }
+            },
+        }
+        federapp.dom.Elem { tag: "div", attrs: [("id", "fw-update-banner"), ("role", "status"), ("style", BAR_CSS.clone())], kids }
+    }
+}
+priv fn close_button() -> federapp.dom.Node {
+    federapp.dom.button("", "✕", "close").attr("aria-label", "Update-Hinweis schließen")
+        .attr("style", "background:transparent;border:1px solid #faf6ee;color:#faf6ee;border-radius:6px;padding:2px 8px;cursor:pointer;")
+}
+
+/// Ablauf am Desktop ohne Ansicht: laden -> fragen -> speichern -> installieren -> neu starten.
+/// Installiert wird nur nach Zustimmung und nur, wenn alles gesichert ist.
+pub struct Desktop { version: str = "", running: bool = false }
+
+priv fn invoke(cmd: str, reply: str) -> federapp.ui.Fx { federapp.ui.fx("invoke", federapp.ui.str_of(cmd), reply) }
+priv fn ask(s: Desktop, problem: str) -> federapp.ui.Fx {
+    let lead = if problem.is_empty() { "" } else { "$problem " }
+    federapp.ui.fx("ask", federapp.ui.str_of("${lead}Federwerk v${s.version} ist bereit."), "")
+}
+/// Grund, warum es nicht weitergeht; leer = weiter.
+priv fn problem(e: federapp.ui.Event) -> str {
+    if e.data.get_view("error") is .Some(_) { return "Das Update hat nicht geklappt." }
+    e.text("problem")
+}
+
+impl federapp.ui.Component for Desktop {
+    fn update(mut s: Desktop, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "start" => {
+                let wait = (leading_int(e.text("later")) ?? 0.0) - (e.num("now") ?? 0.0)
+                // Mehr als ein Tag: die Uhr wurde zurueckgestellt, dann nicht ewig warten.
+                if wait > 0.0 && wait <= DAY_MS { return }
+                fx.push(invoke("update_prepare", "prepared"))
+            },
+            "prepared" => {
+                s.version = e.text("value")
+                if s.version.is_empty() { return }
+                fx.push(federapp.ui.fx("version", federapp.ui.str_of(s.version), ""))
+                fx.push(ask(s, ""))
+            },
+            "later" => if !s.running {
+                fx.push(federapp.ui.fx("store-later", .Number(std.json.Number { text: std.text.show(((e.num("now") ?? 0.0) + DAY_MS).to_u64()) }), ""))
+                fx.push(federapp.ui.fx("hide", .Null, ""))
+            },
+            "restart" => if !s.running {
+                s.running = true
+                fx.push(federapp.ui.fx("save", .Null, "saved"))
+            },
+            "saved" | "installed" | "saved-again" | "restarted" => {
+                let p = problem(e)
+                if !p.is_empty() {
+                    s.running = false
+                    fx.push(ask(s, p))
+                    return
+                }
+                match e.msg {
+                    "saved" => {
+                        fx.push(federapp.ui.fx("busy", federapp.ui.str_of("Federwerk v${s.version} wird installiert …"), ""))
+                        // Windows beendet die App hier, Linux kommt zurueck.
+                        fx.push(invoke("update_install", "installed"))
+                    },
+                    // Waehrend der Installation kann die Synchronisierung etwas geaendert haben.
+                    "installed" => fx.push(federapp.ui.fx("save", .Null, "saved-again")),
+                    "saved-again" => fx.push(invoke("update_restart", "restarted")),
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+    }
+    fn view(_s: Desktop) -> federapp.dom.Elem { federapp.dom.Elem { tag: "" } }
+}
+
+test "Versionen und Tags" {
+    assert older("1.7.2", "1.8") && older("0.0.0", "0.0.1") && !older("2.0", "2.0.0") && !older("1.10.0", "1.9.9")
+    assert safe_tag("v1.2.3-rc.1", "x") == "v1.2.3-rc.1" && safe_tag("1.2.3<b>", "1.2.3") == "v1.2.3" && safe_tag("v1.2.3-", "1.2.3") == "v1.2.3"
+    assert leading_int("12x") == .Some(12.0) && leading_int("kaputt") == .None
+}
+test "APK-Auswahl nimmt nur GitHub-Adressen" {
+    let a = Asset { name: "app-universal.apk", url: "u", host: "github.com" }
+    let b = Asset { name: "app-ARM64.apk", url: "b", host: "objects.githubusercontent.com" }
+    let c = Asset { name: "x-arm64.apk", url: "c", host: "evilgithubusercontent.com" }
+    assert pick([a, b, c.clone()]) == .Some("b")
+    assert pick([c]) == .None
+}

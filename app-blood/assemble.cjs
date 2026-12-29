@@ -4,8 +4,9 @@
  * Module mit Huelle in host/ ersetzen js/<modul>.js, alle anderen bleiben Original. */
 const fs = require('fs'), path = require('path'), crypto = require('crypto'), { execFileSync } = require('child_process');
 const here = __dirname, repo = path.join(here, '..'), out = path.join(here, 'build');
-const src = path.join(out, 'app'), dist = path.join(out, 'dist');
-const RUNTIME = ['bridge.js', 'pack.js', 'dom.js', 'boot.js'];
+const release = process.argv[2] === 'dist';
+const src = path.join(out, release ? 'dist-src' : 'app'), dist = path.join(out, 'dist');
+const RUNTIME = ['bridge.js', 'pack.js', 'import-pack.js', 'dom.js', 'boot.js'];
 const SKIP = new Set(['.git', 'node_modules', 'dist', 'ios', 'src-tauri', 'server', 'server-blood', 'app-blood', 'mcpserver', 'tmp', 'tests', 'specs', 'deploy', 'functions', 'craft-wasm', 'office-wasm']);
 const hash = (b) => crypto.createHash('sha256').update(b).digest('hex').slice(0, 10);
 
@@ -44,7 +45,7 @@ function install(root) {
   return ['index.html', 'present.html', 'md.html', 'guest-web.html', 'shared-office.html'].filter((p) => wire(root, p));
 }
 
-if (process.argv[2] === 'dist') {
+if (release) {
   execFileSync(process.execPath, [path.join(repo, 'scripts/build-dist.js')], { cwd: src, env: { ...process.env, BUILD_ROOT: src, DIST_DIR: dist }, stdio: ['ignore', 'ignore', 'inherit'] });
   const pages = install(dist);
   // Ohne diese beiden startet die App offline nicht.

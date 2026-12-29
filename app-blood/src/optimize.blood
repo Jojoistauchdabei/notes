@@ -1,0 +1,106 @@
+/// Striche vereinfachen (Ramer-Douglas-Peucker) und Groessen, wie `js/optimize.js`.
+namespace federapp.optimize
+
+priv struct Pts { x: Vec<f64>, y: Vec<f64> }
+
+/// Abstand von `i` zur Strecke `a b`, wie `perpDist`.
+@inline
+priv fn off_line(p: Pts, i: u64, a: u64, dx: f64, dy: f64, len2: f64) -> f64 {
+    let px = p.x[i]
+    let py = p.y[i]
+    let ax = p.x[a]
+    let ay = p.y[a]
+    if len2 == 0.0 { return federapp.pack.hypot(px - ax, py - ay) }
+    let t = ((px - ax) * dx + (py - ay) * dy) / len2
+    federapp.pack.hypot(px - (ax + t * dx), py - (ay + t * dy))
+}
+pub fn distance(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let dx = bx - ax
+    let dy = by - ay
+    off_line(Pts { x: [ax, px], y: [ay, py] }, 1, 0, dx, dy, dx * dx + dy * dy)
+}
+
+/// Welche Punkte bleiben. `eps <= 0` entfernt nur Doppelte.
+priv fn keep(all: Pts, eps: f64) -> Vec<u64> {
+    let clean: Vec<u64> = []
+    let p = Pts { x: [], y: [] }
+    for i in 0..all.x.len() {
+        let n = p.x.len()
+        if n > 0 && p.x[n - 1] == all.x[i] && p.y[n - 1] == all.y[i] { continue }
+        clean.push(i)
+        p.x.push(all.x[i])
+        p.y.push(all.y[i])
+    }
+    let n = clean.len()
+    if n < 3 || !(eps > 0.0) { return clean }
+    let kept = Vec.filled<bool>(n, false)
+    kept[0] = true
+    kept[n - 1] = true
+    let stack: Vec<(u64, u64)> = [(0, n - 1)]
+    while !stack.is_empty() {
+        let (a, b) = stack.pop() catch { _ => break }
+        let dx = p.x[b] - p.x[a]
+        let dy = p.y[b] - p.y[a]
+        let len2 = dx * dx + dy * dy
+        let most: f64 = 0.0
+        let at: u64 = 0
+        for i in a + 1..b {
+            let d = off_line(p, i, a, dx, dy, len2)
+            if d > most { most = d; at = i }
+        }
+        if most > eps && at > 0 {
+            kept[at] = true
+            stack.push((a, at))
+            stack.push((at, b))
+        }
+    }
+    let out: Vec<u64> = []
+    for i in 0..n { if kept[i] { out.push(clean[i]) } }
+    out
+}
+
+/// Viele Striche auf einmal. Eingabe je Strich: `eps`, Anzahl, `x y …` (f64).
+/// Antwort je Strich: Anzahl und bleibende Stellen (u32).
+pub fn simplify(d: [u8], mut out: std.bytes.Bytes) {
+    let i = federapp.pack.In { json: "", at: 0 }
+    while i.left(d) >= 2 {
+        let eps = i.num(d)
+        let n = std.num.min<u64>(i.num(d).to_u64(), i.left(d) / 2)
+        let p = Pts { x: Vec.with_capacity<f64>(n), y: Vec.with_capacity<f64>(n) }
+        for _ in 0..n { p.x.push(i.num(d)); p.y.push(i.num(d)) }
+        let k = keep(p, eps)
+        out.push_u32_le(k.len().to_u32())
+        for v in k { out.push_u32_le(v.to_u32()) }
+    }
+}
+
+/// Auf die laengste Kante `limit` verkleinern: Breite, Hoehe, Faktor.
+pub fn scaled(w: f64, h: f64, limit: f64) -> (f64, f64, f64) {
+    let a = federapp.pack.max(1.0, federapp.pack.round(w))
+    let b = federapp.pack.max(1.0, federapp.pack.round(h))
+    let sc = federapp.pack.min(1.0, limit / federapp.pack.max(a, b))
+    (federapp.pack.max(1.0, federapp.pack.round(a * sc)), federapp.pack.max(1.0, federapp.pack.round(b * sc)), sc)
+}
+
+priv fn comma(v: f64, step: f64) -> str { federapp.pack.text_of(federapp.pack.round(v * step) / step).replace(".", ",") }
+/// `1,5 KB`, `12 MB`.
+pub fn bytes_text(raw: f64) -> str {
+    let n = federapp.pack.max(0.0, federapp.pack.round(raw))
+    if n < 1024.0 { return "${federapp.pack.text_of(n)} B" }
+    let kb = n / 1024.0
+    if n < 1048576.0 { return "${comma(kb, if kb >= 100.0 { 1.0 } else { 10.0 })} KB" }
+    let mb = n / 1048576.0
+    "${comma(mb, if mb >= 100.0 { 10.0 } else { 100.0 })} MB"
+}
+
+pub fn mime(raw: str) -> str {
+    let low = federapp.text.lower(raw)
+    let end = low.find(";") ?? low.len()
+    let m = federapp.text.trim(low[0..end].clone())
+    if m == "image/jpg" { "image/jpeg" } else { m }
+}
+
+test "Groessen" {
+    assert bytes_text(1536.0) == "1,5 KB" && bytes_text(1023.0) == "1023 B" && bytes_text(5242880.0) == "5 MB"
+    assert mime(" Image/JPG ; x") == "image/jpeg"
+}

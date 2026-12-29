@@ -1,0 +1,314 @@
+/// ZIP-Verzeichnis lesen (stored + deflate, ZIP64), Grenzen wie `js/gnzip.js`.
+///
+/// Nur Verzeichnis und Dateikoepfe kommen herueber, nie das ganze Archiv. `pkg zip` passt
+/// nicht: es prueft strenger (CRC, Ueberlappung, doppelte Namen) und braucht alles am Stueck.
+namespace federapp.gnzip
+
+pub const RATIO: f64 = 200.0
+pub const NAME_UNITS: u64 = 1024
+priv const SAFE: u64 = 9007199254740991
+
+/// `More` = der Ausschnitt reicht nicht, die Huelle soll einen groesseren schicken.
+priv enum Stop { Say(str), More }
+
+/// Ausschnitt einer Datei; `last` = er reicht bis ans Dateiende.
+@derive(Copy)
+priv struct Win { last: bool }
+priv fn Win.short(w: Win, msg: str) -> Stop { if w.last { .Say(msg.clone()) } else { .More } }
+priv fn Win.u16(w: Win, d: [u8], o: u64) -> u64 fails { Stop } {
+    if o + 2 > d.len() { fail w.short("ZIP: Offset außerhalb der Datei") }
+    std.bytes.load_u16_le(d, o).to_u64()
+}
+priv fn Win.u32(w: Win, d: [u8], o: u64) -> u64 fails { Stop } {
+    if o + 4 > d.len() { fail w.short("ZIP: Offset außerhalb der Datei") }
+    std.bytes.load_u32_le(d, o).to_u64()
+}
+priv fn Win.u64(w: Win, d: [u8], o: u64) -> u64 fails { Stop } {
+    if o + 8 > d.len() { fail w.short("ZIP64: Offset außerhalb der Datei") }
+    let v = std.bytes.load_u64_le(d, o)
+    if v > SAFE { fail Stop.Say("ZIP64: Wert außerhalb des sicheren Bereichs") }
+    v
+}
+
+@derive(std.Json)
+pub struct Central {
+    pub count: u64 = 0,
+    pub cd_size: u64 = 0,
+    pub cd_off: u64 = 0,
+    /// Lage des ZIP64-Endes; dann liest die Huelle dort 56 Bytes und fragt `end64`.
+    pub at64: Option<u64> = .None,
+    pub more: bool = false,
+}
+
+priv fn answer<T: std.Json>(r: Result<T, Stop>, more: T) -> str {
+    match r {
+        .Ok(v) => std.json.encode(v),
+        .Err(.Say(m)) => federapp.pack.fail_json(m),
+        .Err(.More) => std.json.encode(more),
+    }
+}
+
+priv fn find_end(d: [u8], w: Win) -> Central fails { Stop } {
+    let i = d.len()
+    if i < 22 { fail w.short("ZIP: EOCD nicht gefunden") }
+    i -= 21
+    while i > 0 {
+        i -= 1
+        if std.bytes.load_u32_le(d, i) != 0x06054b50 { continue }
+        let c = Central { count: w.u16(d, i + 10)?, cd_size: w.u32(d, i + 12)?, cd_off: w.u32(d, i + 16)? }
+        if c.count != 0xffff && c.cd_size != 0xffff_ffff && c.cd_off != 0xffff_ffff { return c }
+        if i < 20 { fail w.short("ZIP64: Locator fehlt") }
+        if w.u32(d, i - 20)? != 0x07064b50 { fail Stop.Say("ZIP64: Locator fehlt") }
+        return Central { at64: .Some(w.u64(d, i - 12)?) }
+    }
+    fail w.short("ZIP: EOCD nicht gefunden")
+}
+
+/// `input` = 1 Byte „reicht bis Dateianfang“ und der Ausschnitt.
+pub fn end_record(input: [u8]) -> str {
+    if input.len() < 1 { return federapp.pack.fail_json("ZIP: Datei zu klein") }
+    let w = Win { last: input[0] != 0 }
+    answer(try { .Ok(find_end(input[1..], w)?) } catch { e => .Err(e) }, Central { more: true })
+}
+
+priv fn read_end64(z: [u8]) -> Central fails { Stop } {
+    let w = Win { last: true }
+    if w.u32(z, 0)? != 0x06064b50 { fail Stop.Say("ZIP64: End Record fehlt") }
+    Central { count: w.u64(z, 32)?, cd_size: w.u64(z, 40)?, cd_off: w.u64(z, 48)? }
+}
+pub fn end64(z: [u8]) -> str { answer(try { .Ok(read_end64(z)?) } catch { e => .Err(e) }, Central {}) }
+
+@derive(std.Json)
+pub struct Entry {
+    /// Fehlt bei unsicheren Namen.
+    pub name: Option<str>,
+    pub method: u64,
+    pub crc: u64,
+    pub c_size: u64,
+    pub u_size: u64,
+    pub lho: u64,
+}
+/// `err` gilt erst nach den Eintraegen davor: die Vorlage entpackt der Reihe nach.
+@derive(std.Json)
+pub struct Listing { pub entries: Vec<Entry>, pub err: Option<str> = .None, pub more: bool = false }
+
+/// Name wie in der Vorlage: `/` statt `\`, keine absoluten Pfade, kein `..`, keine Steuerzeichen.
+pub fn safe_name(raw: [u8]) -> Option<str> {
+    let n = federapp.pack.decode(raw).replace("\\", "/")
+    if n.is_empty() || federapp.pack.len16(n) > NAME_UNITS || n.byte(0) == '/' { return .None }
+    let first = std.text.ascii_lower(n.byte(0))
+    if n.len() > 1 && first >= 'a' && first <= 'z' && n.byte(1) == ':' { return .None }
+    let b: [u8] = n
+    for c in b { if c < 0x20 || c == 0x7f { return .None } }
+    for seg in n.split("/") { if seg == ".." { return .None } }
+    .Some(n)
+}
+
+priv fn read_entry(cd: [u8], w: Win, mut p: u64) -> Entry fails { Stop } {
+    if w.u32(cd, p)? != 0x02014b50 { fail Stop.Say("ZIP: Central Directory korrupt") }
+    if w.u16(cd, p + 8)? & 1 != 0 { fail Stop.Say("ZIP: Verschlüsselte Einträge werden nicht unterstützt") }
+    let method = w.u16(cd, p + 10)?
+    let crc = w.u32(cd, p + 16)?
+    let c_size = w.u32(cd, p + 20)?
+    let u_size = w.u32(cd, p + 24)?
+    let extra = p + 46 + w.u16(cd, p + 28)?
+    let extra_end = extra + w.u16(cd, p + 30)?
+    let next = extra_end + w.u16(cd, p + 32)?
+    if next > cd.len() { fail w.short("ZIP: Central Directory abgeschnitten") }
+    let name = safe_name(cd[p + 46..extra])
+    let lho = w.u32(cd, p + 42)?
+    if name is .Some(n) && (c_size == 0xffff_ffff || u_size == 0xffff_ffff || lho == 0xffff_ffff) {
+        let q = extra
+        let z: u64 = 0
+        while q + 4 <= extra_end {
+            let len = w.u16(cd, q + 2)?
+            if q + 4 + len > extra_end { fail Stop.Say("ZIP64: Extra Field abgeschnitten") }
+            if w.u16(cd, q)? == 1 { z = q + 4; break }
+            q += 4 + len
+        }
+        if z == 0 { fail Stop.Say("ZIP64: Eintragsdaten fehlen ($n)") }
+        if u_size == 0xffff_ffff { u_size = w.u64(cd, z)?; z += 8 }
+        if c_size == 0xffff_ffff { c_size = w.u64(cd, z)?; z += 8 }
+        if lho == 0xffff_ffff { lho = w.u64(cd, z)? }
+    }
+    p = next
+    Entry { name, method, crc, c_size, u_size, lho }
+}
+
+/// `input` = Anzahl (f64), 1 Byte „bis Dateiende“, Verzeichnis.
+pub fn directory(input: [u8]) -> str {
+    if input.len() < 9 { return federapp.pack.fail_json("ZIP: Central Directory korrupt") }
+    let count = std.f64.from_bits(std.bytes.load_u64_le(input, 0)).to_u64()
+    let w = Win { last: input[8] != 0 }
+    let cd = input[9..]
+    let list = Listing { entries: [] }
+    let p: u64 = 0
+    for _ in 0..count {
+        let r: Result<Entry, Stop> = try { .Ok(read_entry(cd, w, mut p)?) } catch { e => .Err(e) }
+        match r {
+            .Ok(e) => list.entries.push(e.clone()),
+            .Err(.More) => return std.json.encode(Listing { entries: [], more: true }),
+            .Err(.Say(m)) => { list.err = .Some(m.clone()); break },
+        }
+    }
+    std.json.encode(list)
+}
+
+priv fn method_error(m: u64) -> str { "ZIP: Kompressionsmethode $m nicht unterstützt" }
+
+/// Verzeichnis fuer `readZipFile`: nur Dateien, unbekannte Verfahren sind ein Fehler.
+pub fn files_only(input: [u8]) -> str {
+    let l = try { std.json.decode<Listing>(directory(input))? } catch { _ => return directory(input) }
+    let kept = Listing { entries: [], err: l.err.clone(), more: l.more }
+    for e in l.entries {
+        let .Some(n) = e.name else { continue }
+        if n.ends_with("/") { continue }
+        if e.method != 0 && e.method != 8 { kept.err = .Some(method_error(e.method)); break }
+        kept.entries.push(e.clone())
+    }
+    std.json.encode(kept)
+}
+
+/// Wo die Daten eines Eintrags liegen; `at` zaehlt in der Liste von `directory`.
+@derive(std.Json)
+pub struct Member { pub at: u64, pub start: u64 }
+@derive(std.Json)
+pub struct Plan { pub members: Vec<Member>, pub err: Option<str> = .None }
+
+priv fn check_member(e: Entry, name: str, head: [u8], size: u64, max_entry: f64, max_total: f64, mut total: f64) -> Option<u64> fails { Stop } {
+    let w = Win { last: true }
+    if w.u32(head, 0)? != 0x04034b50 { fail Stop.Say("ZIP: Local Header korrupt ($name)") }
+    let start = e.lho + 30 + w.u16(head, 26)? + w.u16(head, 28)?
+    if start + e.c_size > size { fail Stop.Say("ZIP: Datenbereich abgeschnitten ($name)") }
+    if name.ends_with("/") { return .None }
+    if e.method != 0 && e.method != 8 { fail Stop.Say(method_error(e.method)) }
+    if e.method == 0 && e.c_size != e.u_size { fail Stop.Say("ZIP: Eintragsgröße stimmt nicht") }
+    let plain = e.u_size.to_f64()
+    if plain > max_entry { fail Stop.Say("ZIP: Eintrag zu groß ($name)") }
+    if e.c_size > 0 && plain / e.c_size.to_f64() > RATIO && e.u_size > 4 * 1024 * 1024 {
+        fail Stop.Say("ZIP: Verdächtiges Kompressionsverhältnis ($name)")
+    }
+    total += plain
+    if total > max_total { fail Stop.Say("ZIP: Entpackte Gesamtgröße zu groß") }
+    .Some(start)
+}
+
+/// Prueft alle Dateikoepfe und Grenzen vor dem ersten Entpacken.
+/// Eingabe: Liste als JSON; Zahlen Dateigroesse, `maxEntry`, `maxTotal`; je Eintrag 32 Bytes
+/// (Laenge und bis zu 30 Bytes Kopf).
+pub fn plan(input: [u8]) -> str {
+    let .Some(i) = federapp.pack.In.open(input) else { return federapp.pack.fail_json("ZIP: Central Directory korrupt") }
+    let l = try { std.json.decode<Listing>(i.json)? } catch { _ => return federapp.pack.fail_json("ZIP: Central Directory korrupt") }
+    let size = i.num(input).to_u64()
+    let max_entry = i.num(input)
+    let max_total = i.num(input)
+    let total: f64 = 0.0
+    let out = Plan { members: [], err: l.err.clone() }
+    for k in 0..l.entries.len() {
+        let e = l.entries[k]
+        let .Some(name) = e.name else { continue }
+        let at = i.at + k * 32
+        if at + 32 > input.len() { break }
+        let have = std.num.min<u64>(input[at].to_u64(), 30)
+        let r: Result<Option<u64>, Stop> = try { .Ok(check_member(e, name, input[at + 1..at + 1 + have], size, max_entry, max_total, mut total)?) } catch { e => .Err(e) }
+        match r {
+            .Ok(.Some(start)) => out.members.push(Member { at: k, start }),
+            .Ok(.None) => {},
+            .Err(.Say(m)) => { out.err = .Some(m.clone()); break },
+            .Err(.More) => break,
+        }
+    }
+    std.json.encode(out)
+}
+
+@derive(std.Json)
+priv struct Wanted { name: str }
+@derive(std.Json, Copy)
+priv struct Start { start: u64 }
+
+/// Einzelner Eintrag einer grossen Datei. Eingabe: Name; Zahlen Dateigroesse, `maxEntry`,
+/// `uSize`, `cSize`, `lho`; danach (im zweiten Schritt) der Kopf.
+pub fn locate(input: [u8]) -> str {
+    let bad = "ZIP: Dateiobjekt ungültig"
+    let .Some(i) = federapp.pack.In.open(input) else { return federapp.pack.fail_json(bad) }
+    let name = (try { std.json.decode<Wanted>(i.json)? } catch { _ => return federapp.pack.fail_json(bad) }).name
+    let size = i.num(input)
+    let max_entry = i.num(input)
+    let plain = i.num(input)
+    let packed = i.num(input)
+    let lho = i.num(input)
+    if plain > max_entry { return federapp.pack.fail_json("ZIP: Eintrag zu groß ($name)") }
+    if lho + 30.0 > size { return federapp.pack.fail_json("ZIP: Local Header außerhalb der Datei") }
+    if i.at >= input.len() { return "{}" }
+    let h = input[i.at..]
+    let w = Win { last: true }
+    let r: Result<u64, Stop> = try {
+        if w.u32(h, 0)? != 0x04034b50 { fail Stop.Say("ZIP: Local Header korrupt ($name)") }
+        .Ok(w.u16(h, 26)? + w.u16(h, 28)?)
+    } catch { e => .Err(e) }
+    match r {
+        .Ok(skip) => {
+            let start = lho + 30.0 + skip.to_f64()
+            if start + packed > size { return federapp.pack.fail_json("ZIP: Datenbereich abgeschnitten ($name)") }
+            std.json.encode(Start { start: start.to_u64() })
+        },
+        .Err(.Say(m)) => federapp.pack.fail_json(m),
+        .Err(.More) => federapp.pack.fail_json(bad),
+    }
+}
+
+// ---------- Deflate, stueckweise ----------
+
+/// `std.compress.gzip` ist der einzige Deflate-Decoder, der zwischen Aufrufen weiterlaufen kann;
+/// er bekommt einen Kopf vorweg und zum Schluss die selbst gerechnete Pruefsumme.
+priv struct Inflating { dec: std.compress.gzip.Decoder, crc: u32, size: u64 }
+
+/// Hoechstens so viel kommt je Aufruf zurueck; das begrenzt auch den WASM-Speicher.
+pub const STEP: u64 = 524288
+
+pub fn inflate_begin(mut out: std.bytes.Bytes) -> bool {
+    let dec = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX })
+    let none: Vec<u8> = []
+    let _ = try { dec.push_bounded(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03", STEP, mut none)? } catch { _ => return false }
+    match std.hot.try_box_new(Inflating { dec, crc: 0, size: 0 }) {
+        .Ok(h) => { out.push_u64_le(h); true },
+        .Err(_) => false,
+    }
+}
+
+/// Handle und Daten (leer = nur Rest abholen). Weniger als `STEP` Bytes: mehr Eingabe noetig.
+pub fn inflate_push(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    if input.len() < 8 { return false }
+    let h = std.bytes.load_u64_le(input, 0)
+    let data = input[8..]
+    let got: Vec<u8> = []
+    let ok = std.hot.try_with_box_mut<Inflating, bool>(h, { mut s =>
+        let _ = try { s.dec.push_bounded(data, STEP, mut got)? } catch { _ => return false }
+        s.crc = std.hash.crc32_from(s.crc, got)
+        s.size += got.len()
+        true
+    }) ?? false
+    if !ok { let _ = std.hot.try_box_drop<Inflating>(h); return false }
+    out = std.bytes.Bytes.from_vec(move got)
+    true
+}
+
+/// Gibt den Zustand frei; wahr nur, wenn der Strom genau hier endet.
+pub fn inflate_finish(input: [u8]) -> bool {
+    if input.len() < 8 { return false }
+    let .Some(s) = std.hot.try_box_into_inner<Inflating>(std.bytes.load_u64_le(input, 0)) else { return false }
+    let tail = std.bytes.Bytes.new()
+    tail.push_u32_le(s.crc)
+    tail.push_u32_le(s.size.to_u32())
+    let rest: Vec<u8> = []
+    let _ = try {
+        let _ = s.dec.push_bounded(tail, STEP, mut rest)?
+        s.dec.finish_bounded(STEP, mut rest)?
+    } catch { _ => return false }
+    rest.is_empty() && s.dec.is_finished()
+}
+
+test "Namen" {
+    assert safe_name(b"a\\b.txt") is .Some(_)
+    for bad in ["", "/etc", "C:x", "a/../b", "a\nb"] { assert safe_name(bad) is .None }
+}

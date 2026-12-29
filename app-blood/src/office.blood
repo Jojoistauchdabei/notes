@@ -1,0 +1,387 @@
+/// Office-Dokumente: Klartext und die JSON-Vertraege von WordCraft, GridCraft und DeckCraft.
+/// Wie `js/office-doc.js` und `js/office-bridge.js`.
+namespace federapp.office
+
+// ---------- Klartext ----------
+
+priv const LINES: [str; 7] = ["p", "div", "li", "blockquote", "pre", "tr", "h"]
+
+/// `<br\s*\/?>`, `<hr\s*\/?>`
+priv fn void_tag(s: str, at: u64, name: str) -> Option<(u64, str)> {
+    if !federapp.scan.fold_at(s, at + 1, name) { return .None }
+    let p = federapp.scan.spaces(s, at + 1 + name.len())
+    if p < s.len() && s.byte(p) == '/' { p += 1 }
+    if p < s.len() && s.byte(p) == '>' { .Some((p + 1, "\n")) } else { .None }
+}
+priv fn line_end(s: str, at: u64) -> Option<(u64, str)> {
+    if at + 1 >= s.len() || s.byte(at + 1) != '/' { return .None }
+    for name in LINES {
+        if !federapp.scan.fold_at(s, at + 2, name) { continue }
+        let p = at + 2 + name.len()
+        if name == "h" {
+            if p >= s.len() || s.byte(p) < '1' || s.byte(p) > '6' { continue }
+            p += 1
+        }
+        if p < s.len() && s.byte(p) == '>' { return .Some((p + 1, "\n")) }
+    }
+    .None
+}
+/// `<li[^>]*>`, trifft wie die Vorlage auch `<link>`.
+priv fn bullet(s: str, at: u64) -> Option<(u64, str)> {
+    if !federapp.scan.fold_at(s, at + 1, "li") { return .None }
+    let end = s.find_from(">", at + 3) ?? return .None
+    .Some((end + 1, "• "))
+}
+/// Leerzeichen vor Zeilenenden weg, hoechstens eine Leerzeile.
+priv fn tidy(s: str) -> str {
+    let b: [u8] = s
+    let out = std.text.with_capacity(s.len())
+    let run: u64 = 0
+    for i in 0..b.len() {
+        if b[i] != '\n' { continue }
+        let end = i
+        while end > run && (b[end - 1] == ' ' || b[end - 1] == 9) { end -= 1 }
+        out.push(s[run..end])
+        run = i + 1
+        if !out.ends_with("\n\n") { out.push("\n") }
+    }
+    out.push(s[run..s.len()])
+    out
+}
+pub fn strip(h: str) -> str {
+    let s = h.clone()
+    if s.contains("<") {
+        s = federapp.scan.replace_tags(s, { t, at => void_tag(t, at, "br") })
+        s = federapp.scan.replace_tags(s, { t, at => line_end(t, at) })
+        s = federapp.scan.replace_tags(s, { t, at => bullet(t, at) })
+        s = federapp.scan.replace_tags(s, { t, at => void_tag(t, at, "hr") })
+        s = federapp.scan.strip_tags(s)
+    }
+    if s.contains("&") { s = s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'") }
+    federapp.text.trim(tidy(s))
+}
+
+/// `kind`: `html` = jedes Stueck ist HTML; `cells` = fertige Zeilen, Leeres faellt weg;
+/// `slides` = Name, Anzahl, dann die Texte der Folie.
+@derive(std.Json)
+pub struct Plain { pub kind: str, pub parts: Vec<str>, pub counts: Vec<u64> = [] }
+
+pub fn plain(p: Plain) -> str {
+    let out: Vec<str> = []
+    if p.kind == "slides" {
+        let at: u64 = 0
+        for n in p.counts {
+            if at + n >= p.parts.len() { break }
+            let texts: Vec<str> = []
+            for i in 1..n + 1 { texts.push(strip(p.parts[at + i])) }
+            out.push("[${p.parts[at]}] ${std.text.join(texts, " ")}")
+            at += n + 1
+        }
+    } else if p.kind == "cells" {
+        // Paare aus Adresse (leer = Blattname) und Text
+        for i in 0..p.parts.len() / 2 {
+            let key = p.parts[2 * i]
+            let text = p.parts[2 * i + 1]
+            if key.is_empty() { out.push(text.clone()) } else if !federapp.text.trim(text).is_empty() { out.push("$key $text") }
+        }
+    } else { for h in p.parts { out.push(strip(h)) } }
+    federapp.text.trim(std.text.join(out, "\n"))
+}
+
+pub fn words(s: str) -> u64 {
+    let n: u64 = 0
+    let at = federapp.scan.spaces(s, 0)
+    while at < s.len() {
+        n += 1
+        while at < s.len() && federapp.text.space(s, at) == 0 { at += federapp.text.width(s.byte(at)) }
+        at = federapp.scan.spaces(s, at)
+    }
+    n
+}
+
+// ---------- Text: WordCraft ----------
+
+priv const HR: str = "---"
+
+@derive(std.Json)
+pub struct Block { pub kind: str, pub html: str }
+@derive(std.Json)
+pub struct Book { pub title: str, pub blocks: Vec<Block> }
+
+priv fn marks(bold: bool, italic: bool, strike: bool) -> str {
+    let out: str = "{"
+    if bold { out.push("\"bold\":true") }
+    if italic { out.push(if bold { ",\"italic\":true" } else { "\"italic\":true" }) }
+    if strike { out.push(if bold || italic { ",\"strike\":true" } else { "\"strike\":true" }) }
+    out.push("}")
+    out
+}
+priv struct Inline { bold: u64, italic: u64, strike: u64, text: str, runs: str, sig: str, len: u64 }
+priv fn Inline.close(mut p: Inline) {
+    if p.len == 0 { return }
+    if !p.runs.is_empty() { p.runs.push(",") }
+    p.runs.push("{\"len\":${p.len},\"props\":${p.sig}}")
+    p.len = 0
+}
+priv fn Inline.add(mut p: Inline, raw: str) {
+    let t = if raw.contains("&") { raw.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", "\u{a0}").replace("&amp;", "&") } else { raw.clone() }
+    if t.is_empty() { return }
+    let sig = marks(p.bold > 0, p.italic > 0, p.strike > 0)
+    if sig != p.sig { p.close(); p.sig = sig }
+    p.len += t.len()
+    p.text.push(t)
+}
+priv fn step(n: u64, closing: bool) -> u64 { if !closing { n + 1 } else if n > 0 { n - 1 } else { 0 } }
+/// Tag ab `at`: Ende und Name; unbekannte Tags sind durchsichtig.
+priv fn Inline.tag(mut p: Inline, s: str, at: u64) -> u64 {
+    let closing = at + 1 < s.len() && s.byte(at + 1) == '/'
+    let from: u64 = if closing { at + 2 } else { at + 1 }
+    let end = from
+    while end < s.len() && federapp.scan.word(s.byte(end)) && s.byte(end) != '_' { end += 1 }
+    if end == from || (s.byte(from) >= '0' && s.byte(from) <= '9') || !federapp.scan.ends_word(s, end) { return at }
+    let stop = s.find_from(">", end) ?? return at
+    let name = std.text.ascii_lower_str(s[from..end].clone())
+    if name == "strong" || name == "b" { p.bold = step(p.bold, closing) }
+    else if name == "em" || name == "i" { p.italic = step(p.italic, closing) }
+    else if name == "s" || name == "strike" || name == "del" { p.strike = step(p.strike, closing) }
+    stop + 1
+}
+priv fn inline(s: str) -> Inline {
+    let p = Inline { bold: 0, italic: 0, strike: 0, text: "", runs: "", sig: "", len: 0 }
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '<' {
+            let next = p.tag(s, i)
+            i = if next > i { next } else { i + 1 }
+            continue
+        }
+        let end = s.find_from("<", i) ?? s.len()
+        p.add(s[i..end].clone())
+        i = end
+    }
+    p.close()
+    p
+}
+
+pub fn doc_json(b: Book) -> str {
+    let out: str = "{\"body\":["
+    for i in 0..b.blocks.len() {
+        if i > 0 { out.push(",") }
+        let k = b.blocks[i].kind
+        if k == "hr" { out.push("{\"kind\":\"para\",\"text\":\"$HR\",\"runs\":[{\"len\":3,\"props\":{}}]}"); continue }
+        let p = inline(b.blocks[i].html)
+        out.push("{\"kind\":\"para\",\"text\":${std.json.encode(p.text)},\"runs\":[${p.runs}]")
+        let style: str = if k == "h1" { "Heading1" } else if k == "h2" { "Heading2" } else if k == "h3" { "Heading3" } else if k == "ul" || k == "ol" { "ListParagraph" } else { "" }
+        if !style.is_empty() { out.push(",\"props\":{\"style\":\"$style\"}") }
+        out.push("}")
+    }
+    if b.blocks.is_empty() { out.push("{\"kind\":\"para\",\"text\":\"\",\"runs\":[]}") }
+    out.push("]")
+    let title = federapp.text.trim(b.title)
+    if !title.is_empty() { out.push(",\"core\":{\"title\":${std.json.encode(title)}}") }
+    out.push("}")
+    out
+}
+
+/// Dateiname ohne Endung.
+pub fn file_name(title: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while at < title.len() {
+        let c = title.byte(at)
+        let w = federapp.text.space(title, at)
+        if w > 0 || c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c == '-' {
+            if !out.ends_with("-") { out.push("-") }
+            at += std.num.max<u64>(w, 1)
+        } else {
+            let n = federapp.text.width(c)
+            out.push(title[at..at + n])
+            at += n
+        }
+    }
+    let a: u64 = if out.starts_with("-") { 1 } else { 0 }
+    let b = if out.len() > a && out.ends_with("-") { out.len() - 1 } else { out.len() }
+    let name = federapp.text.head16(out[a..b].clone(), 60)
+    if name.is_empty() { "dokument" } else { name }
+}
+
+// ---------- Tabelle: GridCraft ----------
+
+/// 0 -> A, 26 -> AA.
+pub fn letters(col: f64) -> str {
+    if !federapp.pack.finite(col) || col < 0.0 { return "A" }
+    let n = col.floor()
+    let rev: Vec<u32> = []
+    loop {
+        let q = (n / 26.0).floor()
+        rev.push(65 + (n - q * 26.0).to_u32())
+        n = q - 1.0
+        if n < 0.0 { break }
+    }
+    let out: str = ""
+    while !rev.is_empty() { std.text.push_scalar(mut out, rev.pop() catch { _ => break }) }
+    out
+}
+/// Grossbuchstaben -> Spalte; -1 bei anderem.
+pub fn column(s: str) -> f64 {
+    let n: f64 = 0.0
+    let b: [u8] = s
+    for c in b {
+        if c < 'A' || c > 'Z' { return -1.0 }
+        n = n * 26.0 + (c - 'A').to_f64() + 1.0
+    }
+    n - 1.0
+}
+/// `B7`, `$B$7` -> Zeile 6, Spalte 1.
+pub fn cell_ref(raw: str) -> Option<(f64, f64)> {
+    let s = std.text.ascii_upper_str(federapp.text.trim(raw))
+    let a: u64 = if s.starts_with("$") { 1 } else { 0 }
+    let b = a
+    while b < s.len() && s.byte(b) >= 'A' && s.byte(b) <= 'Z' { b += 1 }
+    if b == a { return .None }
+    let c: u64 = if b < s.len() && s.byte(b) == '$' { b + 1 } else { b }
+    let row: f64 = 0.0
+    for i in c..s.len() {
+        if s.byte(i) < '0' || s.byte(i) > '9' { return .None }
+        row = row * 10.0 + (s.byte(i) - '0').to_f64()
+    }
+    if c == s.len() || row < 1.0 { return .None }
+    .Some((row - 1.0, column(s[a..b].clone())))
+}
+
+/// Zelle aus Federwerk; `kind`: 0 leer, 1 Zahl, 2 Text, 3 Wahrheitswert.
+@derive(std.Json)
+pub struct Cell { pub at: str, pub f: str, pub kind: u64, pub text: str }
+@derive(std.Json)
+pub struct Sheet { pub name: str, pub cells: Vec<Cell> }
+@derive(std.Json)
+pub struct Grid { pub title: str, pub sheets: Vec<Sheet> }
+
+priv fn cell_json(c: Cell) -> Option<str> {
+    let has = !c.f.is_empty()
+    let n: f64 = if c.kind == 0 { std.f64.NAN } else if c.kind == 3 { 1.0 } else { federapp.scan.number(c.text) }
+    let value: str = ""
+    if c.kind == 3 { value = "{\"t\":\"Bool\",\"v\":${c.text}}" }
+    else if c.kind != 0 && !c.text.is_empty() {
+        if federapp.pack.finite(n) && !federapp.text.trim(c.text).is_empty() { value = "{\"t\":\"Number\",\"v\":${federapp.pack.text_of(n)}}" }
+        else if !(has && !federapp.pack.finite(n)) { value = "{\"t\":\"Text\",\"v\":${std.json.encode(c.text)}}" }
+    }
+    if value.is_empty() {
+        if !has { return .None }
+        value = "{\"t\":\"Empty\"}"
+    }
+    .Some("{\"value\":$value,\"formula\":${if has { "{\"text\":${std.json.encode(c.f)},\"array\":null}" } else { "null" }},\"style\":0}")
+}
+
+priv struct Placed { row: f64, col: f64, at: u64, json: str }
+priv fn cmp(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// Zellen in 64-Zeilen-Baendern. Steht eine Adresse doppelt da (`A1`, `$A$1`), gilt die letzte.
+pub fn cell_store(cells: Vec<Cell>) -> str {
+    let list: Vec<Placed> = []
+    for i in 0..cells.len() {
+        let .Some(r) = cell_ref(cells[i].at) else { continue }
+        let .Some(json) = cell_json(cells[i]) else { continue }
+        list.push(Placed { row: r.0, col: r.1, at: i, json })
+    }
+    list.sort_by { a, b => if a.row != b.row { cmp(a.row, b.row) } else if a.col != b.col { cmp(a.col, b.col) } else { a.at.cmp(b.at) } }
+    let out: str = "{\"bands\":{"
+    let len: u64 = 0
+    let band: f64 = -1.0
+    let row: f64 = -1.0
+    for i in 0..list.len() {
+        let c = list[i]
+        if i + 1 < list.len() && list[i + 1].row == c.row && list[i + 1].col == c.col { continue }
+        len += 1
+        let b = (c.row / 64.0).floor()
+        if b != band {
+            if band >= 0.0 { out.push("}}},") }
+            out.push("\"${federapp.pack.text_of(b)}\":{\"rows\":{")
+        } else if c.row != row { out.push("},") } else { out.push(",") }
+        if c.row != row { out.push("\"${federapp.pack.text_of(c.row)}\":{") }
+        out.push("\"${federapp.pack.text_of(c.col)}\":")
+        out.push(c.json)
+        band = b
+        row = c.row
+    }
+    if band >= 0.0 { out.push("}}}") }
+    out.push("},\"len\":$len}")
+    out
+}
+
+// Pflichtfelder des Serde-Vertrags, wie `SHEET_MIM`, `WORKBOOK_MIN` und `STYLE_MIN` der Vorlage.
+priv const SHEET: str = r#"{"cols":{},"rows":{},"default_col_width":64,"default_row_height":20,"merges":[],"freeze":null,"tab_color":null,"visibility":"Visible","show_gridlines":true,"show_headings":true,"show_formulas":false,"show_zeros":true,"right_to_left":false,"zoom":100,"cond_formats":[],"validations":[],"tables":[],"autofilter":null,"comments":{},"hyperlinks":{},"charts":[],"images":[],"shapes":[],"sparklines":[],"pivots":[],"protection":null,"print":{"orientation":"Portrait","paper":"Letter","margins":[0.7,0.7,0.75,0.75,0.3,0.3],"print_area":null,"title_rows":null,"title_cols":null,"scale":100,"fit_to":null,"gridlines":false,"headings":false,"center_h":false,"center_v":false,"header":"","footer":"","row_breaks":[],"col_breaks":[]},"view_active":{"row":0,"col":0},"view_top_left":{"row":0,"col":0}}"#
+priv const BOOK: str = r#"{"names":[],"theme":{"name":"Craft","colors":[16777215,0,15263976,927809,1400962,15298866,1665828,1023701,10496915,5154606,4618374,9855101],"major_font":"Calibri","minor_font":"Calibri"},"date_system":"D1900","calc":{"mode":"Automatic","iterative":false,"max_iterations":100,"max_change":0.001,"precision_as_displayed":false},"active_sheet":0,"protected_structure":false,"custom_lists":[],"cell_styles":[]}"#
+priv const STYLES: str = r#"{"styles":[{"font":{"name":"Calibri","size":11,"bold":false,"italic":false,"underline":"None","strike":false,"color":"Auto","vert":"Baseline"},"fill":{"pattern":"None","fg":"Auto","bg":"Auto"},"borders":{"left":{"style":"None","color":"Auto"},"right":{"style":"None","color":"Auto"},"top":{"style":"None","color":"Auto"},"bottom":{"style":"None","color":"Auto"},"diag_down":{"style":"None","color":"Auto"},"diag_up":{"style":"None","color":"Auto"}},"align":{"h":"General","v":"Bottom","wrap":false,"shrink":false,"indent":0,"rotation":0},"num_fmt":"General","protection":{"locked":true,"hidden":false}}]}"#
+
+/// Objekt offen lassen, um Felder anzuhaengen.
+priv fn unclosed(s: str) -> str { s[0..s.len() - 1].clone() }
+
+pub fn grid_json(g: Grid) -> str {
+    let out = unclosed(BOOK)
+    out.push(",\"sheets\":[")
+    for i in 0..g.sheets.len() {
+        if i > 0 { out.push(",") }
+        out.push(unclosed(SHEET))
+        out.push(",\"name\":${std.json.encode(g.sheets[i].name)},\"cells\":")
+        out.push(cell_store(g.sheets[i].cells))
+        out.push("}")
+    }
+    out.push("],\"styles\":")
+    out.push(STYLES)
+    out.push(",\"props\":{\"title\":${std.json.encode(g.title)},\"subject\":\"\",\"author\":\"\",\"company\":\"\",\"keywords\":\"\",\"description\":\"\"}}")
+    out
+}
+
+// ---------- Folien: DeckCraft ----------
+
+/// Wie `JSON.stringify`: Unendlich und NaN werden `null`.
+priv fn json_num(x: f64) -> str { if federapp.pack.finite(x) { federapp.pack.text_of(x) } else { "null" } }
+
+@derive(std.Json)
+pub struct Slide { pub name: str, pub items: Vec<str> }
+@derive(std.Json)
+pub struct Deck { pub title: str, pub slides: Vec<Slide> }
+
+/// `nums`: je Textfeld `x y w h` in Prozent; Antwort in Punkten (960x540).
+pub fn deck_json(d: Deck, mut i: federapp.pack.In, raw: [u8]) -> str {
+    let out: str = "{\"slideSize\":{\"width\":960,\"height\":540},\"slides\":["
+    for s in 0..d.slides.len() {
+        if s > 0 { out.push(",") }
+        out.push("{\"id\":${s + 1},\"layout\":1,\"name\":${std.json.encode(d.slides[s].name)},\"shapes\":[")
+        for k in 0..d.slides[s].items.len() {
+            if k > 0 { out.push(",") }
+            let x = i.num(raw) / 100.0 * 960.0
+            let y = i.num(raw) / 100.0 * 540.0
+            let w = federapp.pack.max(4.0, i.num(raw) / 100.0 * 960.0)
+            let h = federapp.pack.max(3.0, i.num(raw) / 100.0 * 540.0)
+            out.push("{\"id\":${k + 1},\"name\":\"Textfeld ${k + 2}\",\"xfrm\":{\"x\":${json_num(x)},\"y\":${json_num(y)},\"w\":${json_num(w)},\"h\":${json_num(h)}},\"kind\":{\"type\":\"shape\"},\"geom\":{\"kind\":\"preset\",\"name\":\"rect\"},\"text\":{\"paragraphs\":[")
+            paragraphs(d.slides[s].items[k], mut out)
+            out.push("]},\"textBox\":true}")
+        }
+        out.push("],\"showMasterShapes\":true,\"notes\":{\"paragraphs\":[]},\"comments\":[],\"animations\":[]}")
+    }
+    out.push("],\"masters\":[{\"id\":1,\"name\":\"Federwerk\",\"shapes\":[],\"layouts\":[{\"id\":1,\"name\":\"Leer\",\"kind\":\"blank\",\"shapes\":[],\"showMasterShapes\":true}]}],\"sections\":[],\"customShows\":[],\"props\":{\"title\":${std.json.encode(d.title)},\"revision\":0},\"media\":[],\"nextId\":1000}")
+    out
+}
+priv fn paragraphs(text: str, mut out: str) {
+    let at: u64 = 0
+    loop {
+        let end = text.find_from("\n", at) ?? text.len()
+        if at > 0 { out.push(",") }
+        out.push("{\"level\":0,\"runs\":[")
+        if end > at { out.push("{\"text\":${std.json.encode(text[at..end].clone())}}") }
+        out.push("]}")
+        if end == text.len() { return }
+        at = end
+        while at < text.len() && text.byte(at) == '\n' { at += 1 }
+    }
+}
+
+test "Office" {
+    assert strip("<p>a &amp;lt; b</p><ul><li>x<br/></ul>") == "a < b\n• x"
+    assert words(" a  b\n") == 2 && file_name(" a/b: c--") == "a-b-c" && letters(27.0) == "AB"
+    assert cell_ref(" $$b$$7") is .Some(r) && r.0 == 6.0 && r.1 == 1.0
+    assert doc_json(Book { title: "", blocks: [Block { kind: "h1", html: "a<b>ü</b>" }] }) == "{\"body\":[{\"kind\":\"para\",\"text\":\"aü\",\"runs\":[{\"len\":1,\"props\":{}},{\"len\":2,\"props\":{\"bold\":true}}],\"props\":{\"style\":\"Heading1\"}}]}"
+    assert cell_store([Cell { at: "A65", f: "", kind: 1, text: "1.50" }, Cell { at: "B1", f: "A1", kind: 0, text: "" }]) == "{\"bands\":{\"0\":{\"rows\":{\"0\":{\"1\":{\"value\":{\"t\":\"Empty\"},\"formula\":{\"text\":\"A1\",\"array\":null},\"style\":0}}}},\"1\":{\"rows\":{\"64\":{\"0\":{\"value\":{\"t\":\"Number\",\"v\":1.5},\"formula\":null,\"style\":0}}}}},\"len\":2}"
+}

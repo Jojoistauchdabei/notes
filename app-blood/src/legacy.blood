@@ -1,0 +1,31 @@
+/// Altbestand uebernehmen: Kontopruefung und Beschriftungen, wie `js/legacy-import.js`.
+namespace federapp.legacy
+
+@derive(std.Json)
+pub struct Claim { pub owner: Option<str>, pub id: str, pub base: str }
+
+/// Leer = freigegeben, sonst die Meldung. Der alte Sync hat `[Server, Nutzer]` als JSON in
+/// JSON gespeichert.
+pub fn refusal(c: Claim) -> str {
+    let mismatch = "Der alte Speicher ist für dieses Konto nicht freigegeben."
+    let .Some(raw) = c.owner else {
+        return if c.id.is_empty() { "" } else { "Keine alte Kontozuordnung. Melde dich ab und übernimm die Dokumente ausschließlich lokal." }
+    }
+    let bound = std.json.decode<str>(raw) catch { _ => return mismatch }
+    let want: Vec<str> = [c.base.clone(), c.id.clone()]
+    if c.id.is_empty() || bound != std.json.encode(want) { mismatch } else { "" }
+}
+
+@derive(std.Json)
+pub struct Target { pub email: str, pub md: bool }
+pub fn target(t: Target) -> str {
+    if t.email.is_empty() { return "Ziel · Anonym auf diesem Gerät. Die Kopien werden keinem Konto zugeordnet." }
+    let kind: str = if t.md { " · Lokaler Markdown-Editor" } else { " · Bibliothek. Kopien können mit dem Server synchronisiert werden." }
+    "Ziel · ${t.email}$kind"
+}
+
+test "Kontopruefung" {
+    assert refusal(Claim { owner: .None, id: "", base: "x" }) == ""
+    assert refusal(Claim { owner: .Some("\"[\\\"https://a\\\",\\\"7\\\"]\""), id: "7", base: "https://a" }) == ""
+    assert refusal(Claim { owner: .Some("[\"https://a\",\"7\"]"), id: "7", base: "https://a" }) != ""
+}

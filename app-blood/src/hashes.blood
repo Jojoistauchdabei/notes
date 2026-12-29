@@ -1,0 +1,59 @@
+/// SHA-256 und CRC-32 stueckweise: die Huelle reicht hoechstens 1 MiB auf einmal
+/// herueber, damit grosse Dateien nie ganz im WASM-Speicher liegen (der schrumpft nie).
+namespace federapp.hashes
+
+priv struct Running { sha: std.crypto.Sha256 }
+
+priv fn hex(mut out: std.bytes.Bytes, digest: [u8; 32]) {
+    for b in digest { out.push_hex(b.to_u64(), 2, .Lower) }
+}
+
+/// Ganze Eingabe auf einmal.
+pub fn sha_once(input: [u8], mut out: std.bytes.Bytes) {
+    hex(mut out, std.crypto.sha256(input))
+}
+
+/// Neuer Lauf; das Handle steht als 8 Bytes am Anfang jeder weiteren Eingabe.
+pub fn sha_begin(mut out: std.bytes.Bytes) -> bool {
+    match std.hot.try_box_new(Running { sha: std.crypto.Sha256.new() }) {
+        .Ok(h) => { out.push_u64_le(h); true },
+        .Err(_) => false,
+    }
+}
+
+pub fn sha_update(input: [u8]) -> bool {
+    if input.len() < 8 { return false }
+    let data = input[8..]
+    std.hot.try_with_box_mut<Running, bool>(std.bytes.load_u64_le(input, 0), { mut r => r.sha.update(data); true }) ?? false
+}
+
+pub fn sha_finish(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    if input.len() < 8 { return false }
+    match std.hot.try_box_into_inner<Running>(std.bytes.load_u64_le(input, 0)) {
+        .Some(r) => { hex(mut out, r.sha.finish()); true },
+        .None => false,
+    }
+}
+
+/// `input` = bisheriger CRC (4 Bytes, Anfang 0) und Daten.
+pub fn crc(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    if input.len() < 4 { return false }
+    out.push_u32_le(std.hash.crc32_from(std.bytes.load_u32_le(input, 0), input[4..]))
+    true
+}
+
+test "SHA-256 stueckweise wie am Stueck" {
+    let whole = std.bytes.Bytes.new()
+    sha_once(b"abc", mut whole)
+    assert whole.to_str()? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let h = std.bytes.Bytes.new()
+    assert sha_begin(mut h)
+    for part in ["a", "bc"] {
+        let msg = h.clone()
+        msg.push_str(part)
+        assert sha_update(msg)
+    }
+    let got = std.bytes.Bytes.new()
+    assert sha_finish(h, mut got) && got.to_str()? == whole.to_str()?
+    assert !sha_finish(h, mut got)
+}

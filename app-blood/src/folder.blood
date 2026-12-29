@@ -1,0 +1,49 @@
+/// GoodNotes-Ordner-Export: Pfade saeubern und importierbare Dateien waehlen, wie `js/gn-folder.js`.
+namespace federapp.folder
+
+priv fn parts(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for seg in raw.replace("\\", "/").split("/") {
+        if seg.is_empty() || seg == "." { continue }
+        if seg == ".." { let _ = out.pop() catch { _ => "" } } else { out.push(seg.clone()) }
+    }
+    out
+}
+pub fn normalize(raw: str) -> str { std.text.join(parts(raw), "/") }
+
+/// Leere Pfade, versteckte Dateien und Systemkram.
+priv fn hidden(p: Vec<str>) -> bool { p.is_empty() || p.any({ s => s.starts_with(".") || s == "__MACOSX" || s == "Thumbs.db" }) }
+pub fn ignored(raw: str) -> bool { hidden(parts(raw)) }
+
+pub fn kind_of(path: str) -> Option<str> {
+    let low = std.text.ascii_lower_str(path)
+    if low.ends_with(".goodnotes") { return .Some("goodnotes") }
+    if low.ends_with(".pdf") { return .Some("pdf") }
+    for e in [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".avif"] { if low.ends_with(e) { return .Some("image") } }
+    .None
+}
+
+@derive(std.Json)
+pub struct File { pub at: u64, pub path: str, pub name: str, pub title: str, pub kind: str, pub folder: Vec<str> }
+@derive(std.Json)
+pub struct Plan { pub files: Vec<File>, pub unsupported: u64 }
+
+pub fn plan(keys: Vec<str>) -> Plan {
+    let out = Plan { files: [], unsupported: 0 }
+    for at in 0..keys.len() {
+        let folder = parts(keys[at])
+        if hidden(folder) { continue }
+        let .Some(kind) = kind_of(keys[at]) else { out.unsupported += 1; continue }
+        let path = std.text.join(folder, "/")
+        let name = folder.pop() catch { _ => continue }
+        let dot = name.rfind(".") ?? name.len()
+        let title = if dot + 1 < name.len() { name[0..dot].clone() } else { name.clone() }
+        out.files.push(File { at, path, name, title, kind, folder })
+    }
+    out
+}
+
+test "Ordnerplan" {
+    let p = plan(["A/b.goodnotes", "__MACOSX/x.pdf", "A/../c.d.PDF", "x.txt"])
+    assert p.unsupported == 1 && p.files.len() == 2 && p.files[1].title == "c.d" && p.files[1].folder.is_empty()
+}

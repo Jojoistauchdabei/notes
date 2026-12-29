@@ -1,0 +1,512 @@
+/// Chat der Startseite (ChatGPT-Abo oder nur lokale Notizen), Verhalten wie `js/home-chat.js`.
+/// Der Anmeldecode bleibt in der Huelle; hier kommt nur der Port des lokalen Helfers an.
+namespace federapp.home_chat
+
+struct Message {
+    role: str,
+    text: str,
+    at: f64,
+    /// Kennung der Verbindung als JSON-Text; leer = ohne Verbindung geschrieben.
+    connection: str = "",
+    files: Vec<str> = [],
+}
+struct Chat { id: str, title: str, updated: f64, messages: Vec<Message> = [] }
+struct Model { slug: str, name: str }
+struct Provider {
+    connected: bool = false,
+    disabled: bool = false,
+    can_start: bool = true,
+    unavailable: bool = false,
+    mode: str = "",
+    reason: str = "",
+    connection: str = "",
+    models: Vec<Model> = [],
+}
+
+pub struct State {
+    /// Verlauf seit dem letzten Speichern geaendert.
+    dirty: bool = true,
+    /// Erst beim ersten Oeffnen wird etwas gezeichnet.
+    built: bool = false,
+    is_open: bool = false,
+    chats: Vec<Chat> = [],
+    active: str = "",
+    draft: str = "",
+    provider: Provider = Provider {},
+    waiting: bool = false,
+    hint: str = "",
+    selected: str = "",
+    /// Fusszeile unter der Eingabe.
+    note: str = "Entwurf lokal",
+    origin: str = "",
+    /// Port aus dem Link, falls der Tab-Speicher gesperrt ist.
+    port: f64 = 0.0,
+    port_until: f64 = 0.0,
+    /// Ergebnis der Web-Anmeldung aus dem Link, gilt fuer die naechste Statusmeldung.
+    result: str = "",
+    /// Text und Chat der Nachricht, deren Anhaenge gerade gelesen werden.
+    sending: str = "",
+    sending_to: str = "",
+    asked: str = "",
+    asked_connection: str = "",
+}
+
+const PORT_TTL: f64 = 600000.0
+const RECENT: u64 = 24
+
+// ---------- Speichern und Laden ----------
+
+priv fn str_list(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) && x.as_str() is .Some(s) { out.push(s) } }
+    out
+}
+priv fn text_or(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+priv fn num_or(v: std.json.Value, key: str) -> f64 {
+    match v.get_view(key) { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 }
+}
+priv fn raw_or(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.encode(), .None => "" }
+}
+/// Beschaedigte Entwuerfe zaehlen als leer.
+priv fn State.load(mut s: State, raw: str) {
+    let v = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => return }
+    let .Some(chats) = v.get_view("chats") else { return }
+    if !chats.is_array() { return }
+    for i in 0..chats.len() {
+        let .Some(c) = chats.at_view(i) else { continue }
+        let chat = Chat { id: text_or(c, "id"), title: text_or(c, "title"), updated: num_or(c, "updated") }
+        if c.get_view("messages") is .Some(list) {
+            for k in 0..list.len() {
+                let .Some(m) = list.at_view(k) else { continue }
+                let files: Vec<str> = match m.get_view("files") { .Some(f) => str_list(f), .None => [] }
+                chat.messages.push(Message { role: text_or(m, "role"), text: text_or(m, "text"), at: num_or(m, "at"), connection: raw_or(m, "connection"), files })
+            }
+        }
+        s.chats.push(chat)
+    }
+    s.active = text_or(v, "activeId")
+    s.draft = text_or(v, "draft")
+}
+priv fn push_text(mut out: str, s: str) { out.push(std.json.encode(s)) }
+/// Gleicher Aufbau wie das Original, damit beide Fassungen denselben Eintrag lesen: `chats`
+/// und `rest` ergeben hintereinander das JSON.
+priv fn chats_part(s: State) -> str {
+    let out: str = "{\"chats\":["
+    for i in 0..s.chats.len() {
+        let c = s.chats[i]
+        if i > 0 { out.push(",") }
+        out.push("{\"id\":${std.json.encode(c.id)},\"title\":${std.json.encode(c.title)},\"updated\":${federapp.ui.num_of(c.updated).encode()},\"messages\":[")
+        for k in 0..c.messages.len() {
+            let m = c.messages[k]
+            if k > 0 { out.push(",") }
+            out.push("{\"role\":${std.json.encode(m.role)},\"text\":")
+            push_text(mut out, m.text)
+            out.push(",\"at\":${federapp.ui.num_of(m.at).encode()}")
+            if !m.connection.is_empty() { out.push(",\"connection\":${m.connection}") }
+            if !m.files.is_empty() { out.push(",\"files\":${std.json.encode(m.files)}") }
+            out.push("}")
+        }
+        out.push("]}")
+    }
+    out.push("]")
+    out
+}
+priv fn rest_part(s: State) -> str {
+    let active: str = if s.active.is_empty() { "null" } else { std.json.encode(s.active) }
+    let out: str = ",\"activeId\":$active,\"draft\":"
+    push_text(mut out, s.draft)
+    out.push("}")
+    out
+}
+
+/// Beim Tippen aendert sich nur der Entwurf; den grossen Teil hebt die Huelle auf.
+priv fn State.save(mut s: State, reply: str, mut fx: Vec<federapp.ui.Fx>) {
+    let chats: std.json.Value = if s.dirty { .Str(chats_part(s)) } else { .Null }
+    s.dirty = false
+    fx.push(federapp.ui.fx("chat-save", federapp.ui.obj([("chats", chats), ("rest", .Str(rest_part(s)))]), reply))
+}
+priv fn chat_at(s: State, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in 0..s.chats.len() { if s.chats[i].id == id { return .Some(i) } }
+    .None
+}
+
+// ---------- Verbindung ----------
+
+priv fn valid_port(n: f64) -> bool { n.floor() == n && n >= 1024.0 && n <= 65535.0 }
+
+/// Gemerkter Port, solange er gilt. Jede Antwort der Huelle bringt `port` (Tab-Speicher) und `now` mit.
+priv fn State.active_port(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) -> f64 {
+    let now = e.num("now") ?? 0.0
+    let raw = e.text("port")
+    if !raw.is_empty() {
+        let v = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => std.json.Value.Null }
+        let port = num_or(v, "port")
+        if valid_port(port) && num_or(v, "until") > now { return port }
+    }
+    fx.push(federapp.ui.fx("chat-forget-port", .Null, ""))
+    if now < s.port_until { s.port } else { 0.0 }
+}
+
+/// Verbindungskennung als Argument, `null` wenn es keine gibt.
+priv fn connection_arg(json: str) -> std.json.Value {
+    if json.is_empty() { return .Null }
+    std.json.Value.parse(json) ?? std.json.Value.Null
+}
+
+priv fn State.connect(mut s: State, action: str, mut fx: Vec<federapp.ui.Fx>) {
+    if s.waiting { return }
+    s.waiting = true
+    s.hint = ""
+    match action {
+        "start" => {
+            if s.provider.disabled || !s.provider.can_start {
+                s.hint = if s.provider.reason.is_empty() { "ChatGPT-Verbindung nicht verfügbar." } else { s.provider.reason.clone() }
+                s.waiting = false
+                return
+            }
+            if s.provider.mode == "approved" { fx.push(federapp.ui.fx("chat-start", .Null, "started")); return }
+            fx.push(federapp.ui.fx("chat-port", .Null, "port"))
+        },
+        "finish" => fx.push(federapp.ui.fx("chat-finish", .Null, "finished")),
+        "disconnect" => status(s, "disconnect", mut fx),
+        _ => status(s, "status", mut fx),
+    }
+}
+priv fn status(s: State, action: str, mut fx: Vec<federapp.ui.Fx>) {
+    fx.push(federapp.ui.fx("chat-status", federapp.ui.obj([("action", federapp.ui.str_of(action)), ("connection", connection_arg(s.provider.connection))]), if action == "status" { "status" } else { "disconnected" }))
+}
+priv fn failure(e: federapp.ui.Event) -> str {
+    if e.flag("unreachable") { "ChatGPT-Dienst nicht erreichbar." } else { e.text("error") }
+}
+priv fn failed(e: federapp.ui.Event) -> bool { e.data.get_view("error") is .Some(_) }
+
+priv fn State.provided(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    let v = e.data.get("provider") ?? std.json.Value.Null
+    let q = federapp.ui.Event { msg: "", data: v }
+    let models: Vec<Model> = []
+    if q.data.get_view("models") is .Some(list) {
+        for i in 0..list.len() { if list.at_view(i) is .Some(m) { models.push(Model { slug: text_or(m, "slug"), name: text_or(m, "display_name") }) } }
+    }
+    let can_start = match q.data.get_view("canStart") { .Some(b) => b.as_bool() ?? true, .None => true }
+    s.provider = Provider {
+        connected: q.flag("connected"), disabled: q.flag("disabled"), can_start, unavailable: q.flag("unavailable"),
+        mode: q.text("mode"), reason: q.text("reason"), connection: raw_or(q.data, "connection"), models,
+    }
+    let p = s.provider
+    if !p.reason.is_empty() { s.hint = p.reason.clone() }
+    else if p.unavailable { s.hint = "Verbindung fehlgeschlagen. Chat erneut öffnen oder Verbindung trennen." }
+    else if p.connected && p.models.is_empty() { s.hint = "Kein Modell verfügbar." }
+    if !p.connected && !p.disabled && p.can_start && p.mode != "approved" && s.active_port(e, mut fx) > 0.0 { s.hint = "Bereit zur Anmeldung. Klicke auf „Mit ChatGPT fortfahren“." }
+    if s.result == "failed" { s.hint = "ChatGPT-Anmeldung fehlgeschlagen oder abgelaufen. Bitte erneut versuchen." }
+    if s.result == "declined" { s.hint = "ChatGPT-Plannutzung nicht freigegeben." }
+    s.result = ""
+    if s.provider.connected {
+        let known = false
+        for m in s.provider.models { if m.slug == s.selected { known = true } }
+        if !known { s.selected = if s.provider.models.get_view(0) is .Some(m) { m.slug.clone() } else { "" } }
+    }
+}
+
+// ---------- Nachrichten ----------
+
+priv fn State.submit(mut s: State, value: str, mut fx: Vec<federapp.ui.Fx>) {
+    let text = federapp.text.trim(value)
+    if text.is_empty() || s.waiting || (s.provider.connected && s.selected.is_empty()) { return }
+    s.sending = text.clone()
+    s.sending_to = if chat_at(s, s.active) is .Some(_) { s.active.clone() } else { "" }
+    s.waiting = true
+    fx.push(federapp.ui.fx("chat-take", federapp.ui.obj([("text", .Str(text)), ("attach", .Bool(s.provider.connected))]), "taken"))
+}
+
+priv fn State.taken(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    s.waiting = false
+    if e.flag("busy") { return }
+    if failed(e) { s.hint = "Anhang nicht lesbar: ${e.text("error")}"; return }
+    let text = std.mem.take(mut s.sending)
+    let now = e.num("now") ?? 0.0
+    if s.provider.connected { s.hint = "" }
+    let files: Vec<str> = match e.data.get_view("files") { .Some(f) => str_list(f), .None => [] }
+    let at = match chat_at(s, s.sending_to) {
+        .Some(i) => i,
+        .None => {
+            s.active = e.text("id")
+            s.chats.insert(0, Chat { id: s.active.clone(), title: "", updated: now }) ?? return
+            0
+        },
+    }
+    let id = s.chats[at].id.clone()
+    if s.chats[at].messages.is_empty() { s.chats[at].title = federapp.text.head16(text, 42) }
+    s.chats[at].updated = now
+    s.chats[at].messages.push(Message { role: "user", text, at: now, connection: s.provider.connection.clone(), files })
+    s.draft = ""
+    s.dirty = true
+    fx.push(federapp.ui.fx("chat-input", federapp.ui.obj([("clear", .Bool(true)), ("focus", .Bool(true))]), ""))
+    s.save("stored", mut fx)
+    if !s.provider.connected { return }
+    s.waiting = true
+    s.asked = id
+    s.asked_connection = s.provider.connection.clone()
+    fx.push(federapp.ui.fx("chat-send", federapp.ui.obj([
+        ("model", federapp.ui.str_of(s.selected)), ("connection", connection_arg(s.asked_connection)), ("messages", recent(s.chats[at], s.asked_connection)),
+    ]), "answer"))
+}
+/// Die letzten Nachrichten dieser Verbindung. `ref` verbindet sie mit Anhaengen in der Huelle.
+priv fn recent(c: Chat, connection: str) -> std.json.Value {
+    let picked: Vec<u64> = []
+    for i in 0..c.messages.len() { if c.messages[i].connection == connection { picked.push(i) } }
+    let from = if picked.len() > RECENT { picked.len() - RECENT } else { 0 }
+    let out: str = "["
+    for k in from..picked.len() {
+        let m = c.messages[picked[k]]
+        if k > from { out.push(",") }
+        out.push("{\"ref\":${std.json.encode("${c.id}:${picked[k]}")},\"role\":${std.json.encode(m.role)},\"text\":${std.json.encode(m.text)},\"files\":${std.json.encode(m.files)}}")
+    }
+    out.push("]")
+    std.json.Value.parse(out) ?? std.json.Value.Null
+}
+priv fn State.answered(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    s.waiting = false
+    fx.push(federapp.ui.fx("chat-end", .Null, ""))
+    if failed(e) { s.hint = "Keine Antwort. ${e.text("error")}"; return }
+    let .Some(at) = chat_at(s, s.asked) else { return }
+    s.chats[at].messages.push(Message { role: "assistant", text: e.text("text"), at: e.num("now") ?? 0.0, connection: s.asked_connection.clone() })
+    s.dirty = true
+    s.save("answer-stored", mut fx)
+}
+
+priv fn State.show(mut s: State, on: bool, mut fx: Vec<federapp.ui.Fx>) {
+    if on { s.built = true }
+    if !s.built { return }
+    s.is_open = on
+    fx.push(federapp.ui.fx("chat-open", .Bool(on), ""))
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "" => {
+                s.origin = e.text("origin")
+                s.load(e.text("saved"))
+                let value = e.text("value")
+                match e.text("link") {
+                    "result" => { s.result = value; fx.push(federapp.ui.fx("chat-forget-port", .Null, "")) },
+                    "callback" => fx.push(federapp.ui.fx("chat-forget-port", .Null, "")),
+                    "port" => {
+                        let digits = !value.is_empty()
+                        for c in value.chars() { if c < 0x30 || c > 0x39 { digits = false } }
+                        let port = if digits { std.num.parse_f64(value) ?? 0.0 } else { 0.0 }
+                        if !valid_port(port) { fx.push(federapp.ui.fx("chat-forget-port", .Null, "")); return }
+                        s.port = port
+                        s.port_until = (e.num("now") ?? 0.0) + PORT_TTL
+                        let entry = federapp.ui.obj([("port", federapp.ui.num_of(port)), ("until", federapp.ui.num_of(s.port_until))])
+                        fx.push(federapp.ui.fx("chat-keep-port", .Str(entry.encode()), ""))
+                    },
+                    _ => {},
+                }
+            },
+            "open" => { s.show(true, mut fx); s.connect(e.text("action"), mut fx) },
+            "toggle" => if s.is_open { s.show(false, mut fx) } else { s.show(true, mut fx); s.connect("status", mut fx) },
+            "close" => s.show(false, mut fx),
+            "account" => if s.is_open { s.connect("status", mut fx) },
+            "connect" => s.connect(e.text("action"), mut fx),
+            "port" => {
+                let port = s.active_port(e, mut fx)
+                if port > 0.0 { fx.push(federapp.ui.fx("chat-start", federapp.ui.num_of(port), "started")); return }
+                s.waiting = false
+                s.hint = "Diese Verbindung wird am PC eingerichtet. Starte im Projektordner: node scripts/chatgpt-login.js ${s.origin} — öffne den ausgegebenen Link im selben, bei Federwerk angemeldeten Browser innerhalb von 10 Minuten. Diese lokale Verbindung kann nicht über einen öffentlichen Webserver eingerichtet werden."
+            },
+            "started" => { s.waiting = false; if failed(e) { s.hint = failure(e) } },
+            "finished" => if failed(e) { s.waiting = false; s.hint = "${failure(e)} Bitte starte die Anmeldung am PC neu." } else { status(s, "status", mut fx) },
+            "status" | "disconnected" => {
+                s.waiting = false
+                if !failed(e) { s.provided(e, mut fx); return }
+                if e.msg == "status" { s.provider = Provider {} }
+                s.hint = failure(e)
+            },
+            "model" => s.selected = e.text("value"),
+            "hint" => s.hint = e.text("text"),
+            "input" => {
+                s.draft = e.text("value")
+                fx.push(federapp.ui.fx("chat-input", .Null, ""))
+                s.save("draft-stored", mut fx)
+            },
+            "draft-stored" => s.note = if e.flag("ok") { "Entwurf lokal" } else { "Speichern fehlgeschlagen" },
+            "stored" => s.note = if e.flag("ok") { "Lokal gespeichert" } else { "Speichern fehlgeschlagen" },
+            "answer-stored" => if !e.flag("ok") { s.hint = "Antwort konnte nicht lokal gespeichert werden." },
+            "key" => if e.text("key") == "Enter" && !e.flag("shift") && !e.flag("composing") {
+                fx.push(federapp.ui.fx("prevent", .Null, ""))
+                fx.push(federapp.ui.fx("chat-value", .Null, "submit"))
+            },
+            "send" => fx.push(federapp.ui.fx("chat-value", .Null, "submit")),
+            "submit" => s.submit(e.text("value"), mut fx),
+            "taken" => s.taken(e, mut fx),
+            "answer" => s.answered(e, mut fx),
+            "new" => {
+                s.active = ""
+                s.draft = ""
+                fx.push(federapp.ui.fx("chat-input", federapp.ui.obj([("clear", .Bool(true)), ("focus", .Bool(true))]), ""))
+                s.save("", mut fx)
+            },
+            "suggest-explain" => s.suggest("Erkläre mir ein schwieriges Thema einfach", mut fx),
+            "suggest-plan" => s.suggest("Hilf mir, einen Lernplan zu erstellen", mut fx),
+            other => if other.starts_with("chat:") {
+                s.active = other[5..].clone()
+                s.save("", mut fx)
+            },
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        if !s.built { return federapp.dom.Elem { tag: "section" } }
+        let attrs: Vec<(str, str)> = [("class", if s.is_open { "fw-home-chat is-open" } else { "fw-home-chat" }), ("id", "fwHomeChat"), ("aria-label", "Federwerk KI-Chat")]
+        if !s.is_open { attrs.push(("inert", "")) }
+        federapp.dom.Elem { tag: "section", attrs, kids: [
+            federapp.dom.button("fw-home-chat__scrim", "", "close").attr("data-chat-close", "").attr("aria-label", "Chat schließen"),
+            federapp.dom.el("aside", [("class", "fw-home-chat__panel"), ("role", "dialog"), ("aria-modal", "true"), ("aria-labelledby", "fwChatTitle")], [
+                federapp.dom.el("header", [("class", "fw-home-chat__header")], [
+                    federapp.dom.el("div", [("class", "fw-home-chat__brand")], [icon("spark"), federapp.dom.el("div", [], [
+                        federapp.dom.say("strong", "", "Federwerk KI").attr("id", "fwChatTitle"), federapp.dom.say("span", "", "Dein Lernbegleiter"),
+                    ])]),
+                    federapp.dom.el("button", [("class", "fw-home-chat__icon-btn"), ("type", "button"), ("data-chat-close", ""), ("aria-label", "Chat schließen")], [icon("close")]).on("click", "close"),
+                ]),
+                federapp.dom.el("div", [("class", "fw-home-chat__layout")], [rail(s), federapp.dom.el("main", [("class", "fw-home-chat__main")], [provider_bar(s), conversation(s), composer(s)])]),
+            ]),
+        ] }
+    }
+}
+
+priv fn State.suggest(mut s: State, text: str, mut fx: Vec<federapp.ui.Fx>) {
+    s.draft = text.clone()
+    fx.push(federapp.ui.fx("chat-input", federapp.ui.obj([("end", .Bool(true))]), ""))
+    s.save("draft-stored", mut fx)
+}
+
+// ---------- Ansicht ----------
+
+priv fn icon(name: str) -> federapp.dom.Node {
+    let paths: Vec<str> = match name {
+        "plus" => ["M12 5v14M5 12h14"],
+        "close" => ["m18 6-12 12M6 6l12 12"],
+        "chat" => ["M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z"],
+        "send" => ["m22 2-7 20-4-9-9-4Z", "M22 2 11 13"],
+        "alert" => ["M12 8v4m0 4h.01"],
+        _ => ["m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-2-5.8L4 11l6-2.2L12 3Z", "m19 14 1 2.5 2.5 1-2.5 1L19 21l-1-2.5-2.5-1 2.5-1L19 14Z"],
+    }
+    let kids: Vec<federapp.dom.Node> = []
+    if name == "alert" { kids.push(federapp.dom.el("circle", [("cx", "12"), ("cy", "12"), ("r", "10")], [])) }
+    for d in paths { kids.push(federapp.dom.el("path", [("d", d.clone())], [])) }
+    federapp.dom.el("svg", [("viewBox", "0 0 24 24"), ("aria-hidden", "true")], kids)
+}
+
+priv fn rail(s: State) -> federapp.dom.Node {
+    let order: Vec<u64> = []
+    for i in 0..s.chats.len() { order.push(i) }
+    order.sort_by { a, b => if s.chats[a].updated > s.chats[b].updated { .Less } else if s.chats[a].updated < s.chats[b].updated { .Greater } else { a.cmp(b) } }
+    let rows: Vec<federapp.dom.Node> = []
+    for i in order {
+        let c = s.chats[i]
+        rows.push(federapp.dom.el("button", [
+            ("type", "button"), ("class", if c.id == s.active { "fw-home-chat__history-item is-active" } else { "fw-home-chat__history-item" }), ("data-chat-id", c.id.clone()),
+        ], [icon("chat"), federapp.dom.say("span", "", if c.title.is_empty() { "Neuer Chat" } else { c.title })]).on("click", "chat:${c.id}").key(c.id))
+    }
+    if rows.is_empty() { rows.push(federapp.dom.say("p", "fw-home-chat__empty-history", "Noch keine Chats")) }
+    federapp.dom.el("nav", [("class", "fw-home-chat__rail"), ("aria-label", "Chatverlauf")], [
+        federapp.dom.el("button", [("type", "button"), ("class", "fw-home-chat__new"), ("data-chat-new", "")], [icon("plus"), federapp.dom.say("span", "", "Neuer Chat")]).on("click", "new"),
+        federapp.dom.say("div", "fw-home-chat__rail-label", "Deine Chats"),
+        federapp.dom.el("div", [("class", "fw-home-chat__history"), ("data-chat-history", "")], rows),
+        federapp.dom.el("div", [("class", "fw-home-chat__local-note")], [icon("alert"), federapp.dom.say("span", "", "Chats werden nur auf diesem Gerät gespeichert.")]),
+    ])
+}
+
+priv fn provider_bar(s: State) -> federapp.dom.Node {
+    let p = s.provider
+    let kids: Vec<federapp.dom.Node> = []
+    // `data-provider-action` statt `on`: die Huelle hoert am Rahmen, wie das Original.
+    if p.connected {
+        let options: Vec<federapp.dom.Node> = []
+        for m in p.models { options.push(federapp.dom.say("option", "", m.name).attr("value", m.slug).flag("selected", m.slug == s.selected).key(m.slug)) }
+        kids.push(federapp.dom.say("span", "", "ChatGPT-Abo · Nachrichten gehen an OpenAI").key("an"))
+        kids.push(federapp.dom.el("select", [("aria-label", "ChatGPT-Modell")], options).flag("disabled", s.waiting).on("change", "model"))
+        kids.push(federapp.dom.say("button", "", "Trennen").attr("data-provider-action", "disconnect").flag("disabled", s.waiting).key("trennen"))
+    } else {
+        kids.push(federapp.dom.say("span", "", "Nur lokal · keine KI-Antworten").key("aus"))
+        if !p.disabled && p.can_start {
+            kids.push(federapp.dom.say("button", "", "Mit ChatGPT fortfahren").attr("data-provider-action", "start").attr("data-oai-siwc-button", "").flag("disabled", s.waiting).key("start"))
+        }
+    }
+    kids.push(federapp.dom.say("span", "", if s.waiting { "Bitte warten …" } else { s.hint }).key("hinweis"))
+    federapp.dom.el("div", [("class", "fw-home-chat__provider"), ("aria-live", "polite"), ("data-provider", "")], kids)
+}
+
+priv fn conversation(s: State) -> federapp.dom.Node {
+    let at = chat_at(s, s.active)
+    if at is .Some(i) && !s.chats[i].messages.is_empty() {
+        let list: Vec<federapp.dom.Node> = []
+        for m in s.chats[i].messages { list.push(message(m)) }
+        return area(federapp.dom.el("div", [("class", "fw-home-chat__message-list")], list).key(s.active))
+    }
+    area(federapp.dom.el("div", [("class", "fw-home-chat__welcome")], [
+        federapp.dom.el("div", [("class", "fw-home-chat__orb")], [icon("spark")]),
+        federapp.dom.say("p", "fw-home-chat__eyebrow", "Lernen beginnt mit einer Frage"),
+        federapp.dom.say("h2", "", "Wobei kann ich dir helfen?"),
+        federapp.dom.say("p", "fw-home-chat__welcome-copy", if s.provider.connected { "Beim Senden wird der verbundene Chatverlauf an OpenAI übermittelt." } else { "Deine Eingaben bleiben als lokaler Entwurf auf diesem Gerät." }),
+        federapp.dom.el("div", [("class", "fw-home-chat__suggestions")], [
+            suggestion("spark", "Ein Thema einfach erklären", "Erkläre mir ein schwieriges Thema einfach", "suggest-explain"),
+            suggestion("chat", "Lernplan erstellen", "Hilf mir, einen Lernplan zu erstellen", "suggest-plan"),
+        ]),
+    ]).key("willkommen"))
+}
+
+priv fn area(move inner: federapp.dom.Node) -> federapp.dom.Node {
+    federapp.dom.el("div", [("class", "fw-home-chat__conversation"), ("data-chat-conversation", "")], [inner])
+}
+priv fn suggestion(sign: str, text: str, full: str, msg: str) -> federapp.dom.Node {
+    federapp.dom.el("button", [("type", "button"), ("data-suggestion", full.clone())], [icon(sign), federapp.dom.text(text)]).on("click", msg)
+}
+
+priv fn message(m: Message) -> federapp.dom.Node {
+    let mine = m.role == "user"
+    let lines: Vec<federapp.dom.Node> = []
+    for line in m.text.split("\n") {
+        if !lines.is_empty() { lines.push(federapp.dom.el("br", [], [])) }
+        lines.push(federapp.dom.text(line))
+    }
+    let body: Vec<federapp.dom.Node> = [federapp.dom.say("span", "fw-home-chat__message-author", if mine { "Du" } else { "Federwerk KI" }), federapp.dom.el("p", [], lines)]
+    if !m.files.is_empty() { body.push(federapp.dom.say("p", "fw-attach__sent", "Anhang: ${std.text.join(m.files, ", ")}")) }
+    let avatar = if mine { federapp.dom.text("Du") } else { icon("spark") }
+    federapp.dom.el("article", [("class", "fw-home-chat__message fw-home-chat__message--${m.role}")], [
+        federapp.dom.el("div", [("class", "fw-home-chat__message-avatar")], [avatar]),
+        federapp.dom.el("div", [("class", "fw-home-chat__message-body")], body),
+    ])
+}
+
+priv fn composer(s: State) -> federapp.dom.Node {
+    let off = s.waiting || (s.provider.connected && s.selected.is_empty())
+    federapp.dom.el("form", [("class", "fw-home-chat__composer"), ("data-chat-form", "")], [
+        // Gehoert der Anhangsleiste; ohne Verbindung sieht niemand die Seiten an.
+        federapp.dom.el("div", [("data-chat-attach", ""), ("style", if s.provider.connected { "display:contents" } else { "display:none" })], []),
+        federapp.dom.el("label", [("class", "fw-home-chat__input-wrap")], [
+            federapp.dom.say("span", "fw-home-chat__sr-only", "Nachricht schreiben"),
+            federapp.dom.el("textarea", [("rows", "1"), ("maxlength", "4000"), ("placeholder", "Frag etwas oder notiere einen Gedanken …"), ("data-chat-input", ""), ("value", s.draft.clone())], []).on("input", "input").on("keydown", "key"),
+            federapp.dom.el("button", [("type", "submit"), ("aria-label", "Nachricht senden"), ("title", "Nachricht senden")], [icon("send")]).flag("disabled", off),
+        ]),
+        federapp.dom.el("div", [("class", "fw-home-chat__composer-foot")], [
+            federapp.dom.say("span", "", "Enter zum Senden · Shift + Enter für neue Zeile"),
+            federapp.dom.say("span", "fw-home-chat__draft-state", s.note).attr("data-chat-state", ""),
+        ]),
+    ]).on("submit", "send")
+}
+
+test "Speicherformat bleibt lesbar" {
+    let s = State {}
+    let raw = r#"{"chats":[{"id":"a","title":"T","updated":5,"messages":[{"role":"user","text":"x\ny","at":4,"connection":"c1","files":["f.pdf"]},{"role":"assistant","text":"ä","at":5}]}],"activeId":"a","draft":"\"d"}"#
+    s.load(raw)
+    assert "${chats_part(s)}${rest_part(s)}" == raw
+    let broken = State {}
+    broken.load("{\"chats\":7}")
+    assert "${chats_part(broken)}${rest_part(broken)}" == r#"{"chats":[],"activeId":null,"draft":""}"#
+}

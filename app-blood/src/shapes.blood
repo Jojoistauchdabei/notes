@@ -1,0 +1,325 @@
+/// Formen aus GoodNotes-Datensaetzen (Typ 31, Typ 35, Feld 9), wie in `js/goodnotes.js`.
+namespace federapp.shapes
+
+@derive(Copy)
+pub struct P { pub x: f64, pub y: f64 }
+
+/// Kreisform aus Feld 9: Mitte, Radien, Drehung. `known` = die Vorlage kennt die Werte.
+@derive(Copy)
+pub struct Round { pub known: bool = false, pub cx: f64 = 0.0, pub cy: f64 = 0.0, pub rx: f64 = 0.0, pub ry: f64 = 0.0, pub rot: f64 = 0.0 }
+
+pub struct Shape {
+    pub uuid: Option<str>,
+    pub points: Vec<P>,
+    pub width: f64,
+    pub color: str,
+    pub alpha: f64,
+    pub fill: Option<str> = .None,
+    pub fill_alpha: f64 = 0.0,
+    pub kind: str,
+    pub dash: Vec<f64>,
+    pub closed: bool,
+    /// Nur Formen aus Feld 9 tragen `cx…rot`.
+    pub field9: bool = false,
+    pub round: Round = Round {},
+}
+
+pub struct Rgb { pub color: str, pub alpha: f64 }
+
+/// `{f1 r, f2 g, f3 b, f4 a}` mit Werten 0..1; ohne Alpha deckend.
+pub fn rgb(m: Vec<federapp.gnwire.Field>) -> Rgb {
+    let color: str = "#"
+    for n in [1.0f64, 2.0, 3.0] {
+        let v = federapp.pack.round(federapp.gnwire.float_or(m, n, 0.0) * 255.0)
+        push_hex2(mut color, if v > 255.0 { 255 } else if v > 0.0 { v.to_u64() } else { 0 })
+    }
+    Rgb { color, alpha: federapp.gnwire.float_of(m, 4.0) ?? 1.0 }
+}
+pub fn push_hex2(mut s: str, v: u64) {
+    let digits = "0123456789abcdef"
+    let hi = v / 16 % 16
+    let lo = v % 16
+    s.push(digits[hi..hi + 1])
+    s.push(digits[lo..lo + 1])
+}
+pub fn unit(v: f64) -> f64 { federapp.pack.max(0.0, federapp.pack.min(1.0, v)) }
+
+/// Die ersten zwei f32 nach Feldnummer (gleiche Nummern in Dateireihenfolge).
+pub fn point_in(m: Vec<federapp.gnwire.Field>) -> Option<P> {
+    let a: Option<federapp.gnwire.Field> = .None
+    let b: Option<federapp.gnwire.Field> = .None
+    for f in m {
+        if f.wt != 5 { continue }
+        if a is .Some(x) && x.n <= f.n {
+            if !(b is .Some(y) && y.n <= f.n) { b = .Some(f) }
+        } else { b = a; a = .Some(f) }
+    }
+    if a is .Some(x) && b is .Some(y) { return .Some(P { x: federapp.gnwire.f32_of(x.num), y: federapp.gnwire.f32_of(y.num) }) }
+    .None
+}
+/// Punkt direkt oder in der ersten Unternachricht, die einen enthaelt.
+priv fn point_near(d: [u8], m: Vec<federapp.gnwire.Field>) -> Option<P> {
+    if point_in(m) is .Some(p) { return .Some(p) }
+    let best: Option<P> = .None
+    let at: f64 = 0.0
+    for f in m {
+        if f.wt != 2 || (best is .Some(_) && f.n >= at) { continue }
+        if point_in(federapp.gnwire.try_decode(d, f.a, f.b)) is .Some(p) { best = .Some(p); at = f.n }
+    }
+    best
+}
+
+priv fn bezier(mut out: Vec<P>, a: P, b: P, c: P, e: P, cubic: bool) {
+    for j in 1..30 {
+        let t = j.to_f64() / 30.0
+        let u = 1.0 - t
+        out.push(if cubic {
+            P {
+                x: u * u * u * a.x + 3.0 * u * u * t * b.x + 3.0 * u * t * t * c.x + t * t * t * e.x,
+                y: u * u * u * a.y + 3.0 * u * u * t * b.y + 3.0 * u * t * t * c.y + t * t * t * e.y,
+            }
+        } else {
+            P { x: u * u * a.x + 2.0 * u * t * b.x + t * t * e.x, y: u * u * a.y + 2.0 * u * t * b.y + t * t * e.y }
+        })
+    }
+}
+
+@derive(Copy)
+priv struct Step { cmd: f64, at: P }
+
+pub fn curves(d: [u8], m: Vec<federapp.gnwire.Field>) -> Vec<P> {
+    let named: [Option<P>; 5] = [.None, .None, .None, .None, .None]
+    let steps: Vec<Step> = []
+    for f in m {
+        if f.wt != 2 { continue }
+        let it = federapp.gnwire.try_decode(d, f.a, f.b)
+        if it.is_empty() { continue }
+        let .Some(p) = point_near(d, it) else { continue }
+        for k in 1u64..5 { if f.n == k.to_f64() { named[k] = .Some(p) } }
+        steps.push(Step { cmd: if it[0].n <= 5.0 { it[0].n } else { f.n }, at: p })
+    }
+    let out: Vec<P> = []
+    if named[1] is .Some(a) && named[2] is .Some(b) {
+        if named[3] is .Some(c) {
+            out.push(a)
+            if named[4] is .Some(e) { bezier(mut out, a, b, c, e, true) } else { bezier(mut out, a, b, b, c, false) }
+            return out
+        }
+        if named[4] is .Some(_) { return [a, b] }
+    }
+    let i: u64 = 0
+    while i < steps.len() {
+        let s = steps[i]
+        let from = if out.is_empty() { s.at } else { out[out.len() - 1] }
+        if s.cmd == 3.0 && i + 1 < steps.len() {
+            bezier(mut out, from, s.at, s.at, steps[i + 1].at, false)
+            i += 2
+        } else if s.cmd == 4.0 && i + 2 < steps.len() {
+            bezier(mut out, from, s.at, steps[i + 1].at, steps[i + 2].at, true)
+            i += 3
+        } else {
+            out.push(s.at)
+            i += 1
+        }
+    }
+    out
+}
+
+/// Verschiebung durch das Lasso: Feld 14, sonst Feld 6.
+priv fn moved_by(d: [u8], m: Vec<federapp.gnwire.Field>) -> P {
+    for n in [14.0f64, 6.0] {
+        let o = federapp.gnwire.sub(d, m, n)
+        if federapp.gnwire.float_of(o, 1.0) is .Some(_) || federapp.gnwire.float_of(o, 2.0) is .Some(_) {
+            return P { x: federapp.gnwire.float_or(o, 1.0, 0.0), y: federapp.gnwire.float_or(o, 2.0, 0.0) }
+        }
+    }
+    P { x: 0.0, y: 0.0 }
+}
+priv fn shift(mut pts: Vec<P>, by: P) {
+    if by.x == 0.0 && by.y == 0.0 { return }
+    for p in mut pts { p = P { x: p.x + by.x, y: p.y + by.y } }
+}
+
+priv fn dash_of(d: [u8], line: Vec<federapp.gnwire.Field>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for f in federapp.gnwire.sub2(d, line, 2.0, 2.0) { if f.wt == 5 { out.push(federapp.gnwire.f32_of(f.num)) } }
+    out
+}
+
+priv fn ellipse(cx: f64, cy: f64, rx: f64, ry: f64, rot: f64) -> Vec<P> {
+    let out: Vec<P> = []
+    let cr = rot.cos()
+    let sr = rot.sin()
+    for i in 0..144 {
+        let t = 6.283185307179586 * i.to_f64() / 144.0
+        let ct = t.cos()
+        let st = t.sin()
+        out.push(P { x: cx + rx * ct * cr - ry * st * sr, y: cy + rx * ct * sr + ry * st * cr })
+    }
+    out.push(out[0])
+    out
+}
+priv fn box_points(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<P> {
+    [P { x: x0, y: y0 }, P { x: x1, y: y0 }, P { x: x1, y: y1 }, P { x: x0, y: y1 }, P { x: x0, y: y0 }]
+}
+
+priv fn type31(d: [u8], m: Vec<federapp.gnwire.Field>) -> Option<Shape> {
+    let pts = curves(d, federapp.gnwire.sub(d, m, 21.0))
+    if pts.is_empty() {
+        for f in federapp.gnwire.sub(d, m, 20.0) {
+            if f.n != 2.0 || f.wt != 2 { continue }
+            let q = federapp.gnwire.try_decode(d, f.a, f.b)
+            if federapp.gnwire.float_of(q, 1.0) is .Some(x) && federapp.gnwire.float_of(q, 2.0) is .Some(y) { pts.push(P { x, y }) }
+        }
+    }
+    if pts.is_empty() { return .None }
+    let line = federapp.gnwire.sub(d, m, 32.0)
+    let paint = federapp.gnwire.sub2(d, line, 3.0, 1.0)
+    shift(mut pts, moved_by(d, m))
+    .Some(Shape {
+        uuid: federapp.gnwire.uuid_of(d, m, 1.0),
+        points: pts,
+        width: federapp.gnwire.float_or(line, 1.0, 1.0),
+        color: if paint.is_empty() { "#1e1b1b" } else { rgb(paint).color },
+        alpha: 1.0,
+        kind: "polyline",
+        dash: dash_of(d, line),
+        closed: false,
+    })
+}
+
+priv fn type35(d: [u8], m: Vec<federapp.gnwire.Field>) -> Option<Shape> {
+    let pos = federapp.gnwire.sub2(d, m, 20.0, 1.0)
+    let size = federapp.gnwire.sub2(d, m, 21.0, 2.0)
+    let px = federapp.gnwire.float_or(pos, 1.0, 0.0)
+    let py = federapp.gnwire.float_or(pos, 2.0, 0.0)
+    let w = federapp.gnwire.float_or(size, 1.0, 0.0)
+    let h = federapp.gnwire.float_or(size, 2.0, 0.0)
+    if !(w > 0.0 && h > 0.0) { return .None }
+    let color: str = "#1e1b1b"
+    let fill_alpha: f64 = 0.0
+    let fill = federapp.gnwire.sub3(d, m, 30.0, 1.0, 1.0)
+    if !fill.is_empty() {
+        let c = rgb(fill)
+        color = c.color.clone()
+        fill_alpha = unit(c.alpha)
+    }
+    let line = federapp.gnwire.sub(d, m, 31.0)
+    let paint = federapp.gnwire.sub2(d, line, 3.0, 1.0)
+    let geo = federapp.gnwire.sub(d, m, 22.0)
+    let kind: str = "rectangle"
+    let pts: Vec<P> = []
+    if federapp.gnwire.bytes_of(geo, 3.0) is .Some(_) {
+        for f in federapp.gnwire.sub2(d, geo, 3.0, 1.0) {
+            if f.n != 1.0 || f.wt != 2 { continue }
+            if federapp.gnwire.pair_of(federapp.gnwire.sub(d, federapp.gnwire.try_decode(d, f.a, f.b), 1.0)) is .Some(q) {
+                pts.push(P { x: px + q.0 * w, y: py + q.1 * h })
+            }
+        }
+        if !pts.is_empty() {
+            kind = "polygon"
+            pts.push(pts[0])
+        }
+    } else if federapp.gnwire.first(geo, 2.0) is .Some(_) {
+        kind = "ellipse"
+        pts = ellipse(px + w / 2.0, py + h / 2.0, w / 2.0, h / 2.0, 0.0)
+    } else if (federapp.gnwire.float_of(federapp.gnwire.sub(d, geo, 1.0), 1.0) ?? 0.0) >= 50.0 { kind = "capsule" }
+    if pts.is_empty() { pts = box_points(px, py, px + w, py + h) }
+    shift(mut pts, moved_by(d, m))
+    .Some(Shape {
+        uuid: federapp.gnwire.uuid_of(d, m, 1.0),
+        points: pts,
+        width: federapp.gnwire.float_or(line, 1.0, 1.0),
+        color: color.clone(),
+        alpha: unit(federapp.gnwire.float_of(paint, 4.0) ?? 1.0),
+        fill: if fill_alpha > 0.0 { .Some(color) } else { .None },
+        fill_alpha,
+        kind,
+        dash: dash_of(d, line),
+        closed: true,
+    })
+}
+
+pub struct Geometry { pub points: Vec<P>, pub kind: str, pub round: Round = Round {} }
+
+pub fn geometry9(d: [u8], m: Vec<federapp.gnwire.Field>) -> Geometry {
+    let cont = federapp.gnwire.sub(d, m, if federapp.gnwire.first(m, 1.0) is .Some(_) { 1.0 } else { 2.0 })
+    let pts = curves(d, cont)
+    if pts.len() >= 2 { return Geometry { points: pts, kind: "polygon" } }
+    let oval = federapp.gnwire.sub(d, m, 4.0)
+    if point_in(federapp.gnwire.sub(d, oval, 1.0)) is .Some(c) && point_in(federapp.gnwire.sub(d, oval, 2.0)) is .Some(r) {
+        let rot = federapp.gnwire.float_or(oval, 3.0, 0.0)
+        return Geometry { points: ellipse(c.x, c.y, r.x, r.y, rot), kind: "ellipse", round: Round { known: true, cx: c.x, cy: c.y, rx: r.x, ry: r.y, rot } }
+    }
+    let rect = federapp.gnwire.sub(d, m, 3.0)
+    if point_in(federapp.gnwire.sub(d, rect, 1.0)) is .Some(c) && point_in(federapp.gnwire.sub(d, rect, 2.0)) is .Some(s) {
+        let rx = s.x / 2.0
+        let ry = s.y / 2.0
+        return Geometry { points: box_points(c.x - rx, c.y - ry, c.x + rx, c.y + ry), kind: "rectangle", round: Round { known: true, cx: c.x, cy: c.y, rx, ry } }
+    }
+    Geometry { points: [], kind: "polygon" }
+}
+
+/// Typ 31 (f22) bzw. Typ 35 (f21) direkt in `m`.
+priv fn typed(d: [u8], m: Vec<federapp.gnwire.Field>, has_text: bool) -> Option<Shape> {
+    let m22 = federapp.gnwire.sub(d, m, 22.0)
+    if federapp.gnwire.int_of(m22, 2.0) is .Some(t) && t == 31.0 {
+        if type31(d, m22) is .Some(s) { return .Some(s.clone()) }
+    }
+    if has_text { return .None }
+    let m21 = federapp.gnwire.sub(d, m, 21.0)
+    if m21.is_empty() { .None } else { type35(d, m21) }
+}
+
+/// Strichmuster aus rohen f32; nur wenn eines davon groesser 0 ist.
+priv fn raw_dash(d: [u8], r: Option<(u64, u64)>) -> Vec<f64> {
+    let .Some(range) = r else { return [] }
+    if range.1 - range.0 < 8 { return [] }
+    let out: Vec<f64> = []
+    let some = false
+    for i in 0..(range.1 - range.0) / 4 {
+        let v = std.f32.from_bits(std.bytes.load_u32_le(d, range.0 + 4 * i)).to_f64()
+        some = some || v > 0.0
+        out.push(v)
+    }
+    if some { out } else { [] }
+}
+
+pub fn of_record(d: [u8], rec: Vec<federapp.gnwire.Field>, has_text: bool) -> Option<Shape> {
+    if typed(d, rec, has_text) is .Some(s) { return .Some(s.clone()) }
+    let outer = federapp.gnwire.sub(d, rec, 7.0)
+    if typed(d, outer, has_text) is .Some(s) { return .Some(s.clone()) }
+    let sm = federapp.gnwire.sub(d, outer, 9.0)
+    if sm.is_empty() { return .None }
+    let geo = geometry9(d, sm)
+    if geo.points.len() < 2 { return .None }
+    let by = moved_by(d, outer)
+    if by.x == 0.0 && by.y == 0.0 { by = moved_by(d, rec) }
+    let pts = geo.points.clone()
+    shift(mut pts, by)
+    let color: str = "#1e1b1b"
+    let alpha: f64 = 1.0
+    if federapp.gnwire.bytes_of(outer, 4.0) is .Some(r) {
+        // Eine leere Farbnachricht ist gueltig: alle Werte 0, also Schwarz.
+        let paint = federapp.gnwire.try_decode(d, r.0, r.1)
+        if r.0 == r.1 || !paint.is_empty() {
+            let c = rgb(paint)
+            color = c.color.clone()
+            alpha = c.alpha
+        }
+    }
+    let a = pts[0]
+    let z = pts[pts.len() - 1]
+    .Some(Shape {
+        uuid: federapp.gnwire.uuid_of(d, outer, 1.0),
+        points: pts,
+        width: federapp.gnwire.float_or(sm, 15.0, 1.0),
+        color,
+        alpha,
+        closed: geo.kind != "polygon" || federapp.pack.hypot(a.x - z.x, a.y - z.y) < 1e-6,
+        kind: geo.kind.clone(),
+        dash: raw_dash(d, federapp.gnwire.bytes_of(federapp.gnwire.sub(d, sm, 5.0), 1.0)),
+        field9: true,
+        round: geo.round,
+    })
+}

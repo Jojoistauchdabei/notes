@@ -1,0 +1,276 @@
+/// Formatierter Text zwischen HTML und GoodNotes-Textstuecken, wie `parseHtmlToRuns` und
+/// `runsToHtml` in `js/goodnotes.js`.
+namespace federapp.richtext
+
+/// `s.replace(/[&<>"']/g, …)`.
+pub fn escape(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    push_escaped(mut out, s)
+    out
+}
+pub fn push_escaped(mut out: str, s: str) {
+    let b: [u8] = s
+    let run: u64 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        let with: str = if c == '&' { "&amp;" } else if c == '<' { "&lt;" } else if c == '>' { "&gt;" } else if c == '"' { "&quot;" } else if c == '\'' { "&#39;" } else { continue }
+        out.push(s[run..i])
+        out.push(with)
+        run = i + 1
+    }
+    out.push(s[run..s.len()])
+}
+
+@derive(std.Json)
+pub struct Run {
+    pub text: str, pub bold: bool = false, pub italic: bool = false, pub underline: bool = false, pub strike: bool = false,
+    pub color: str = "#000000", pub size: f64 = 24.0, pub align: str = "left", pub list: Option<str> = .None, pub font: str = "Helvetica Neue",
+}
+
+// ---------- HTML -> Textstuecke ----------
+
+priv fn spaces(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() {
+        let w = federapp.text.space(s, at)
+        if w == 0 { break }
+        at += w
+    }
+    at
+}
+/// Naechste Stelle von `name\s*sep\s*` ab `from`, als Position dahinter.
+priv fn after(s: str, name: str, sep: str, mut from: u64) -> Option<u64> {
+    loop {
+        let at = s.find_from(name, from) ?? return .None
+        from = at + 1
+        let p = spaces(s, at + name.len())
+        if std.text.matches_at(s, p, sep) { return .Some(spaces(s, p + sep.len())) }
+    }
+}
+/// Wert von `name:` im CSS, sobald `f` ihn annimmt.
+priv fn property<T>(css: str, name: str, f: (str, u64) -> Option<T>) -> Option<T> {
+    let from: u64 = 0
+    while after(css, name, ":", mut from) is .Some(p) {
+        if f(css, p) is .Some(v) { return .Some(v) }
+    }
+    .None
+}
+priv fn number_at(s: str, mut at: u64) -> Option<f64> {
+    let v: f64 = 0.0
+    let from = at
+    while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' {
+        v = v * 10.0 + (s.byte(at) - '0').to_f64()
+        at += 1
+    }
+    if at == from { .None } else { .Some(v) }
+}
+priv fn hex_color(s: str, p: u64) -> Option<str> {
+    if p + 7 > s.len() || s.byte(p) != '#' { return .None }
+    for i in 1u64..7 {
+        let c = s.byte(p + i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return .None }
+    }
+    .Some(s[p..p + 7].clone())
+}
+priv fn rgb_color(s: str, p: u64) -> Option<str> {
+    if !std.text.matches_at(s, p, "rgb") { return .None }
+    let at = spaces(s, p + 3)
+    let out: str = "#"
+    for i in 0u64..3 {
+        if at >= s.len() || s.byte(at) != (if i == 0 { '(' } else { ',' }) { return .None }
+        at = spaces(s, at + 1)
+        let v = number_at(s, mut at) ?? return .None
+        federapp.shapes.push_hex2(mut out, if v > 255.0 { 255 } else { v.to_u64() })
+        at = spaces(s, at)
+    }
+    if at < s.len() && s.byte(at) == ')' { .Some(out) } else { .None }
+}
+priv fn word_at(s: str, p: u64, words: [str]) -> Option<str> {
+    for w in words { if std.text.matches_at(s, p, w) { return .Some(w.clone()) } }
+    .None
+}
+priv fn pixels(s: str, p: u64) -> Option<f64> {
+    let at = p
+    let v = number_at(s, mut at) ?? return .None
+    if std.text.matches_at(s, spaces(s, at), "px") { .Some(federapp.pack.min(96.0, federapp.pack.max(8.0, v))) } else { .None }
+}
+priv fn decorated(css: str, what: str) -> bool {
+    property<bool>(css, "text-decoration", { s, p =>
+        let end = s.find_from(";", p) ?? s.len()
+        let at = s.find_from(what, p) ?? s.len()
+        if at + what.len() <= end { .Some(true) } else { .None }
+    }) ?? false
+}
+
+/// Inhalt von `style=` in einem Tag, kleingeschrieben.
+priv fn style_of(tag: str) -> str {
+    let from: u64 = 0
+    while after(tag, "style", "=", mut from) is .Some(p) {
+        if p >= tag.len() { continue }
+        let q = tag.byte(p)
+        if q == '"' || q == '\'' {
+            let end = tag.find_from(if q == '"' { "\"" } else { "'" }, p + 1) ?? tag.len()
+            if end < tag.len() { return federapp.text.lower(tag[p + 1..end].clone()) }
+        }
+        let end = p
+        while end < tag.len() && tag.byte(end) != '>' && federapp.text.space(tag, end) == 0 { end += federapp.text.width(tag.byte(end)) }
+        if end > p { return federapp.text.lower(tag[p..end].clone()) }
+    }
+    ""
+}
+/// Tagname: ohne `<`, `>`, `/` bis zum ersten Leerraum, kleingeschrieben.
+priv fn name_of(tag: str) -> str {
+    let s = tag.replace("<", "").replace(">", "").replace("/", "")
+    let at: u64 = 0
+    while at < s.len() && federapp.text.space(s, at) == 0 { at += federapp.text.width(s.byte(at)) }
+    std.text.ascii_lower_str(s[0..at].clone())
+}
+priv fn entities(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+}
+
+priv struct Reader { st: Run, stack: Vec<Run>, runs: Vec<Run> }
+priv fn Reader.flush(mut r: Reader) {
+    if !federapp.text.trim(r.st.text).is_empty() { r.runs.push(r.st.clone()) }
+    r.st.text = ""
+}
+priv fn Reader.line(mut r: Reader) { if !r.st.text.is_empty() && !r.st.text.ends_with("\n") { r.st.text.push("\n") } }
+/// Stil von vor dem oeffnenden Tag; der laufende Text ist hier immer leer.
+priv fn Reader.back(mut r: Reader) -> bool {
+    let old = r.stack.pop() catch { _ => return false }
+    r.st = old
+    true
+}
+priv fn Reader.block(mut r: Reader, tag: str, name: str, closing: bool) {
+    if !closing { r.line() }
+    r.flush()
+    if closing {
+        if r.back() { r.st.text.push("\n") }
+        return
+    }
+    r.stack.push(r.st.clone())
+    let css = style_of(tag)
+    r.css_common(css)
+    if property<str>(css, "text-align", { s, p => word_at(s, p, ["left", "center", "right"]) }) is .Some(a) { r.st.align = a.clone() }
+    if name == "h1" { r.st.size = 40.0 } else if name == "h2" { r.st.size = 32.0 } else if name == "h3" { r.st.size = 28.0 }
+    if name == "li" && r.st.list is .None { r.st.list = .Some("bullet") }
+}
+priv fn Reader.css_common(mut r: Reader, css: str) {
+    if css.is_empty() { return }
+    if property<str>(css, "color", { s, p => hex_color(s, p) }) is .Some(c) { r.st.color = c.clone() }
+    else if property<str>(css, "color", { s, p => rgb_color(s, p) }) is .Some(c) { r.st.color = c.clone() }
+    if property<f64>(css, "font-size", { s, p => pixels(s, p) }) is .Some(v) { r.st.size = v }
+}
+priv fn Reader.inline_tag(mut r: Reader, tag: str, name: str, closing: bool) {
+    r.flush()
+    if closing { let _ = r.back(); return }
+    r.stack.push(r.st.clone())
+    if name == "b" || name == "strong" { r.st.bold = true }
+    if name == "i" || name == "em" { r.st.italic = true }
+    if name == "u" { r.st.underline = true }
+    if name == "s" || name == "strike" || name == "del" { r.st.strike = true }
+    let css = style_of(tag)
+    r.css_common(css)
+    if property<str>(css, "font-weight", { s, p => word_at(s, p, ["bold"]) }) is .Some(_) { r.st.bold = true }
+    if property<str>(css, "font-style", { s, p => word_at(s, p, ["italic"]) }) is .Some(_) { r.st.italic = true }
+    if decorated(css, "underline") { r.st.underline = true }
+    if decorated(css, "line-through") { r.st.strike = true }
+}
+priv fn Reader.tag(mut r: Reader, tag: str) {
+    let closing = tag.len() > 1 && tag.byte(1) == '/'
+    let name = name_of(tag)
+    if name == "br" { r.st.text.push("\n"); return }
+    if name == "ul" || name == "ol" {
+        r.line()
+        r.flush()
+        if closing {
+            if r.back() { r.st.text.push("\n") }
+        } else {
+            r.stack.push(r.st.clone())
+            r.st.list = .Some(if name == "ol" { "numbered" } else { "bullet" })
+        }
+        return
+    }
+    let heading = name.len() == 2 && name.byte(0) == 'h' && name.byte(1) >= '1' && name.byte(1) <= '6'
+    if name == "p" || name == "div" || name == "li" || name == "tr" || heading { r.block(tag, name, closing); return }
+    for k in ["b", "strong", "i", "em", "u", "s", "strike", "del", "span", "font"] { if name == k { r.inline_tag(tag, name, closing); return } }
+}
+
+/// Text zwischen zwei Tags. Beginnt er mit `<` (etwa `<>`), liest ihn die Vorlage als Tag.
+priv fn Reader.between(mut r: Reader, s: str) {
+    if s.is_empty() { return }
+    if s.byte(0) == '<' { r.tag(s) } else { r.st.text.push(entities(s)) }
+}
+
+pub fn parse(html: str) -> Vec<Run> {
+    let r = Reader { st: Run { text: "" }, stack: [], runs: [] }
+    let run: u64 = 0
+    let i: u64 = 0
+    while i < html.len() {
+        i = html.find_from("<", i) ?? break
+        let end = html.find_from(">", i) ?? break
+        if end == i + 1 {
+            // `<>` ist kein Tag; ab hier kann hoechstens ein spaeteres `<` eines sein.
+            i += 1
+            continue
+        }
+        r.between(html[run..i].clone())
+        r.tag(html[i..end + 1].clone())
+        i = end + 1
+        run = i
+    }
+    r.between(html[run..html.len()].clone())
+    r.flush()
+    r.runs
+}
+
+// ---------- Textstuecke -> HTML ----------
+
+@derive(std.Json)
+pub struct Block { pub runs: Vec<Run>, pub bg: Option<str>, pub alpha: str = "1" }
+
+priv fn wrap(mut s: str, tag: str) { s = "<$tag>$s</$tag>" }
+
+pub fn html(b: Block) -> str {
+    let out: str = ""
+    let open: str = ""
+    for r in b.runs {
+        let list = r.list ?? ""
+        if list != open {
+            if !open.is_empty() { out.push(if open == "bullet" { "</ul>" } else { "</ol>" }) }
+            if !list.is_empty() { out.push(if list == "bullet" { "<ul>" } else { "<ol>" }) }
+            open = list.clone()
+        }
+        let t = escape(r.text)
+        if r.bold { wrap(mut t, "b") }
+        if r.italic { wrap(mut t, "i") }
+        if r.underline { wrap(mut t, "u") }
+        if r.strike { wrap(mut t, "s") }
+        if r.size >= 40.0 { wrap(mut t, "h1") } else if r.size >= 32.0 { wrap(mut t, "h2") } else if r.size >= 28.0 { wrap(mut t, "h3") }
+        if !r.color.is_empty() && r.color != "#000000" { t = "<span style=\"color:${r.color}\">$t</span>" }
+        if !list.is_empty() { wrap(mut t, "li") } else if !r.align.is_empty() && r.align != "left" { t = "<p style=\"text-align:${r.align}\">$t</p>" }
+        out.push(t)
+    }
+    if !open.is_empty() { out.push(if open == "bullet" { "</ul>" } else { "</ol>" }) }
+    out = out.replace("\n", "<br>")
+    if b.bg is .Some(c) {
+        let bg = c.clone()
+        let low = std.text.ascii_lower_str(c)
+        if low.len() == 7 && hex_color(low, 0) is .Some(_) {
+            let v = federapp.gnexport.color(low)
+            bg = "rgba("
+            for k in 0u64..3 { bg.push_u64(federapp.pack.round(v[k] * 255.0).to_u64()); bg.push(",") }
+            bg.push(b.alpha)
+            bg.push(")")
+        }
+        out = "<div style=\"background:$bg;padding:6px;border-radius:4px\">$out</div>"
+    }
+    if out.is_empty() { "(leerer Text)" } else { out }
+}
+
+test "HTML und Textstuecke" {
+    let r = parse("<h1>Titel</h1><p style=\"text-align:center;color:rgb(255, 0,10)\">a<b>b</b></p>")
+    assert r.len() == 3 && r[0].size == 40.0 && r[1].align == "center" && r[1].color == "#ff000a" && r[2].bold
+    assert html(Block { runs: [Run { text: "a<\n", list: .Some("bullet") }], bg: .None }) == "<ul><li>a&lt;<br></li></ul>"
+}

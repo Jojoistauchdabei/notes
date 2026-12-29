@@ -1,0 +1,718 @@
+/// Bedienkomfort quer ueber die App: Befehlspalette, Startseite, Hinweise, Tastenkuerzel,
+/// Abschnittsnavigation. Verhalten wie `js/ux.js`.
+///
+/// Umlaute und Akzente gleicht die Huelle an (`normalize('NFD')` kann nur der Browser);
+/// "gefaltet" heisst hier: kleingeschrieben und ohne Akzente.
+namespace federapp.ux
+
+// ---------- Bewertung ----------
+
+@derive(std.Copy)
+pub struct Range { from: u64, to: u64 }
+pub struct Match { score: f64, ranges: Vec<Range> }
+
+priv fn units(s: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let w = federapp.text.width(s.byte(i))
+        n += if w == 4 { 2 } else { 1 }
+        i += w
+    }
+    n
+}
+/// Beginnt bei `at` ein Wort? Trenner wie `[\s\-–_/.(„"]`.
+priv fn word_start(t: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let p = at - 1
+    while p > 0 && !t.is_char_boundary(p) { p -= 1 }
+    let c = t.byte(p)
+    if federapp.text.space(t, p) > 0 { return true }
+    c == '-' || c == '_' || c == '/' || c == '.' || c == '(' || c == '"' || std.text.matches_at(t, p, "–") || std.text.matches_at(t, p, "„")
+}
+priv fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let gap = federapp.text.space(s, i)
+        let w = if gap > 0 { gap } else { federapp.text.width(s.byte(i)) }
+        if gap > 0 { if !cur.is_empty() { out.push(cur); cur = "" } } else { cur.push(s[i..i + w]) }
+        i += w
+    }
+    if !cur.is_empty() { out.push(cur) }
+    out
+}
+
+/// Jedes Wort der Anfrage muss vorkommen: am Wortanfang (beste Wertung), irgendwo oder als
+/// Buchstabenfolge; `strict` laesst nur Wortanfaenge gelten. Beide Texte sind gefaltet,
+/// die Bereiche zaehlen UTF-16-Einheiten.
+pub fn score(query: str, t: str, strict: bool) -> Option<Match> {
+    let parts = words(query)
+    if parts.is_empty() { return .Some(Match { score: 0.0, ranges: [] }) }
+    if t.is_empty() { return .None }
+    let total: f64 = 0.0
+    let ranges: Vec<Range> = []
+    for word in parts {
+        let len = units(word)
+        let at = t.find(word) ?? std.u64.MAX
+        if at != std.u64.MAX {
+            let best = at
+            let starts = word_start(t, at)
+            let from = at
+            while !starts {
+                from = t.find_from(word, from + federapp.text.width(t.byte(from))) ?? break
+                if word_start(t, from) { best = from; starts = true }
+            }
+            if strict && !starts { return .None }
+            let pos = units(t[0..best])
+            total += (if starts { 100.0 } else { 60.0 }) + (if best == 0 { 25.0 } else { 0.0 }) + std.num.max(0.0, 20.0 - pos.to_f64()) + len.to_f64() * 2.0
+            ranges.push(Range { from: pos, to: pos + len })
+            continue
+        }
+        // Buchstabenfolge: nur fuer Woerter ab drei Zeichen, sonst trifft alles.
+        if strict || len < 3 { return .None }
+        let next: u64 = 0
+        let last: Option<u64> = .None
+        let gaps: u64 = 0
+        let i: u64 = 0
+        while i < word.len() {
+            let w = federapp.text.width(word.byte(i))
+            let letter = word[i..i + w].clone()
+            i += w
+            let hit = t.find_from(letter, next) ?? return .None
+            if last is .None {
+                while !word_start(t, hit) { hit = t.find_from(letter, hit + federapp.text.width(t.byte(hit))) ?? return .None }
+            }
+            let pos = units(t[0..hit])
+            if last is .Some(before) { gaps += pos - before }
+            let wide: u64 = if w == 4 { 2 } else { 1 }
+            ranges.push(Range { from: pos, to: pos + wide })
+            last = .Some(pos + wide)
+            next = hit + w
+        }
+        if gaps > len { return .None }
+        total += std.num.max(5.0, 40.0 - gaps.to_f64() * 3.0)
+    }
+    .Some(Match { score: total - std.num.min(15.0, units(t).to_f64() / 12.0), ranges: merged(ranges) })
+}
+priv fn merged(ranges: Vec<Range>) -> Vec<Range> {
+    let sorted: Vec<Range> = []
+    for r in ranges {
+        let at = sorted.len()
+        while at > 0 && sorted[at - 1].from > r.from { at -= 1 }
+        sorted.insert(at, r) ?? ()
+    }
+    let out: Vec<Range> = []
+    for r in sorted {
+        let n = out.len()
+        if n > 0 && r.from <= out[n - 1].to { out[n - 1].to = std.num.max(out[n - 1].to, r.to); continue }
+        out.push(r)
+    }
+    out
+}
+
+/// Text mit markierten Fundstellen. Hat das Falten die Laenge geaendert (ß -> ss), stimmen die
+/// Bereiche nicht mehr; dann bleibt der Text unmarkiert.
+priv fn marked(text: str, folded_units: u64, ranges: Vec<Range>) -> Vec<federapp.dom.Node> {
+    if ranges.is_empty() || units(text) != folded_units { return [federapp.dom.text(text)] }
+    let out: Vec<federapp.dom.Node> = []
+    let at: u64 = 0
+    let seen: u64 = 0
+    for r in ranges {
+        if r.from < seen || r.to < r.from { continue }
+        let from = federapp.text.forward16(text, at, r.from - seen)
+        let to = federapp.text.forward16(text, from, r.to - r.from)
+        if from > at { out.push(federapp.dom.text(text[at..from].clone())) }
+        out.push(federapp.dom.say("mark", "", text[from..to]))
+        at = to
+        seen = r.to
+    }
+    if at < text.len() { out.push(federapp.dom.text(text[at..].clone())) }
+    out
+}
+priv fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;") }
+/// `mark()` der Schnittstelle: dasselbe als HTML.
+priv fn mark_html(text: str, folded_units: u64, ranges: Vec<Range>) -> str {
+    let out: str = ""
+    for n in marked(text, folded_units, ranges) {
+        match n {
+            .Text(s) => out.push(escaped(s)),
+            .Elem(e) => {
+                for k in e.kids { match k { .Text(s) => out.push("<mark>${escaped(s)}</mark>"), _ => {} } }
+            },
+        }
+    }
+    out
+}
+
+pub fn greeting(hour: u64) -> str {
+    if hour >= 5 && hour < 11 { "Guten Morgen" } else if hour >= 11 && hour < 18 { "Guten Tag" } else { "Guten Abend" }
+}
+pub fn plural(n: u64, one: str, many: str) -> str { if n == 1 { "$n $one" } else { "$n $many" } }
+
+/// Operationen 514 (`score`) und 515 (`mark`) fuer die Schnittstelle der Huelle.
+pub fn call(op: u32, input: str) -> Option<str> {
+    let v = try { std.json.Value.parse(input)? } catch { std.json.Bad { .. } => return .None }
+    let e = federapp.ui.Event { msg: "", data: v }
+    if op == 514 {
+        let .Some(m) = score(e.text("q"), e.text("t"), e.flag("strict")) else { return .Some("null") }
+        let out: str = "{\"score\":${federapp.ui.num_of(m.score).encode()},\"ranges\":["
+        for i in 0..m.ranges.len() { out.push("${if i > 0 { "," } else { "" }}[${m.ranges[i].from},${m.ranges[i].to}]") }
+        out.push("]}")
+        return .Some(out)
+    }
+    let ranges: Vec<Range> = []
+    if e.data.get_view("ranges") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(r) = list.at_view(i) else { continue }
+            let a = if r.at_view(0) is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+            let b = if r.at_view(1) is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+            ranges.push(Range { from: a, to: b })
+        }
+    }
+    .Some(mark_html(e.text("text"), count(e, "folded"), ranges))
+}
+priv fn count(e: federapp.ui.Event, key: str) -> u64 {
+    let n = e.num(key) ?? 0.0
+    if n > 0.0 && n < 9000000000000000.0 { n.to_u64() } else { 0 }
+}
+priv fn entries(e: federapp.ui.Event, key: str) -> Vec<federapp.ui.Event> {
+    let out: Vec<federapp.ui.Event> = []
+    if e.data.get_view(key) is .Some(list) { for i in 0..list.len() { if list.at_view(i) is .Some(x) { out.push(federapp.ui.Event { msg: "", data: x.to_owned() }) } } }
+    out
+}
+priv fn strings(e: federapp.ui.Event, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in entries(e, key) { out.push(x.data.as_str() ?? "") }
+    out
+}
+
+priv fn kind_label(kind: str) -> str {
+    match kind { "doc" => "Text", "sheet" => "Tabelle", "slides" => "Präsentation", "web" => "Webseite", "deck" => "Karteikarten", "drawing" => "Zeichnung", _ => "Notizbuch" }
+}
+priv fn kind_icon(kind: str) -> str {
+    match kind { "doc" => "i-solid-doc", "sheet" => "i-solid-calc", "slides" => "i-solid-slides", "web" => "i-solid-monitor", "deck" => "i-copy", "drawing" => "i-brush", _ => "i-solid-pen" }
+}
+priv fn or(s: str, fallback: str) -> str { if s.is_empty() { fallback.clone() } else { s.clone() } }
+
+// ---------- Hinweise ----------
+
+struct Toast { id: str, text: str, kind: str, action: str, leaving: bool = false }
+pub struct Toasts { list: Vec<Toast> = [], reduced: bool = false }
+
+priv fn timer(ms: u64, msg: str) -> federapp.ui.Fx { federapp.ui.fx("toast-timer", federapp.ui.obj([("ms", std.json.Value.from_u64(ms)), ("msg", federapp.ui.str_of(msg))]), "") }
+
+impl federapp.ui.Component for Toasts {
+    fn update(mut s: Toasts, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        if e.msg == "show" {
+            s.reduced = e.flag("reduced")
+            // Hoechstens drei gleichzeitig; aeltere weichen.
+            while s.list.len() >= 3 { let _ = s.list.remove(0) ?? break }
+            let t = Toast { id: e.text("id"), text: e.text("text"), kind: e.text("kind"), action: e.text("action") }
+            let wanted = count(e, "timeout")
+            fx.push(timer(if wanted > 0 { wanted } else if t.action.is_empty() { 3200 } else { 6500 }, "close:${t.id}"))
+            s.list.push(t)
+            return
+        }
+        let parts = e.msg.split(":")
+        let what = parts.get(0) ?? ""
+        let id = parts.get(1) ?? ""
+        let found: Option<u64> = .None
+        for i in 0..s.list.len() { if s.list[i].id == id { found = .Some(i) } }
+        if what == "act" { fx.push(federapp.ui.fx("toast-act", federapp.ui.str_of(id), "")) }
+        let .Some(at) = found else { return }
+        if what == "gone" { let _ = s.list.remove(at) ?? return; return }
+        if s.list[at].leaving { return }
+        s.list[at].leaving = true
+        fx.push(timer(if s.reduced { 0 } else { 180 }, "gone:$id"))
+    }
+    fn view(s: Toasts) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        for t in s.list {
+            let kind = if t.kind.is_empty() { "" } else { " fx-toast--${t.kind}" }
+            let row: Vec<federapp.dom.Node> = [federapp.dom.say("span", "", t.text)]
+            if !t.action.is_empty() { row.push(federapp.dom.button("", t.action, "act:${t.id}")) }
+            kids.push(federapp.dom.el("div", [("class", "fx-toast$kind${if t.leaving { " is-leaving" } else { "" }}")], row).key(t.id))
+        }
+        federapp.dom.Elem { tag: "div", attrs: [("id", "fxToasts"), ("class", "no-print"), ("role", "status"), ("aria-live", "polite")], kids }
+    }
+}
+
+// ---------- Befehlspalette ----------
+
+struct Action { id: str, group: str, title: str, hint: str = "", icon: str, kw: str, swatches: Vec<str> = [], fold: str = "", fold_kw: str = "" }
+
+priv fn act(id: str, group: str, title: str, hint: str, icon: str, kw: str) -> Action {
+    Action { id: id.clone(), group: group.clone(), title: title.clone(), hint: hint.clone(), icon: icon.clone(), kw: kw.clone(), fold: plain(title), fold_kw: plain("$kw $group $hint") }
+}
+/// Falten der eigenen, festen Texte: dort kommen nur deutsche Umlaute vor.
+priv fn plain(s: str) -> str { federapp.text.lower(s).replace("ä", "a").replace("ö", "o").replace("ü", "u").replace("ß", "ss") }
+
+priv fn builtin() -> Vec<Action> {
+    [
+        act("new-notebook", "Erstellen", "Neues Notizbuch", "Handschrift, Skizzen, PDF", "i-solid-pen", "heft buch schreiben anlegen"),
+        act("new-doc", "Erstellen", "Neues Textdokument", "", "i-solid-doc", "word office schreiben"),
+        act("new-sheet", "Erstellen", "Neue Tabelle", "", "i-solid-calc", "excel office rechnen"),
+        act("new-slides", "Erstellen", "Neue Präsentation", "", "i-solid-slides", "powerpoint folien vortrag"),
+        act("new-web", "Erstellen", "Neue Webseite", "", "i-solid-monitor", "html"),
+        act("new-deck", "Erstellen", "Neue Karteikarten", "", "i-copy", "deck lernen vokabeln anki"),
+        act("new-drawing", "Erstellen", "Neue Zeichnung", "Excalidraw", "i-brush", "skizze diagramm"),
+        act("new-folder", "Erstellen", "Neuer Ordner", "", "i-folder", "arbeitsbereich"),
+        act("import", "Erstellen", "Dateien importieren", "PDF, GoodNotes, Office, Bilder", "i-file-down", "hochladen öffnen upload"),
+        act("go-home", "Gehe zu", "Startseite", "", "i-solid-home", "dashboard übersicht"),
+        act("go-folders", "Gehe zu", "Arbeitsbereiche", "", "i-outline-folder", "ordner"),
+        act("go-files", "Gehe zu", "Alle Dateien", "", "i-outline-file", "dokumente bibliothek"),
+        act("go-activity", "Gehe zu", "Aktivität", "", "i-chart", "verlauf zuletzt"),
+        act("go-timetable", "Gehe zu", "Stundenplan", "", "i-calendar", "webuntis schule"),
+        act("go-iserv", "Gehe zu", "IServ", "", "i-chat", "schule dateien"),
+        act("go-settings", "Gehe zu", "Einstellungen", "", "i-outline-gear", "optionen konto"),
+        act("tool-chat", "Werkzeuge", "KI-Chat öffnen", "", "i-chat", "assistent fragen ai"),
+        act("tool-learn", "Werkzeuge", "Lernen", "Quiz-Missionen", "i-solid-bolt", "quiz xp streak"),
+        act("tool-graph", "Werkzeuge", "Graph-Ansicht", "Verknüpfungen zwischen Dokumenten", "i-grip-tools", "links netz wikilink"),
+        act("tool-craft", "Werkzeuge", "ArtCraft-Apps", "", "i-solid-image", "design foto pdf video"),
+        act("tool-code", "Werkzeuge", "Code-Editor", "", "i-text", "programmieren python java"),
+        act("tool-md", "Werkzeuge", "Markdown-Editor", "", "i-pen-square", "md text"),
+        act("tool-export", "Werkzeuge", "Alles als JSON exportieren", "", "i-file-down", "backup sicherung"),
+        act("tool-print", "Werkzeuge", "Drucken / als PDF sichern", "", "i-file-down", "pdf"),
+        act("tool-keys", "Werkzeuge", "Tastenkürzel anzeigen", "?", "i-help", "shortcuts hilfe tastatur"),
+        act("scheme-light", "Darstellung", "Helles Design", "", "i-solid-sun", "light tag"),
+        act("scheme-dark", "Darstellung", "Dunkles Design", "", "i-solid-monitor", "dark nacht"),
+        act("scheme-auto", "Darstellung", "Helligkeit wie das System", "", "i-solid-refresh", "auto automatisch"),
+    ]
+}
+
+struct Doc { id: str, title: str, fold: str, kind: str, folder: str, updated: f64 }
+struct Folder { id: str, name: str, fold: str }
+struct Row { group: str, icon: str, kind: str = "", title: str, folded: u64 = 0, ranges: Vec<Range> = [], sub: str = "", swatches: Vec<str> = [], run: str }
+struct Hit { id: str, snippet: str }
+struct Scored { score: f64, row: Row }
+
+pub struct Palette {
+    docs: Vec<Doc> = [],
+    folders: Vec<Folder> = [],
+    actions: Vec<Action> = [],
+    /// Zuletzt geoeffnete Dokumente, neueste zuerst.
+    history: Vec<str> = [],
+    /// Zuletzt benutzte Befehle.
+    used: Vec<str> = [],
+    value: str = "",
+    rows: Vec<Row> = [],
+    index: u64 = 0,
+}
+
+priv fn doc_row(d: Doc, group: str, m: Option<Match>, sub: str) -> Row {
+    let place = if d.folder.is_empty() { kind_label(d.kind) } else { "${kind_label(d.kind)} · ${d.folder}" }
+    let ranges: Vec<Range> = match m { .Some(x) => x.ranges.clone(), .None => [] }
+    Row { group: group.clone(), icon: kind_icon(d.kind), kind: d.kind.clone(), title: d.title.clone(), folded: units(d.fold), ranges, sub: or(sub, place), run: "doc:${d.id}" }
+}
+priv fn action_row(a: Action, group: str, m: Option<Match>) -> Row {
+    let ranges: Vec<Range> = match m { .Some(x) => x.ranges.clone(), .None => [] }
+    Row { group: or(group, a.group), icon: a.icon.clone(), title: a.title.clone(), folded: units(a.fold), ranges, sub: a.hint.clone(), swatches: a.swatches.clone(), run: "act:${a.id}" }
+}
+
+/// Zuletzt benutzte Dokumente: erst der Verlauf, dann nach Aenderungsdatum.
+priv fn recent(docs: Vec<Doc>, history: Vec<str>, limit: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in history {
+        if out.len() >= limit { break }
+        // Bei doppelten Kennungen gilt wie im Original das letzte Dokument.
+        let found: Option<u64> = .None
+        for i in 0..docs.len() { if docs[i].id == id { found = .Some(i) } }
+        if found is .Some(i) && !out.contains(i) { out.push(i) }
+    }
+    while out.len() < limit {
+        let best: Option<u64> = .None
+        for i in 0..docs.len() {
+            let taken = false
+            for o in out { if docs[o].id == docs[i].id { taken = true } }
+            if taken { continue }
+            if best is .Some(b) && docs[b].updated >= docs[i].updated { continue }
+            best = .Some(i)
+        }
+        let .Some(b) = best else { break }
+        out.push(b)
+    }
+    out
+}
+
+const SUGGESTED: [str; 6] = ["new-notebook", "new-doc", "import", "go-files", "go-settings", "tool-keys"]
+const ORDER: [str; 6] = ["Dokumente", "Ordner", "Erstellen", "Gehe zu", "Werkzeuge", "Darstellung"]
+
+priv fn suggestions(s: Palette) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for i in recent(s.docs, s.history, 5) { rows.push(doc_row(s.docs[i], "Zuletzt", .None, "")) }
+    let ids: Vec<str> = []
+    for id in s.used { ids.push(id.clone()) }
+    for id in SUGGESTED { if !ids.contains(id) { ids.push(id.clone()) } }
+    let left: u64 = 7
+    for id in ids {
+        for a in s.actions {
+            if a.id != id || left == 0 { continue }
+            rows.push(action_row(a, "Vorschläge", .None))
+            left -= 1
+        }
+    }
+    rows
+}
+
+/// `q` ist gefaltet, `hits` sind Volltexttreffer (nicht im Titel).
+priv fn results(s: Palette, q: str, hits: Vec<Hit>) -> Vec<Row> {
+    let found: Vec<Scored> = []
+    let titled: Vec<str> = []
+    for d in s.docs {
+        let m = score(q, d.fold, false)
+        if m is .Some(x) { titled.push(d.id.clone()); found.push(Scored { score: x.score + 12.0, row: doc_row(d, "Dokumente", m, "") }) }
+    }
+    for f in s.folders {
+        if score(q, f.fold, false) is .Some(m) {
+            found.push(Scored { score: m.score + 6.0, row: Row { group: "Ordner", icon: "i-folder", title: f.name.clone(), folded: units(f.fold), ranges: m.ranges.clone(), sub: "Ordner", run: "folder:${f.id}" } })
+        }
+    }
+    for a in s.actions {
+        let m = score(q, a.fold, false)
+        if m is .Some(x) { found.push(Scored { score: x.score, row: action_row(a, "", m) }); continue }
+        if score(q, a.fold_kw, true) is .Some(k) { found.push(Scored { score: k.score * 0.5, row: action_row(a, "", .None) }) }
+    }
+    // Nach Wertung, bei Gleichstand in der Reihenfolge des Findens; die besten 40.
+    let order: Vec<u64> = []
+    for i in 0..found.len() { order.push(i) }
+    order.sort_by { a, b => if found[a].score > found[b].score { .Less } else if found[a].score < found[b].score { .Greater } else { a.cmp(b) } }
+    order.truncate(40)
+    // Gruppen stehen in der Reihenfolge ihres besten Treffers, je hoechstens acht Zeilen.
+    // Bei gleich guten Gruppen entscheidet ORDER.
+    let groups: Vec<(str, f64)> = []
+    for g in ORDER {
+        for i in order {
+            if found[i].row.group != g { continue }
+            let at = groups.len()
+            while at > 0 && groups[at - 1].1 < found[i].score { at -= 1 }
+            groups.insert(at, (g.clone(), found[i].score)) ?? ()
+            break
+        }
+    }
+    let rows: Vec<Row> = []
+    for g in groups {
+        let left: u64 = 8
+        for i in order { if left > 0 && found[i].row.group == g.0 { rows.push(found[i].row.clone()); left -= 1 } }
+    }
+    let left: u64 = 5
+    for h in hits {
+        if left == 0 { break }
+        if titled.contains(h.id) { continue }
+        for d in s.docs {
+            if d.id != h.id { continue }
+            rows.push(doc_row(d, "Im Inhalt", .None, or(h.snippet, "Treffer im Inhalt")))
+            left -= 1
+            break
+        }
+    }
+    rows
+}
+
+priv fn Palette.pick(mut s: Palette, i: u64, scroll: bool, mut fx: Vec<federapp.ui.Fx>) {
+    s.index = i
+    if scroll && i < s.rows.len() { fx.push(federapp.ui.fx("palette-scroll", federapp.ui.str_of("fxRow$i"), "")) }
+}
+priv fn Palette.run(mut s: Palette, i: u64, mut fx: Vec<federapp.ui.Fx>) {
+    let .Some(row) = s.rows.get_view(i) else { return }
+    let run = row.run.clone()
+    if run.starts_with("act:") {
+        let id = run[4..].clone()
+        let used: Vec<str> = [id.clone()]
+        for u in s.used { if u != id && used.len() < 5 { used.push(u.clone()) } }
+        s.used = used
+        fx.push(federapp.ui.fx("palette-used", .Str(std.json.encode(s.used)), ""))
+    }
+    fx.push(federapp.ui.fx("palette-run", .Str(run), ""))
+}
+
+impl federapp.ui.Component for Palette {
+    fn update(mut s: Palette, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let last = if s.rows.is_empty() { 0 } else { s.rows.len() - 1 }
+        match e.msg {
+            // Bibliothek beim Oeffnen; danach geht je Tastendruck nur noch die Anfrage hinueber.
+            "open" => {
+                s = Palette { value: e.text("value"), history: strings(e, "history"), used: strings(e, "used"), actions: builtin() }
+                for d in entries(e, "docs") { s.docs.push(Doc { id: d.text("id"), title: d.text("title"), fold: d.text("fold"), kind: d.text("kind"), folder: d.text("folder"), updated: d.num("updated") ?? 0.0 }) }
+                for f in entries(e, "folders") { s.folders.push(Folder { id: f.text("id"), name: f.text("name"), fold: f.text("fold") }) }
+                for t in entries(e, "themes") {
+                    s.actions.push(Action {
+                        id: "theme-${t.text("id")}", group: "Darstellung", title: "Design: ${t.text("name")}", hint: if t.flag("active") { "aktiv" } else { "" },
+                        icon: "i-brush", kw: "", swatches: strings(t, "swatches"), fold: t.text("fold"), fold_kw: t.text("foldKw"),
+                    })
+                }
+                fx.push(federapp.ui.fx("palette-find", federapp.ui.str_of(s.value), "found"))
+            },
+            "input" => { s.value = e.text("value"); fx.push(federapp.ui.fx("palette-find", federapp.ui.str_of(s.value), "found")) },
+            "found" => {
+                let q = federapp.text.trim(e.text("fold"))
+                let hits: Vec<Hit> = []
+                for h in entries(e, "hits") { hits.push(Hit { id: h.text("id"), snippet: h.text("snippet") }) }
+                s.rows = if q.is_empty() { suggestions(s) } else { results(s, q, hits) }
+                s.pick(0, true, mut fx)
+            },
+            "backdrop" => if e.flag("self") { fx.push(federapp.ui.fx("palette-close", .Null, "")) },
+            "key" => {
+                let key = e.text("key")
+                // Der Dialog schliesst selbst; darunterliegende Fenster bleiben offen.
+                if key == "Escape" { fx.push(federapp.ui.fx("stop", .Null, "")); return }
+                let to: Option<u64> = match key {
+                    "ArrowDown" => .Some(if s.index >= last { 0 } else { s.index + 1 }),
+                    "ArrowUp" => .Some(if s.index == 0 { last } else { s.index - 1 }),
+                    "Home" if s.value.is_empty() => .Some(0),
+                    "End" if s.value.is_empty() => .Some(last),
+                    _ => .None,
+                }
+                if to is .Some(i) { fx.push(federapp.ui.fx("prevent", .Null, "")); s.pick(i, true, mut fx) }
+                if key == "Enter" { fx.push(federapp.ui.fx("prevent", .Null, "")); s.run(s.index, mut fx) }
+            },
+            other => {
+                if other.starts_with("run:") { s.run(std.num.parse_u64(other[4..]) ?? return, mut fx) }
+                if other.starts_with("hover:") { s.pick(std.num.parse_u64(other[6..]) ?? return, false, mut fx) }
+            },
+        }
+    }
+
+    fn view(s: Palette) -> federapp.dom.Elem {
+        let list: Vec<federapp.dom.Node> = []
+        let group: str = ""
+        for i in 0..s.rows.len() {
+            let row = s.rows[i]
+            if row.group != group {
+                group = row.group.clone()
+                list.push(federapp.dom.say("div", "fx-palette-group", group).attr("role", "presentation"))
+            }
+            list.push(palette_row(row, i, i == s.index))
+        }
+        if s.rows.is_empty() && !s.actions.is_empty() {
+            let shown = federapp.text.head16(federapp.text.trim(s.value), 60)
+            list.push(federapp.dom.el("div", [("class", "fx-palette-empty")], [
+                federapp.dom.icon("i-solid-search"), federapp.dom.say("b", "", "Nichts gefunden"), federapp.dom.say("span", "", "Kein Dokument und kein Befehl passt zu „$shown“."),
+            ]).key("leer"))
+        }
+        let input = federapp.dom.el("input", [
+            ("id", "fxPaletteInput"), ("type", "text"), ("role", "combobox"), ("aria-expanded", "true"), ("aria-controls", "fxPaletteList"), ("aria-autocomplete", "list"),
+            ("autocomplete", "off"), ("autocapitalize", "off"), ("spellcheck", "false"), ("placeholder", "Dokumente, Befehle, Designs …"), ("value", s.value.clone()),
+        ], []).on("input", "input")
+        if s.index < s.rows.len() { input = input.attr("aria-activedescendant", "fxRow${s.index}") }
+        federapp.dom.Elem {
+            tag: "dialog",
+            attrs: [("id", "fxPalette"), ("class", "fx-palette no-print"), ("aria-label", "Befehlspalette")],
+            on: [("click", "backdrop"), ("keydown", "key")],
+            kids: [federapp.dom.el("div", [("class", "fx-palette-box")], [
+                federapp.dom.el("label", [("class", "fx-palette-field")], [federapp.dom.icon("i-solid-search"), input, kbd("Esc")]),
+                federapp.dom.el("div", [("id", "fxPaletteList"), ("class", "fx-palette-list"), ("role", "listbox"), ("aria-label", "Ergebnisse")], list),
+                federapp.dom.el("footer", [("class", "fx-palette-foot")], [
+                    federapp.dom.el("span", [], [kbd("↑"), kbd("↓"), federapp.dom.text(" wählen")]),
+                    federapp.dom.el("span", [], [kbd("↵"), federapp.dom.text(" öffnen")]),
+                    federapp.dom.say("span", "fx-palette-count", if s.rows.is_empty() { "" } else { plural(s.rows.len(), "Ergebnis", "Ergebnisse") }).attr("aria-live", "polite"),
+                ]),
+            ])],
+        }
+    }
+}
+priv fn kbd(k: str) -> federapp.dom.Node { federapp.dom.say("kbd", "", k) }
+priv fn palette_row(row: Row, i: u64, selected: bool) -> federapp.dom.Node {
+    let title = marked(row.title, row.folded, row.ranges)
+    if !row.sub.is_empty() { title.push(federapp.dom.say("small", "", row.sub)) }
+    let kids: Vec<federapp.dom.Node> = [federapp.dom.el("i", [], [federapp.dom.icon(row.icon)]), federapp.dom.el("span", [("class", "fx-palette-title")], title)]
+    if !row.swatches.is_empty() {
+        let colors: Vec<federapp.dom.Node> = []
+        for c in row.swatches { colors.push(federapp.dom.el("b", [("style", "background:$c")], [])) }
+        kids.push(federapp.dom.el("span", [("class", "fx-swatches"), ("aria-hidden", "true")], colors))
+    }
+    kids.push(federapp.dom.say("kbd", "", "↵").attr("aria-hidden", "true"))
+    let n = federapp.dom.el("div", [("class", "fx-palette-row"), ("role", "option"), ("id", "fxRow$i"), ("data-row", "$i"), ("aria-selected", if selected { "true" } else { "false" })], kids)
+        .on("click", "run:$i")
+    if !selected { n = n.on("pointermove", "hover:$i") }
+    if row.kind.is_empty() { n } else { n.attr("data-kind", row.kind) }
+}
+
+// ---------- Startseite ----------
+
+pub struct Hero {
+    docs: u64 = 0, pages: u64 = 0, due: u64 = 0, hour: u64 = 0,
+    date: str = "", modifier: str = "",
+    /// Zuletzt geoeffnetes Dokument; ohne Kennung ist die Bibliothek leer.
+    last_id: str = "", last_title: str = "", last_kind: str = "",
+}
+impl federapp.ui.Component for Hero {
+    fn update(mut s: Hero, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "" => {},
+            "stats" => {
+                s = Hero { docs: count(e, "docs"), pages: count(e, "pages"), due: count(e, "due"), hour: count(e, "hour"), date: e.text("date"), modifier: e.text("mod") }
+                let docs: Vec<Doc> = []
+                for d in entries(e, "list") { docs.push(Doc { id: d.text("id"), title: d.text("title"), fold: "", kind: d.text("kind"), folder: "", updated: d.num("updated") ?? 0.0 }) }
+                if recent(docs, strings(e, "history"), 1).get_view(0) is .Some(i) {
+                    s.last_id = docs[i].id.clone()
+                    s.last_title = or(docs[i].title, "Ohne Titel")
+                    s.last_kind = docs[i].kind.clone()
+                }
+            },
+            "resume" => fx.push(federapp.ui.fx("ux-run", .Str("doc:${s.last_id}"), "")),
+            other => fx.push(federapp.ui.fx("ux-run", federapp.ui.str_of(other), "")),
+        }
+    }
+    fn view(s: Hero) -> federapp.dom.Elem {
+        let sub: Vec<federapp.dom.Node> = []
+        if s.docs == 0 { sub.push(federapp.dom.text("Dein Notizbuch ist noch leer. Leg los – alles bleibt auf diesem Gerät, bis du dich anmeldest.")) }
+        else {
+            let line = plural(s.docs, "Dokument", "Dokumente")
+            if s.pages > 0 { line = "$line · ${plural(s.pages, "Seite", "Seiten")}" }
+            sub.push(federapp.dom.text(if s.due > 0 { "$line · " } else { line }))
+            if s.due > 0 { sub.push(federapp.dom.say("b", "", "${plural(s.due, "Karte", "Karten")} fällig")) }
+        }
+        let primary = if s.docs > 0 {
+            federapp.dom.el("button", [], [federapp.dom.icon(kind_icon(s.last_kind)), federapp.dom.el("span", [], [federapp.dom.text("Weiter mit "), federapp.dom.say("b", "", s.last_title)])]).on("click", "resume")
+        } else {
+            federapp.dom.el("button", [], [federapp.dom.icon("i-solid-pen"), federapp.dom.say("span", "", "Erstes Notizbuch anlegen")]).on("click", "act:new-notebook")
+        }
+        let cta: Vec<federapp.dom.Node> = [
+            primary.attr("type", "button").attr("class", "fx-btn fx-btn--primary"),
+            federapp.dom.el("button", [("type", "button"), ("class", "fx-btn")], [federapp.dom.icon("i-solid-search"), federapp.dom.say("span", "", "Suchen & Befehle"), federapp.dom.say("kbd", "", "${s.modifier} K")]).on("click", "palette"),
+        ]
+        if s.due > 0 {
+            cta.push(federapp.dom.el("button", [("type", "button"), ("class", "fx-btn")], [federapp.dom.icon("i-copy"), federapp.dom.say("span", "", "${plural(s.due, "Karte", "Karten")} lernen")]).on("click", "learn"))
+        }
+        federapp.dom.Elem { tag: "section", attrs: [("id", "fxHero"), ("class", "fx-hero"), ("aria-label", "Übersicht")], kids: [
+            federapp.dom.el("div", [("class", "fx-hero-copy")], [
+                federapp.dom.say("p", "fx-hero-date", s.date), federapp.dom.say("h1", "", greeting(s.hour)),
+                federapp.dom.el("p", [("class", "fx-hero-sub")], sub), federapp.dom.el("div", [("class", "fx-hero-cta")], cta),
+            ]),
+            federapp.dom.el("svg", [("class", "fx-hero-feather"), ("viewBox", "0 0 64 64"), ("aria-hidden", "true")], [
+                federapp.dom.el("path", [("d", "M8 56C13 34 27 14 53 6c4 21-6 40-31 47 4-7 10-14 17-20-10 5-20 12-31 23Z")], []),
+                federapp.dom.el("path", [("d", "M7 58C18 41 31 27 48 14"), ("fill", "none"), ("stroke-width", "1.6"), ("stroke-linecap", "round")], []),
+            ]),
+        ] }
+    }
+}
+
+// ---------- Feste Teile: Schnellstart, Tastenkuerzel, Hinweis im Suchfeld, Ablageflaeche ----------
+
+pub struct Fixed { what: str = "", modifier: str = "", depth: u64 = 0 }
+
+impl federapp.ui.Component for Fixed {
+    fn update(mut s: Fixed, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "" => { s.what = e.text("what"); s.modifier = e.text("mod") },
+            "drag-in" => s.depth += 1,
+            "drag-out" => if s.depth > 0 { s.depth -= 1 },
+            "drag-end" => s.depth = 0,
+            "backdrop" => if e.flag("self") { fx.push(federapp.ui.fx("ux-run", .Str("close"), "")) },
+            "key" => if e.text("key") == "Escape" { fx.push(federapp.ui.fx("stop", .Null, "")) },
+            other => {
+                // Der Knopf sitzt in einem <label>: ohne prevent bekaeme das Suchfeld den Klick.
+                if other == "palette" { fx.push(federapp.ui.fx("prevent", .Null, "")) }
+                fx.push(federapp.ui.fx("ux-run", federapp.ui.str_of(other), ""))
+            },
+        }
+    }
+    fn view(s: Fixed) -> federapp.dom.Elem {
+        match s.what {
+            "quick" => federapp.dom.Elem { tag: "div", attrs: [("id", "fxQuick"), ("class", "fx-quick"), ("role", "group"), ("aria-label", "Schnell erstellen")], kids: [
+                tile(0, "Notizbuch", "Handschrift", "i-solid-pen", 24, "new-notebook"), tile(1, "Text", "Dokument", "i-solid-doc", 214, "new-doc"),
+                tile(2, "Tabelle", "Rechnen", "i-solid-calc", 142, "new-sheet"), tile(3, "Präsentation", "Folien", "i-solid-slides", 4, "new-slides"),
+                tile(4, "Karteikarten", "Lernen", "i-copy", 42, "new-deck"), tile(5, "Importieren", "PDF & mehr", "i-file-down", 262, "import"),
+            ] },
+            "search-hint" => federapp.dom.Elem {
+                tag: "button", attrs: [("type", "button"), ("class", "fx-kbd"), ("title", "Befehlspalette öffnen"), ("aria-label", "Befehlspalette öffnen")],
+                on: [("click", "palette")], kids: [federapp.dom.say("kbd", "", s.modifier), federapp.dom.say("kbd", "", "K")],
+            },
+            "drop" => federapp.dom.Elem { tag: "div", attrs: [("class", if s.depth > 0 { "fx-drop no-print is-active" } else { "fx-drop no-print" })], kids: [
+                federapp.dom.el("div", [], [federapp.dom.icon("i-file-down"), federapp.dom.say("b", "", "Zum Importieren loslassen"), federapp.dom.say("span", "", "PDF, GoodNotes, Word, Excel, PowerPoint, Bilder, JSON")]),
+            ] },
+            "shortcuts" => shortcuts(s.modifier),
+            _ => federapp.dom.Elem { tag: "div" },
+        }
+    }
+}
+priv fn tile(i: u64, title: str, sub: str, icon: str, hue: u64, id: str) -> federapp.dom.Node {
+    federapp.dom.el("button", [("type", "button"), ("style", "--hue: $hue; --i: $i;")], [
+        federapp.dom.el("i", [], [federapp.dom.icon(icon)]), federapp.dom.el("span", [], [federapp.dom.say("b", "", title), federapp.dom.say("small", "", sub)]),
+    ]).on("click", "act:$id")
+}
+priv fn keys(combo: str, what: str) -> federapp.dom.Node {
+    let parts = combo.split(" ")
+    let out: Vec<federapp.dom.Node> = []
+    // "+" und "/" verbinden Tasten; allein ist "/" selbst eine.
+    for k in parts { out.push(federapp.dom.say(if (k == "+" || k == "/") && parts.len() > 1 { "span" } else { "kbd" }, "", k)) }
+    federapp.dom.el("div", [], [federapp.dom.el("dt", [], out), federapp.dom.say("dd", "", what)])
+}
+priv fn section(title: str, move rows: Vec<federapp.dom.Node>) -> federapp.dom.Node {
+    federapp.dom.el("section", [], [federapp.dom.say("h3", "", title), federapp.dom.el("dl", [], rows)])
+}
+priv fn shortcuts(m: str) -> federapp.dom.Elem {
+    federapp.dom.Elem {
+        tag: "dialog",
+        attrs: [("id", "fxShortcuts"), ("class", "fx-sheet no-print"), ("aria-labelledby", "fxShortcutsTitle")],
+        on: [("click", "backdrop"), ("keydown", "key")],
+        kids: [
+            federapp.dom.el("header", [], [federapp.dom.say("h2", "", "Tastenkürzel").attr("id", "fxShortcutsTitle"), federapp.dom.button("fx-icon-btn", "✕", "close").attr("aria-label", "Schließen")]),
+            federapp.dom.el("div", [("class", "fx-sheet-body")], [
+                section("Überall", [keys("$m K", "Befehlspalette: suchen und Befehle ausführen"), keys("/", "Suche in der Bibliothek"), keys("?", "Diese Übersicht"), keys("Esc", "Dialog oder Menü schließen")]),
+                section("Notizbuch", [keys("P", "Stift"), keys("L", "Laserpointer"), keys("Bild ↑ / ↓", "Seite zurück / vor"), keys("Pos1 / Ende", "Erste / letzte Seite"), keys("$m + Mausrad", "Seite zoomen")]),
+                section("Geteilte Ansicht", [keys("$m ⇧ B", "Zweites Dokument daneben öffnen"), keys("$m Alt ← / →", "Linken / rechten Bereich aktivieren")]),
+                section("Texte", [keys("$m B / I / U", "Fett / kursiv / unterstrichen"), keys("$m S", "Dokument sofort sichern"), keys("$m ↵", "Texteditor übernehmen und schließen")]),
+            ]),
+        ],
+    }
+}
+
+// ---------- Abschnittsnavigation der Einstellungen ----------
+
+pub struct Sections { titles: Vec<str> = [], current: u64 = 0 }
+
+/// Ueberschrift ohne Zusatz hinter "·" oder "(".
+priv fn short_title(s: str) -> str {
+    let at: u64 = 0
+    while at < s.len() {
+        let c = s.byte(at)
+        if (c == '(' || std.text.matches_at(s, at, "·")) && !s[at..].contains("\n") { return federapp.text.trim(s[0..at]) }
+        at += federapp.text.width(c)
+    }
+    federapp.text.trim(s)
+}
+impl federapp.ui.Component for Sections {
+    fn update(mut s: Sections, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "" => {},
+            "titles" => {
+                s = Sections {}
+                for t in strings(e, "list") { s.titles.push(short_title(t)) }
+            },
+            // Oberkanten der Abschnitte relativ zur Flaeche.
+            "scroll" => {
+                let top = e.num("top") ?? 0.0
+                let now: u64 = 0
+                let tops = entries(e, "tops")
+                for i in 0..tops.len() { if (tops[i].data.as_f64() ?? 0.0) <= top + 24.0 { now = i } }
+                if e.flag("end") && !s.titles.is_empty() { now = s.titles.len() - 1 }
+                if now == s.current && !e.flag("first") { return }
+                s.current = now
+                fx.push(federapp.ui.fx("nav-center", std.json.Value.from_u64(now), ""))
+            },
+            other => if other.starts_with("go:") { fx.push(federapp.ui.fx("nav-go", std.json.Value.from_u64(std.num.parse_u64(other[3..]) ?? return), "")) },
+        }
+    }
+    fn view(s: Sections) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        for i in 0..s.titles.len() {
+            let b = federapp.dom.button("", s.titles[i], "go:$i")
+            kids.push(if i == s.current { b.attr("aria-current", "true") } else { b })
+        }
+        federapp.dom.Elem { tag: "nav", attrs: [("class", "fx-settings-nav"), ("aria-label", "Abschnitte")], kids }
+    }
+}
+
+test "Bewertung findet Wortanfaenge und Buchstabenfolgen" {
+    assert score("mathe chemie", "mathe – analysis", false) is .None
+    assert score("neu", "einstellungen", false) is .None
+    assert score("prs", "neue prasentation", false) is .Some(_)
+    let .Some(m) = score("ana ma", "mathe – analysis", false) else { return }
+    assert m.ranges.len() == 2 && m.ranges[1].from == 8 && m.ranges[1].to == 11
+}
+test "Kurztitel" {
+    assert short_title("Konto (Server)") == "Konto" && short_title(" Design · hell ") == "Design"
+}

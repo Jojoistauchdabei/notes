@@ -42,6 +42,20 @@ pub fn object(move pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
     for p in pairs { o.push(p.0, p.1) }
     o.finish()
 }
+pub fn fx(run: str, move args: std.json.Value, reply: str) -> Fx { Fx { run: run.clone(), args, reply: reply.clone() } }
+pub fn str_of(s: str) -> std.json.Value { .Str(s.clone()) }
+pub fn bool_of(b: bool) -> std.json.Value { .Bool(b) }
+/// Zahl wie `JSON.stringify`: ganze Zahlen ohne `.0`.
+pub fn num_of(n: f64) -> std.json.Value {
+    if n.floor() == n && n < 9000000000000000.0 && n > -9000000000000000.0 { return std.json.Value.from_i64(n.to_i64()) }
+    std.json.Value.from_f64(n)
+}
+/// JSON-Objekt aus Paaren.
+pub fn obj(move pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs { o.push(p.0, p.1) }
+    o.finish()
+}
 
 pub trait Component {
     fn update(mut s: Self, e: Event, mut fx: Vec<Fx>)
@@ -61,6 +75,19 @@ pub enum Any {
     MdDocs(federapp.md_editor.Docs),
     MdPage(federapp.md_editor.Page),
     PresentControl(federapp.present.Control),
+    Dialog(federapp.dialog.State),
+    Update(federapp.updater.State),
+    DesktopUpdate(federapp.updater.Desktop),
+    FocusTimer(federapp.focus_timer.Panel),
+    FocusSettings(federapp.focus_timer.Settings),
+    HomeChat(federapp.home_chat.State),
+    Sections(federapp.ux.Sections),
+    Fixed(federapp.ux.Fixed),
+    Hero(federapp.ux.Hero),
+    Palette(federapp.ux.Palette),
+    Toasts(federapp.ux.Toasts),
+    Attachments(federapp.chat_attachments.State),
+    AiChat(federapp.ai_chat.State),
 }
 
 priv fn create(name: str) -> Option<Any> {
@@ -76,6 +103,19 @@ priv fn create(name: str) -> Option<Any> {
         "md-page" => .Some(.MdPage(federapp.md_editor.Page {})),
         "md-docs" => .Some(.MdDocs(federapp.md_editor.Docs {})),
         "md-outline" => .Some(.MdOutline(federapp.md_editor.Outline {})),
+        "dialog" => .Some(.Dialog(federapp.dialog.State {})),
+        "update" => .Some(.Update(federapp.updater.State {})),
+        "desktop-update" => .Some(.DesktopUpdate(federapp.updater.Desktop {})),
+        "focus-timer" => .Some(.FocusTimer(federapp.focus_timer.Panel {})),
+        "focus-settings" => .Some(.FocusSettings(federapp.focus_timer.Settings {})),
+        "home-chat" => .Some(.HomeChat(federapp.home_chat.State {})),
+        "ai-chat" => .Some(.AiChat(federapp.ai_chat.State {})),
+        "chat-attachments" => .Some(.Attachments(federapp.chat_attachments.State {})),
+        "toasts" => .Some(.Toasts(federapp.ux.Toasts {})),
+        "palette" => .Some(.Palette(federapp.ux.Palette {})),
+        "hero" => .Some(.Hero(federapp.ux.Hero {})),
+        "ux-fixed" => .Some(.Fixed(federapp.ux.Fixed {})),
+        "settings-nav" => .Some(.Sections(federapp.ux.Sections {})),
         _ => .None,
     }
 }
@@ -92,6 +132,19 @@ priv fn Any.update(move a: Any, e: Event, mut fx: Vec<Fx>) -> Any {
         .MdDocs(s) => { Component.update(mut s, e, mut fx); .MdDocs(s) },
         .MdPage(s) => { Component.update(mut s, e, mut fx); .MdPage(s) },
         .PresentControl(s) => { Component.update(mut s, e, mut fx); .PresentControl(s) },
+        .Dialog(s) => { Component.update(mut s, e, mut fx); .Dialog(s) },
+        .Update(s) => { Component.update(mut s, e, mut fx); .Update(s) },
+        .DesktopUpdate(s) => { Component.update(mut s, e, mut fx); .DesktopUpdate(s) },
+        .FocusTimer(s) => { Component.update(mut s, e, mut fx); .FocusTimer(s) },
+        .FocusSettings(s) => { Component.update(mut s, e, mut fx); .FocusSettings(s) },
+        .HomeChat(s) => { Component.update(mut s, e, mut fx); .HomeChat(s) },
+        .Sections(s) => { Component.update(mut s, e, mut fx); .Sections(s) },
+        .Fixed(s) => { Component.update(mut s, e, mut fx); .Fixed(s) },
+        .Hero(s) => { Component.update(mut s, e, mut fx); .Hero(s) },
+        .Palette(s) => { Component.update(mut s, e, mut fx); .Palette(s) },
+        .Toasts(s) => { Component.update(mut s, e, mut fx); .Toasts(s) },
+        .Attachments(s) => { Component.update(mut s, e, mut fx); .Attachments(s) },
+        .AiChat(s) => { Component.update(mut s, e, mut fx); .AiChat(s) },
     }
 }
 priv fn Any.view(a: Any) -> federapp.dom.Elem {
@@ -107,6 +160,19 @@ priv fn Any.view(a: Any) -> federapp.dom.Elem {
         .MdDocs(s) => Component.view(s),
         .MdPage(s) => Component.view(s),
         .PresentControl(s) => Component.view(s),
+        .Dialog(s) => Component.view(s),
+        .Update(s) => Component.view(s),
+        .DesktopUpdate(s) => Component.view(s),
+        .FocusTimer(s) => Component.view(s),
+        .FocusSettings(s) => Component.view(s),
+        .HomeChat(s) => Component.view(s),
+        .Sections(s) => Component.view(s),
+        .Fixed(s) => Component.view(s),
+        .Hero(s) => Component.view(s),
+        .Palette(s) => Component.view(s),
+        .Toasts(s) => Component.view(s),
+        .Attachments(s) => Component.view(s),
+        .AiChat(s) => Component.view(s),
     }
 }
 

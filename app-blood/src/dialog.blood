@@ -1,0 +1,113 @@
+/// Bestaetigen und Eingeben, Verhalten wie `js/dialog.js`: Aufrufe stehen in einer
+/// Schlange, Enter = OK, Escape und Klick auf die Abdunklung = Abbrechen.
+namespace federapp.dialog
+
+struct Job {
+    /// Nummer des wartenden Promise in `host/dialog.js`.
+    id: str = "",
+    prompt: bool = false,
+    title: str = "",
+    message: str = "",
+    ok: str = "",
+    cancel: str = "",
+    danger: bool = false,
+    def: str = "",
+    placeholder: str = "",
+    max_length: u64 = 524288,
+}
+
+pub struct State {
+    active: bool = false,
+    /// Bleibt nach dem Schliessen stehen, damit das Ausblenden nicht leer wirkt.
+    shown: Job = Job {},
+    waiting: Vec<Job> = [],
+}
+
+priv fn or(s: str, fallback: str) -> str { if s.is_empty() { fallback.clone() } else { s.clone() } }
+
+priv fn job(e: federapp.ui.Event) -> Job {
+    let prompt = e.text("mode") == "prompt"
+    let danger = e.flag("danger")
+    let max = e.num("maxLength") ?? 0.0
+    Job {
+        id: e.text("id"),
+        prompt,
+        title: or(e.text("title"), if prompt { "Eingabe" } else { "Bitte bestätigen" }),
+        message: e.text("message"),
+        ok: or(e.text("okLabel"), if prompt { "Übernehmen" } else if danger { "Löschen" } else { "OK" }),
+        cancel: or(e.text("cancelLabel"), "Abbrechen"),
+        danger,
+        def: e.text("def"),
+        placeholder: e.text("placeholder"),
+        max_length: if max >= 1.0 && max < 524288.0 { max.to_u64() } else { 524288 },
+    }
+}
+
+priv fn show(mut s: State, move j: Job, mut fx: Vec<federapp.ui.Fx>) {
+    let args = federapp.ui.obj([("prompt", federapp.ui.bool_of(j.prompt))])
+    s.active = true
+    s.shown = j
+    fx.push(federapp.ui.fx("dialog-show", args, ""))
+}
+
+priv fn finish(mut s: State, ok: bool, mut fx: Vec<federapp.ui.Fx>) {
+    if !s.active { return }
+    s.active = false
+    // Die Eingabe liest die Huelle aus dem Feld selbst: Autofill und Skripte melden kein `input`.
+    fx.push(federapp.ui.fx("dialog-done", federapp.ui.obj([("id", federapp.ui.str_of(s.shown.id)), ("ok", federapp.ui.bool_of(ok)), ("prompt", federapp.ui.bool_of(s.shown.prompt))]), "next"))
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "ask" => {
+                let j = job(e)
+                if s.active || !s.waiting.is_empty() { s.waiting.push(j) } else { show(mut s, j, mut fx) }
+            },
+            "next" => if !s.active && !s.waiting.is_empty() {
+                let j = s.waiting.remove(0) ?? return
+                show(mut s, j, mut fx)
+            },
+            "ok" => finish(mut s, true, mut fx),
+            "cancel" => finish(mut s, false, mut fx),
+            "backdrop" => if e.flag("self") { finish(mut s, false, mut fx) },
+            "key" => {
+                if !s.active { return }
+                let key = e.text("key")
+                // Enter auf Abbrechen loest dort schon den Klick aus.
+                if key == "Enter" && !s.shown.prompt && e.flag("onCancel") { return }
+                if key != "Enter" && key != "Escape" { return }
+                fx.push(federapp.ui.fx("prevent", .Null, ""))
+                finish(mut s, key == "Enter", mut fx)
+            },
+            // DOM verloren: die Huelle hat alle Aufrufe abgelehnt.
+            "reset" => s = State {},
+            _ => {},
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        let j = s.shown
+        let input = federapp.dom.el("input", [("id", "fwDlgInput"), ("type", "text"), ("class", "fw-dlg-input"), ("value", j.def.clone())], []).key(j.id)
+        input = if j.prompt { input.attr("placeholder", j.placeholder).attr("maxlength", "${j.max_length}") } else { input.attr("style", "display: none;") }
+        federapp.dom.Elem {
+            tag: "div",
+            attrs: [("id", "fwDlgOverlay"), ("class", if s.active { "editor-overlay fw-dlg-overlay active" } else { "editor-overlay fw-dlg-overlay" })],
+            on: [("click", "backdrop")],
+            kids: [federapp.dom.el("div", [("class", "editor-modal fw-dlg-modal"), ("role", "dialog"), ("aria-modal", "true")], [
+                federapp.dom.el("div", [("class", "editor-header")], [federapp.dom.say("div", "editor-header-title", j.title).attr("id", "fwDlgTitle")]),
+                federapp.dom.el("div", [("class", "fw-dlg-body")], [federapp.dom.say("p", "fw-dlg-msg", j.message).attr("id", "fwDlgMsg"), input]),
+                federapp.dom.el("div", [("class", "editor-footer fw-dlg-foot")], [
+                    federapp.dom.button("inactive", j.cancel, "cancel").attr("id", "fwDlgCancel"),
+                    federapp.dom.button(if j.danger { "fw-dlg-danger" } else { "" }, j.ok, "ok").attr("id", "fwDlgOk"),
+                ]),
+            ])],
+        }
+    }
+}
+
+test "Vorgaben der Beschriftung" {
+    let e = federapp.ui.Event { msg: "ask", data: std.json.Value.parse(r#"{"mode":"confirm","danger":true,"title":""}"#)? }
+    let j = job(e)
+    assert j.title == "Bitte bestätigen" && j.ok == "Löschen" && j.cancel == "Abbrechen" && j.max_length == 524288
+}

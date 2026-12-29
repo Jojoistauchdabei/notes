@@ -1,0 +1,253 @@
+/// KI-Chat ueber die Notizen (`/api/ai/chat`, gestreamt), Verhalten wie `js/ai-chat.js`.
+namespace federapp.ai_chat
+
+struct Source { book: std.json.Value, page: std.json.Value, label: str, hint: str }
+@derive(Copy)
+enum Tone { Plain, Thinking, Error }
+struct Bubble { user: bool, text: str, tone: Tone = .Plain, sources: Vec<Source> = [] }
+/// Verlauf fuer das Modell; `ref` verbindet ihn mit Anhaengen in der Huelle.
+struct Turn { ref: u64, user: bool, text: str, files: Vec<str> = [] }
+
+pub struct State {
+    is_open: bool = false,
+    bubbles: Vec<Bubble> = [],
+    turns: Vec<Turn> = [],
+    next: u64 = 0,
+    draft: str = "",
+    context: bool = true,
+    busy: bool = false,
+    status: str = "",
+    asked: str = "",
+    /// Laufende Antwort. `live` ist aus, wenn der Verlauf inzwischen geleert wurde.
+    live: bool = false,
+    answer: str = "",
+    reasoning: str = "",
+    /// Angefangene Zeile des Datenstroms.
+    rest: str = "",
+}
+
+const HISTORY: u64 = 16
+
+priv fn list_of(e: federapp.ui.Event, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if e.data.get_view(key) is .Some(v) { for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } } }
+    out
+}
+priv fn State.set_busy(mut s: State, on: bool) {
+    s.busy = on
+    s.status = if on { "Das Modell denkt …" } else { "" }
+}
+
+priv fn State.taken(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    if e.data.get_view("error") is .Some(_) {
+        s.set_busy(false)
+        s.status = "⚠ Anhang nicht lesbar: ${or(e.text("error"), "Unbekannter Fehler")}"
+        return
+    }
+    let files: Vec<str> = []
+    for f in list_of(e, "files") { files.push(f.as_str() ?? "") }
+    s.draft = ""
+    fx.push(federapp.ui.fx("ai-input", .Str("clear"), ""))
+    let shown = if files.is_empty() { s.asked.clone() } else { "${s.asked}\n\nAnhang: ${std.text.join(files, ", ")}" }
+    s.bubbles.push(Bubble { user: true, text: shown })
+    s.turns.push(Turn { ref: s.next, user: true, text: s.asked.clone(), files })
+    s.next += 1
+    s.bubbles.push(Bubble { user: false, text: "", tone: .Thinking })
+    s.answer = ""
+    s.reasoning = ""
+    s.rest = ""
+    s.live = true
+    s.set_busy(true)
+    fx.push(federapp.ui.fx("ai-gather", federapp.ui.obj([("query", federapp.ui.str_of(s.asked)), ("page", .Bool(s.context))]), "gathered"))
+}
+
+priv fn State.gathered(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    if s.live && s.bubbles.len() > 0 {
+        let last = s.bubbles.len() - 1
+        for v in move list_of(e, "sources") {
+            let q = federapp.ui.Event { msg: "", data: v }
+            let excerpt = q.text("excerpt")
+            s.bubbles[last].sources.push(Source {
+                book: q.data.get("bookId") ?? std.json.Value.Null, page: q.data.get("pageId") ?? std.json.Value.Null,
+                label: "📖 ${or(q.text("bookTitle"), "Notiz")} · S. ${or(q.text("pageNumber"), "?")}",
+                hint: if excerpt.is_empty() { "Quelle im Notizbuch oeffnen" } else { "Quelle im Notizbuch oeffnen: ${federapp.text.head16(excerpt, 160)}" },
+            })
+        }
+    }
+    // Aktive Seite: Titel und Text, zusammen hoechstens 5000 Zeichen.
+    let page: Vec<str> = []
+    if !e.text("title").is_empty() { page.push("Dokument: ${e.text("title")}") }
+    let stage = federapp.text.trim(e.text("stage"))
+    if !stage.is_empty() { page.push(stage) }
+    let parts: Vec<str> = []
+    if !e.text("rag").is_empty() { parts.push(e.text("rag")) }
+    if !page.is_empty() { parts.push("[Aktuelle Seite]\n${federapp.text.head16(std.text.join(page, "\n\n"), 5000)}") }
+    let context = federapp.text.head16(std.text.join(parts, "\n\n"), 16000)
+    let out: str = "["
+    let from = if s.turns.len() > HISTORY { s.turns.len() - HISTORY } else { 0 }
+    for i in from..s.turns.len() {
+        let t = s.turns[i]
+        if i > from { out.push(",") }
+        out.push("{\"ref\":${t.ref},\"role\":\"${if t.user { "user" } else { "assistant" }}\",\"content\":${std.json.encode(t.text)},\"files\":${std.json.encode(t.files)}}")
+    }
+    out.push("]")
+    let messages = std.json.Value.parse(out) ?? std.json.Value.Null
+    fx.push(federapp.ui.fx("ai-send", federapp.ui.obj([("messages", messages), ("context", .Str(context))]), "done"))
+}
+
+/// Haengt gestreamten Text an und liest alle vollstaendigen `data:`-Zeilen.
+priv fn State.chunk(mut s: State, more: str) {
+    s.rest.push(more)
+    let from: u64 = 0
+    loop {
+        let end = s.rest.find_from("\n", from) ?? break
+        let line = federapp.text.trim(s.rest[from..end])
+        from = end + 1
+        if !line.starts_with("data:") { continue }
+        let data = federapp.text.trim(line[5..])
+        if data.is_empty() || data == "[DONE]" { continue }
+        let v = try { std.json.Value.parse(data)? } catch { std.json.Bad { .. } => continue }
+        let .Some(choices) = v.get_view("choices") else { continue }
+        let .Some(first) = choices.at_view(0) else { continue }
+        let delta = federapp.ui.Event { msg: "", data: first.get("delta") ?? std.json.Value.Null }
+        s.answer.push(delta.text("content"))
+        s.reasoning.push(delta.text("reasoning_content"))
+    }
+    s.rest = s.rest[from..].clone()
+}
+priv fn State.show_answer(mut s: State, done: bool) {
+    if !s.live || s.bubbles.is_empty() { return }
+    let last = s.bubbles.len() - 1
+    if !s.answer.is_empty() { s.bubbles[last].text = s.answer.clone(); s.bubbles[last].tone = .Plain; return }
+    if !done {
+        // Solange das Modell nur nachdenkt, reicht ein dezenter Hinweis.
+        if !s.reasoning.is_empty() { s.bubbles[last].text = "denkt …" }
+        return
+    }
+    s.bubbles[last].tone = .Plain
+    s.bubbles[last].text = if s.reasoning.is_empty() { "(keine Antwort)" } else { s.reasoning.clone() }
+}
+priv fn or(s: str, fallback: str) -> str { if s.is_empty() { fallback.clone() } else { s.clone() } }
+priv fn problem(e: federapp.ui.Event) -> str {
+    match (e.num("status") ?? 0.0).to_u64() {
+        401 => "Nicht angemeldet. Bitte zuerst über ⚙ Server anmelden.",
+        404 => "Der KI-Chat braucht den Federwerk-Server – diese Seite läuft offenbar ohne. Bitte die App über die Server-Adresse öffnen (⚙ Server).",
+        403 => "Diese Herkunft darf nicht auf den Server zugreifen.",
+        _ => or(e.text("error"), "Unbekannter Fehler"),
+    }
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "open" => { s.is_open = true; fx.push(federapp.ui.fx("ai-input", .Str("focus"), "")) },
+            "close" => s.is_open = false,
+            "backdrop" => if e.flag("self") { s.is_open = false },
+            "context" => s.context = e.flag("checked"),
+            "status" => s.status = e.text("text"),
+            "input" => { s.draft = e.text("value"); fx.push(federapp.ui.fx("ai-input", .Str("grow"), "")) },
+            "key" => {
+                if e.text("key") == "Escape" { s.is_open = false }
+                if e.text("key") == "Enter" && !e.flag("shift") {
+                    fx.push(federapp.ui.fx("prevent", .Null, ""))
+                    fx.push(federapp.ui.fx("ai-value", .Null, "submit"))
+                }
+            },
+            "send" => fx.push(federapp.ui.fx("ai-value", .Null, "submit")),
+            "submit" => {
+                let text = federapp.text.trim(e.text("value"))
+                if s.busy || e.flag("attaching") || text.is_empty() { return }
+                s.asked = text.clone()
+                s.set_busy(true)
+                fx.push(federapp.ui.fx("ai-take", .Str(text), "taken"))
+            },
+            "taken" => s.taken(e, mut fx),
+            "gathered" => { s.gathered(e, mut fx); fx.push(federapp.ui.fx("ai-end", .Null, "")) },
+            "chunk" => { s.chunk(e.text("text")); s.show_answer(false); fx.push(federapp.ui.fx("ai-end", .Null, "")) },
+            "done" => {
+                s.set_busy(false)
+                if e.data.get_view("error") is .Some(_) {
+                    if s.live && !s.bubbles.is_empty() {
+                        let last = s.bubbles.len() - 1
+                        s.bubbles[last].tone = .Error
+                        s.bubbles[last].text = "⚠ ${problem(e)}"
+                    }
+                    s.live = false
+                    return
+                }
+                s.show_answer(true)
+                if s.live {
+                    let text = or(s.answer, s.reasoning)
+                    fx.push(federapp.ui.fx("ai-latest", federapp.ui.str_of(text), ""))
+                    s.turns.push(Turn { ref: s.next, user: false, text })
+                    s.next += 1
+                }
+                s.live = false
+            },
+            "clear" => {
+                s.bubbles = []
+                s.turns = []
+                s.live = false
+                fx.push(federapp.ui.fx("ai-cleared", .Null, ""))
+            },
+            other => if other.starts_with("source:") {
+                let rest = other[7..].clone()
+                let ids = rest.split(":")
+                let b = std.num.parse_u64(ids.get(0) ?? "") ?? return
+                let i = std.num.parse_u64(ids.get(1) ?? "") ?? return
+                let .Some(bubble) = s.bubbles.get_view(b) else { return }
+                let .Some(src) = bubble.sources.get_view(i) else { return }
+                fx.push(federapp.ui.fx("ai-open", federapp.ui.obj([("book", src.book.clone()), ("page", src.page.clone())]), ""))
+            },
+        }
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        let messages: Vec<federapp.dom.Node> = []
+        for i in 0..s.bubbles.len() { messages.push(bubble(s.bubbles[i], i)) }
+        if messages.is_empty() { messages.push(federapp.dom.say("div", "ai-chat-empty", "Frag etwas zu deinen Notizen – oder einfach drauflos.").attr("id", "aiChatEmpty").key("leer")) }
+        let input = federapp.dom.el("textarea", [
+            ("id", "aiChatInput"), ("rows", "1"), ("placeholder", "Frage zu deinen Notizen … (Enter sendet, Shift+Enter = Zeile)"), ("aria-label", "Nachricht"), ("value", s.draft.clone()),
+        ], []).on("input", "input").on("keydown", "key")
+        let context = federapp.dom.el("input", [("type", "checkbox"), ("id", "aiChatContext")], []).flag("checked", s.context).on("change", "context")
+        federapp.dom.Elem { tag: "div", attrs: [("id", "aiChatOverlay"), ("class", if s.is_open { "editor-overlay active" } else { "editor-overlay" })], on: [("click", "backdrop")], kids: [
+            federapp.dom.el("div", [("class", "editor-modal ai-chat-modal"), ("role", "dialog"), ("aria-modal", "true"), ("aria-label", "KI-Chat")], [
+                federapp.dom.el("div", [("class", "editor-header")], [
+                    federapp.dom.say("div", "editor-header-title", "💬 KI-CHAT"),
+                    federapp.dom.button("mini-button", "✕", "close").attr("style", "font-size:14px;padding:2px 8px;line-height:1").attr("aria-label", "KI-Chat schließen"),
+                ]),
+                federapp.dom.el("div", [("class", "ai-chat-messages"), ("id", "aiChatMessages"), ("aria-live", "polite")], messages),
+                federapp.dom.say("div", "ai-chat-status", s.status).attr("id", "aiChatStatus").attr("aria-live", "polite"),
+                // Gehoert der Anhangsleiste.
+                federapp.dom.el("div", [("class", "ai-chat-attach")], []),
+                federapp.dom.el("div", [("class", "ai-chat-inputrow")], [
+                    input, federapp.dom.button("", if s.busy { "…" } else { "Senden" }, "send").attr("id", "aiChatSend").attr("aria-label", "Senden").flag("disabled", s.busy),
+                ]),
+                federapp.dom.el("div", [("class", "editor-footer ai-chat-foot")], [
+                    federapp.dom.el("label", [("class", "ai-chat-context"), ("title", "Durchsucht alle Notizen (RAG) und nimmt passende Seiten als Quellen mit")], [context, federapp.dom.text(" aktuelle Seite zusätzlich")]),
+                    federapp.dom.say("span", "ai-chat-rag-hint", "RAG: durchsucht alle Notizen"),
+                    federapp.dom.button("inactive", "Verlauf löschen", "clear").attr("aria-label", "Chat-Verlauf löschen"),
+                ]),
+            ]),
+        ] }
+    }
+}
+priv fn bubble(b: Bubble, at: u64) -> federapp.dom.Node {
+    let class = match b.tone { .Plain => "ai-chat-bubble", .Thinking => "ai-chat-bubble is-thinking", .Error => "ai-chat-bubble is-error" }
+    let row: Vec<federapp.dom.Node> = [federapp.dom.say("div", class, b.text)]
+    if !b.sources.is_empty() {
+        let list: Vec<federapp.dom.Node> = []
+        for i in 0..b.sources.len() { list.push(federapp.dom.button("ai-chat-source", b.sources[i].label, "source:$at:$i").attr("title", b.sources[i].hint)) }
+        row.push(federapp.dom.el("div", [("class", "ai-chat-sources"), ("aria-label", "Verwendete Quellen")], list))
+    }
+    let n = federapp.dom.el("div", [("class", if b.user { "ai-chat-msg ai-chat-msg--user" } else { "ai-chat-msg ai-chat-msg--assistant" })], row).key("$at")
+    if b.sources.is_empty() { n } else { n.attr("style", "flex-wrap: wrap;") }
+}
+
+test "Datenstrom mit zerteilten Zeilen" {
+    let s = State {}
+    s.chunk("data: {\"choices\":[{\"delta\":{\"content\":\"Hal\"}}]}\r\n: ping\ndata: {\"cho")
+    s.chunk("ices\":[{\"delta\":{\"content\":\"lo ä\",\"reasoning_content\":\"r\"}}]}\n\ndata: kaputt\ndata: [DONE]\n")
+    s.chunk("data: {\"choices\":[]}\ndata:null\n")
+    assert s.answer == "Hallo ä" && s.reasoning == "r" && s.rest == ""
+}

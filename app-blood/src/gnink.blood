@@ -1,0 +1,237 @@
+/// Striche aus TPL-Werten: Punkte, Druck, radierte Teile. Wie `extractPoints` in `js/goodnotes.js`.
+namespace federapp.gnink
+
+@derive(Copy)
+pub struct Pt { pub x: f64, pub y: f64, pub p: f64 }
+
+pub struct Points { pub groups: Vec<Vec<Pt>>, pub width: f64 }
+
+priv fn valid_coord(v: f64) -> bool {
+    let a = federapp.pack.abs(v)
+    v >= -5000.0 && v <= 5000.0 && !(a > 0.0 && a < 1e-6)
+}
+priv fn valid_press(p: f64) -> bool { p >= 0.001 && p <= 100.0 }
+priv fn dist(a: Pt, b: Pt) -> f64 { federapp.pack.hypot(b.x - a.x, b.y - a.y) }
+
+/// Anteil der Richtungsumkehrungen.
+priv fn jitter(pts: Vec<Pt>) -> f64 {
+    if pts.len() < 3 { return 0.0 }
+    let rev: f64 = 0.0
+    let seg: f64 = 0.0
+    let pdx = pts[1].x - pts[0].x
+    let pdy = pts[1].y - pts[0].y
+    for i in 1..pts.len() - 1 {
+        let dx = pts[i + 1].x - pts[i].x
+        let dy = pts[i + 1].y - pts[i].y
+        let pl = federapp.pack.hypot(pdx, pdy)
+        let cl = federapp.pack.hypot(dx, dy)
+        if pl > 1e-6 && cl > 1e-6 {
+            seg += 1.0
+            if (pdx * dx + pdy * dy) / (pl * cl) < -0.3 { rev += 1.0 }
+        }
+        pdx = dx
+        pdy = dy
+    }
+    if seg > 0.0 { rev / seg } else { 0.0 }
+}
+
+/// Punkt anhaengen, wenn gueltig und nicht deckungsgleich mit dem letzten.
+priv fn push_point(mut g: Vec<Pt>, x: f64, y: f64, p: f64) {
+    if !valid_coord(x) || !valid_coord(y) { return }
+    let q = Pt { x, y, p }
+    if g.is_empty() || dist(g[g.len() - 1], q) >= 1e-3 { g.push(q) }
+}
+
+// ---------- Zugriff auf TPL-Werte ----------
+
+priv fn is_list(v: federapp.gnwire.Val) -> bool { v is .Nums(_) | .Rows { .. } | .List(_) }
+priv fn count(v: federapp.gnwire.Val) -> u64 {
+    match v { .Nums(xs) => xs.len(), .Rows { w, data } => data.len() / w, .List(xs) => xs.len(), _ => 0 }
+}
+/// Zahl `i` der Liste, `.None` wenn dort etwas anderes steht.
+priv fn item(v: federapp.gnwire.Val, i: u64) -> Option<f64> {
+    match v {
+        .Nums(xs) => if i < xs.len() { .Some(xs[i]) } else { .None },
+        .List(xs) => if i < xs.len() && xs[i] is .Num(x) { .Some(x) } else { .None },
+        _ => .None,
+    }
+}
+/// Zahl `i` als f32-Bitmuster gelesen; NaN, wo keine Zahl steht.
+priv fn real(v: federapp.gnwire.Val, i: u64) -> f64 { match item(v, i) { .Some(x) => federapp.gnwire.f32_of(x), .None => std.f64.NAN } }
+/// Laenge der Zeile `i`, 0 wenn dort keine Liste steht.
+priv fn row_len(v: federapp.gnwire.Val, i: u64) -> u64 {
+    match v { .Rows { w, .. } => w, .List(xs) => count(xs[i]), _ => 0 }
+}
+/// Zelle als f32-Bitmuster gelesen; NaN, wo keine Zahl steht.
+@inline
+priv fn cell(v: federapp.gnwire.Val, i: u64, j: u64) -> f64 {
+    match v {
+        .Rows { w, data } => federapp.gnwire.f32_of(data[i * w + j]),
+        .List(xs) => real(xs[i], j),
+        _ => std.f64.NAN,
+    }
+}
+priv fn list_at(vs: Vec<federapp.gnwire.Val>, i: u64) -> u64 { if i < vs.len() && is_list(vs[i]) { count(vs[i]) } else { 0 } }
+
+priv fn default_width(vs: Vec<federapp.gnwire.Val>, from_list: bool) -> f64 {
+    for v in vs {
+        let raw: Option<f64> = match v { .Num(x) => .Some(x), _ => if from_list { item(v, 1) } else { .None } }
+        if raw is .Some(x) {
+            let w = federapp.gnwire.f32_of(x)
+            if w >= 0.05 && w <= 100.0 { return w }
+        }
+    }
+    1.0
+}
+
+/// Radierte Striche: flache 6-Tupel, an Luecken geteilt.
+priv fn erased_groups(v: federapp.gnwire.Val) -> Vec<Vec<Pt>> {
+    let out: Vec<Vec<Pt>> = []
+    let n = count(v)
+    let fl = Vec.with_capacity<f64>(n)
+    for i in 0..n { fl.push(real(v, i)) }
+    for i in 0..4 { if !(valid_coord(fl[i]) && federapp.pack.abs(fl[i]) >= 10.0) { return out } }
+    let radii: Vec<f64> = []
+    for i in 0..n / 6 { if fl[6 * i + 4] > 1.0 { radii.push(fl[6 * i + 4]) } }
+    radii.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    let most = (if radii.is_empty() { 8.87 } else { radii[radii.len() / 2] }) * 1.1
+    let raw: Vec<Pt> = []
+    for i in 0..n / 6 {
+        let at = 6 * i
+        let from = Pt { x: fl[at], y: fl[at + 1], p: federapp.pack.min(most, fl[at + 4]) }
+        let to = Pt { x: fl[at + 2], y: fl[at + 3], p: federapp.pack.min(most, fl[at + 5]) }
+        if i > 0 {
+            let sl = federapp.pack.hypot(fl[at - 4] - fl[at - 6], fl[at - 3] - fl[at - 5])
+            let gap = federapp.pack.hypot(fl[at] - fl[at - 4], fl[at + 1] - fl[at - 3])
+            let ratio = gap / federapp.pack.max(1e-3, sl)
+            if gap > 30.0 || (gap > 18.0 && ratio > 2.2) || (gap > 12.0 && ratio > 3.5) {
+                keep_clean(raw, mut out)
+                raw.clear()
+            }
+        }
+        if raw.is_empty() { raw.push(from) }
+        raw.push(to)
+    }
+    keep_clean(raw, mut out)
+    out
+}
+priv fn keep_clean(raw: Vec<Pt>, mut out: Vec<Vec<Pt>>) {
+    if raw.is_empty() { return }
+    let clean: Vec<Pt> = [raw[0]]
+    for i in 1..raw.len() { if dist(clean[clean.len() - 1], raw[i]) >= 1.2 { clean.push(raw[i]) } }
+    if clean.len() >= 2 { out.push(clean) }
+}
+
+priv struct Candidate { pressed: bool, pts: Vec<Pt>, jitter: f64 }
+/// Bessere zuerst: mit Druck, mehr Punkte, ruhiger; sonst die fruehere.
+priv fn better(a: Candidate, b: Candidate) -> bool {
+    if a.pressed != b.pressed { return a.pressed }
+    if a.pts.len() != b.pts.len() { return a.pts.len() > b.pts.len() }
+    a.jitter < b.jitter
+}
+
+pub fn extract(fmt: str, vs: Vec<federapp.gnwire.Val>) -> Points {
+    let width = default_width(vs, fmt.contains("A(S("))
+    let half = width / 2.0
+    let n3 = list_at(vs, 3)
+    let n4 = list_at(vs, 4)
+
+    if list_at(vs, 9) > 0 && n4 >= 6 && n4 % 6 == 0 && item(vs[4], 0) is .Some(_) && !fmt.contains("A(S(") {
+        let out = erased_groups(vs[4])
+        if !out.is_empty() { return Points { groups: out, width } }
+    }
+
+    // Einzelpunkte aus Schema 1; sie zaehlen nur, wenn kein anderes Schema greift.
+    let lone: Vec<Vec<Pt>> = []
+    let wide = fmt.contains("A(S(uuuuuuuuuuu")
+    if fmt.contains("A(S(uuuu))") && !wide {
+        let start: Vec<Pt> = []
+        for i in 0..n3 { if row_len(vs[3], i) >= 2 { push_point(mut start, cell(vs[3], i, 0), cell(vs[3], i, 1), half) } }
+        if n4 > 0 {
+            let groups: Vec<Vec<Pt>> = []
+            let g = start.clone()
+            let marks = list_at(vs, 2)
+            let marked = true
+            for i in 0..marks { marked = marked && item(vs[2], i) is .Some(x) && (x == 0.0 || x == 1.0) }
+            for i in 0..n4 {
+                if row_len(vs[4], i) < 4 { continue }
+                if marked && i + 1 < marks && item(vs[2], i + 1) is .Some(x) && x == 0.0 && !g.is_empty() {
+                    if g.len() >= 2 { groups.push(g.clone()) } else { lone.push(g.clone()) }
+                    g.clear()
+                }
+                push_point(mut g, cell(vs[4], i, 0), cell(vs[4], i, 1), half)
+                push_point(mut g, cell(vs[4], i, 2), cell(vs[4], i, 3), half)
+            }
+            if g.len() >= 2 { groups.push(g) } else if !g.is_empty() { lone.push(g) }
+            if !groups.is_empty() { return Points { groups, width } }
+        }
+        // Einzelne Punkte ueberleben, der Renderer zeichnet sie als Tupfer.
+        if !start.is_empty() { return Points { groups: [start], width } }
+    }
+
+    if wide && n4 > 0 {
+        let g: Vec<Pt> = []
+        for i in 0..n3 { if row_len(vs[3], i) >= 5 { push_point(mut g, cell(vs[3], i, 0), cell(vs[3], i, 1), press(cell(vs[3], i, 4), half)) } }
+        for i in 0..n4 {
+            if row_len(vs[4], i) < 11 { continue }
+            push_point(mut g, cell(vs[4], i, 1), cell(vs[4], i, 2), press(cell(vs[4], i, 5), half))
+            push_point(mut g, cell(vs[4], i, 6), cell(vs[4], i, 7), press(cell(vs[4], i, 10), half))
+        }
+        if g.len() >= 2 { return Points { groups: [g], width } }
+    }
+    for g in move flat_groups(vs, half) { lone.push(g) }
+    Points { groups: lone, width }
+}
+priv fn press(p: f64, half: f64) -> f64 { if valid_press(p) { p } else { half } }
+
+/// Flache Arrays als 3er-, 5er- oder 2er-Tupel deuten und die plausibelste Lesart nehmen.
+priv fn flat_groups(vs: Vec<federapp.gnwire.Val>, half: f64) -> Vec<Vec<Pt>> {
+    let found: Vec<Candidate> = []
+    for idx in 0..std.num.min<u64>(vs.len(), 6) {
+        let n = list_at(vs, idx)
+        if n == 0 || item(vs[idx], 0) is .None { continue }
+        for stride in [3u64, 5, 2] {
+            if n % stride != 0 { continue }
+            let pressed = stride != 2
+            let pts: Vec<Pt> = []
+            let ok = true
+            let k: u64 = 0
+            while k < n {
+                let x = real(vs[idx], k)
+                let y = real(vs[idx], k + 1)
+                let p = if pressed { real(vs[idx], k + 2) } else { half }
+                if !(valid_coord(x) && valid_coord(y) && (!pressed || valid_press(p))) { ok = false; break }
+                push_point(mut pts, x, y, p)
+                k += stride
+            }
+            if ok && !pts.is_empty() {
+                let j = jitter(pts)
+                found.push(Candidate { pressed, pts, jitter: j })
+            }
+        }
+    }
+    if found.is_empty() { return [] }
+    // Erst mehrpunktige, darunter erst ruhige Kandidaten; gibt es keine, gelten alle.
+    let multi = found.any({ c => c.pts.len() >= 2 })
+    let calm = found.any({ c => (!multi || c.pts.len() >= 2) && c.jitter <= 0.35 })
+    let best = found.len()
+    for i in 0..found.len() {
+        if multi && found[i].pts.len() < 2 || calm && found[i].jitter > 0.35 { continue }
+        if best == found.len() || better(found[i], found[best]) { best = i }
+    }
+    let normal: Vec<Pt> = []
+    for p in found[best].pts { if !(p.x < 10.0 && p.y < 10.0) { normal.push(p) } }
+    [if normal.is_empty() { found[best].pts.clone() } else { normal }]
+}
+
+/// Grosse Spruenge trennen Striche.
+pub fn split_chains(g: Vec<Pt>, limit: f64) -> Vec<Vec<Pt>> {
+    let out: Vec<Vec<Pt>> = []
+    let cur: Vec<Pt> = []
+    for i in 0..g.len() {
+        if i > 0 && dist(g[i - 1], g[i]) > limit { out.push(std.mem.take(mut cur)) }
+        cur.push(g[i])
+    }
+    out.push(cur)
+    out
+}

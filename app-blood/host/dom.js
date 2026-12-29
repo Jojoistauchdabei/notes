@@ -3,13 +3,17 @@
  * Eintraege: ["set",pfad,name,wert] ["del",pfad,name] ["on",pfad,ereignis,nachricht]
  *            ["off",pfad,ereignis] ["ins",pfad,i,knoten] ["mov",pfad,von,nach]
  *            ["rem",pfad,i] ["txt",pfad,text]
- * Knoten: "text" oder [tag, attribute, ereignisse, kinder]. */
+ * Knoten: "text" oder [tag, attribute, ereignisse, kinder].
+ *
+ * Auftraege: Handler(args, ctx) mit ctx = { root, event, send }. Liefert ein Handler
+ * keinen Promise, kommt seine Antwort noch im selben Ereignis an (Fokus, localStorage).
+ * Fest eingebaut sind "prevent" und "stop" (preventDefault/stopPropagation). */
 (function (root) {
   'use strict';
   const B = typeof module !== 'undefined' && module.exports ? require('./bridge.js') : root.FederBlood;
   const SVG = 'http://www.w3.org/2000/svg';
   const OPEN = 500, STEP = 501, CLOSE = 502;
-  const handlers = {}; // Auftragsname -> async (args) => Daten
+  const handlers = {}; // Auftragsname -> (args, ctx) => Daten oder Promise
 
   // Diese Attribute sind im DOM lebende Eigenschaften: das Attribut allein aendert
   // nach der ersten Eingabe nichts mehr.
@@ -34,10 +38,14 @@
     else el.removeAttribute(name);
   }
 
-  function mount(el, name) {
-    const doc = el.ownerDocument;
+  /* init: Startdaten fuer das erste Ereignis (msg ""). own: Handler nur fuer dieses
+   * Bauteil, sie gehen den gemeinsamen vor. el = null: Bauteil ohne Ansicht. */
+  function mount(el, name, init, own) {
+    const doc = el && el.ownerDocument;
     const id = B.callText(OPEN, name);
     let closed = false;
+    const queue = [];
+    let draining = false;
     const listeners = new WeakMap(); // Element -> { ereignis: [nachricht, funktion] }
 
     function on(node, type, msg) {
@@ -47,7 +55,7 @@
       const slot = [msg, null];
       slot[1] = (e) => {
         if (type === 'submit') e.preventDefault();
-        send(slot[0], eventData(e, node));
+        send(slot[0], eventData(e, node), e);
       };
       mine[type] = slot;
       node.addEventListener(type, slot[1]);
@@ -88,38 +96,45 @@
       }
     }
 
-    // Aenderungen koennen selbst Ereignisse ausloesen (blur beim Entfernen eines
-    // Felds). Die warten, bis das DOM wieder zum gemerkten Baum passt.
-    let busy = false;
-    const waiting = [];
-    function send(msg, data) {
-      if (closed) return;
-      waiting.push([msg, data]);
-      if (busy) return;
-      const todo = [];
-      busy = true;
-      try {
-        while (waiting.length && !closed) {
-          const [m, d] = waiting.shift();
-          const r = JSON.parse(B.callText(STEP, JSON.stringify({ h: id, msg: m, data: d === undefined ? null : d })));
-          apply(r.ops);
-          todo.push(...r.fx);
-        }
-      } finally { busy = false; }
-      for (const fx of todo) run(fx);
+    /* Ereignisse laufen streng nacheinander: Entfernt apply() ein fokussiertes Feld,
+     * feuert der Browser mittendrin blur/change - das darf den Baum nicht verschieben.
+     * Der Promise ist fertig, wenn alle Auftraege samt Folgen erledigt sind. */
+    function send(msg, data, event) {
+      return new Promise((resolve, reject) => {
+        queue.push({ msg, data, event, resolve, reject });
+        if (draining) return;
+        draining = true;
+        try { while (queue.length) work(queue.shift()); } finally { draining = false; }
+      });
     }
-    async function run({ run: name_, args, reply }) {
-      let data;
+    function work({ msg, data, event, resolve, reject }) {
+      if (closed) return resolve();
       try {
-        if (!handlers[name_]) throw new Error('Kein Handler fuer Auftrag ' + name_);
-        data = await handlers[name_](args);
-      } catch (e) { data = { error: (e && e.message) || String(e) }; }
-      if (reply) send(reply, data);
+        const r = JSON.parse(B.callText(STEP, wellFormed(JSON.stringify({ h: id, msg, data: data === undefined ? null : data }))));
+        if (el) apply(r.ops);
+        Promise.all(r.fx.map((fx) => run(fx, event))).then(() => resolve(), reject);
+      } catch (e) { reject(e); }
+    }
+    function run({ run: name_, args, reply }, event) {
+      if (name_ === 'prevent') { if (event) event.preventDefault(); return null; }
+      if (name_ === 'stop') { if (event) event.stopPropagation(); return null; }
+      const failed = (e) => {
+        if (!reply) { console.error('Auftrag ' + name_ + ' fehlgeschlagen', e); return null; }
+        return send(reply, { error: (e && e.message) || String(e) });
+      };
+      const done = (v) => (reply ? send(reply, v) : null);
+      const fn = (own && own[name_]) || handlers[name_];
+      let v;
+      try {
+        if (!fn) throw new Error('Kein Handler fuer Auftrag ' + name_);
+        v = fn(args, { root: el, event, send });
+      } catch (e) { return failed(e); }
+      return v && typeof v.then === 'function' ? v.then(done, failed) : done(v);
     }
 
-    el.replaceChildren();
-    send('', null);
-    return { send, close() { if (!closed) { closed = true; B.callText(CLOSE, id); el.replaceChildren(); } } };
+    if (el) el.replaceChildren();
+    void send('', init);
+    return { send, root: el, close() { if (!closed) { closed = true; B.callText(CLOSE, id); if (el) el.replaceChildren(); } } };
   }
 
   /* Bauteil ohne Ansicht: Zustand und Entscheidungen in Blood, Auftraege fuehrt `perform`
@@ -135,6 +150,8 @@
       }
     };
   }
+  // Halbe Emoji (slice mitten im Zeichen) schreibt JSON.stringify als \udXXX; UTF-8 kennt sie nicht.
+  const wellFormed = (json) => (json.includes('\\ud') ? json.replace(/\\(?:\\|(ud[89a-f][0-9a-f]{2}))/g, (m, half) => (half ? '\\ufffd' : m)) : json);
 
   // Nur einfache Werte: das Ereignis selbst ueberlebt die Grenze nicht.
   function eventData(e, node) {
@@ -143,11 +160,17 @@
     if (t && 'value' in t) d.value = String(t.value);
     if (t && 'checked' in t) d.checked = !!t.checked;
     d.self = t === node;
+    // Beim Absenden alle benannten Felder: so braucht nicht jede Eingabe einen Umlauf.
+    if (e.type === 'submit' && node.elements) {
+      d.fields = {};
+      for (const f of node.elements) if (f.name) d.fields[f.name] = f.type === 'checkbox' ? !!f.checked : String(f.value);
+    }
+    if (e.isComposing) d.composing = true;
     for (const k in d) if (d[k] === undefined) delete d[k];
     return d;
   }
 
-  const api = { mount, automat, handle(name, fn) { handlers[name] = fn; } };
+  const api = { mount, automat, start: (name, init, own) => mount(null, name, init, own), handle(name, fn) { handlers[name] = fn; } };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FederDom = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

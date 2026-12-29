@@ -31,6 +31,32 @@ pub fn Node.on(move n: Node, event: str, msg: str) -> Node {
     }
 }
 
+pub fn Node.attr(move n: Node, name: str, value: str) -> Node {
+    match move n {
+        .Elem(e) => { e.attrs.push((name.clone(), value.clone())); .Elem(e) },
+        other => other,
+    }
+}
+/// Attribut ohne Wert (`hidden`, `inert`) nur wenn `yes`; fuer `disabled`, `checked`,
+/// `selected`, `open` ist "true" der Wert, den `host/dom.js` erwartet.
+pub fn Node.flag(move n: Node, name: str, yes: bool) -> Node {
+    if !yes { return n }
+    match name {
+        "disabled" | "checked" | "selected" | "open" | "indeterminate" => n.attr(name, "true"),
+        _ => n.attr(name, ""),
+    }
+}
+/// Element ohne Kinder ausser Text.
+pub fn say(tag: str, class: str, s: str) -> Node {
+    let n = el(tag, [], [text(s)])
+    if class.is_empty() { n } else { n.attr("class", class) }
+}
+pub fn button(class: str, s: str, msg: str) -> Node { say("button", class, s).attr("type", "button").on("click", msg) }
+/// Symbol aus dem Sprite in `index.html`.
+pub fn icon(id: str) -> Node {
+    el("svg", [("class", "ico"), ("aria-hidden", "true")], [el("use", [("href", "#$id")], [])])
+}
+
 /// Aenderungsliste als JSON-Array; Aufbau der Eintraege siehe `host/dom.js`.
 pub struct Patch { out: str = "[", first: bool = true }
 

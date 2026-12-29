@@ -1,0 +1,139 @@
+/// Bausteine fuer die Regex-Ketten der Vorlagen: Tags suchen, ersetzen, Zahlen wie `Number()`.
+namespace federapp.scan
+
+@inline
+pub fn word(c: u8) -> bool {
+    let l = std.text.ascii_lower(c)
+    (l >= 'a' && l <= 'z') || (c >= '0' && c <= '9') || c == '_'
+}
+/// `\b` hinter einem Wortzeichen.
+pub fn ends_word(s: str, at: u64) -> bool { at >= s.len() || !word(s.byte(at)) }
+
+/// `what` (klein geschrieben) ab `at`, ohne Gross und Klein zu unterscheiden.
+pub fn fold_at(s: str, at: u64, what: str) -> bool {
+    if at + what.len() > s.len() { return false }
+    for i in 0..what.len() { if std.text.ascii_lower(s.byte(at + i)) != what.byte(i) { return false } }
+    true
+}
+pub fn spaces(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() {
+        let w = federapp.text.space(s, at)
+        if w == 0 { break }
+        at += w
+    }
+    at
+}
+
+/// Ersetzt jede Fundstelle ab einem `<`: `f` liefert das Ende des Treffers und den Ersatz.
+/// Weiter geht es hinter dem Treffer, wie bei `/…/g`.
+pub fn replace_tags(s: str, f: (str, u64) -> Option<(u64, str)>) -> str {
+    let out = std.text.with_capacity(s.len())
+    let run: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        i = s.find_from("<", i) ?? break
+        match f(s, i) {
+            .Some(hit) => {
+                out.push(s[run..i])
+                out.push(hit.1)
+                i = hit.0
+                run = i
+            },
+            .None => i += 1,
+        }
+    }
+    out.push(s[run..s.len()])
+    out
+}
+/// `s.replace(/<[^>]*>/g, '')`.
+pub fn strip_tags(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let at: u64 = 0
+    loop {
+        let open = s.find_from("<", at) ?? break
+        let end = s.find_from(">", open) ?? break
+        out.push(s[at..open])
+        at = end + 1
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+/// Inhalt des naechsten `<name …>…</name>` ab `at` (`name(?:\s[^>]*)?`), als Bereich.
+/// Rueckt `at` hinter das Ende. `.None`, wenn keiner mehr kommt.
+pub fn element(s: str, open: str, close: str, mut at: u64, end: u64) -> Option<(u64, u64)> {
+    loop {
+        let i = s.find_from(open, at) ?? return .None
+        let p = i + open.len()
+        if p >= end { return .None }
+        if s.byte(p) != '>' {
+            if federapp.text.space(s, p) == 0 { at = i + 1; continue }
+            p = s.find_from(">", p) ?? return .None
+        }
+        let stop = s.find_from(close, p + 1) ?? return .None
+        if stop + close.len() > end { return .None }
+        at = stop + close.len()
+        return .Some((p + 1, stop))
+    }
+}
+
+/// `Number(text)`.
+pub fn number(text: str) -> f64 {
+    let s = federapp.text.trim(text)
+    if s.is_empty() { return 0.0 }
+    if s.len() > 2 && s.byte(0) == '0' {
+        let k = std.text.ascii_lower(s.byte(1))
+        let base: f64 = if k == 'x' { 16.0 } else if k == 'o' { 8.0 } else if k == 'b' { 2.0 } else { 0.0 }
+        if base > 0.0 {
+            let v: f64 = 0.0
+            for i in 2..s.len() {
+                let c = std.text.ascii_lower(s.byte(i))
+                let d: f64 = if c >= '0' && c <= '9' { (c - '0').to_f64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_f64() + 10.0 } else { 99.0 }
+                if d >= base { return std.f64.NAN }
+                v = v * base + d
+            }
+            return v
+        }
+    }
+    let at: u64 = if s.byte(0) == '-' || s.byte(0) == '+' { 1 } else { 0 }
+    let sign: f64 = if s.byte(0) == '-' { -1.0 } else { 1.0 }
+    if s[at..s.len()] == "Infinity" { return sign * std.f64.INFINITY }
+    // Grammatik selbst pruefen; das Ergebnis rundet die Standardbibliothek.
+    let from = at
+    let digits: u64 = 0
+    while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' { at += 1; digits += 1 }
+    let whole = s[from..at].clone()
+    let part: str = ""
+    if at < s.len() && s.byte(at) == '.' {
+        at += 1
+        let p = at
+        while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' { at += 1; digits += 1 }
+        part = s[p..at].clone()
+    }
+    if digits == 0 { return std.f64.NAN }
+    let clean = "${if whole.is_empty() { "0" } else { whole }}.${if part.is_empty() { "0" } else { part }}"
+    if at < s.len() && std.text.ascii_lower(s.byte(at)) == 'e' {
+        let p = at + 1
+        let minus = p < s.len() && s.byte(p) == '-'
+        if p < s.len() && (minus || s.byte(p) == '+') { p += 1 }
+        let e: u64 = 0
+        let q = p
+        while q < s.len() && s.byte(q) >= '0' && s.byte(q) <= '9' { e = std.num.min<u64>(e * 10 + (s.byte(q) - '0').to_u64(), 100000); q += 1 }
+        if q == p { return std.f64.NAN }
+        clean.push(if minus { "e-" } else { "e" })
+        clean.push_u64(e)
+        at = q
+    }
+    if at != s.len() { return std.f64.NAN }
+    sign * (std.num.parse_f64(clean) catch { _ => return std.f64.NAN })
+}
+
+test "Number und Elemente" {
+    assert number(" 1.5e2 ") == 150.0 && number("") == 0.0 && number("0x1F") == 31.0 && number("-.5") == -0.5 && number("5.") == 5.0
+    for bad in ["1 2", "e5", ".", "1e", "0x", "1_0"] { assert number(bad) != number(bad) }
+    let s = "<w:tab/><w:t a=\"1\">x</w:t><w:t>y"
+    let at: u64 = 0
+    assert element(s, "<w:t", "</w:t>", mut at, s.len()) is .Some(r) && s[r.0..r.1] == "x"
+    assert element(s, "<w:t", "</w:t>", mut at, s.len()) is .None
+}

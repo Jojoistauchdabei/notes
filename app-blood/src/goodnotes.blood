@@ -1,0 +1,598 @@
+/// GoodNotes-Seiten lesen: Striche, Formen, Texte, Bilder, Titel. Wie `js/goodnotes.js`.
+namespace federapp.goodnotes
+
+// ---------- Text ----------
+
+pub struct Run {
+    pub text: str, pub bold: bool, pub italic: bool, pub underline: bool, pub strike: bool,
+    /// "bullet", "numbered" oder nichts.
+    pub list: Option<str>, pub align: str, pub font: str, pub size: f64, pub color: str,
+}
+pub struct Box { pub uuid: str, pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub runs: Vec<Run>, pub bg: Option<federapp.shapes.Rgb>, pub sticky: bool }
+
+priv struct Style { font: str, size: f64 }
+priv fn style_of(d: [u8], m: Vec<federapp.gnwire.Field>, base: Style) -> Style {
+    let font = match federapp.gnwire.bytes_of(m, 30.0) { .Some(r) => federapp.pack.decode(d[r.0..r.1]), .None => "" }
+    let size = federapp.gnwire.float_of(m, 40.0) ?? 0.0
+    Style { font: if font.is_empty() { base.font.clone() } else { font }, size: if size > 0.0 { size } else { base.size } }
+}
+
+priv fn flag(m: Vec<federapp.gnwire.Field>, n: f64) -> bool { (federapp.gnwire.int_of(m, n) ?? 0.0) == 1.0 }
+
+/// `d` ist der entpackte Block.
+priv fn runs_in(d: [u8], base: Style) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for f in federapp.gnwire.try_decode(d, 0, d.len()) {
+        if f.wt != 2 { continue }
+        let it = federapp.gnwire.try_decode(d, f.a, f.b)
+        let .Some(raw) = federapp.gnwire.bytes_of(it, 1.0) else { continue }
+        let text = federapp.pack.decode(d[raw.0..raw.1])
+        if text.is_empty() { continue }
+        let style = federapp.gnwire.sub(d, it, 2.0)
+        let para = federapp.gnwire.sub(d, it, 3.0)
+        let paint = federapp.gnwire.sub(d, style, 3.0)
+        let st = style_of(d, style, base)
+        let list: Option<str> = match federapp.gnwire.bytes_of(para, 3.0) {
+            .None => .None,
+            .Some(r) => if r.0 == r.1 { .Some("bullet") } else if (federapp.gnwire.int_of(federapp.gnwire.try_decode(d, r.0, r.1), 1.0) ?? 0.0) == 1.0 { .Some("numbered") } else { .None },
+        }
+        let align = federapp.gnwire.int_of(para, 4.0) ?? 0.0
+        out.push(Run {
+            text,
+            bold: (federapp.gnwire.int_of(style, 60.0) ?? 0.0) >= 18446744073709551000.0 || !style.is_empty() && std.text.ascii_lower_str(st.font).contains("bold"),
+            italic: flag(style, 50.0),
+            underline: flag(style, 2.0),
+            strike: flag(style, 1.0),
+            list,
+            align: if align == 2.0 { "center" } else if align == 3.0 { "right" } else { "left" },
+            font: st.font.clone(),
+            size: st.size,
+            color: if paint.is_empty() { "#000000" } else { federapp.shapes.rgb(paint).color },
+        })
+    }
+    out
+}
+
+/// Textstuecke aus einem Feld mit LZ4-Block; leer, wenn keiner lesbar ist.
+priv fn packed_runs(d: [u8], r: Option<(u64, u64)>, base: Style) -> Vec<Run> {
+    let .Some(range) = r else { return [] }
+    let at = federapp.gnwire.find_lz4(d, range.0, range.1)
+    if at >= range.1 { return [] }
+    let un = federapp.gnwire.lz4(d, at, range.1) catch { _ => return [] }
+    runs_in(un.bytes, base)
+}
+
+priv fn place(d: [u8], m: Vec<federapp.gnwire.Field>) -> (f64, f64) {
+    federapp.gnwire.pair_of(federapp.gnwire.sub2(d, m, 20.0, 1.0)) ?? (0.0, 0.0)
+}
+priv fn text_box(d: [u8], rec: Vec<federapp.gnwire.Field>) -> Option<Box> {
+    let m = federapp.gnwire.sub(d, rec, 21.0)
+    let t = federapp.gnwire.sub(d, m, 32.0)
+    if t.is_empty() { return .None }
+    let at = place(d, m)
+    let dims = federapp.gnwire.sub(d, t, 2.0)
+    let inset = federapp.gnwire.pair_of(federapp.gnwire.sub(d, t, 10.0)) ?? (0.0, 0.0)
+    let base = style_of(d, federapp.gnwire.sub2(d, t, 5.0, 1.0), Style { font: "Helvetica Neue", size: 24.0 })
+    let runs = packed_runs(d, federapp.gnwire.bytes_of(federapp.gnwire.sub(d, t, 1.0), 2.0), base)
+    if runs.is_empty() { return .None }
+    let back = federapp.gnwire.sub3(d, m, 30.0, 1.0, 1.0)
+    let bg: Option<federapp.shapes.Rgb> = .None
+    if !back.is_empty() {
+        let c = federapp.shapes.rgb(back)
+        if c.alpha > 0.0 { bg = .Some(c) }
+    }
+    .Some(Box {
+        uuid: federapp.gnwire.uuid_of(d, rec, 1.0) ?? "",
+        x: at.0,
+        y: at.1,
+        w: federapp.gnwire.float_or(dims, 1.0, 0.0) + 2.0 * inset.0,
+        h: federapp.gnwire.float_or(dims, 2.0, 0.0) + 2.0 * inset.1,
+        runs,
+        bg,
+        sticky: false,
+    })
+}
+
+pub struct Texts { pub boxes: Vec<Box>, pub records: Set<u64> }
+
+/// Haftnotizen: Typ 35 in Feld 20 eines Datensatzes.
+priv fn sticky_notes(d: [u8], rec: Vec<federapp.gnwire.Field>, at: u64, mut out: Texts) {
+    for f in rec {
+        if f.n != 20.0 || f.wt != 2 { continue }
+        let m = federapp.gnwire.try_decode(d, f.a, f.b)
+        if !m.any({ x => x.n == 2.0 && x.wt != 2 && x.num == 35.0 }) { continue }
+        let uuid = match federapp.gnwire.bytes_of(m, 1.0) { .Some(r) => federapp.pack.decode(d[r.0..r.1]), .None => "" }
+        let p = place(d, m)
+        for outer in m {
+            if outer.n != 31.0 || outer.wt != 2 { continue }
+            for a in federapp.gnwire.try_decode(d, outer.a, outer.b) {
+                if a.n != 1.0 || a.wt != 2 { continue }
+                for b in federapp.gnwire.try_decode(d, a.a, a.b) {
+                    if b.n != 2.0 || b.wt != 2 { continue }
+                    let runs = packed_runs(d, .Some((b.a, b.b)), Style { font: "Helvetica Neue", size: 14.0 })
+                    if runs.is_empty() { continue }
+                    out.boxes.push(Box { uuid: uuid.clone(), x: p.0, y: p.1, w: 256.0, h: 256.0, runs, bg: .Some(federapp.shapes.Rgb { color: "#FAE778", alpha: 1.0 }), sticky: true })
+                    let _ = out.records.insert(at)
+                }
+            }
+        }
+    }
+}
+
+pub fn texts(d: [u8], recs: Vec<Vec<federapp.gnwire.Field>>) -> Texts {
+    let out = Texts { boxes: [], records: Set.new() }
+    for i in 0..recs.len() {
+        if text_box(d, recs[i]) is .Some(b) {
+            out.boxes.push(b.clone())
+            let _ = out.records.insert(i)
+        }
+    }
+    for i in 0..recs.len() { sticky_notes(d, recs[i], i, mut out) }
+    out
+}
+
+// ---------- Bilder ----------
+
+pub struct Image { pub uuid: str, pub attachment: str, pub x: f64, pub y: f64, pub w: f64, pub h: f64, pub rot: f64 }
+
+pub fn image(d: [u8], recs: Vec<Vec<federapp.gnwire.Field>>, i: u64) -> Option<Image> {
+    let rec = recs[i]
+    let att = federapp.gnwire.uuid_of(d, rec, 7.0) ?? (federapp.gnwire.uuid_of(d, rec, 4.0) ?? return .None)
+    // Grabstein: geloeschtes Bild
+    if (federapp.gnwire.int_of(rec, 3.0) ?? 0.0) == 1.0 { return .None }
+    let full: (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+    let center: (f64, f64) = (0.0, 0.0)
+    let crop: (f64, f64) = (0.0, 0.0)
+    let rot: f64 = 0.0
+    let found = false
+    for k in i..std.num.min<u64>(i + 2, recs.len()) {
+        for f in recs[k] {
+            if f.wt != 2 { continue }
+            let m = federapp.gnwire.try_decode(d, f.a, f.b)
+            let frame = federapp.gnwire.sub(d, m, 2.0)
+            if federapp.gnwire.pair_of(federapp.gnwire.sub(d, frame, 1.0)) is .Some(p) { full = (p.0, p.1, full.2, full.3) }
+            if federapp.gnwire.pair_of(federapp.gnwire.sub(d, frame, 2.0)) is .Some(p) { full = (full.0, full.1, p.0, p.1); found = true }
+            let cut = federapp.gnwire.sub(d, m, 3.0)
+            if federapp.gnwire.pair_of(federapp.gnwire.sub(d, cut, 1.0)) is .Some(p) { center = p }
+            if federapp.gnwire.pair_of(federapp.gnwire.sub(d, cut, 2.0)) is .Some(p) { crop = p }
+            if federapp.gnwire.float_of(cut, 3.0) is .Some(r) { rot = r }
+            if found { break }
+        }
+        if found { break }
+    }
+    let (x, y, w, h) = if crop.0 > 0.0 && crop.1 > 0.0 {
+        (if center.0 > 0.0 { center.0 - crop.0 / 2.0 } else { full.0 }, if center.1 > 0.0 { center.1 - crop.1 / 2.0 } else { full.1 }, crop.0, crop.1)
+    } else { full }
+    if !(w > 0.0 && h > 0.0) { return .None }
+    .Some(Image { uuid: federapp.gnwire.uuid_of(d, rec, 1.0) ?? att.clone(), attachment: att.clone(), x, y, w, h, rot })
+}
+
+// ---------- Striche ----------
+
+pub struct Stroke { pub uuid: str, pub points: Vec<federapp.gnink.Pt>, pub color: str, pub alpha: f64, pub width: f64 }
+
+pub fn strokes_in(uuid: str, d: [u8], a: u64, b: u64, mut out: Vec<Stroke>) {
+    let at = federapp.gnwire.find_lz4(d, a, b)
+    if at >= b { return }
+    let un = federapp.gnwire.lz4(d, at, b) catch { _ => return }
+    let tpl = federapp.gnwire.tpl(un.bytes) catch { _ => return }
+    let pts = federapp.gnink.extract(tpl.format, tpl.values)
+    if pts.groups.is_empty() { return }
+    let trailer = federapp.gnwire.try_decode(d, at + un.consumed, b)
+    let paint = federapp.gnwire.sub(d, trailer, 4.0)
+    let c = if paint.is_empty() { federapp.shapes.Rgb { color: "#000000", alpha: 1.0 } } else { federapp.shapes.rgb(paint) }
+    let by = federapp.gnwire.sub(d, trailer, 6.0)
+    let dx = federapp.gnwire.float_or(by, 1.0, 0.0)
+    let dy = federapp.gnwire.float_or(by, 2.0, 0.0)
+    for g in mut pts.groups {
+        if dx != 0.0 || dy != 0.0 { for p in mut g { p = federapp.gnink.Pt { x: p.x + dx, y: p.y + dy, p: p.p } } }
+        for chain in move federapp.gnink.split_chains(g, 300.0) {
+            out.push(Stroke { uuid: uuid.clone(), points: chain, color: c.color.clone(), alpha: c.alpha, width: pts.width })
+        }
+    }
+}
+
+// ---------- Seite ----------
+
+pub struct Page { pub strokes: Vec<Stroke>, pub shapes: Vec<federapp.shapes.Shape>, pub boxes: Vec<Box>, pub images: Vec<Image> }
+
+priv fn round3(v: f64) -> f64 { federapp.pack.round(v * 1000.0) / 1000.0 }
+@derive(Copy)
+priv struct Rect { x: f64, y: f64, w: f64, h: f64 }
+priv fn alike(a: f64, b: f64) -> bool { a == b || (a != a && b != b) }
+
+priv struct Marks { erased: Map<str, bool>, known: Set<str> }
+
+/// Welche Datensaetze ausradiert sind. Nur solche mit Feld 3 aendern den Zustand.
+priv fn marks(d: [u8], recs: Vec<Vec<federapp.gnwire.Field>>) -> Marks {
+    let m = Marks { erased: Map.new(), known: Set.new() }
+    for rec in recs {
+        let .Some(id) = federapp.gnwire.uuid_of(d, rec, 1.0) else { continue }
+        let _ = m.known.insert(id.clone())
+        if federapp.gnwire.int_of(rec, 3.0) is .Some(v) { m.erased.insert(id, v == 1.0) }
+    }
+    m
+}
+priv fn gone(m: Marks, id: str) -> bool { m.erased.lookup(id) ?? false }
+
+priv fn hex_uuid(d: [u8], at: u64) -> bool {
+    for i in 0..36 {
+        let c = std.text.ascii_lower(d[at + i])
+        let ok = if i == 8 || i == 13 || i == 18 || i == 23 { c == '-' } else { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') }
+        if !ok { return false }
+    }
+    true
+}
+
+/// Formen, auf die ein Textfeld verweist: ihr Rahmen ist nur Hintergrund.
+priv fn text_shapes(d: [u8], recs: Vec<Vec<federapp.gnwire.Field>>, known: Set<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for rec in recs {
+        for f in rec {
+            if f.n != 21.0 || f.wt != 2 { continue }
+            let own = federapp.gnwire.uuid_of(d, rec, 1.0) ?? ""
+            let inner = federapp.gnwire.uuid_of(d, federapp.gnwire.try_decode(d, f.a, f.b), 1.0) ?? ""
+            let at = f.a
+            while at + 36 <= f.b {
+                if d[at + 8] != '-' || !hex_uuid(d, at) { at += 1; continue }
+                let id = federapp.pack.decode(d[at..at + 36])
+                if known.contains(id) && id != own && id != inner { let _ = out.insert(id) }
+                at += 36
+            }
+        }
+    }
+    out
+}
+
+/// Strich in `a..b` unter seiner eigenen UUID, sonst unter `fallback`; jede ID zaehlt einmal.
+priv fn add_stroke(d: [u8], a: u64, b: u64, fallback: str, m: Marks, mut seen: Set<str>, mut out: Vec<Stroke>) {
+    let id = fallback.clone()
+    if b - a >= 38 && d[a] == 10 && d[a + 1] == 36 && federapp.gnwire.uuid_at(d, a + 2, a + 38) is .Some(u) { id = u.clone() }
+    if !seen.insert(id.clone()) || gone(m, id) { return }
+    strokes_in(id, d, a, b, mut out)
+}
+
+priv fn record_strokes(d: [u8], rec: Vec<federapp.gnwire.Field>, at: u64, m: Marks, mut seen: Set<str>, mut out: Vec<Stroke>) {
+    let id = federapp.gnwire.uuid_of(d, rec, 1.0) ?? "r$at"
+    for i in 0..rec.len() {
+        let f = rec[i]
+        if f.wt == 2 && federapp.gnwire.find_lz4(d, f.a, f.b) < f.b { add_stroke(d, f.a, f.b, "${id}_$i", m, mut seen, mut out) }
+    }
+    let .Some(r) = federapp.gnwire.bytes_of(rec, 7.0) else { return }
+    if federapp.gnwire.find_lz4(d, r.0, r.1) < r.1 { return }
+    let inner = federapp.gnwire.try_decode(d, r.0, r.1)
+    for i in 0..inner.len() {
+        let f = inner[i]
+        if f.wt == 2 && federapp.gnwire.find_lz4(d, f.a, f.b) < f.b { add_stroke(d, f.a, f.b, "${id}_7_$i", m, mut seen, mut out) }
+    }
+}
+
+priv fn bounds(pts: Vec<federapp.shapes.P>) -> Rect {
+    let x0 = pts[0].x
+    let y0 = pts[0].y
+    let x1 = x0
+    let y1 = y0
+    for p in pts {
+        x0 = federapp.pack.min(x0, p.x)
+        y0 = federapp.pack.min(y0, p.y)
+        x1 = federapp.pack.max(x1, p.x)
+        y1 = federapp.pack.max(y1, p.y)
+    }
+    Rect { x: round3(x0), y: round3(y0), w: round3(x1 - x0), h: round3(y1 - y0) }
+}
+
+pub fn page(d: [u8]) -> Page fails { federapp.gnwire.Bad } {
+    let recs = federapp.gnwire.decode_delimited(d)?
+    let m = marks(d, recs)
+    let text = texts(d, recs)
+    let rects: Vec<Rect> = []
+    for t in text.boxes { if t.w > 0.0 && t.h > 0.0 { rects.push(Rect { x: round3(t.x), y: round3(t.y), w: round3(t.w), h: round3(t.h) }) } }
+    let behind = text_shapes(d, recs, m.known)
+
+    let strokes: Vec<Stroke> = []
+    let seen: Set<str> = Set.new()
+    for i in 0..recs.len() { record_strokes(d, recs[i], i, m, mut seen, mut strokes) }
+
+    let shapes: Vec<federapp.shapes.Shape> = []
+    for i in 0..recs.len() {
+        let .Some(s) = federapp.shapes.of_record(d, recs[i], text.records.contains(i)) else { continue }
+        if s.points.is_empty() { continue }
+        let id = s.uuid ?? ""
+        if gone(m, id) { continue }
+        if s.kind == "rectangle" && s.fill is .None {
+            let r = bounds(s.points)
+            if behind.contains(id) || rects.any({ q => alike(q.x, r.x) && alike(q.y, r.y) && alike(q.w, r.w) && alike(q.h, r.h) }) { continue }
+        }
+        shapes.push(s)
+    }
+    let images: Vec<Image> = []
+    for i in 0..recs.len() { if image(d, recs, i) is .Some(im) { images.push(im.clone()) } }
+    Page { strokes, shapes, boxes: text.boxes.clone(), images }
+}
+
+// ---------- Antworten fuer die Huelle ----------
+
+@derive(std.Json)
+pub struct StrokeOut { pub uuid: str, pub color: str, pub n: u64 }
+@derive(std.Json)
+pub struct ShapeOut { pub uuid: Option<str>, pub n: u64, pub color: str, pub fill: Option<str>, pub kind: str, pub dash: u64, pub closed: bool, pub field9: bool, pub round: bool }
+@derive(std.Json)
+pub struct RunOut { pub text: str, pub bold: bool, pub italic: bool, pub underline: bool, pub strike: bool, pub list: Option<str>, pub align: str, pub font: str, pub color: str }
+@derive(std.Json)
+pub struct BoxOut { pub uuid: str, pub runs: Vec<RunOut>, pub bg: Option<str>, pub sticky: bool }
+@derive(std.Json)
+pub struct ImageOut { pub uuid: str, pub attachment: str }
+@derive(std.Json)
+pub struct PageOut { pub strokes: Vec<StrokeOut> = [], pub shapes: Vec<ShapeOut> = [], pub boxes: Vec<BoxOut> = [], pub images: Vec<ImageOut> = [], pub records: Vec<u64> = [] }
+
+/// Zahlen in fester Reihenfolge; `host/goodnotes.js` liest sie genauso.
+pub fn write_strokes(list: Vec<Stroke>, mut page: PageOut, mut o: federapp.pack.Out) {
+    for s in list {
+        page.strokes.push(StrokeOut { uuid: s.uuid.clone(), color: s.color.clone(), n: s.points.len() })
+        o.num(s.alpha)
+        o.num(s.width)
+        for p in s.points { o.num(p.x); o.num(p.y); o.num(p.p) }
+    }
+}
+pub fn write_shape(s: federapp.shapes.Shape, mut page: PageOut, mut o: federapp.pack.Out) {
+    page.shapes.push(ShapeOut { uuid: s.uuid.clone(), n: s.points.len(), color: s.color.clone(), fill: s.fill.clone(), kind: s.kind.clone(), dash: s.dash.len(), closed: s.closed, field9: s.field9, round: s.round.known })
+    for v in [s.width, s.alpha, s.fill_alpha, s.round.cx, s.round.cy, s.round.rx, s.round.ry, s.round.rot] { o.num(v) }
+    for v in s.dash { o.num(v) }
+    for p in s.points { o.num(p.x); o.num(p.y) }
+}
+pub fn write_boxes(list: Vec<Box>, mut page: PageOut, mut o: federapp.pack.Out) {
+    for b in list {
+        for v in [b.x, b.y, b.w, b.h] { o.num(v) }
+        let bg: Option<str> = .None
+        if b.bg is .Some(c) { bg = .Some(c.color.clone()); o.num(c.alpha) }
+        let runs: Vec<RunOut> = []
+        for r in b.runs {
+            o.num(r.size)
+            runs.push(RunOut { text: r.text.clone(), bold: r.bold, italic: r.italic, underline: r.underline, strike: r.strike, list: r.list.clone(), align: r.align.clone(), font: r.font.clone(), color: r.color.clone() })
+        }
+        page.boxes.push(BoxOut { uuid: b.uuid.clone(), runs, bg, sticky: b.sticky })
+    }
+}
+pub fn write_images(list: Vec<Image>, mut page: PageOut, mut o: federapp.pack.Out) {
+    for i in list {
+        page.images.push(ImageOut { uuid: i.uuid.clone(), attachment: i.attachment.clone() })
+        for v in [i.x, i.y, i.w, i.h, i.rot] { o.num(v) }
+    }
+}
+
+/// `{err}` bei unlesbarer Seite; die Vorlage laesst sie dann aus.
+pub fn page_op(d: [u8], mut out: std.bytes.Bytes) {
+    let p = page(d) catch { e => { federapp.pack.Out.new().finish(federapp.pack.fail_json(e.msg), mut out); return } }
+    let page = PageOut {}
+    let o = federapp.pack.Out.new()
+    write_strokes(p.strokes, mut page, mut o)
+    for s in p.shapes { write_shape(s, mut page, mut o) }
+    write_boxes(p.boxes, mut page, mut o)
+    write_images(p.images, mut page, mut o)
+    o.finish(std.json.encode(page), mut out)
+}
+
+/// Einzelne Leser fuer `_internals`; `what` waehlt, `d` sind Datensaetze bzw. eine Nachricht.
+pub fn part_op(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    if input.len() < 1 { return false }
+    let what = input[0]
+    let d = input[1..]
+    let page = PageOut {}
+    let o = federapp.pack.Out.new()
+    let one = federapp.gnwire.try_decode(d, 0, d.len())
+    if what == 0 {
+        let list: Vec<Stroke> = []
+        strokes_in("", d, 0, d.len(), mut list)
+        write_strokes(list, mut page, mut o)
+    } else if what == 1 || what == 2 {
+        let recs = federapp.gnwire.decode_delimited(d) catch { _ => return false }
+        if what == 1 {
+            let t = texts(d, recs)
+            write_boxes(t.boxes, mut page, mut o)
+            for r in t.records.items_view() { page.records.push(r) }
+        } else {
+            let list: Vec<Image> = []
+            for i in 0..recs.len() { if image(d, recs, i) is .Some(im) { list.push(im.clone()) } }
+            write_images(list, mut page, mut o)
+        }
+    } else if what == 3 || what == 4 {
+        if federapp.shapes.of_record(d, one, what == 4) is .Some(s) { write_shape(s, mut page, mut o) }
+    } else {
+        let g = if what == 5 { federapp.shapes.Geometry { points: federapp.shapes.curves(d, one), kind: "" } } else { federapp.shapes.geometry9(d, one) }
+        write_shape(federapp.shapes.Shape { uuid: .None, points: g.points.clone(), width: 0.0, color: "", alpha: 1.0, kind: g.kind.clone(), dash: [], closed: false, round: g.round }, mut page, mut o)
+    }
+    o.finish(std.json.encode(page), mut out)
+    true
+}
+
+// ---------- Rohdaten fuer `_internals` ----------
+
+priv fn put_fields(fs: Vec<federapp.gnwire.Field>, base: u64, mut o: federapp.pack.Out) {
+    o.num(fs.len().to_f64())
+    for f in fs {
+        o.num(f.n)
+        o.num(f.wt.to_f64())
+        o.num(if f.wt == 2 { (f.a - base).to_f64() } else { f.num })
+        o.num(if f.wt == 2 { (f.b - base).to_f64() } else { 0.0 })
+        o.num(f.start.to_f64())
+    }
+}
+/// Erstes Byte: 0 = eine Nachricht, 1 = Folge mit Laengenpraefix.
+pub fn message_op(input: [u8], mut out: std.bytes.Bytes) {
+    let o = federapp.pack.Out.new()
+    let d = input[1..]
+    let many = input[0] != 0
+    let r: Result<Vec<Vec<federapp.gnwire.Field>>, federapp.gnwire.Bad> = try { .Ok(if many { federapp.gnwire.decode_delimited(d)? } else { [federapp.gnwire.decode(d, 0, d.len())?] }) } catch { e => .Err(e) }
+    match r {
+        .Ok(list) => {
+            for fs in list { put_fields(fs, 0, mut o) }
+            o.finish("${list.len()}", mut out)
+        },
+        .Err(e) => o.finish(federapp.pack.fail_json(e.msg), mut out),
+    }
+}
+/// Antwort: verbrauchte Bytes (f64) und Inhalt.
+pub fn lz4_op(d: [u8], mut out: std.bytes.Bytes) {
+    let u = federapp.gnwire.lz4(d, 0, d.len()) catch { e => { federapp.pack.Out.new().finish(federapp.pack.fail_json(e.msg), mut out); return } }
+    federapp.pack.Out.new().finish("${u.consumed}", mut out)
+    out.push_bytes(u.bytes)
+}
+priv fn put_value(v: federapp.gnwire.Val, mut o: federapp.pack.Out) {
+    match v {
+        .Num(x) => { o.num(0.0); o.num(x) },
+        .Nums(xs) => { o.num(1.0); o.num(xs.len().to_f64()); for x in xs { o.num(x) } },
+        .Rows { w, data } => { o.num(2.0); o.num(w.to_f64()); o.num(data.len().to_f64()); for x in data { o.num(x) } },
+        .List(xs) => { o.num(3.0); o.num(xs.len().to_f64()); for x in xs { put_value(x, mut o) } },
+        .Text { a, b } => { o.num(4.0); o.num(a.to_f64()); o.num(b.to_f64()) },
+        .Raw { a, b } => { o.num(5.0); o.num(a.to_f64()); o.num(b.to_f64()) },
+    }
+}
+pub fn tpl_op(d: [u8], mut out: std.bytes.Bytes) {
+    let o = federapp.pack.Out.new()
+    let t = federapp.gnwire.tpl(d) catch { e => { o.finish(federapp.pack.fail_json(e.msg), mut out); return } }
+    o.num(t.values.len().to_f64())
+    for v in t.values { put_value(v, mut o) }
+    o.finish(std.json.encode(t.format), mut out)
+}
+priv fn get_value(d: [u8], mut i: federapp.pack.In, depth: u64) -> federapp.gnwire.Val {
+    let tag = i.num(d)
+    if tag == 0.0 { return federapp.gnwire.Val.Num(i.num(d)) }
+    if tag != 3.0 || depth > 200 { return federapp.gnwire.Val.Text { a: 0, b: 0 } }
+    let n = std.num.min<u64>(i.num(d).to_u64(), i.left(d))
+    let list: Vec<federapp.gnwire.Val> = []
+    let nums: Vec<f64> = []
+    for _ in 0..n {
+        let v = get_value(d, mut i, depth + 1)
+        if v is .Num(x) { nums.push(x) }
+        list.push(v)
+    }
+    if nums.len() == list.len() { federapp.gnwire.Val.Nums(nums) } else { federapp.gnwire.Val.List(list) }
+}
+/// Eingabe: Format als JSON-Text, Werte als Baum.
+pub fn points_op(d: [u8], mut out: std.bytes.Bytes) -> bool {
+    let .Some(i) = federapp.pack.In.open(d) else { return false }
+    let fmt = std.json.decode<str>(i.json) catch { _ => return false }
+    let vs: Vec<federapp.gnwire.Val> = []
+    for _ in 0..std.num.min<u64>(i.num(d).to_u64(), i.left(d)) { vs.push(get_value(d, mut i, 0)) }
+    let p = federapp.gnink.extract(fmt, vs)
+    let o = federapp.pack.Out.new()
+    let sizes: Vec<u64> = []
+    o.num(p.width)
+    for g in p.groups { sizes.push(g.len()); for q in g { o.num(q.x); o.num(q.y); o.num(q.p) } }
+    o.finish(std.json.encode(sizes), mut out)
+    true
+}
+
+// ---------- Dokument ----------
+
+@derive(std.Json)
+pub struct PageRef { pub uuid: str, pub path: str }
+
+/// Seitenliste aus `index.notes.pb`; leer, wenn sie nicht lesbar ist.
+pub fn page_list(d: [u8]) -> Vec<PageRef> {
+    let out: Vec<PageRef> = []
+    let recs = federapp.gnwire.decode_delimited(d) catch { _ => return [] }
+    for rec in recs {
+        let r = PageRef { uuid: "", path: "" }
+        for f in rec {
+            if f.wt != 2 { continue }
+            let s = federapp.pack.decode(d[f.a..f.b])
+            if s.starts_with("notes/") { r.path = s } else if federapp.gnwire.uuid_like(s) { r.uuid = s }
+        }
+        if !r.path.is_empty() { out.push(r) }
+    }
+    out
+}
+
+priv fn title_in(d: [u8], m: Vec<federapp.gnwire.Field>, depth: u64, mut single: Vec<str>) -> Option<str> {
+    let ones: Vec<str> = []
+    for f in m { if f.n == 1.0 && f.wt == 2 { ones.push(federapp.pack.decode(d[f.a..f.b])) } }
+    if ones.len() >= 2 && ones.any({ s => federapp.gnwire.uuid_like(s) }) {
+        for s in ones { if !federapp.gnwire.uuid_like(s) && !s.is_empty() && federapp.pack.len16(s) <= 120 { return .Some(s.clone()) } }
+    }
+    if ones.len() == 1 && !federapp.gnwire.uuid_like(ones[0]) && ones[0].len() >= 2 && ones[0].len() <= 120 {
+        let b: [u8] = ones[0]
+        let plain = true
+        let word = false
+        for c in b {
+            plain = plain && c >= 0x20 && c <= 0x7e
+            let l = std.text.ascii_lower(c)
+            word = word || (l >= 'a' && l <= 'z') || (c >= '0' && c <= '9')
+        }
+        if plain && word { single.push(ones[0].clone()) }
+    }
+    if depth >= 3 { return .None }
+    for f in m {
+        if f.wt != 2 { continue }
+        let inner = federapp.gnwire.try_decode(d, f.a, f.b)
+        if inner.is_empty() { continue }
+        if title_in(d, inner, depth + 1, mut single) is .Some(t) { return .Some(t.clone()) }
+    }
+    .None
+}
+/// Titel aus `index.events.pb`: neben einer UUID, sonst der erste einzelne lesbare Text.
+pub fn title(d: [u8]) -> Option<str> {
+    let recs = federapp.gnwire.decode_delimited(d) catch { _ => return .None }
+    let single: Vec<str> = []
+    for i in 0..std.num.min<u64>(recs.len(), 3) {
+        if title_in(d, recs[i], 0, mut single) is .Some(t) { return .Some(t.clone()) }
+    }
+    for s in single { if s.len() >= 4 { return .Some(s.clone()) } }
+    if single.is_empty() { .None } else { .Some(single[0].clone()) }
+}
+
+priv fn gap(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && (d[i] == ' ' || (d[i] >= 9 && d[i] <= 13) || d[i] == 0xa0) { i += 1 }
+    i
+}
+priv fn digits(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && d[i] >= '0' && d[i] <= '9' { i += 1 }
+    i
+}
+/// `[+-]?\d+(\.\d+)?` ab `at`; rueckt `at` dahinter.
+priv fn decimal(d: [u8], mut at: u64) -> Option<f64> {
+    let from = at
+    let neg = from < d.len() && d[from] == '-'
+    if from < d.len() && (d[from] == '-' || d[from] == '+') { from += 1 }
+    let end = digits(d, from)
+    if end == from { return .None }
+    if end < d.len() && d[end] == '.' {
+        let more = digits(d, end + 1)
+        if more > end + 1 { end = more }
+    }
+    at = end
+    let v = std.num.parse_f64(federapp.pack.decode(d[from..end])) catch { _ => return .None }
+    .Some(if neg { -v } else { v })
+}
+priv fn media_box_at(d: [u8], from: u64) -> Option<(f64, f64)> {
+    let at = gap(d, from)
+    if at >= d.len() || d[at] != '[' { return .None }
+    at = gap(d, at + 1)
+    let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0u64..4 {
+        v[i] = decimal(d, mut at) ?? return .None
+        let next = gap(d, at)
+        if i < 3 && next == at { return .None }
+        at = next
+    }
+    if at >= d.len() || d[at] != ']' { return .None }
+    .Some((federapp.pack.abs(v[2] - v[0]), federapp.pack.abs(v[3] - v[1])))
+}
+/// Erste vollstaendige `/MediaBox [a b c d]` im PDF-Anfang.
+pub fn media_box(d: [u8]) -> Option<(f64, f64)> {
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find(d, at, d.len(), b"/MediaBox")
+        if at >= d.len() { return .None }
+        at += 9
+        if media_box_at(d, at) is .Some(r) { return if r.0 > 0.0 && r.1 > 0.0 { .Some(r) } else { .None } }
+    }
+}
+
+test "Titel und MediaBox" {
+    assert media_box(b"x /MediaBox [ 0 0 a] /MediaBox[0 -1.5 +612 792 ]") is .Some(r) && r.0 == 612.0 && r.1 == 793.5
+    assert media_box(b"/MediaBox [0 0 612]") is .None
+    assert title(b"\x06\x0a\x04Mein") is .Some(t) && t == "Mein"
+}

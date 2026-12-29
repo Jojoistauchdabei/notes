@@ -1,0 +1,158 @@
+/// Operationen 300-399: Import, Export und Office. Steht in `src/app.blood` als eine Zeile.
+namespace federapp.importer
+
+pub fn dispatch(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
+    match op {
+        300 => { federapp.hashes.sha_once(input, mut out); true },
+        301 => federapp.hashes.sha_begin(mut out),
+        302 => federapp.hashes.sha_update(input),
+        303 => federapp.hashes.sha_finish(input, mut out),
+        304 => federapp.hashes.crc(input, mut out),
+        310 => { out.push_str(federapp.gnzip.end_record(input)); true },
+        311 => { out.push_str(federapp.gnzip.end64(input)); true },
+        312 => { out.push_str(federapp.gnzip.directory(input)); true },
+        313 => { out.push_str(federapp.gnzip.files_only(input)); true },
+        314 => { out.push_str(federapp.gnzip.plan(input)); true },
+        315 => { out.push_str(federapp.gnzip.locate(input)); true },
+        316 => federapp.gnzip.inflate_begin(mut out),
+        317 => federapp.gnzip.inflate_push(input, mut out),
+        318 => federapp.gnzip.inflate_finish(input),
+        330 => { federapp.goodnotes.page_op(input, mut out); true },
+        331 => federapp.goodnotes.part_op(input, mut out),
+        332 => { out.push_str(std.json.encode(federapp.goodnotes.page_list(input))); true },
+        333 => { out.push_str(std.json.encode(federapp.goodnotes.title(input))); true },
+        334 => {
+            let o = federapp.pack.Out.new()
+            if federapp.goodnotes.media_box(input) is .Some(r) { o.num(r.0); o.num(r.1) }
+            out.push_bytes(o.nums)
+            true
+        },
+        335 => { if input.is_empty() { return false }; federapp.goodnotes.message_op(input, mut out); true },
+        336 => { federapp.goodnotes.tpl_op(input, mut out); true },
+        337 => { federapp.goodnotes.lz4_op(input, mut out); true },
+        338 => federapp.goodnotes.points_op(input, mut out),
+        340 => federapp.gnexport.page(input, mut out),
+        341 => federapp.gnexport.piece(input, mut out),
+        342 => federapp.gnexport.zip_heads(input, mut out),
+        343 => { let r = federapp.gnexport.image_dims(input); out.push_u64_le(r.0.to_bits()); out.push_u64_le(r.1.to_bits()); true },
+        344 => { federapp.gnexport.literals(input, mut out); true },
+        345 => { federapp.gnexport.bv41(input, mut out); true },
+        346 => { out.push_str(std.json.encode(federapp.richtext.parse(std.text.from_utf8_lossy(input)))); true },
+        347 => {
+            let b = std.json.decode<federapp.richtext.Block>(std.text.from_utf8_lossy(input)) catch { _ => return false }
+            out.push_str(federapp.richtext.html(b))
+            true
+        },
+        349 => text(input, mut out, { t => federapp.folder.normalize(t) }),
+        350 => json<Vec<str>, federapp.folder.Plan>(input, mut out, { q => federapp.folder.plan(q) }),
+        351 => { out.push_byte(if federapp.folder.ignored(std.text.from_utf8_lossy(input)) { 1 } else { 0 }); true },
+        352 => { federapp.optimize.simplify(input, mut out); true },
+        353 => nums(input, 6, mut out, { v => [federapp.optimize.distance(v[0], v[1], v[2], v[3], v[4], v[5])] }),
+        354 => nums(input, 3, mut out, { v => let r = federapp.optimize.scaled(v[0], v[1], v[2]); [r.0, r.1, r.2] }),
+        355 => { if input.len() < 8 { return false }; out.push_str(federapp.optimize.bytes_text(std.f64.from_bits(std.bytes.load_u64_le(input, 0)))); true },
+        356 => text(input, mut out, { t => federapp.optimize.mime(t) }),
+        357 => text(input, mut out, { t => federapp.folder.kind_of(t) ?? "" }),
+        360 => nums(input, 2, mut out, { v => pair(federapp.document.page_size(v[0], v[1])) }),
+        361 => nums(input, 2, mut out, { v => pair(federapp.document.image_size(v[0], v[1])) }),
+        362 => nums(input, 3, mut out, { v => let r = federapp.document.backing(v[0], v[1], v[2]); [r.0, r.1, r.2] }),
+        363 => {
+            if input.len() < 8 { return false }
+            let total = std.f64.from_bits(std.bytes.load_u64_le(input, 0)).to_u64()
+            out.push_str(std.json.encode(federapp.document.page_range(std.text.from_utf8_lossy(input[8..]), total)))
+            true
+        },
+        364 => json<Vec<str>, str>(input, mut out, { q => if q.len() == 2 { federapp.document.kind(q[0], q[1]) } else { "" } }),
+        365 => json<Vec<Vec<str>>, str>(input, mut out, { q => if q.len() == 2 { federapp.document.archive(q[0], q[1]) } else { "zip" } }),
+        366 => paragraphs(input, mut out),
+        367 => shared(input, mut out),
+        368 => sheet(input, mut out),
+        369 => input.len() >= 8 && std.hot.try_box_drop<Shared>(std.bytes.load_u64_le(input, 0)),
+        370 => text(input, mut out, { t => federapp.document.html_text(t) }),
+        371 => {
+            let q = std.json.decode<federapp.document.Sections>(std.text.from_utf8_lossy(input)) catch { _ => return false }
+            out.push_str(match try { Result<Vec<str>, federapp.document.Refused>.Ok(federapp.document.text_pages(q)?) } catch { e => .Err(e) } { .Ok(v) => std.json.encode(v), .Err(e) => federapp.pack.fail_json(e.msg) })
+            true
+        },
+        372 => text(input, mut out, { t => federapp.richtext.escape(t) }),
+        380 => text(input, mut out, { t => federapp.office.strip(t) }),
+        381 => said<federapp.office.Plain>(input, mut out, { q => federapp.office.plain(q) }),
+        382 => { out.push_u64(federapp.office.words(std.text.from_utf8_lossy(input))); true },
+        383 => said<federapp.office.Book>(input, mut out, { q => federapp.office.doc_json(q) }),
+        385 => text(input, mut out, { t => federapp.office.file_name(t) }),
+        386 => { if input.len() < 8 { return false }; out.push_str(federapp.office.letters(std.f64.from_bits(std.bytes.load_u64_le(input, 0)))); true },
+        387 => text(input, mut out, { t => federapp.pack.text_of(federapp.office.column(t)) }),
+        388 => { out.push_str(match federapp.office.cell_ref(std.text.from_utf8_lossy(input)) { .Some(r) => "[${federapp.pack.text_of(r.0)},${federapp.pack.text_of(r.1)}]", .None => "null" }); true },
+        389 => said<Vec<federapp.office.Cell>>(input, mut out, { q => federapp.office.cell_store(q) }),
+        390 => said<federapp.office.Grid>(input, mut out, { q => federapp.office.grid_json(q) }),
+        391 => {
+            let i = federapp.pack.In.open(input) ?? return false
+            let d = std.json.decode<federapp.office.Deck>(i.json) catch { _ => return false }
+            out.push_str(federapp.office.deck_json(d, mut i, input))
+            true
+        },
+        395 => said<federapp.legacy.Claim>(input, mut out, { q => federapp.legacy.refusal(q) }),
+        396 => said<federapp.legacy.Target>(input, mut out, { q => federapp.legacy.target(q) }),
+        _ => false,
+    }
+}
+
+priv fn text(input: [u8], mut out: std.bytes.Bytes, f: str -> str) -> bool {
+    out.push_str(f(std.text.from_utf8_lossy(input)))
+    true
+}
+priv fn json<A: std.Json, B: std.Json>(input: [u8], mut out: std.bytes.Bytes, f: A -> B) -> bool {
+    let q = std.json.decode<A>(std.text.from_utf8_lossy(input)) catch { _ => return false }
+    out.push_str(std.json.encode(f(q)))
+    true
+}
+/// JSON hinein, Text heraus.
+priv fn said<A: std.Json>(input: [u8], mut out: std.bytes.Bytes, f: A -> str) -> bool {
+    let q = std.json.decode<A>(std.text.from_utf8_lossy(input)) catch { _ => return false }
+    out.push_str(f(q))
+    true
+}
+priv fn nums(input: [u8], n: u64, mut out: std.bytes.Bytes, f: Vec<f64> -> Vec<f64>) -> bool {
+    if input.len() < 8 * n { return false }
+    let v: Vec<f64> = []
+    for i in 0..n { v.push(std.f64.from_bits(std.bytes.load_u64_le(input, 8 * i))) }
+    for x in f(v) { out.push_u64_le(x.to_bits()) }
+    true
+}
+priv fn pair(r: Option<(f64, f64)>) -> Vec<f64> { match r { .Some(p) => [p.0, p.1], .None => [] } }
+
+/// Erstes Byte der Antwort: 0 = Text folgt, 1 = Fehlermeldung.
+priv fn answer(mut out: std.bytes.Bytes, r: Result<str, federapp.document.Refused>) -> bool {
+    match r {
+        .Ok(s) => { out.push_byte(0); out.push_str(s) },
+        .Err(e) => { out.push_byte(1); out.push_str(e.msg) },
+    }
+    true
+}
+/// Erstes Byte der Eingabe: Namensraum (`w` oder `a`).
+priv fn paragraphs(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    if input.is_empty() { return false }
+    let prefix = std.text.from_scalar(input[0].to_u32())
+    answer(mut out, try { .Ok(federapp.document.paragraphs(federapp.document.xml(input[1..])?, prefix)) } catch { e => .Err(e) })
+}
+/// Gemeinsame Texte einer Tabelle bleiben liegen, bis alle Blaetter gelesen sind.
+priv struct Shared { texts: Vec<str>, chars: u64 }
+priv fn shared(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    let texts: Vec<str> = []
+    if !input.is_empty() {
+        let s = federapp.document.xml(input[1..]) catch { e => return answer(mut out, .Err(e)) }
+        texts = federapp.document.shared_strings(s)
+    }
+    match std.hot.try_box_new(Shared { texts, chars: 0 }) {
+        .Ok(h) => { out.push_byte(0); out.push_u64_le(h); true },
+        .Err(_) => false,
+    }
+}
+/// Handle und Blatt; die Textmenge zaehlt ueber alle Blaetter.
+priv fn sheet(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    if input.len() < 8 { return false }
+    let r: Option<Result<str, federapp.document.Refused>> = std.hot.try_with_box_mut<Shared, Result<str, federapp.document.Refused>>(std.bytes.load_u64_le(input, 0), { mut st =>
+        try { .Ok(federapp.document.sheet(federapp.document.xml(input[8..])?, st.texts, mut st.chars)?) } catch { e => .Err(e) }
+    })
+    let .Some(got) = r else { return false }
+    answer(mut out, got)
+}

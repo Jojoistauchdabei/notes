@@ -1,0 +1,164 @@
+/// Bedienleiste fuer Chat-Anhaenge, Verhalten wie `mount` in `js/chat-attachments.js`.
+/// Dateien lesen und Sammelbilder zeichnen bleibt in der Huelle; `key` benennt dort die Quelle.
+namespace federapp.chat_attachments
+
+const PER_SHEET: u64 = 40
+/// Obergrenze je Bild bei voller Kachelzahl.
+const SHEET_TOKENS: u64 = 3000
+
+struct Item {
+    key: str,
+    name: str,
+    total: u64,
+    from: u64,
+    to: u64,
+    /// Zaehlt Aenderungen: das Feld wird neu gebaut und zeigt den begrenzten Wert.
+    rev: u64 = 0,
+}
+struct Book { id: str, label: str }
+
+pub struct State {
+    items: Vec<Item> = [],
+    books: Vec<Book> = [],
+    working: bool = false,
+    /// Verdraengt die Kostenanzeige, solange gelesen wird.
+    progress: str = "",
+}
+
+/// `Math.round(Number(v))` fuer Werte groesser 0, sonst die Vorgabe.
+priv fn page_no(v: Option<f64>, fallback: u64) -> u64 {
+    let n = v ?? 0.0
+    if !(n > 0.0) { return fallback }
+    if n >= 9000000000.0 { return 9000000000 }
+    (n + 0.5).floor().to_u64()
+}
+pub fn clamp_range(from: Option<f64>, to: Option<f64>, total: u64) -> (u64, u64) {
+    let a = std.num.min(total, page_no(from, 1))
+    (a, std.num.max(a, std.num.min(total, page_no(to, total))))
+}
+/// OpenAI, Detail "high": 32-px-Kacheln, hoechstens 2500, Faktor 1,2.
+pub fn image_tokens(w: f64, h: f64) -> f64 {
+    (std.num.min(2500.0, (w / 32.0).ceil() * (h / 32.0).ceil()) * 1.2).ceil()
+}
+/// `toLocaleString('de-DE')` fuer ganze Zahlen.
+priv fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out: str = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(".") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+priv fn cost(items: Vec<Item>) -> str {
+    let count: u64 = 0
+    for i in items { count += i.to - i.from + 1 }
+    if count == 0 { return "" }
+    let sheets = (count + PER_SHEET - 1) / PER_SHEET
+    let pages = if count == 1 { "Seite" } else { "Seiten" }
+    let images = if sheets == 1 { "Bild" } else { "Bilder" }
+    let small = if count > 12 { " · für Kleingedrucktes max. 12 Seiten wählen" } else { "" }
+    "$count $pages → $sheets $images · max. ca. ${grouped(sheets * SHEET_TOKENS)} Tokens$small"
+}
+priv fn parse_field(s: str) -> Option<f64> { (try std.num.parse_f64(federapp.text.trim(s))).ok() }
+
+/// Was die Huelle zum Zeichnen braucht: Quelle, Bereich und Beschriftung im Verlauf.
+priv fn listed(items: Vec<Item>) -> std.json.Value {
+    let out: str = "["
+    for k in 0..items.len() {
+        let i = items[k]
+        let label = if i.total > 1 { "${i.name} (S. ${i.from}–${i.to})" } else { i.name.clone() }
+        if k > 0 { out.push(",") }
+        out.push("{\"key\":${std.json.encode(i.key)},\"from\":${i.from},\"to\":${i.to},\"label\":${std.json.encode(label)}}")
+    }
+    out.push("]")
+    std.json.Value.parse(out) ?? std.json.Value.Null
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "books" => {
+                s.books = []
+                if e.data.get_view("list") is .Some(list) {
+                    for i in 0..list.len() {
+                        let b = federapp.ui.Event { msg: "", data: list.at(i) ?? continue }
+                        let title = if b.text("title").is_empty() { "Ohne Titel" } else { b.text("title") }
+                        let lead = if b.flag("open") { "Geöffnet: " } else { "" }
+                        s.books.push(Book { id: b.text("id"), label: "$lead$title (${(b.num("pages") ?? 0.0).to_u64()} S.)" })
+                    }
+                }
+                return
+            },
+            "add" => {
+                let total = std.num.max(1, page_no(e.num("total"), 1))
+                s.items.push(Item { key: e.text("key"), name: e.text("name"), total, from: 1, to: std.num.min(PER_SHEET, total) })
+            },
+            "working" => { s.working = e.flag("on"); s.progress = e.text("text") },
+            "clear" => if !s.working { s.items = [] },
+            "taken" => { s.items = []; s.working = false; s.progress = "" },
+            "choose" => { fx.push(federapp.ui.fx("attach-choose", .Null, "")); return },
+            "files" => { fx.push(federapp.ui.fx("attach-files", .Null, "")); return },
+            "refresh" => { fx.push(federapp.ui.fx("attach-books", .Null, "books")); return },
+            "pick" => { fx.push(federapp.ui.fx("attach-book", federapp.ui.str_of(e.text("value")), "")); return },
+            other => {
+                let parts = other.split(":")
+                let what = parts.get(0) ?? ""
+                let key = parts.get(1) ?? ""
+                let found: Option<u64> = .None
+                for i in 0..s.items.len() { if s.items[i].key == key { found = .Some(i) } }
+                let .Some(at) = found else { return }
+                if what == "remove" { let _ = s.items.remove(at) ?? return }
+                else {
+                    let i = s.items[at].clone()
+                    let typed = parse_field(e.text("value"))
+                    let r = clamp_range(if what == "from" { typed } else { .Some(i.from.to_f64()) }, if what == "to" { typed } else { .Some(i.to.to_f64()) }, i.total)
+                    s.items[at] = Item { from: r.0, to: r.1, rev: i.rev + 1, ..i }
+                }
+            },
+        }
+        fx.push(federapp.ui.fx("attach-items", listed(s.items), ""))
+    }
+
+    fn view(s: State) -> federapp.dom.Elem {
+        let chips: Vec<federapp.dom.Node> = []
+        for i in s.items { chips.push(chip(i, s.working)) }
+        let options: Vec<federapp.dom.Node> = [federapp.dom.say("option", "", "+ Notizbuch").attr("value", "").key("")]
+        for b in s.books { options.push(federapp.dom.say("option", "", b.label).attr("value", b.id).key("b${b.id}")) }
+        federapp.dom.Elem { tag: "div", attrs: [("class", "fw-attach")], kids: [
+            federapp.dom.el("div", [("class", "fw-attach__list")], chips),
+            federapp.dom.el("div", [("class", "fw-attach__row")], [
+                federapp.dom.el("input", [("type", "file"), ("multiple", ""), ("accept", ".pdf,.docx,.xlsx,.pptx,.html,.htm,.txt,.csv,.md,image/*,application/pdf"), ("hidden", "")], []).on("change", "files"),
+                federapp.dom.button("fw-attach__btn", "+ Datei", "choose").attr("title", "PDF, Bilder oder Dokumente anhängen – je 40 Seiten werden ein Bild").flag("disabled", s.working),
+                federapp.dom.el("select", [("class", "fw-attach__btn"), ("aria-label", "Notizbuch anhängen")], options).flag("disabled", s.working)
+                    .on("pointerdown", "refresh").on("focus", "refresh").on("change", "pick"),
+                federapp.dom.say("span", "fw-attach__cost", if s.progress.is_empty() { cost(s.items) } else { s.progress }).attr("aria-live", "polite"),
+            ]),
+        ] }
+    }
+}
+priv fn chip(i: Item, off: bool) -> federapp.dom.Node {
+    let kids: Vec<federapp.dom.Node> = [federapp.dom.say("span", "fw-attach__name", i.name).attr("title", i.name)]
+    if i.total > 1 {
+        kids.push(federapp.dom.text("S. "))
+        kids.push(field(i, "from", i.from, "Von Seite", off))
+        kids.push(federapp.dom.text("–"))
+        kids.push(field(i, "to", i.to, "Bis Seite", off))
+        kids.push(federapp.dom.text(" / ${i.total}"))
+    }
+    kids.push(federapp.dom.button("", "×", "remove:${i.key}").attr("aria-label", "${i.name} entfernen").flag("disabled", off))
+    federapp.dom.el("div", [("class", "fw-attach__chip")], kids).key(i.key)
+}
+priv fn field(i: Item, what: str, value: u64, label: str, off: bool) -> federapp.dom.Node {
+    federapp.dom.el("input", [
+        ("type", "number"), ("min", "1"), ("max", "${i.total}"), ("value", "$value"), ("aria-label", "$label – ${i.name}"),
+    ], []).flag("disabled", off).on("change", "$what:${i.key}").key("$what${i.rev}")
+}
+
+test "Bereich und Kosten" {
+    assert clamp_range(.Some(5.0), .Some(3.0), 10) == (5, 5)
+    assert clamp_range(.None, .Some(99.0), 10) == (1, 10)
+    assert clamp_range(.Some(50.0), .Some(60.0), 10) == (10, 10)
+    assert grouped(24000) == "24.000" && grouped(3000) == "3.000" && grouped(120) == "120"
+    assert cost([Item { key: "a", name: "x", total: 90, from: 1, to: 41 }]) == "41 Seiten → 2 Bilder · max. ca. 6.000 Tokens · für Kleingedrucktes max. 12 Seiten wählen"
+}

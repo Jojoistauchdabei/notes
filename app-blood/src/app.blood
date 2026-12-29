@@ -2,8 +2,9 @@ namespace federapp
 
 /// Operationsnummern; `host/bridge.js` benutzt dieselben.
 pub fn dispatch(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
-    // Vor der Textwandlung: Tinte kommt als gepackte Fliesskommapuffer.
+    // Vor der Textwandlung: Tinte und Dateien kommen als gepackte Rohdaten.
     if op >= 200 && op < 300 { return federapp.inkops.run(op, input, mut out) }
+    if op >= 300 && op < 400 { return federapp.importer.dispatch(op, input, mut out) }
     let text = std.text.from_utf8_lossy(input)
     match op {
         1 => { out.push_str(federapp.html.strip(text)); true },
@@ -117,6 +118,18 @@ pub fn dispatch(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
         500 => federapp.ui.open(text, mut out),
         501 => federapp.ui.step(text, mut out),
         502 => federapp.ui.close(text),
+        510 => match federapp.focus_timer.step(text) { .Some(s) => { out.push_str(s); true }, .None => false },
+        511 => { out.push_str(federapp.focus_timer.format(std.num.parse_f64(text) ?? 0.0)); true },
+        512 | 513 => {
+            let v = try { std.json.Value.parse(text)? } catch { _ => return false }
+            let e = federapp.ui.Event { msg: "", data: v }
+            if op == 513 { out.push_str(std.text.show(federapp.chat_attachments.image_tokens(e.num("w") ?? 0.0, e.num("h") ?? 0.0))); return true }
+            let r = federapp.chat_attachments.clamp_range(e.num("from"), e.num("to"), (e.num("total") ?? 1.0).to_u64())
+            out.push_str("{\"from\":${r.0},\"to\":${r.1}}")
+            true
+        },
+        514 | 515 => match federapp.ux.call(op, text) { .Some(s) => { out.push_str(s); true }, .None => false },
+        516 => { out.push_str(federapp.ux.greeting(std.num.parse_u64(text) ?? 0)); true },
         570 => federapp.liveshare.call(text, mut out),
         571 => federapp.liveshare.merge(input, mut out),
         572 => federapp.p2p.call(text, mut out),

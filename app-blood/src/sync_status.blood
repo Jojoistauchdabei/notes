@@ -1,4 +1,7 @@
 /// Statusanzeige der Synchronisierung auf der Startseite, Entscheidungen wie `js/sync-status.js`.
+///
+/// Die Seite zeigt den Status mehrfach. Ein Bauteil ohne Ansicht (`relay`) kennt den Zustand
+/// und meldet jede Aenderung als Auftrag `sync-show`; die sichtbaren bekommen sie als `show`.
 namespace federapp.sync_status
 
 pub struct State {
@@ -14,11 +17,16 @@ pub struct State {
     last: str = "",
     last_error: str = "",
     last_time: str = "",
+    relay: bool = false,
+    /// Kopfzeile: kurzer Text neben dem Punkt statt drei Zeilen.
+    top: bool = false,
+    given: Option<Shown> = .None,
 }
 
 struct Shown { text: str, detail: str, mode: str }
 
 priv fn shown(s: State) -> Shown {
+    if s.given is .Some(v) { return v.clone() }
     if !s.online { return say("Offline", "Keine Verbindung zum Server", "offline") }
     if s.pending { return say("Synchronisierung läuft", "Änderungen werden übertragen", "pending") }
     if s.last == "error" { return say("Sync fehlgeschlagen", if s.last_error.is_empty() { "Server-Sync mit Fehlern" } else { s.last_error.clone() }, "error") }
@@ -41,28 +49,40 @@ impl federapp.ui.Component for State {
     fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
         match e.msg {
             "net" => s.online = e.flag("online"),
+            "" => { s.relay = e.flag("relay"); s.top = e.flag("top") },
+            "show" => { s.given = .Some(say(e.text("text"), e.text("detail"), e.text("mode"))); return },
+            "check" => fx.push(federapp.ui.fx("session", .Null, "session")),
             "local-change" => s.dirty = true,
-            "session" => {
+            // Ueberholte Antwort oder offline: nichts Neues bekannt.
+            "session" => if !e.flag("skip") {
+                if e.flag("unavailable") { s.authed = .Some(false); if s.relay { relay(s, mut fx) }; return }
                 s.server_error = e.text("error")
                 s.authed = if s.server_error.is_empty() { .Some(e.flag("authed")) } else { .None }
                 if s.authed != .Some(true) || e.flag("switched") { s.last = "" }
             },
             "account" => {
                 let online = s.online
-                s = State { online }
+                s = State { online, relay: s.relay, top: s.top }
                 fx.push(federapp.ui.Fx { run: "session", args: .Null, reply: "session" })
             },
             "sync" => sync_event(mut s, e),
             _ => {},
         }
+        if s.relay { relay(s, mut fx) }
     }
 
     fn view(s: State) -> federapp.dom.Elem {
+        if s.relay { return federapp.dom.Elem { tag: "div" } }
         let v = shown(s)
         let dot = match v.mode { "success" | "live" => "●", "error" => "!", _ => "○" }
+        let attrs: Vec<(str, str)> = [("data-sync-state", v.mode.clone()), ("aria-label", "${v.text}. ${v.detail}")]
+        if s.top {
+            attrs.push(("title", v.detail.clone()))
+            return federapp.dom.Elem { tag: "div", attrs, kids: [federapp.dom.el("span", [], [federapp.dom.text(dot)]), federapp.dom.text(" ${v.text}")] }
+        }
         federapp.dom.Elem {
-            tag: "div",
-            attrs: [("data-sync-state", v.mode), ("aria-label", "${v.text}. ${v.detail}"), ("title", v.detail.clone())],
+            tag: "button",
+            attrs,
             kids: [
                 federapp.dom.el("span", [], [federapp.dom.text(dot)]),
                 federapp.dom.el("b", [], [federapp.dom.text(v.text)]),
@@ -70,6 +90,11 @@ impl federapp.ui.Component for State {
             ],
         }
     }
+}
+
+priv fn relay(s: State, mut fx: Vec<federapp.ui.Fx>) {
+    let v = shown(s)
+    fx.push(federapp.ui.fx("sync-show", federapp.ui.obj([("text", federapp.ui.str_of(v.text)), ("detail", federapp.ui.str_of(v.detail)), ("mode", federapp.ui.str_of(v.mode))]), ""))
 }
 
 priv fn sync_event(mut s: State, e: federapp.ui.Event) {

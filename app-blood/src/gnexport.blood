@@ -1,0 +1,441 @@
+/// GoodNotes-Dateien schreiben: Protobuf, LZ4 (nur Literale), TPL, ZIP-Koepfe.
+/// Byte fuer Byte wie `js/goodnotes.js`.
+namespace federapp.gnexport
+
+priv const DPI: f64 = 132.0 / 72.0
+priv const PAGE_W: f64 = 612.0
+priv const PAGE_H: f64 = 792.0
+priv const CW: f64 = 1000.0
+priv const CH: f64 = 1414.0
+
+@derive(Copy)
+priv struct Geo { sc: f64, off: f64, wide: f64, iw: f64 }
+/// Umkehrung von `mapPage`: Leinwand 1000x1414 -> GoodNotes-Punkte.
+priv fn geo() -> Geo {
+    let iw = PAGE_W * DPI
+    let sc = CW / iw
+    Geo { sc, off: (CH - PAGE_H * DPI * sc) / 2.0, wide: CW / PAGE_W, iw }
+}
+priv fn to_pt(g: Geo, x: f64, y: f64) -> federapp.shapes.P { federapp.shapes.P { x: x / g.sc, y: (y - g.off) / g.sc } }
+
+// ---------- Protobuf ----------
+
+priv fn varint(mut o: std.bytes.Bytes, n: u64) {
+    let v = n
+    while v >= 128 { o.push_byte((v % 128 + 128).to_u8()); v /= 128 }
+    o.push_byte(v.to_u8())
+}
+priv fn put(mut o: std.bytes.Bytes, n: u64, b: [u8]) {
+    varint(mut o, n * 8 + 2)
+    varint(mut o, b.len())
+    o.push_bytes(b)
+}
+priv fn put_int(mut o: std.bytes.Bytes, n: u64, v: u64) { varint(mut o, n * 8); varint(mut o, v) }
+/// `setFloat32`; JavaScript schreibt jedes NaN gleich.
+priv fn f32_le(mut o: std.bytes.Bytes, v: f64) { o.push_u32_le(if v != v { 0x7fc00000 } else { v.to_f32().to_bits() }) }
+priv fn put_f32(mut o: std.bytes.Bytes, n: u64, v: f64) { varint(mut o, n * 8 + 5); f32_le(mut o, v) }
+priv fn pair(a: f64, b: f64) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    put_f32(mut o, 1, a)
+    put_f32(mut o, 2, b)
+    o
+}
+/// Eine Nachricht, die nur Feld `n` traegt.
+priv fn only(n: u64, b: [u8]) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    put(mut o, n, b)
+    o
+}
+priv fn color_msg(c: [f64; 4]) -> std.bytes.Bytes {
+    let o = std.bytes.Bytes.new()
+    for i in 0u64..4 { put_f32(mut o, i + 1, c[i]) }
+    o
+}
+
+/// `parseInt(zwei Zeichen, 16)`.
+priv fn hex_pair(s: str) -> f64 {
+    let at: u64 = 0
+    while at < s.len() {
+        let w = federapp.text.space(s, at)
+        if w == 0 { break }
+        at += w
+    }
+    let neg = at < s.len() && s.byte(at) == '-'
+    if at < s.len() && (neg || s.byte(at) == '+') { at += 1 }
+    if at + 1 < s.len() && s.byte(at) == '0' && std.text.ascii_lower(s.byte(at + 1)) == 'x' { return std.f64.NAN }
+    let v: f64 = std.f64.NAN
+    while at < s.len() {
+        let c = std.text.ascii_lower(s.byte(at))
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { break }
+        v = (if v != v { 0.0 } else { v * 16.0 }) + d.to_f64()
+        at += 1
+    }
+    if neg { -v } else { v }
+}
+/// `#rrggbb[aa]` als 0..1; alles andere ist Schwarz.
+pub fn color(c: str) -> [f64; 4] {
+    let out: [f64; 4] = [0.0, 0.0, 0.0, 1.0]
+    if c.is_empty() || c.byte(0) != '#' || federapp.pack.len16(c) < 7 { return out }
+    let at: u64 = 1
+    for i in 0u64..4 {
+        if at >= c.len() { break }
+        let end = federapp.text.forward16(c, at, 2)
+        out[i] = hex_pair(c[at..end].clone()) / 255.0
+        at = std.num.max<u64>(end, at + 1)
+    }
+    out
+}
+
+/// Apple-LZ4 ohne Kompression: ein Block nur aus Literalen.
+pub fn bv41(raw: [u8], mut o: std.bytes.Bytes) {
+    let n = raw.len()
+    let extra: u64 = if n < 15 { 0 } else { (n - 15) / 255 + 1 }
+    o.push_bytes(b"bv41")
+    o.push_u32_le(n.to_u32())
+    o.push_u32_le((1 + extra + n).to_u32())
+    literals(raw, mut o)
+    o.push_bytes(b"bv4$")
+}
+pub fn literals(raw: [u8], mut o: std.bytes.Bytes) {
+    let n = raw.len()
+    if n < 15 { o.push_byte((n * 16).to_u8()) } else {
+        o.push_byte(0xf0)
+        let rest = n - 15
+        while rest >= 255 { o.push_byte(255); rest -= 255 }
+        o.push_byte(rest.to_u8())
+    }
+    o.push_bytes(raw)
+}
+
+/// Startpunkt plus ein Segment je Folgepunkt, eine Breite pro Strich.
+priv fn tpl(pts: Vec<federapp.shapes.P>, width: f64) -> std.bytes.Bytes {
+    let format = b"vuA(v)A(S(uu))A(S(uuuu))vA(f)"
+    let segments = pts.len() - 1
+    let o = std.bytes.Bytes.with_capacity(80 + 16 * segments)
+    o.push_bytes(b"tpl\x00")
+    o.push_u32_le(0)
+    o.push_bytes(format)
+    o.push_byte(0)
+    o.push_u16_le(0)
+    f32_le(mut o, federapp.pack.or(width, 2.5))
+    o.push_u32_le(1)
+    o.push_u16_le(1)
+    o.push_u32_le(1)
+    f32_le(mut o, pts[0].x)
+    f32_le(mut o, pts[0].y)
+    o.push_u32_le(segments.to_u32())
+    for i in 1..pts.len() {
+        f32_le(mut o, pts[i - 1].x)
+        f32_le(mut o, pts[i - 1].y)
+        f32_le(mut o, pts[i].x)
+        f32_le(mut o, pts[i].y)
+    }
+    o.push_u16_le(0)
+    o.push_u32_le(1)
+    o.push_u64_le((1.0f64).to_bits())
+    o.put_u32_le(4, o.len().to_u32())
+    o
+}
+
+// ---------- Datensaetze ----------
+
+/// Deckkraft unter 1 (Marker: 0,35) macht den Strich beim Import zum Marker.
+pub fn stroke(uuid: str, pts: Vec<federapp.shapes.P>, paint: str, width: f64, alpha: f64) -> std.bytes.Bytes {
+    let c = color(if paint.is_empty() { "#000000" } else { paint })
+    if alpha < 1.0 { c[3] = federapp.shapes.unit(alpha) }
+    let body = std.bytes.Bytes.new()
+    put(mut body, 1, uuid)
+    let packed = std.bytes.Bytes.new()
+    bv41(tpl(pts, federapp.pack.or(width, 2.5)), mut packed)
+    put(mut body, 2, packed)
+    put(mut body, 4, color_msg(c))
+    let o = std.bytes.Bytes.new()
+    put(mut o, 1, uuid)
+    put(mut o, 7, body)
+    o
+}
+
+priv fn text_item(r: federapp.richtext.Run) -> std.bytes.Bytes {
+    let font = r.font.clone()
+    if r.bold && !std.text.ascii_lower_str(font).contains("bold") { font.push(" Bold") }
+    let style = std.bytes.Bytes.new()
+    put(mut style, 30, font)
+    put_f32(mut style, 40, r.size)
+    put(mut style, 3, color_msg(color(r.color)))
+    if r.strike { put_int(mut style, 1, 1) }
+    if r.underline { put_int(mut style, 2, 1) }
+    if r.italic { put_int(mut style, 50, 1) }
+    let para = std.bytes.Bytes.new()
+    put_int(mut para, 4, if r.align == "center" { 2 } else if r.align == "right" { 3 } else { 1 })
+    let o = std.bytes.Bytes.new()
+    put(mut o, 1, r.text)
+    put(mut o, 2, style)
+    put(mut o, 3, para)
+    o
+}
+pub fn text(uuid: str, x: f64, y: f64, w: f64, h: f64, runs: Vec<federapp.richtext.Run>) -> std.bytes.Bytes {
+    let items = std.bytes.Bytes.new()
+    for r in runs { put(mut items, 1, text_item(r)) }
+    let packed = std.bytes.Bytes.new()
+    bv41(items, mut packed)
+    let f32_body = std.bytes.Bytes.new()
+    put(mut f32_body, 1, only(2, packed))
+    put(mut f32_body, 2, pair(w, h))
+    let f21 = std.bytes.Bytes.new()
+    put(mut f21, 20, only(1, pair(x, y)))
+    put(mut f21, 32, f32_body)
+    let o = std.bytes.Bytes.new()
+    put(mut o, 1, uuid)
+    put(mut o, 21, f21)
+    o
+}
+
+pub struct Look { pub dash: Vec<f64>, pub fill: str, pub fill_alpha: f64, pub alpha: f64 }
+
+/// Typ-35-Vieleck: Lage, Groesse, normierte Punkte, Fuellung, Linie. Ohne Fuellung ist
+/// deren Alpha 0, damit die Strichfarbe erhalten bleibt.
+pub fn shape(uuid: str, pts: Vec<federapp.shapes.P>, paint: str, width: f64, look: Look) -> std.bytes.Bytes {
+    let x0 = pts[0].x
+    let y0 = pts[0].y
+    let x1 = x0
+    let y1 = y0
+    for p in pts {
+        x0 = federapp.pack.min(x0, p.x)
+        y0 = federapp.pack.min(y0, p.y)
+        x1 = federapp.pack.max(x1, p.x)
+        y1 = federapp.pack.max(y1, p.y)
+    }
+    let w = if x1 - x0 > 0.0 { x1 - x0 } else { 1.0 }
+    let h = if y1 - y0 > 0.0 { y1 - y0 } else { 1.0 }
+    let items = std.bytes.Bytes.new()
+    for p in pts { put(mut items, 1, only(1, pair((p.x - x0) / w, (p.y - y0) / h))) }
+    let c = color(if !look.fill.is_empty() { look.fill } else if !paint.is_empty() { paint } else { "#1e1b1b" })
+    c[3] = if look.fill.is_empty() { 0.0 } else { federapp.shapes.unit(look.fill_alpha) }
+    let line = std.bytes.Bytes.new()
+    put_f32(mut line, 1, federapp.pack.or(width, 1.0))
+    if !look.dash.is_empty() {
+        let gaps = std.bytes.Bytes.new()
+        for i in 0..look.dash.len() { put_f32(mut gaps, i + 1, look.dash[i]) }
+        put(mut line, 2, only(2, gaps))
+    }
+    let opacity = std.bytes.Bytes.new()
+    put_f32(mut opacity, 4, federapp.shapes.unit(look.alpha))
+    put(mut line, 3, only(1, opacity))
+    let m = std.bytes.Bytes.new()
+    put(mut m, 20, only(1, pair(x0, y0)))
+    put(mut m, 21, only(2, pair(w, h)))
+    put(mut m, 22, only(3, only(1, items)))
+    put(mut m, 30, only(1, only(1, color_msg(c))))
+    put(mut m, 31, line)
+    let o = std.bytes.Bytes.new()
+    put(mut o, 1, uuid)
+    put(mut o, 21, m)
+    o
+}
+
+pub fn image(uuid: str, att: str, x: f64, y: f64, w: f64, h: f64) -> std.bytes.Bytes {
+    let frame = std.bytes.Bytes.new()
+    put(mut frame, 1, pair(x, y))
+    put(mut frame, 2, pair(w, h))
+    let o = std.bytes.Bytes.new()
+    put(mut o, 1, uuid)
+    put(mut o, 7, att)
+    put(mut o, 8, only(2, frame))
+    o
+}
+
+// ---------- Seite ----------
+
+@derive(std.Json)
+pub struct StrokeIn { pub uuid: str, pub color: str, pub fill: str, pub shape: bool, pub n: u64, pub dash: u64 }
+@derive(std.Json)
+pub struct TextIn { pub uuid: str, pub html: str }
+@derive(std.Json)
+pub struct ImageIn { pub uuid: str, pub att: str }
+@derive(std.Json)
+pub struct PageIn { pub uuid: str, pub strokes: Vec<StrokeIn>, pub texts: Vec<TextIn>, pub images: Vec<ImageIn>, pub bg: Option<ImageIn> }
+
+priv fn frame(mut o: std.bytes.Bytes, rec: std.bytes.Bytes) { varint(mut o, rec.len()); o.push_bytes(rec) }
+
+/// Baut `notes/<uuid>`. Zahlen: `sx sy`; je Strich `size alpha fillAlpha`, Strichmuster, Punkte;
+/// je Text `x y`; je Bild `x y w` und Pixelmasse (0 = unbekannt).
+pub fn page(d: [u8], mut out: std.bytes.Bytes) -> bool {
+    let .Some(i) = federapp.pack.In.open(d) else { return false }
+    let p = std.json.decode<PageIn>(i.json) catch { _ => return false }
+    let g = geo()
+    let sx = i.num(d)
+    let sy = i.num(d)
+    frame(mut out, only(1, p.uuid))
+    for s in p.strokes {
+        let size = i.num(d)
+        let alpha = i.num(d)
+        let fill_alpha = i.num(d)
+        if s.n == 0 || s.dash > i.left(d) || s.n > i.left(d) { return false }
+        let dash: Vec<f64> = []
+        for _ in 0..s.dash {
+            let v = federapp.pack.max(0.0, federapp.pack.or(i.num(d) * (sx + sy) / 2.0, 0.0) / g.wide)
+            if v > 0.0 { dash.push(v) }
+        }
+        let pts = Vec.with_capacity<federapp.shapes.P>(s.n)
+        for _ in 0..s.n {
+            let x = i.num(d)
+            pts.push(to_pt(g, x * sx, i.num(d) * sy))
+        }
+        let width = federapp.pack.max(0.1, federapp.pack.or(federapp.pack.or(size, 2.5) * (sx + sy) / 2.0, 0.0) / g.wide)
+        frame(mut out, if s.shape && s.n >= 2 { shape(s.uuid, pts, s.color, width, Look { dash, fill: s.fill.clone(), fill_alpha, alpha }) } else { stroke(s.uuid, pts, s.color, width, alpha) })
+    }
+    for t in p.texts {
+        let x = i.num(d)
+        let at = to_pt(g, x * CW, i.num(d) * CH)
+        let runs = federapp.richtext.parse(t.html)
+        if runs.is_empty() { continue }
+        frame(mut out, text(t.uuid, federapp.pack.round(at.x * 1000.0) / 1000.0, federapp.pack.round(at.y * 1000.0) / 1000.0, 200.0, 100.0, runs))
+    }
+    for im in p.images {
+        let x = i.num(d)
+        let at = to_pt(g, x * CW, i.num(d) * CH)
+        let w = federapp.pack.or(i.num(d), 0.5) * g.iw
+        let pw = i.num(d)
+        let ph = i.num(d)
+        frame(mut out, image(im.uuid, im.att, at.x, at.y, w, if pw > 0.0 { w * ph / pw } else { w * 0.75 }))
+    }
+    // Hintergrund ueber die ganze Leinwand, damit die Handschrift deckungsgleich bleibt.
+    if p.bg is .Some(b) {
+        let at = to_pt(g, 0.0, 0.0)
+        frame(mut out, image(b.uuid, b.att, at.x, at.y, g.iw, CH / g.sc))
+    }
+    true
+}
+
+// ---------- Einzelteile ----------
+
+@derive(std.Json)
+pub struct One { pub kind: str, pub uuid: str = "", pub text: str = "", pub ids: Vec<str> = [], pub runs: Vec<federapp.richtext.Run> = [] }
+
+priv fn index(ids: Vec<str>, dir: str, flags: bool, mut out: std.bytes.Bytes) {
+    for i in 0..ids.len() {
+        let m = std.bytes.Bytes.new()
+        put(mut m, 1, ids[i])
+        put(mut m, 2, "$dir${ids[i]}")
+        if flags && i > 0 { put_int(mut m, 3, 1) }
+        frame(mut out, m)
+    }
+}
+
+/// Verzeichnisdateien und einzelne Datensaetze.
+pub fn piece(d: [u8], mut out: std.bytes.Bytes) -> bool {
+    let .Some(i) = federapp.pack.In.open(d) else { return false }
+    let p = std.json.decode<One>(i.json) catch { _ => return false }
+    let v: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    if p.kind == "stroke" || p.kind == "text" || p.kind == "image" { for k in 0u64..4 { v[k] = i.num(d) } }
+    if p.kind == "index" { index(p.ids, p.text, false, mut out) }
+    else if p.kind == "search" { index(p.ids, "search/", true, mut out) }
+    else if p.kind == "events" {
+        let m = only(1, p.text)
+        put(mut m, 1, "aaaaaaaa-0000-4000-8000-aaaaaaaa0001")
+        frame(mut out, only(30, only(1, m)))
+    }
+    else if p.kind == "meta" { out = only(1, p.uuid) }
+    else if p.kind == "stroke" {
+        let pts: Vec<federapp.shapes.P> = []
+        while i.left(d) >= 2 {
+            let x = i.num(d)
+            pts.push(federapp.shapes.P { x, y: i.num(d) })
+        }
+        if pts.is_empty() { return false }
+        out = stroke(p.uuid, pts, p.text, v[0], v[1])
+    }
+    else if p.kind == "text" { out = text(p.uuid, v[0], v[1], v[2], v[3], p.runs) }
+    else if p.kind == "image" { out = image(p.uuid, p.text, v[0], v[1], v[2], v[3]) }
+    else { return false }
+    true
+}
+
+// ---------- ZIP ----------
+
+@derive(std.Json)
+pub struct Names { pub names: Vec<str> }
+/// Nur die Koepfe: Eingabe Namen, je Datei Laenge und CRC. Antwort: Kopf je Datei
+/// (30 Bytes und Name) hintereinander, danach Verzeichnis und Ende.
+pub fn zip_heads(d: [u8], mut out: std.bytes.Bytes) -> bool {
+    let .Some(i) = federapp.pack.In.open(d) else { return false }
+    let names = (std.json.decode<Names>(i.json) catch { _ => return false }).names
+    let dir = std.bytes.Bytes.new()
+    let offset: u64 = 0
+    for n in names {
+        let len = i.num(d).to_u64()
+        let crc = i.num(d).to_u32()
+        out.push_u32_le(0x04034b50)
+        out.push_u16_le(20)
+        for _ in 0..4 { out.push_u16_le(0) }
+        out.push_u32_le(crc)
+        out.push_u32_le(len.to_u32())
+        out.push_u32_le(len.to_u32())
+        out.push_u16_le(n.len().to_u16())
+        out.push_u16_le(0)
+        out.push_str(n)
+        dir.push_u32_le(0x02014b50)
+        dir.push_u16_le(20)
+        dir.push_u16_le(20)
+        for _ in 0..4 { dir.push_u16_le(0) }
+        dir.push_u32_le(crc)
+        dir.push_u32_le(len.to_u32())
+        dir.push_u32_le(len.to_u32())
+        dir.push_u16_le(n.len().to_u16())
+        for _ in 0..6 { dir.push_u16_le(0) }
+        dir.push_u32_le(offset.to_u32())
+        dir.push_str(n)
+        offset += 30 + n.len() + len
+    }
+    out.push_bytes(dir)
+    out.push_u32_le(0x06054b50)
+    out.push_u32_le(0)
+    out.push_u16_le(names.len().to_u16())
+    out.push_u16_le(names.len().to_u16())
+    out.push_u32_le(dir.len().to_u32())
+    out.push_u32_le(offset.to_u32())
+    out.push_u16_le(0)
+    true
+}
+
+// ---------- Bildmasse ----------
+
+priv fn be16(d: [u8], at: u64) -> u64 { d[at].to_u64() * 256 + d[at + 1].to_u64() }
+priv fn sane(w: u64, h: u64) -> bool { w > 0 && h > 0 && w < 20000 && h < 20000 }
+
+/// Masse aus PNG-IHDR oder JPEG-SOF. Eingabe: Gesamtlaenge (f64) und der Anfang der Datei.
+/// Antwort: Breite, Hoehe; `0 0` = unbekannt, `-1 0` = der Anfang reicht nicht.
+pub fn image_dims(input: [u8]) -> (f64, f64) {
+    let none: (f64, f64) = (0.0, 0.0)
+    if input.len() < 8 { return none }
+    let d = input[8..]
+    let total = std.f64.from_bits(std.bytes.load_u64_le(input, 0)).to_u64()
+    if total < 26 || d.len() < 26 { return none }
+    let short: (f64, f64) = if d.len() < total { (-1.0, 0.0) } else { none }
+    if d[0] == 0x89 && d[1] == 0x50 && d[2] == 0x4e && d[3] == 0x47 {
+        let w = std.bytes.load_u32_be(d, 16).to_u64()
+        let h = std.bytes.load_u32_be(d, 20).to_u64()
+        return if sane(w, h) { (w.to_f64(), h.to_f64()) } else { none }
+    }
+    if d[0] != 0xff || d[1] != 0xd8 { return none }
+    let p: u64 = 2
+    while p + 4 <= d.len() {
+        if d[p] != 0xff { p += 1; continue }
+        let m = d[p + 1]
+        while m == 0xff && p + 2 < d.len() { p += 1; m = d[p + 1] }
+        if m == 0xd9 { return none }
+        if m == 0x01 || (m >= 0xd0 && m <= 0xd7) { p += 2; continue }
+        if p + 4 > d.len() { return short }
+        let len = be16(d, p + 2)
+        if len < 2 { return none }
+        if m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc {
+            if p + 9 >= d.len() { return short }
+            let h = be16(d, p + 5)
+            let w = be16(d, p + 7)
+            return if sane(w, h) { (w.to_f64(), h.to_f64()) } else { none }
+        }
+        if m == 0xda { return none }
+        p += 2 + len
+    }
+    short
+}

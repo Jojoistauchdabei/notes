@@ -1,0 +1,268 @@
+/// Fokus-Timer: Rechnung wie `js/focus-timer.js`, Anzeige und Einstelldialog wie
+/// `bindFocusTimer` in `js/app.js`. Uhrzeiten kommen in Millisekunden von aussen.
+namespace federapp.focus_timer
+
+const MAX_AGE_MS: f64 = 604800000.0
+
+@derive(std.Json, Copy)
+pub struct Timer {
+    stopwatch: bool = false,
+    duration: f64 = 1500.0,
+    value: f64 = 1500.0,
+    /// Startzeit, solange der Timer laeuft.
+    started: Option<f64> = .None,
+}
+
+@derive(std.Json)
+pub struct Snapshot { mode: str, duration: f64, value: f64, running: bool }
+
+priv fn mode_of(t: Timer) -> str { if t.stopwatch { "stopwatch" } else { "countdown" } }
+priv fn current(t: Timer, now: f64) -> f64 {
+    let .Some(at) = t.started else { return t.value }
+    let elapsed = std.num.max(0.0, (now - at) / 1000.0)
+    if t.stopwatch { t.value + elapsed } else { std.num.max(0.0, t.value - elapsed) }
+}
+/// Haelt einen abgelaufenen Countdown an; `true` = Zustand muss gesichert werden.
+priv fn Timer.expire(mut t: Timer, now: f64) -> bool {
+    if t.stopwatch || !(t.started is .Some(_)) || current(t, now) > 0.0 { return false }
+    t.started = .None
+    t.value = 0.0
+    true
+}
+priv fn snapshot(t: Timer, now: f64) -> Snapshot {
+    let v = current(t, now)
+    Snapshot { mode: mode_of(t), duration: t.duration, value: if t.stopwatch { v.floor() } else { v.ceil() }, running: t.started is .Some(_) }
+}
+priv fn Timer.toggle(mut t: Timer, now: f64) {
+    let _ = t.expire(now)
+    if t.started is .Some(_) {
+        t.value = current(t, now)
+        t.started = .None
+        return
+    }
+    if !t.stopwatch && t.value == 0.0 { t.value = t.duration }
+    t.started = .Some(now)
+}
+priv fn Timer.reset(mut t: Timer) {
+    t.started = .None
+    t.value = if t.stopwatch { 0.0 } else { t.duration }
+}
+/// Fehlertext, sonst leer. Bei einem Fehler bleibt der Timer unveraendert.
+priv fn Timer.configure(mut t: Timer, mode: str, seconds: Option<f64>) -> str {
+    match mode {
+        "stopwatch" => t.stopwatch = true,
+        "countdown" => {
+            let n = seconds ?? 0.0
+            if !whole(n) || n < 1.0 || n > 86400.0 { return "Countdown muss zwischen 1 Sekunde und 24 Stunden liegen." }
+            t.stopwatch = false
+            t.duration = n
+        },
+        _ => return "Ungültiger Timer-Modus",
+    }
+    t.reset()
+    ""
+}
+priv fn whole(n: f64) -> bool { n.floor() == n }
+
+/// Gesicherter Stand; `.None` bei allem, was nicht exakt passt (fremdes Konto, zu alt, kaputt).
+priv fn restore(raw: str, scope: str, now: f64) -> Option<Timer> {
+    let v = try { std.json.Value.parse(raw)? } catch { std.json.Bad { .. } => return .None }
+    let e = federapp.ui.Event { msg: "", data: v }
+    let mode = e.text("mode")
+    if e.text("scope") != scope || (mode != "countdown" && mode != "stopwatch") { return .None }
+    let stopwatch = mode == "stopwatch"
+    let duration = e.num("duration")?
+    let value = e.num("value")?
+    let saved = e.num("savedAt")?
+    if !whole(duration) || duration < 1.0 || duration > 86400.0 { return .None }
+    if value < 0.0 || value > (if stopwatch { MAX_AGE_MS / 1000.0 } else { duration }) { return .None }
+    if saved < 0.0 || saved > now || now - saved > MAX_AGE_MS { return .None }
+    let started = e.num("started")
+    match started {
+        .Some(at) => if at < 0.0 || at > saved || now - at > MAX_AGE_MS || (!stopwatch && value <= 0.0) { return .None },
+        .None => {
+            let field = e.data.get_view("started")?
+            if !field.is_null() { return .None }
+        },
+    }
+    .Some(Timer { stopwatch, duration, value, started })
+}
+priv fn record(t: Timer, scope: str, now: f64) -> str {
+    federapp.ui.obj([
+        ("scope", federapp.ui.str_of(scope)), ("mode", federapp.ui.str_of(mode_of(t))), ("duration", federapp.ui.num_of(t.duration)), ("value", federapp.ui.num_of(t.value)),
+        ("started", match t.started { .Some(at) => federapp.ui.num_of(at), .None => .Null }), ("savedAt", federapp.ui.num_of(now)),
+    ]).encode()
+}
+
+pub fn format(seconds: f64) -> str {
+    if !(seconds > 0.0) { return "00:00" }
+    let s = std.num.min(seconds, 9000000000000000.0).to_u64()
+    let out: str = ""
+    if s >= 3600 { out.push("${pad(s / 3600)}:") }
+    out.push("${pad(s / 60 % 60)}:${pad(s % 60)}")
+    out
+}
+priv fn pad(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Ein Schritt fuer `create()` der Huelle: `{do, timer, now, scope, raw, mode, seconds}`.
+/// `save` ist der neue Speicherinhalt; `drop` heisst: unbrauchbaren Eintrag loeschen.
+@derive(std.Json)
+struct Answer { timer: Timer, snap: Snapshot, save: str, drop: bool, error: str }
+
+pub fn step(input: str) -> Option<str> {
+    let v = try { std.json.Value.parse(input)? } catch { std.json.Bad { .. } => return .None }
+    let e = federapp.ui.Event { msg: "", data: v }
+    let now = e.num("now") ?? 0.0
+    let scope = e.text("scope")
+    let t = Timer {}
+    if e.data.get_view("timer") is .Some(old) {
+        t = try { std.json.decode<Timer>(old.encode())? } catch { std.json.Bad { .. } => return .None }
+    }
+    let a = act(mut t, e.text("do"), e, scope, now)
+    let snap = snapshot(t, now)
+    .Some(std.json.encode(Answer { snap, save: if a.save { record(t, scope, now) } else { "" }, drop: a.drop, error: a.error, timer: t }))
+}
+struct Outcome { save: bool = false, drop: bool = false, error: str = "" }
+priv fn act(mut t: Timer, what: str, e: federapp.ui.Event, scope: str, now: f64) -> Outcome {
+    match what {
+        "restore" => match restore(e.text("raw"), scope, now) {
+            .Some(saved) => { t = saved; Outcome {} },
+            .None => Outcome { drop: true },
+        },
+        "toggle" => { t.toggle(now); Outcome { save: true } },
+        "reset" => { t.reset(); Outcome { save: true } },
+        "configure" => {
+            let error = t.configure(e.text("mode"), e.num("seconds"))
+            Outcome { save: error.is_empty(), error }
+        },
+        _ => Outcome { save: t.expire(now) },
+    }
+}
+
+/// Karte auf der Startseite. Sichtbar nur, solange der Timer laeuft.
+pub struct Panel {
+    timer: Timer = Timer {},
+    now: f64 = 0.0,
+    scope: str = "",
+    ticking: bool = false,
+    /// Konto gewechselt: Karte bleibt zu, nichts wird mehr gesichert.
+    off: bool = false,
+}
+
+impl federapp.ui.Component for Panel {
+    fn update(mut s: Panel, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        if e.msg == "" { s.scope = e.text("scope") }
+        if e.msg == "off" { s.off = true }
+        if s.off { ticking(mut s, false, mut fx); return }
+        match e.msg {
+            "toggle" | "reset" | "settings" => { fx.push(federapp.ui.fx("timer-now", .Null, "do-${e.msg}")); return },
+            _ => {},
+        }
+        s.now = e.num("now") ?? s.now
+        let what = match e.msg { "" => "restore", "do-toggle" => "toggle", "do-reset" => "reset", "configure" => "configure", _ => "" }
+        if what == "restore" && e.text("raw").is_empty() { what = "" }
+        let scope = s.scope.clone()
+        let now = s.now
+        let a = act(mut s.timer, what, e, scope, now)
+        let expired = s.timer.expire(now)
+        if a.save || expired { fx.push(federapp.ui.fx("timer-save", federapp.ui.str_of(record(s.timer, scope, now)), "")) }
+        if a.drop { fx.push(federapp.ui.fx("timer-drop", .Null, "")) }
+        let snap = snapshot(s.timer, now)
+        if e.msg == "do-settings" { fx.push(federapp.ui.fx("timer-settings", snap_value(snap), "")); return }
+        ticking(mut s, snap.running, mut fx)
+        fx.push(federapp.ui.fx("timer-update", snap_value(snap), ""))
+    }
+
+    fn view(s: Panel) -> federapp.dom.Elem {
+        let snap = snapshot(s.timer, s.now)
+        let running = snap.running
+        let attrs: Vec<(str, str)> = [("class", "dashboard-timer"), ("aria-label", "Fokus-Timer")]
+        if s.off || !running { attrs.push(("hidden", "")) }
+        federapp.dom.Elem { tag: "aside", attrs, kids: [
+            federapp.dom.el("h3", [], [federapp.dom.el("button", [
+                ("type", "button"), ("class", "dashboard-timer-grip"), ("aria-label", "Timer verschieben – Pfeiltasten, Enter zum Zurücksetzen"),
+                ("title", "Timer verschieben; Doppelklick zum Zurücksetzen"),
+            ], [federapp.dom.icon("i-grip"), federapp.dom.text("Timer")])]),
+            federapp.dom.el("button", [("type", "button"), ("class", "focus-time-edit"), ("aria-label", "Timer einstellen")], [
+                federapp.dom.say("strong", "", format(snap.value)).attr("id", "focusTime"),
+            ]).on("click", "settings"),
+            federapp.dom.el("footer", [], [
+                federapp.dom.say("button", "", if running { "Ⅱ" } else { "▶" }).on("click", "toggle").attr("id", "focusToggle").attr("aria-label", if running { "Timer pausieren" } else { "Timer starten" }),
+                federapp.dom.el("button", [("id", "focusReset"), ("aria-label", "Timer zurücksetzen")], [federapp.dom.icon("i-solid-refresh")]).on("click", "reset"),
+            ]),
+        ] }
+    }
+}
+priv fn ticking(mut s: Panel, on: bool, mut fx: Vec<federapp.ui.Fx>) {
+    if s.ticking == on { return }
+    s.ticking = on
+    fx.push(federapp.ui.fx("timer-tick", federapp.ui.bool_of(on), ""))
+}
+priv fn snap_value(s: Snapshot) -> std.json.Value {
+    federapp.ui.obj([("mode", federapp.ui.str_of(s.mode)), ("duration", federapp.ui.num_of(s.duration)), ("value", federapp.ui.num_of(s.value)), ("running", federapp.ui.bool_of(s.running))])
+}
+
+/// Inhalt des Einstelldialogs.
+pub struct Settings {
+    /// Zaehlt jedes Oeffnen: neue Felder statt alter Eingaben.
+    opened: u64 = 0,
+    stopwatch: bool = false,
+    duration: u64 = 1500,
+    message: str = "",
+}
+
+impl federapp.ui.Component for Settings {
+    fn update(mut s: Settings, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "open" => {
+                s = Settings { opened: s.opened + 1, stopwatch: e.text("mode") == "stopwatch", duration: std.num.clamp(e.num("duration") ?? 1500.0, 1.0, 86400.0).to_u64() }
+                fx.push(federapp.ui.fx("settings-show", .Null, ""))
+            },
+            "mode" => s.stopwatch = e.text("value") == "stopwatch",
+            "cancel" => fx.push(federapp.ui.fx("settings-close", .Null, "")),
+            "submit" => {
+                let f = federapp.ui.Event { msg: "", data: e.data.get("fields") ?? std.json.Value.Null }
+                let mode = f.text("mode")
+                let seconds: Option<f64> = if mode == "stopwatch" { .None } else { .Some(field(f, "minutes") * 60.0 + field(f, "seconds")) }
+                let probe = Timer {}
+                s.message = probe.configure(mode, seconds)
+                if !s.message.is_empty() { return }
+                fx.push(federapp.ui.fx("settings-apply", federapp.ui.obj([("mode", federapp.ui.str_of(mode)), ("seconds", federapp.ui.num_of(seconds ?? 0.0))]), ""))
+                fx.push(federapp.ui.fx("settings-close", .Null, ""))
+            },
+            _ => {},
+        }
+    }
+
+    fn view(s: Settings) -> federapp.dom.Elem {
+        let mode = federapp.dom.el("select", [("name", "mode")], [
+            option("countdown", "Countdown", !s.stopwatch), option("stopwatch", "Stoppuhr", s.stopwatch),
+        ]).on("change", "mode")
+        let form = federapp.dom.el("form", [("method", "dialog")], [
+            federapp.dom.say("h2", "", "Timer einstellen").attr("id", "focusTimerTitle"),
+            federapp.dom.el("label", [], [federapp.dom.text("Modus "), mode]),
+            federapp.dom.el("div", [("class", "focus-duration")], [
+                count("Minuten", "minutes", "1440", s.duration / 60, s.stopwatch), count("Sekunden", "seconds", "59", s.duration % 60, s.stopwatch),
+            ]).flag("hidden", s.stopwatch),
+            federapp.dom.say("p", "", s.message).attr("role", "status"),
+            federapp.dom.el("footer", [], [federapp.dom.button("", "Abbrechen", "cancel").attr("data-cancel", ""), federapp.dom.say("button", "", "Übernehmen").attr("type", "submit")]),
+        ]).on("submit", "submit").key("${s.opened}")
+        federapp.dom.Elem { tag: "dialog", attrs: [("class", "focus-timer-dialog"), ("aria-labelledby", "focusTimerTitle")], kids: [form] }
+    }
+}
+priv fn option(value: str, label: str, on: bool) -> federapp.dom.Node { federapp.dom.say("option", "", label).attr("value", value).flag("selected", on) }
+priv fn count(label: str, name: str, max: str, value: u64, off: bool) -> federapp.dom.Node {
+    let input = federapp.dom.el("input", [
+        ("name", name.clone()), ("type", "number"), ("min", "0"), ("max", max.clone()), ("step", "1"), ("required", ""), ("value", "$value"),
+    ], []).flag("disabled", off)
+    federapp.dom.el("label", [], [federapp.dom.text("$label "), input])
+}
+/// `Number(feld)`: leer zaehlt 0, Unlesbares macht die Dauer ungueltig.
+priv fn field(f: federapp.ui.Event, name: str) -> f64 {
+    let t = federapp.text.trim(f.text(name))
+    if t.is_empty() { 0.0 } else { std.num.parse_f64(t) ?? -100000.0 }
+}
+
+test "Anzeigeformat" {
+    assert format(0.0) == "00:00" && format(1500.0) == "25:00" && format(3661.0) == "01:01:01" && format(-3.0) == "00:00"
+}

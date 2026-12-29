@@ -4,7 +4,8 @@
   'use strict';
   const enc = new TextEncoder(), dec = new TextDecoder('utf-8', { ignoreBOM: true });
   let x = null;
-  const attach = (instance) => { x = instance.exports; if (x.__wasm_call_ctors) x.__wasm_call_ctors(); };
+  const waiting = [];
+  const attach = (instance) => { x = instance.exports; if (x.__wasm_call_ctors) x.__wasm_call_ctors(); for (const fn of waiting.splice(0)) fn(); };
 
   function callBytes(op, input) {
     if (!x) throw new Error('federapp.wasm ist noch nicht geladen.');
@@ -52,6 +53,8 @@
     async load(url) { attach((await WebAssembly.instantiateStreaming(fetch(url), {})).instance); },
     loadSync(bytes) { attach(new WebAssembly.Instance(new WebAssembly.Module(bytes), {})); },
     ready: () => !!x,
+    /** Sofort, falls geladen, sonst direkt nach dem Laden. */
+    whenReady(fn) { if (x) fn(); else waiting.push(fn); },
     callBytes,
     callFloats,
     callText: (op, input) => dec.decode(callBytes(op, input)),

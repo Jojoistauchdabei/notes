@@ -1,0 +1,364 @@
+/// Text aus Office- und HTML-Dateien, Seitenformate und Seitenbereiche, wie `js/pages-import.js`.
+/// Bewusst nur Text: keine externen Entitaeten, keine Makros, keine Formeln.
+namespace federapp.document
+
+pub const MAX_CHARS: u64 = 1000000
+pub const MAX_PAGES: u64 = 400
+
+/// Eine Entity bei `at` (`&`): Ende und Zeichen.
+priv fn entity(s: str, at: u64) -> Option<(u64, str)> {
+    let p = at + 1
+    if p < s.len() && s.byte(p) == '#' {
+        let hex = p + 1 < s.len() && std.text.ascii_lower(s.byte(p + 1)) == 'x'
+        let q: u64 = if hex { p + 2 } else { p + 1 }
+        let from = q
+        let v: u64 = 0
+        while q < s.len() {
+            let c = std.text.ascii_lower(s.byte(q))
+            let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if hex && c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else { break }
+            v = std.num.min<u64>(v * (if hex { 16 } else { 10 }) + d, 0x110000)
+            q += 1
+        }
+        if q == from || q >= s.len() || s.byte(q) != ';' { return .None }
+        let ok = v > 0 && v <= 0x10ffff && !(v >= 0xd800 && v <= 0xdfff)
+        return .Some((q + 1, std.text.from_scalar(if ok { v.to_u32() } else { 0xfffd })))
+    }
+    let e: [(str, str); 6] = [("amp;", "&"), ("lt;", "<"), ("gt;", ">"), ("quot;", "\""), ("apos;", "'"), ("nbsp;", " ")]
+    for k in e { if std.text.matches_at(s, p, k.0) { return .Some((p + k.0.len(), k.1.clone())) } }
+    .None
+}
+pub fn entities(s: str, mut out: str) {
+    let run: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        i = s.find_from("&", i) ?? break
+        if entity(s, i) is .Some(e) {
+            out.push(s[run..i])
+            out.push(e.1)
+            i = e.0
+            run = i
+        } else { i += 1 }
+    }
+    out.push(s[run..s.len()])
+}
+
+pub struct Refused { pub msg: str }
+
+/// Strenges UTF-8 ohne DTD.
+pub fn xml(d: [u8]) -> str fails { Refused } {
+    let b = if d.len() >= 3 && d[0] == 0xef && d[1] == 0xbb && d[2] == 0xbf { d[3..] } else { d }
+    let s = std.text.from_utf8_slice(b) catch { _ => fail Refused { msg: "utf8" } }
+    let at: u64 = 0
+    loop {
+        at = s.find_from("<!", at) ?? break
+        if federapp.scan.fold_at(s, at, "<!doctype") || federapp.scan.fold_at(s, at, "<!entity") { fail Refused { msg: "XML-Entitäten werden nicht unterstützt" } }
+        at += 2
+    }
+    s
+}
+
+/// Absaetze `<p:p>` mit den Texten `<p:t>` darin, durch Zeilenumbrueche getrennt.
+pub fn paragraphs(s: str, prefix: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    let first = true
+    while federapp.scan.element(s, "<$prefix:p", "</$prefix:p>", mut at, s.len()) is .Some(p) {
+        if !first { out.push("\n") }
+        first = false
+        let body = s[p.0..p.1].clone()
+        let k: u64 = 0
+        while federapp.scan.element(body, "<$prefix:t", "</$prefix:t>", mut k, body.len()) is .Some(t) {
+            entities(federapp.scan.strip_tags(body[t.0..t.1].clone()), mut out)
+        }
+    }
+    out
+}
+
+/// Alle `<t>`-Texte eines Stuecks hintereinander.
+priv fn t_texts(s: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while federapp.scan.element(s, "<t", "</t>", mut at, s.len()) is .Some(t) { entities(s[t.0..t.1].clone(), mut out) }
+    out
+}
+pub fn shared_strings(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while federapp.scan.element(s, "<si", "</si>", mut at, s.len()) is .Some(r) { out.push(t_texts(s[r.0..r.1].clone())) }
+    out
+}
+
+/// `/\bname="(…)"/`: Stellen hinter `name="` an einer Wortgrenze.
+priv fn attribute(s: str, name: str, mut from: u64) -> Option<u64> {
+    loop {
+        let at = s.find_from(name, from) ?? return .None
+        from = at + 1
+        if at == 0 || !federapp.scan.word(s.byte(at - 1)) { return .Some(at + name.len()) }
+    }
+}
+/// `[A-Z]+\d+` bis zum Anfuehrungszeichen.
+priv fn cell_ref(attrs: str) -> str {
+    let from: u64 = 0
+    while attribute(attrs, "r=\"", mut from) is .Some(p) {
+        let a = p
+        while a < attrs.len() && attrs.byte(a) >= 'A' && attrs.byte(a) <= 'Z' { a += 1 }
+        let b = a
+        while b < attrs.len() && attrs.byte(b) >= '0' && attrs.byte(b) <= '9' { b += 1 }
+        if a > p && b > a && b < attrs.len() && attrs.byte(b) == '"' { return attrs[p..b].clone() }
+    }
+    ""
+}
+
+/// Zellen `<c …>…</c>` einer Zeile.
+priv fn row(s: str, shared: Vec<str>, mut chars: u64, mut out: str) fails { Refused } {
+    let at: u64 = 0
+    let first = true
+    loop {
+        let i = s.find_from("<c", at) ?? return
+        if !federapp.scan.ends_word(s, i + 2) { at = i + 1; continue }
+        let open = s.find_from(">", i + 2) ?? return
+        let end = s.find_from("</c>", open + 1) ?? return
+        at = end + 4
+        let attrs = s[i + 2..open].clone()
+        let body = s[open + 1..end].clone()
+        let value: str = ""
+        let k: u64 = 0
+        if federapp.scan.element(body, "<v", "</v>", mut k, body.len()) is .Some(v) { entities(body[v.0..v.1].clone(), mut value) } else { value = t_texts(body) }
+        let from: u64 = 0
+        if attribute(attrs, "t=\"s\"", mut from) is .Some(_) {
+            let n = federapp.scan.number(value)
+            value = if n >= 0.0 && n < shared.len().to_f64() && n.floor() == n { shared[n.to_u64()].clone() } else { "" }
+        }
+        chars += federapp.pack.len16(value) + 20
+        if chars > MAX_CHARS { fail Refused { msg: "Tabelle enthält zu viel Text" } }
+        if !first { out.push(" | ") }
+        first = false
+        let r = cell_ref(attrs)
+        if !r.is_empty() { out.push(r); out.push(": ") }
+        out.push(value)
+    }
+}
+pub fn sheet(s: str, shared: Vec<str>, mut chars: u64) -> str fails { Refused } {
+    let out: str = ""
+    let at: u64 = 0
+    let first = true
+    while federapp.scan.element(s, "<row", "</row>", mut at, s.len()) is .Some(r) {
+        if !first { out.push("\n") }
+        first = false
+        row(s[r.0..r.1].clone(), shared, mut chars, mut out)?
+    }
+    out
+}
+
+// ---------- HTML ----------
+
+priv const MUTE: [str; 5] = ["script", "style", "iframe", "object", "template"]
+priv const BLOCKS: [str; 8] = ["p", "div", "li", "br", "tr", "section", "article", "h"]
+
+/// Ende von `</name\s*>` ab `from`.
+priv fn closing(s: str, name: str, from: u64) -> Option<u64> {
+    let at = from
+    loop {
+        at = s.find_from("</", at) ?? return .None
+        if federapp.scan.fold_at(s, at + 2, name) {
+            let p = federapp.scan.spaces(s, at + 2 + name.len())
+            if p < s.len() && s.byte(p) == '>' { return .Some(p + 1) }
+        }
+        at += 2
+    }
+}
+priv fn without_comments(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let at: u64 = 0
+    loop {
+        let open = s.find_from("<!--", at) ?? break
+        let end = s.find_from("-->", open + 4) ?? break
+        out.push(s[at..open])
+        at = end + 3
+    }
+    out.push(s[at..s.len()])
+    out
+}
+priv fn without_mute(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    // Fehlt zu einem Namen das Ende, fehlt es auch fuer jedes spaetere Vorkommen.
+    let open_ended: [bool; 5] = [false, false, false, false, false]
+    let run: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        i = s.find_from("<", i) ?? break
+        let next = i + 1
+        for k in 0u64..5 {
+            if open_ended[k] || !federapp.scan.fold_at(s, i + 1, MUTE[k]) || !federapp.scan.ends_word(s, i + 1 + MUTE[k].len()) { continue }
+            let p = s.find_from(">", i) ?? break
+            match closing(s, MUTE[k], p + 1) {
+                .Some(end) => { out.push(s[run..i]); run = end; next = end },
+                .None => open_ended[k] = true,
+            }
+        }
+        i = next
+    }
+    out.push(s[run..s.len()])
+    out
+}
+priv fn block_tag(s: str, at: u64) -> Option<(u64, str)> {
+    let p: u64 = if at + 1 < s.len() && s.byte(at + 1) == '/' { at + 2 } else { at + 1 }
+    for name in BLOCKS {
+        if !federapp.scan.fold_at(s, p, name) { continue }
+        let end = p + name.len()
+        if name == "h" {
+            if end >= s.len() || s.byte(end) < '1' || s.byte(end) > '6' { continue }
+            end += 1
+        }
+        if !federapp.scan.ends_word(s, end) { continue }
+        let stop = s.find_from(">", end) ?? return .None
+        return .Some((stop + 1, "\n"))
+    }
+    .None
+}
+pub fn html_text(s: str) -> str {
+    let out: str = ""
+    entities(federapp.scan.strip_tags(federapp.scan.replace_tags(without_mute(without_comments(s)), { t, at => block_tag(t, at) })), mut out)
+    out
+}
+
+// ---------- Textseiten ----------
+
+@derive(std.Json)
+pub struct Section { pub title: str, pub text: str }
+@derive(std.Json)
+pub struct Sections { pub name: str, pub sections: Vec<Section> }
+
+/// Zeilen zu hoechstens 75 Zeichen, 32 je Seite; liefert das HTML je Seite.
+pub fn text_pages(q: Sections) -> Vec<str> fails { Refused } {
+    let pages: Vec<str> = []
+    let count: u64 = 0
+    for sec in q.sections {
+        count += federapp.pack.len16(sec.text)
+        if count > MAX_CHARS { fail Refused { msg: "Dokument enthält zu viel Text" } }
+        if federapp.text.trim(sec.text).is_empty() { continue }
+        let text = sec.text.replace("\r\n", "\n").replace("\r", "\n").replace("\0", "")
+        let head = "<h3>${federapp.richtext.escape(q.name)} – ${federapp.richtext.escape(sec.title)}</h3><p>"
+        let lines: u64 = 0
+        let page: str = ""
+        let at: u64 = 0
+        loop {
+            // Eine Zeile oder ihr naechstes 75-Zeichen-Stueck
+            let end = at
+            let n: u64 = 0
+            while end < text.len() && n < 75 && text.byte(end) != '\n' { end += federapp.text.width(text.byte(end)); n += 1 }
+            if lines % 32 == 0 {
+                if lines > 0 { page.push("</p>"); pages.push(page.clone()) }
+                if pages.len() >= MAX_PAGES { fail Refused { msg: "Dokument enthält zu viele Seiten" } }
+                page = head.clone()
+            } else { page.push("<br>") }
+            lines += 1
+            federapp.richtext.push_escaped(mut page, text[at..end].clone())
+            if end >= text.len() { break }
+            at = if text.byte(end) == '\n' { end + 1 } else { end }
+        }
+        page.push("</p>")
+        pages.push(page)
+    }
+    if pages.is_empty() { fail Refused { msg: "Kein importierbarer Text gefunden (als PDF exportieren für Layout und Bilder)" } }
+    pages
+}
+
+// ---------- Dateiarten ----------
+
+pub fn kind(name: str, mime: str) -> str {
+    let dot = name.rfind(".") ?? std.u64.MAX
+    let ext = std.text.ascii_lower_str(if dot == std.u64.MAX { name.clone() } else { name[dot + 1..name.len()].clone() })
+    for e in ["goodnotes", "zip", "docx", "xlsx", "pptx", "pdf", "html", "htm", "txt", "csv", "md"] { if ext == e { return ext } }
+    for e in ["png", "jpg", "jpeg", "gif", "bmp", "webp", "avif"] { if ext == e { return "image" } }
+    if mime == "application/pdf" { return "pdf" }
+    for e in ["png", "jpeg", "gif", "bmp", "webp", "avif"] { if mime == "image/$e" { return "image" } }
+    ""
+}
+/// `notes/<36 Zeichen aus 0-9a-f->` oder `notes/….pb`; ein `.` trifft keinen Zeilenumbruch.
+priv fn note_path(k: str) -> bool {
+    if !federapp.scan.fold_at(k, 0, "notes/") { return false }
+    let rest = std.text.ascii_lower_str(k[6..k.len()].clone())
+    if rest.len() == 36 {
+        let ok = true
+        for i in 0u64..36 { let c = rest.byte(i); ok = ok && (c == '-' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) }
+        if ok { return true }
+    }
+    rest.len() > 3 && rest.ends_with(".pb") && !rest.contains("\n") && !rest.contains("\r") && !rest.contains("\u{2028}") && !rest.contains("\u{2029}")
+}
+/// Namen der nicht leeren Eintraege.
+pub fn archive(names: Vec<str>, all: Vec<str>) -> str {
+    let has: [bool; 4] = [false, false, false, false]
+    let known: [str; 4] = ["word/document.xml", "xl/workbook.xml", "ppt/presentation.xml", "index.notes.pb"]
+    for n in names { for i in 0u64..4 { if n == known[i] { has[i] = true } } }
+    if has[0] { "docx" } else if has[1] { "xlsx" } else if has[2] { "pptx" } else if has[3] || all.any({ k => note_path(k) }) { "goodnotes" } else { "zip" }
+}
+
+// ---------- Seitenformate ----------
+
+/// Gueltige Masse oder `.None` fuer das Standardformat A4 hoch (und Unbrauchbares).
+pub fn page_size(w: f64, h: f64) -> Option<(f64, f64)> {
+    let a = federapp.pack.round(w)
+    let b = federapp.pack.round(h)
+    if !federapp.pack.finite(a) || !federapp.pack.finite(b) { return .None }
+    let x = federapp.pack.min(2400.0, federapp.pack.max(200.0, a))
+    let y = federapp.pack.min(2400.0, federapp.pack.max(200.0, b))
+    if x == 1000.0 && y == 1414.0 { .None } else { .Some((x, y)) }
+}
+pub fn image_size(w: f64, h: f64) -> Option<(f64, f64)> {
+    if !federapp.pack.finite(w) || !federapp.pack.finite(h) || w <= 0.0 || h <= 0.0 { return .None }
+    page_size(1000.0, federapp.pack.round(1000.0 * h / w))
+}
+/// Pixel der Zeichenflaeche: hoechstens etwa 9 Megapixel.
+pub fn backing(w0: f64, h0: f64, dpr0: f64) -> (f64, f64, f64) {
+    let ok = federapp.pack.finite(w0) && federapp.pack.finite(h0) && w0 > 0.0 && h0 > 0.0
+    let w = if ok { w0 } else { 1000.0 }
+    let h = if ok { h0 } else { 1414.0 }
+    let dpr = federapp.pack.min(2.0, if federapp.pack.finite(dpr0) && dpr0 > 0.0 { dpr0 } else { 1.0 })
+    let cap = (9000000.0 / (w * h)).sqrt()
+    if cap < dpr { dpr = federapp.pack.max(0.5, (cap * 4.0).floor() / 4.0) }
+    (federapp.pack.max(1.0, federapp.pack.round(w * dpr)), federapp.pack.max(1.0, federapp.pack.round(h * dpr)), dpr)
+}
+
+/// `1-3,5`: sortiert, ohne Doppelte, auf `1..total` begrenzt; leer = alle.
+pub fn page_range(s: str, total: u64) -> Vec<u64> {
+    let wanted: Vec<(u64, u64)> = []
+    if federapp.text.trim(s).is_empty() { wanted.push((1, total)) } else {
+        for raw in s.split(",") {
+            let t = federapp.text.trim(raw)
+            let at: u64 = 0
+            let a = digits(t, mut at) ?? continue
+            if at == t.len() { wanted.push((a, a)); continue }
+            at = federapp.scan.spaces(t, at)
+            if at >= t.len() || t.byte(at) != '-' { continue }
+            at = federapp.scan.spaces(t, at + 1)
+            let b = digits(t, mut at) ?? continue
+            if at == t.len() { wanted.push((std.num.min<u64>(a, b), std.num.max<u64>(a, b))) }
+        }
+    }
+    wanted.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<u64> = []
+    let next: u64 = 1
+    for r in wanted {
+        next = std.num.max<u64>(next, r.0)
+        while next <= std.num.min<u64>(r.1, total) { out.push(next); next += 1 }
+    }
+    out
+}
+priv fn digits(s: str, mut at: u64) -> Option<u64> {
+    let v: u64 = 0
+    let from = at
+    while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' {
+        v = std.num.min<u64>(v * 10 + (s.byte(at) - '0').to_u64(), 1000000000000000)
+        at += 1
+    }
+    if at == from { .None } else { .Some(v) }
+}
+
+test "Dokumenttext" {
+    assert html_text("a<!-- x --><SCRIPT>b</script >c<p class=x>d</p>&amp;&#65;&bad;<script>e") == "ac\nd\n&A&bad;e"
+    assert paragraphs("<w:p><w:r><w:t>Hal</w:t></w:r><w:t xml:space=\"p\">lo &lt;</w:t></w:p><w:p></w:p>", "w") == "Hallo <\n"
+    assert page_range("3-1, 5,x,2-", 4) == [1, 2, 3] && page_range(" ", 2) == [1, 2]
+    let c: u64 = 0
+    assert sheet("<row r=\"1\"><c r=\"A1\" t=\"s\"><v>1</v></c><c r=\"B1\"><v>2</v></c></row>", ["x", "y"], mut c)? == "A1: y | B1: 2" && c == 42
+}

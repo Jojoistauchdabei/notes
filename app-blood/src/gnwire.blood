@@ -1,0 +1,367 @@
+/// Drahtformate der GoodNotes-Dateien: Protobuf ohne Schema, Apple-LZ4 (`bv41`), TPL.
+/// Verhalten wie `js/goodnotes.js`; portiert aus dem MIT-lizenzierten Parser
+/// Kaih1825/parser-for-goodnotes, Copyright (c) 2025 Document Parser for GoodNotes contributors.
+///
+/// Alles arbeitet mit Bereichen im Eingabepuffer statt mit Kopien.
+namespace federapp.gnwire
+
+pub struct Bad { pub msg: str }
+
+/// `num` gilt fuer Zahlen, `a..b` fuer Bytes (`wt == 2`). Zahlen sind f64 wie in JavaScript.
+@derive(Copy)
+pub struct Field { pub n: f64, pub wt: u8, pub num: f64, pub a: u64, pub b: u64, pub start: u64 }
+
+/// Leer = keine lesbare Nachricht (`null` der Vorlage): aus Bytes entsteht immer mindestens ein Feld.
+pub fn try_decode(d: [u8], a: u64, b: u64) -> Vec<Field> { decode(d, a, b) catch { _ => [] } }
+
+priv fn varint(d: [u8], end: u64, mut pos: u64) -> f64 fails { Bad } {
+    let v: u64 = 0
+    let wide: f64 = 0.0
+    for k in 0..10 {
+        if pos >= end { fail Bad { msg: "varint abgeschnitten" } }
+        let c = d[pos]
+        pos += 1
+        let part = (c & 0x7f).to_u64()
+        if k < 7 { v |= part << (7 * k) } else {
+            if k == 7 { wide = v.to_f64() }
+            let unit: u64 = 1
+            wide += part.to_f64() * (unit << (7 * k)).to_f64()
+        }
+        if c & 0x80 == 0 { return if k < 7 { v.to_f64() } else { wide } }
+    }
+    fail Bad { msg: "varint zu lang" }
+}
+
+pub fn decode(d: [u8], from: u64, end: u64) -> Vec<Field> fails { Bad } {
+    let out: Vec<Field> = []
+    let pos = from
+    while pos < end {
+        let start = pos
+        let key = varint(d, end, mut pos)?
+        let n = (key / 8.0).floor()
+        let wt = (key - n * 8.0).to_u8()
+        if n == 0.0 { fail Bad { msg: "field 0 ungültig" } }
+        let f = Field { n, wt, num: 0.0, a: 0, b: 0, start: start - from }
+        if wt == 0 { f.num = varint(d, end, mut pos)? } else if wt == 1 {
+            if pos + 8 > end { fail Bad { msg: "fixed64 abgeschnitten" } }
+            let unit: f64 = 1.0
+            for i in 0..8 {
+                f.num += d[pos + i].to_f64() * unit
+                unit *= 256.0
+            }
+            pos += 8
+        } else if wt == 5 {
+            if pos + 4 > end { fail Bad { msg: "fixed32 abgeschnitten" } }
+            f.num = std.bytes.load_u32_le(d, pos).to_f64()
+            pos += 4
+        } else if wt == 2 {
+            let len = varint(d, end, mut pos)?
+            if pos.to_f64() + len > end.to_f64() { fail Bad { msg: "len-delim abgeschnitten" } }
+            f.a = pos
+            pos += len.to_u64()
+            f.b = pos
+        } else { fail Bad { msg: "wire-type $wt" } }
+        out.push(f)
+    }
+    out
+}
+
+/// Laengenpraefigierte Folge von Nachrichten.
+pub fn decode_delimited(d: [u8]) -> Vec<Vec<Field>> fails { Bad } {
+    let out: Vec<Vec<Field>> = []
+    let pos: u64 = 0
+    while pos < d.len() {
+        let len = varint(d, d.len(), mut pos)?
+        if pos.to_f64() + len > d.len().to_f64() { fail Bad { msg: "delimited record abgeschnitten" } }
+        let end = pos + len.to_u64()
+        out.push(decode(d, pos, end)?)
+        pos = end
+    }
+    out
+}
+
+pub fn f32_of(x: f64) -> f64 { std.f32.from_bits(federapp.pack.to_u32(x)).to_f64() }
+
+pub fn first(m: Vec<Field>, n: f64) -> Option<Field> {
+    for f in m { if f.n == n { return .Some(f) } }
+    .None
+}
+/// Erstes Feld `n`, falls es Bytes traegt.
+pub fn bytes_of(m: Vec<Field>, n: f64) -> Option<(u64, u64)> {
+    let f = first(m, n) ?? return .None
+    if f.wt == 2 { .Some((f.a, f.b)) } else { .None }
+}
+pub fn int_of(m: Vec<Field>, n: f64) -> Option<f64> {
+    let f = first(m, n) ?? return .None
+    if f.wt == 2 { .None } else { .Some(f.num) }
+}
+pub fn float_of(m: Vec<Field>, n: f64) -> Option<f64> {
+    let f = first(m, n) ?? return .None
+    if f.wt == 5 { .Some(f32_of(f.num)) } else { .None }
+}
+/// `floatOf(…) || d`.
+pub fn float_or(m: Vec<Field>, n: f64, d: f64) -> f64 { federapp.pack.or(float_of(m, n) ?? 0.0, d) }
+pub fn sub(d: [u8], m: Vec<Field>, n: f64) -> Vec<Field> {
+    match bytes_of(m, n) { .Some(r) => try_decode(d, r.0, r.1), .None => [] }
+}
+pub fn sub2(d: [u8], m: Vec<Field>, a: f64, b: f64) -> Vec<Field> { sub(d, sub(d, m, a), b) }
+pub fn sub3(d: [u8], m: Vec<Field>, a: f64, b: f64, c: f64) -> Vec<Field> { sub(d, sub2(d, m, a, b), c) }
+
+pub fn pair_of(m: Vec<Field>) -> Option<(f64, f64)> {
+    if first(m, 1.0) is .None || first(m, 2.0) is .None { return .None }
+    .Some((float_or(m, 1.0, 0.0), float_or(m, 2.0, 0.0)))
+}
+
+/// 36 UTF-16-Einheiten mit Strichen an den Stellen einer UUID.
+pub fn uuid_like(s: str) -> bool {
+    if s.len() < 36 || federapp.pack.len16(s) != 36 { return false }
+    for at in [8u64, 13, 18, 23] {
+        let p = federapp.text.forward16(s, 0, at)
+        if p >= s.len() || s.byte(p) != '-' || federapp.pack.len16(s[0..p].clone()) != at { return false }
+    }
+    true
+}
+pub fn uuid_at(d: [u8], a: u64, b: u64) -> Option<str> {
+    if b - a < 36 || b - a > 120 { return .None }
+    let s = federapp.pack.decode(d[a..b])
+    if uuid_like(s) { .Some(s) } else { .None }
+}
+pub fn uuid_of(d: [u8], m: Vec<Field>, n: f64) -> Option<str> {
+    let r = bytes_of(m, n) ?? return .None
+    uuid_at(d, r.0, r.1)
+}
+
+/// Stelle von `bv41` ab `a`, oder `b`.
+pub fn find_lz4(d: [u8], a: u64, b: u64) -> u64 { std.bytes.find(d, a, b, b"bv41") }
+
+// ---------- Apple-LZ4 ----------
+
+pub struct Unpacked { pub bytes: Vec<u8>, pub consumed: u64 }
+
+/// Mehr entpackt niemand am Stueck; die Vorlage scheitert in dieser Groesse an ihren Arrays.
+pub const LZ4_MAX: u64 = 134217728
+
+priv fn run_length(d: [u8], end: u64, mut pos: u64, first: u64, what: str) -> u64 fails { Bad } {
+    let n = first
+    if first != 15 { return n }
+    loop {
+        if pos >= end { fail Bad { msg: what.clone() } }
+        let e = d[pos]
+        pos += 1
+        n += e.to_u64()
+        if e != 255 { return n }
+    }
+}
+
+/// Haengt einen Block an `out`; alles bisher Entpackte ist sein Woerterbuch. Ueber `expected`
+/// hinaus wird nur noch gezaehlt, damit ein gelogener Kopf keinen Speicher kostet.
+priv fn lz4_block(d: [u8], from: u64, end: u64, expected: u64, mut out: Vec<u8>) fails { Bad } {
+    let base = out.len()
+    let made: u64 = 0
+    let pos = from
+    while pos < end {
+        let token = d[pos].to_u64()
+        pos += 1
+        let lit = run_length(d, end, mut pos, token >> 4, "lz4 lit")?
+        if pos + lit > end { fail Bad { msg: "lz4 lit bytes" } }
+        made += lit
+        if made <= expected { out.push_bytes(d[pos..pos + lit]) }
+        pos += lit
+        if pos == end { break }
+        if pos + 2 > end { fail Bad { msg: "lz4 offset" } }
+        let off = std.bytes.load_u16_le(d, pos).to_u64()
+        pos += 2
+        if off == 0 || off > base + made { fail Bad { msg: "lz4 offset range" } }
+        let left = run_length(d, end, mut pos, token & 15, "lz4 ml")? + 4
+        made += left
+        if made > expected { continue }
+        while left > 0 {
+            let n = std.num.min<u64>(left, off)
+            let at = out.len()
+            out.resize_u8(at + n, 0)
+            out.items.copy_within(at, at - off, n)
+            left -= n
+        }
+    }
+    if made != expected { fail Bad { msg: "lz4 size" } }
+}
+
+pub fn lz4(d: [u8], from: u64, end: u64) -> Unpacked fails { Bad } {
+    let out: Vec<u8> = []
+    let pos = from
+    loop {
+        if pos + 4 > end { fail Bad { msg: "lz4 endmarker" } }
+        let magic = std.bytes.load_u32_le(d, pos)
+        pos += 4
+        if magic == 0x24347662 { return Unpacked { bytes: out, consumed: pos - from } }
+        if magic != 0x31347662 && magic != 0x2d347662 {
+            let shown: str = "lz4 magic "
+            for i in 0..4 { std.text.push_scalar(mut shown, d[pos - 4 + i].to_u32()) }
+            fail Bad { msg: shown }
+        }
+        if pos + 8 > end { fail Bad { msg: "lz4 header" } }
+        let usize = std.bytes.load_u32_le(d, pos).to_u64()
+        let ssize = std.bytes.load_u32_le(d, pos + 4).to_u64()
+        pos += 8
+        if pos + ssize > end { fail Bad { msg: "lz4 block" } }
+        if magic == 0x2d347662 {
+            if ssize != usize { fail Bad { msg: "lz4 stored size" } }
+            out.push_bytes(d[pos..pos + ssize])
+        } else {
+            lz4_block(d, pos, pos + ssize, std.num.min<u64>(usize, LZ4_MAX - std.num.min<u64>(out.len(), LZ4_MAX)), mut out)?
+        }
+        pos += ssize
+    }
+}
+
+// ---------- TPL ----------
+
+priv enum Node { Leaf(u8), List(Vec<Node>), Group(Vec<Node>) }
+
+/// Zahlenlisten liegen flach: `Nums` ist `[u, u, …]`, `Rows` ist `[[u, u], …]` mit fester Breite.
+pub enum Val { Num(f64), Nums(Vec<f64>), Rows { w: u64, data: Vec<f64> }, List(Vec<Val>), Text { a: u64, b: u64 }, Raw { a: u64, b: u64 } }
+
+pub struct Tpl { pub format: str, pub values: Vec<Val> }
+
+/// Die Vorlage haette hier keinen Stapel mehr; ein Trap wuerde die ganze Instanz beenden.
+priv const MAX_NESTING: u64 = 200
+/// Elemente ohne eigene Bytes (`A()`) duerfen keine beliebige Anzahl behaupten.
+priv const MAX_EMPTY: u64 = 1000000
+
+priv fn leaf_size(c: u8) -> u64 {
+    if c == 'c' { 1 } else if c == 'j' || c == 'v' { 2 } else if c == 'i' || c == 'u' { 4 } else if c == 'I' || c == 'U' || c == 'f' { 8 } else { 0 }
+}
+
+priv fn parse_format(f: [u8], mut pos: u64, open: bool, depth: u64) -> Vec<Node> fails { Bad } {
+    let nodes: Vec<Node> = []
+    if depth > MAX_NESTING { fail Bad { msg: "tpl zu tief" } }
+    while pos < f.len() {
+        let t = f[pos]
+        pos += 1
+        if t == ')' {
+            if !open { fail Bad { msg: "tpl ) unerwartet" } }
+            return nodes
+        }
+        if t == 'A' || t == 'S' {
+            if pos >= f.len() || f[pos] != '(' { fail Bad { msg: "tpl gruppe" } }
+            pos += 1
+            let kids = parse_format(f, mut pos, true, depth + 1)?
+            nodes.push(if t == 'A' { Node.List(kids) } else { Node.Group(kids) })
+        } else if leaf_size(t) > 0 || t == 's' || t == 'B' { nodes.push(Node.Leaf(t)) } else {
+            fail Bad { msg: "tpl token ${std.text.from_scalar(t.to_u32())}" }
+        }
+    }
+    if open { fail Bad { msg: "tpl gruppe offen" } }
+    nodes
+}
+
+/// Breite einer reinen Zahlengruppe in Bytes, 0 = enthaelt anderes oder nichts.
+priv fn row_size(kids: Vec<Node>) -> u64 {
+    let n: u64 = 0
+    for k in kids {
+        let s: u64 = match k { .Leaf(c) => leaf_size(c), _ => 0 }
+        if s == 0 { return 0 }
+        n += s
+    }
+    n
+}
+priv fn min_size(n: Node) -> u64 {
+    match n {
+        .Leaf(c) => std.num.max<u64>(leaf_size(c), if c == 's' || c == 'B' { 4 } else { 0 }),
+        .List(_) => 4,
+        .Group(kids) => { let s: u64 = 0; for k in kids { s += min_size(k) }; s },
+    }
+}
+
+priv fn take(d: [u8], end: u64, mut pos: u64, n: u64) -> u64 fails { Bad } {
+    if pos + n > end { fail Bad { msg: "tpl kurz" } }
+    let at = pos
+    pos += n
+    at
+}
+@inline
+priv fn number(d: [u8], at: u64, c: u8) -> f64 {
+    if c == 'u' { return std.bytes.load_u32_le(d, at).to_f64() }
+    if c == 'v' { return std.bytes.load_u16_le(d, at).to_f64() }
+    if c == 'c' { return d[at].to_i8().to_f64() }
+    if c == 'j' { return std.bytes.load_u16_le(d, at).to_i16().to_f64() }
+    if c == 'i' { return std.bytes.load_u32_le(d, at).to_i32().to_f64() }
+    let w = std.bytes.load_u64_le(d, at)
+    if c == 'I' { w.to_i64().to_f64() } else if c == 'U' { w.to_f64() } else { std.f64.from_bits(w) }
+}
+
+/// `count` Zeilen aus reinen Zahlen; die Groesse ist vorher geprueft.
+priv fn read_rows(d: [u8], end: u64, mut pos: u64, count: u64, kids: Vec<Node>, size: u64) -> Vec<f64> fails { Bad } {
+    let at = take(d, end, mut pos, count * size)?
+    let data = Vec.with_capacity<f64>(count * kids.len())
+    let codes: Vec<u8> = []
+    let plain = true
+    for k in kids { if k is .Leaf(c) { codes.push(c); plain = plain && c == 'u' } }
+    if plain {
+        for i in 0..count * codes.len() { data.push(std.bytes.load_u32_le(d, at + 4 * i).to_f64()) }
+        return data
+    }
+    for _ in 0..count {
+        for c in codes { data.push(number(d, at, c)); at += leaf_size(c) }
+    }
+    data
+}
+
+priv fn read_value(d: [u8], end: u64, mut pos: u64, node: Node) -> Val fails { Bad } {
+    match node {
+        .Leaf(c) => {
+            let size = leaf_size(c)
+            if size > 0 { return Val.Num(number(d, take(d, end, mut pos, size)?, c)) }
+            let n = std.bytes.load_u32_le(d, take(d, end, mut pos, 4)?).to_u64()
+            if c == 's' && n > 0 { n -= 1 }
+            let a = take(d, end, mut pos, n)?
+            if c == 's' { Val.Text { a, b: pos } } else { Val.Raw { a, b: pos } }
+        },
+        .Group(kids) => read_group(d, end, mut pos, kids)?,
+        .List(kids) => {
+            let count = std.bytes.load_u32_le(d, take(d, end, mut pos, 4)?).to_u64()
+            let size = row_size(kids)
+            if size > 0 {
+                let data = read_rows(d, end, mut pos, count, kids, size)?
+                return if kids.len() == 1 { Val.Nums(data) } else { Val.Rows { w: kids.len(), data } }
+            }
+            let least: u64 = 0
+            for k in kids { least += min_size(k) }
+            if least == 0 && count > MAX_EMPTY || least > 0 && count > (end - pos) / least { fail Bad { msg: "tpl kurz" } }
+            if kids.len() == 1 && kids[0] is .Group(inner) {
+                let row = row_size(inner)
+                if row > 0 { return Val.Rows { w: inner.len(), data: read_rows(d, end, mut pos, count, inner, row)? } }
+            }
+            let list: Vec<Val> = []
+            for _ in 0..count {
+                list.push(if kids.len() == 1 { read_value(d, end, mut pos, kids[0])? } else { read_group(d, end, mut pos, kids)? })
+            }
+            Val.List(list)
+        },
+    }
+}
+priv fn read_group(d: [u8], end: u64, mut pos: u64, kids: Vec<Node>) -> Val fails { Bad } {
+    if kids.is_empty() { return Val.Nums([]) }
+    if row_size(kids) > 0 { return Val.Nums(read_rows(d, end, mut pos, 1, kids, row_size(kids))?) }
+    let list: Vec<Val> = []
+    for k in kids { list.push(read_value(d, end, mut pos, k)?) }
+    Val.List(list)
+}
+
+pub fn tpl(d: [u8]) -> Tpl fails { Bad } {
+    if d.len() < 9 || d[0] != 0x74 || d[1] != 0x70 || d[2] != 0x6c { fail Bad { msg: "kein tpl" } }
+    if d[3] & 1 != 0 { fail Bad { msg: "tpl big-endian" } }
+    if std.bytes.load_u32_le(d, 4).to_u64() != d.len() { fail Bad { msg: "tpl size" } }
+    let end = std.bytes.find_byte(d, 8, d.len(), 0)
+    if end >= d.len() { fail Bad { msg: "tpl format offen" } }
+    let f = d[8..end]
+    let at: u64 = 0
+    let nodes = parse_format(f, mut at, false, 0)?
+    let format: str = ""
+    for c in f { std.text.push_scalar(mut format, c.to_u32()) }
+    let pos = end + 1
+    let values: Vec<Val> = []
+    for n in nodes { values.push(read_value(d, d.len(), mut pos, n)?) }
+    if pos != d.len() { fail Bad { msg: "tpl restbytes" } }
+    Tpl { format, values }
+}
