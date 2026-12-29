@@ -330,6 +330,24 @@ function createMcpHandler(deps) {
     },
   ];
 
+  // Nur anbieten, wenn das Backend rendern kann: ein Tool, das immer
+  // fehlschlaegt, kostet das Modell bloss Versuche.
+  if (typeof d.viewPages === 'function') {
+    tools.splice(tools.findIndex((t) => t.name === 'get_document') + 1, 0, {
+      name: 'view_pages',
+      description: 'Look at document pages (handwriting, scans, PDF pages, drawings) as ONE compressed contact-sheet image. Always request a page range in one call, never page by page: the token cost is about the same for 1 or 40 pages. At most 40 pages per call; longer ranges are cut and nextFromPage tells where to continue. Tiles shrink as the range grows: 40 pages give an overview (headings, layout), up to about 12 pages are readable including small print. So survey first, then call again with a narrower range to read details.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', minLength: 1, description: 'Document ID' },
+          fromPage: { type: 'integer', minimum: 1, description: 'First page (1-based)' },
+          toPage: { type: 'integer', minimum: 1, description: 'Last page (inclusive); may exceed the document length' },
+        },
+        required: ['id', 'fromPage', 'toPage'],
+      },
+    });
+  }
+
   // Tool -> [Handler, Argumente vor dem vollständigen input].
   const text = (key) => (input) => String(input[key]);
   const raw = (key) => (input) => input[key];
@@ -340,6 +358,7 @@ function createMcpHandler(deps) {
     logout: ['logout'],
     list_documents: ['listDocuments', raw('limit'), raw('folderId')],
     get_document: ['getDocument', text('id')],
+    view_pages: ['viewPages', text('id'), (input) => Number(input.fromPage), (input) => Number(input.toPage)],
     list_folders: ['listFolders'],
     search_documents: ['searchDocuments', text('query'), raw('limit')],
     advanced_search: ['advancedSearch', text('query'), raw('limit')],
@@ -370,8 +389,21 @@ function createMcpHandler(deps) {
     for (const key of tool.inputSchema.required || []) {
       if (!input[key]) throw new Error(`${key} is required`);
     }
+    if (name === 'view_pages') {
+      const from = Number(input.fromPage), to = Number(input.toPage);
+      if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from) {
+        throw new Error('fromPage and toPage must be whole numbers (1-based, fromPage <= toPage)');
+      }
+    }
     const [dep, ...params] = routes[name];
     const result = await need(dep)(...params.map((pick) => pick(input)), input);
+    if (name === 'view_pages') {
+      // Bilddaten nur als Bild-Inhalt: als Text wuerden sie Tokens verbrennen.
+      const { image, ...info } = result;
+      const reply = toolResult(JSON.stringify(info), info);
+      reply.content.push({ type: 'image', data: image.data, mimeType: image.mimeType });
+      return reply;
+    }
     return toolResult(JSON.stringify(result), result);
   }
 

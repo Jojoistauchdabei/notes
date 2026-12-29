@@ -3,7 +3,7 @@
 
   const STORAGE_KEY = 'federwerk.homeChat.v1';
   let state = { chats: [], activeId: null, draft: '' };
-  let root;
+  let root, attachments = null;
   let provider = {}, waiting = false, hint = '', selected = '';
   const setupLink = location.hash.match(/^#chatgpt-(port|callback|result)=(.+)$/);
   const PORT_KEY = 'federwerk.chatgpt.loopback.v1';
@@ -74,6 +74,8 @@
     bar.append(note);
     bar.querySelectorAll('button,select').forEach(el => { el.disabled = waiting; });
     root.querySelector('[type=submit]').disabled = waiting || (provider.connected && !selected);
+    // Ohne Verbindung gäbe es niemanden, der die Seiten ansieht.
+    if (attachments) attachments.root.hidden = !provider.connected;
   }
   async function connect(action) {
     if (waiting) return;
@@ -189,6 +191,8 @@
       </aside>`;
     document.body.appendChild(root);
     root.addEventListener('click', onClick);
+    if (window.FederwerkAttachments) attachments = window.FederwerkAttachments.mount(
+      root.querySelector('[data-chat-form]'), message => { hint = message; providerBar(); });
     root.querySelector('[data-chat-form]').addEventListener('submit', onSubmit);
     root.querySelector('[data-chat-input]').addEventListener('keydown', onKeydown);
     root.querySelector('[data-chat-input]').addEventListener('input', event => {
@@ -223,13 +227,21 @@
     event.preventDefault();
     const input = root.querySelector('[data-chat-input]');
     const text = input.value.trim();
-    if (!text || waiting || (provider.connected && !selected)) return;
-    let chat = activeChat();
+    if (!text || waiting || attachments?.busy() || (provider.connected && !selected)) return;
+    let chat = activeChat(), payload = null;
+    if (provider.connected && attachments) {
+      waiting = true; hint = ''; providerBar();
+      try { payload = await attachments.take(text); }
+      catch (error) { hint = 'Anhang nicht lesbar: ' + error.message; return; }
+      finally { waiting = false; providerBar(); }
+    }
     if (!chat) {
       chat = { id: (window.crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now())), title: text.slice(0, 42), updated: Date.now(), messages: [] };
       state.chats.unshift(chat); state.activeId = chat.id;
     }
-    chat.messages.push({ role: 'user', text, at: Date.now(), connection: provider.connection });
+    const message = { role: 'user', text, at: Date.now(), connection: provider.connection };
+    if (payload) { message.files = payload.files; window.FederwerkAttachments.attach(message, payload); }
+    chat.messages.push(message);
     chat.title = chat.messages.length === 1 ? text.slice(0, 42) : chat.title;
     chat.updated = Date.now();
     input.value = '';
@@ -242,8 +254,9 @@
     waiting = true; hint = ''; providerBar();
     const connection = provider.connection;
     try {
-      const messages = chat.messages.filter(m => m.connection === connection).slice(-24)
-        .map(m => ({ role: m.role, content: m.text }));
+      const recent = chat.messages.filter(m => m.connection === connection).slice(-24);
+      const messages = window.FederwerkAttachments ? window.FederwerkAttachments.toRequest(recent, m => m.text)
+        : recent.map(m => ({ role: m.role, content: m.text }));
       const reply = await api('send', { model: selected, messages, connection });
       chat.messages.push({ role: 'assistant', text: reply.text, at: Date.now(), connection });
       if (!save()) hint = 'Antwort konnte nicht lokal gespeichert werden.';
@@ -274,7 +287,7 @@
         const input = root.querySelector('[data-chat-input]'); input.value = button.dataset.suggestion; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); input.setSelectionRange(input.value.length, input.value.length);
       }));
     } else {
-      conversation.innerHTML = `<div class="fw-home-chat__message-list">${chat.messages.map(message => `<article class="fw-home-chat__message fw-home-chat__message--${message.role}"><div class="fw-home-chat__message-avatar">${message.role === 'user' ? 'Du' : icon('spark')}</div><div class="fw-home-chat__message-body"><span class="fw-home-chat__message-author">${message.role === 'user' ? 'Du' : 'Federwerk KI'}</span><p>${esc(message.text).replace(/\n/g, '<br>')}</p></div></article>`).join('')}</div>`;
+      conversation.innerHTML = `<div class="fw-home-chat__message-list">${chat.messages.map(message => `<article class="fw-home-chat__message fw-home-chat__message--${message.role}"><div class="fw-home-chat__message-avatar">${message.role === 'user' ? 'Du' : icon('spark')}</div><div class="fw-home-chat__message-body"><span class="fw-home-chat__message-author">${message.role === 'user' ? 'Du' : 'Federwerk KI'}</span><p>${esc(message.text).replace(/\n/g, '<br>')}</p>${message.files ? `<p class="fw-attach__sent">${esc('Anhang: ' + message.files.join(', '))}</p>` : ''}</div></article>`).join('')}</div>`;
     }
   }
 

@@ -202,7 +202,10 @@ module.exports = async function chatgpt(action, id, cookie, body, context = {}) 
     }
     const response = await request(resource + '/responses', { method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: body.model, store: false, stream: true, input: body.messages.map(m => ({ ...m, role: m.role === 'system' ? 'developer' : m.role })) }) });
+      body: JSON.stringify({ model: body.model, store: false, stream: true, input: body.messages.map(({ images, ...m }) => ({ ...m, role: m.role === 'system' ? 'developer' : m.role,
+        // "high" deckelt ein Bild auf 2500 Patches - "auto" kann ein Vielfaches kosten.
+        ...(images ? { content: [{ type: 'input_text', text: m.content || 'Siehe Bild.' },
+          ...images.map(image_url => ({ type: 'input_image', image_url, detail: 'high' }))] } : {}) })) }) });
     return readAnswer(await response.text());
   } catch (error) {
     // Keep disconnect accessible even if refresh or model discovery fails.

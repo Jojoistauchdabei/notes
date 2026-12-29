@@ -35,12 +35,17 @@
 const C = require('../mcpserver/content');
 const db = require('./db.js');
 const docsApi = require('./docs.js');
+const { renderSheet } = require('./page-render.js');
 const { createLlm, parseCards } = require('../mcpserver/llm.js');
 
 // Wie viele Dokumente ein Schreibvorgang bei einem Ordnerloeschen maximal
 // umhaengt. Unbounded waere hier eine Denial-of-Service-Klammer: ein Ordner
 // mit 50 000 Notizen wuerde einen einzelnen MCP-Aufruf blockieren.
 const MAX_FOLDER_MOVE = 100;
+
+// Seiten pro Sammelbild. Harte Obergrenze: so bleiben Tokens und Renderzeit
+// eines Aufrufs unabhaengig von der Dokumentlaenge.
+const MAX_VIEW_PAGES = 40;
 
 /* ---------- Adapter zwischen SQLite-Zeile und MCP-Form ---------- */
 
@@ -290,6 +295,25 @@ function createMcpDeps(opts = {}) {
       const { row } = loadDocParts(userId, id);
       // Volle Karten nur hier - Liste und Suche bleiben schlank.
       return C.docFromRow(toMcpRow(row));
+    },
+
+    viewPages: async (id, from, to) => {
+      const userId = requireUser(state);
+      const { row, parts } = loadDocParts(userId, id);
+      const total = parts.pages.length;
+      if (!total) throw new Error('Dokument hat keine Seiten');
+      if (from > total) throw new Error(`fromPage ${from} liegt hinter der letzten Seite (${total})`);
+      const last = Math.min(to, total, from + MAX_VIEW_PAGES - 1);
+      let paper = '';
+      try { paper = JSON.parse(row.content).paper || ''; } catch { /* Standardpapier */ }
+      const sheet = await renderSheet(userId, parts.pages.slice(from - 1, last), from, paper);
+      return {
+        id: row.id, title: parts.title, fromPage: from, toPage: last, totalPages: total,
+        nextFromPage: last < Math.min(to, total) ? last + 1 : null,
+        pageWidthPx: sheet.pageWidth,
+        ...(sheet.missing.length ? { pagesWithMissingImages: sheet.missing } : {}),
+        image: { data: sheet.jpeg.toString('base64'), mimeType: sheet.mime },
+      };
     },
 
     listFolders: async () => {

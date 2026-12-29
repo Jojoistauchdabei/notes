@@ -96,6 +96,11 @@ log "Installiere MCP-Kern nach $APP/mcpserver"
 install -d -m 755 -o "$APP_USER" -g "$APP_USER" "$APP/mcpserver"
 install -m 644 "$SRC"/mcpserver/*.js "$APP/mcpserver/"
 
+# Seitenansicht (MCP view_pages): server/page-render.js nutzt den Strich-
+# Renderer der App. Die Schrift dazu kommt aus dist/.
+install -d -m 755 -o "$APP_USER" -g "$APP_USER" "$APP/js"
+install -m 644 "$SRC"/js/{pencil,inkdraw,paper-templates,contact-sheet}.js "$APP/js/"
+
 chown -R "$APP_USER:$APP_USER" "$APP"
 
 # dist/ wird komplett ersetzt, nicht hinuebergelegt. Sonst bleiben alte

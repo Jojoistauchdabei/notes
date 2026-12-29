@@ -63,7 +63,8 @@ function setup(t) {
   };
   git('init', '-q', '-b', 'main');
   put('deploy/lxc/deploy-app.sh', fs.readFileSync(path.join(LXC, 'deploy-app.sh')));
-  for (const f of ['server/gc.js', 'server/schema.sql', 'mcpserver/index.js']) put(f, '');
+  for (const f of ['server/gc.js', 'server/schema.sql', 'mcpserver/index.js',
+    ...['pencil', 'inkdraw', 'paper-templates', 'contact-sheet'].map((n) => `js/${n}.js`)]) put(f, '');
   put('.gitignore', 'dist/\n');
   return {
     root,

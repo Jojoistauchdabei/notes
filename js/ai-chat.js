@@ -17,6 +17,7 @@
   /** Verlauf als [{role, content}] – nur im Speicher, kein Server-State. */
   const history = [];
   let busy = false;
+  let attachments = null;
 
   const esc = (s) => String(s == null ? '' : s);
 
@@ -39,6 +40,7 @@
 
   function clear() {
     history.length = 0;
+    if (attachments) attachments.clear();
     const box = $('aiChatMessages');
     if (box) box.innerHTML = '<div class="ai-chat-empty" id="aiChatEmpty">Frag etwas zu deinen Notizen – oder einfach drauflos.</div>';
   }
@@ -135,16 +137,29 @@
     if (status) status.textContent = busy ? 'Das Modell denkt …' : '';
   }
 
+  function showStatus(text) {
+    const status = $('aiChatStatus');
+    if (status) status.textContent = text;
+  }
+
   async function send() {
-    if (busy) return;
+    if (busy || (attachments && attachments.busy())) return;
     const input = $('aiChatInput');
     if (!input) return;
     const text = input.value.trim();
     if (!text) return;
+    let payload = null;
+    if (attachments) {
+      setBusy(true);
+      try { payload = await attachments.take(text); }
+      catch (e) { setBusy(false); showStatus('⚠ Anhang nicht lesbar: ' + ((e && e.message) || 'Unbekannter Fehler')); return; }
+    }
     input.value = '';
     input.style.height = '';
-    addMessage('user', text);
-    history.push({ role: 'user', content: text });
+    addMessage('user', text + (payload ? '\n\nAnhang: ' + payload.files.join(', ') : ''));
+    const message = { role: 'user', content: text };
+    if (payload) { message.files = payload.files; window.FederwerkAttachments.attach(message, payload); }
+    history.push(message);
     const bubble = addMessage('assistant', '');
     bubble.classList.add('is-thinking');
     const retrieved = buildContext(text);
@@ -171,7 +186,8 @@
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
         body: JSON.stringify({
-          messages: history.slice(-16),
+          messages: window.FederwerkAttachments
+            ? window.FederwerkAttachments.toRequest(history.slice(-16), m => m.content) : history.slice(-16),
           context: retrieved.context,
         }),
       });
@@ -233,6 +249,13 @@
     const input = $('aiChatInput');
     if (!input || input._aiBound) return;
     input._aiBound = true;
+    const bar = input.parentElement;
+    if (bar && window.FederwerkAttachments) {
+      const host = doc.createElement('div');
+      host.className = 'ai-chat-attach';
+      bar.before(host);
+      attachments = window.FederwerkAttachments.mount(host, showStatus);
+    }
     input.addEventListener('input', () => {
       input.style.height = 'auto';
       input.style.height = Math.min(input.scrollHeight, 160) + 'px';

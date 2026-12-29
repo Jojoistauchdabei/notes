@@ -113,6 +113,7 @@ für Clients). Ohne `MCP_TOKEN` ist der Endpoint offen lesbar.
 |---|---|---|
 | `list_documents` | `limit` (1–100), `folderId`, `kind` (`notebook`\|`flashcards`) | Dokument-Metadaten (ohne Inhalt) |
 | `get_document` | `id` | Titel, `markdown` (gekürzt, `truncated`), bei Decks `cards[]`, `deckOptions` |
+| `view_pages` | `id`, `fromPage`, `toPage` (alle Pflicht) | EIN komprimiertes Sammelbild mit bis zu 40 Seiten (Handschrift, Scans, PDF), dazu `totalPages` und `nextFromPage`. Immer als Bereich abfragen: 40 Seiten = Überblick, bis ca. 12 Seiten = auch Kleingedrucktes lesbar. Nur am Federwerk-Server (`/api/mcp`), nicht im stdio-/Appwrite-Betrieb. |
 | `list_folders` | – | flache Ordnerliste `{id, name, parentId}` |
 | `search_documents` | `query`, `limit` | Substring-Treffer in Titel, Text **und** Kartentexten |
 | `advanced_search` | `query`, `limit` | Query-Sprache, siehe unten |

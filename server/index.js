@@ -117,13 +117,34 @@ const readJson = async (req, max) => {
  * "gedeutet", sondern abgelehnt bzw. abgeschnitten - der Chat geht an ein
  * Modell, das keine Dateien oder Sonderfelder braucht.
  */
+/* Bilder kommen als Sammelbilder aus js/chat-attachments.js (40 Seiten je
+ * Bild). Nur eingebettete Rasterbilder: eine URL wuerde das KI-Backend zum
+ * Abruf fremder Adressen bringen. */
+const MAX_AI_IMAGES = 8;
+const MAX_AI_IMAGE_CHARS = 4 * 1024 * 1024;
+function aiImages(raw) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw Object.assign(new Error('Ungültige Bilder.'), { status: 400 });
+  for (const url of raw) {
+    if (typeof url !== 'string' || !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) {
+      throw Object.assign(new Error('Ungültiges Bildformat.'), { status: 400 });
+    }
+    if (url.length > MAX_AI_IMAGE_CHARS) throw Object.assign(new Error('Bild ist zu groß.'), { status: 413 });
+  }
+  return raw;
+}
+
 function aiMessages(body) {
   const raw = Array.isArray(body && body.messages) ? body.messages : [];
   const out = [];
   for (const m of raw.slice(-24)) {
     const role = m && m.role === 'assistant' ? 'assistant' : m && m.role === 'system' ? 'system' : 'user';
     const content = String((m && m.content) || '').slice(0, 16000);
-    if (content.trim()) out.push({ role, content });
+    const images = role === 'user' ? aiImages(m && m.images) : [];
+    if (content.trim() || images.length) out.push(images.length ? { role, content, images } : { role, content });
+  }
+  if (out.reduce((n, m) => n + (m.images ? m.images.length : 0), 0) > MAX_AI_IMAGES) {
+    throw Object.assign(new Error('Zu viele Bilder in einer Anfrage.'), { status: 413 });
   }
   if (!out.length) throw Object.assign(new Error('messages fehlt.'), { status: 400 });
   return out;
@@ -748,7 +769,10 @@ async function handleApi(req, res, u) {
         ),
         body: JSON.stringify({
           model: process.env.FW_AI_MODEL || 'local',
-          messages,
+          messages: messages.map(({ images, ...m }) => images ? { ...m, content: [
+            { type: 'text', text: m.content || 'Siehe Bild.' },
+            ...images.map((url) => ({ type: 'image_url', image_url: { url, detail: 'high' } })),
+          ] } : m),
           stream: true,
           temperature: Number(process.env.FW_AI_TEMPERATURE || 0.7),
           max_tokens: Math.min(Math.max(Number(body.max_tokens) || 1024, 64), 4096),

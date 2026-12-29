@@ -113,3 +113,18 @@ body.fw-home-chat-open { overflow: hidden; }
 }
 .fw-home-chat__provider button:hover { background:var(--selected,#f7e6d3) }
 .fw-home-chat :disabled { opacity:.55; cursor:wait }
+
+/* Anhänge (js/chat-attachments.js) – in beiden Chat-Fenstern. */
+.fw-attach { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 7px; font-size: 12px; }
+.fw-attach[hidden] { display: none; }
+.fw-attach__list, .fw-attach__row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.fw-attach__list:empty { display: none; }
+.fw-attach .fw-attach__btn { min-height: 32px; max-width: 190px; padding: 4px 10px; color: var(--ink, #433326); background: var(--surface, #fff); border: 1px solid var(--border, #ecdfcf); border-radius: 9px; font: inherit; cursor: pointer; }
+.fw-attach__chip { display: flex; white-space: nowrap; gap: 4px; align-items: center; max-width: 100%; padding: 3px 4px 3px 10px; color: var(--ink, #433326); background: var(--surface, #fff); border: 1px solid var(--border, #ecdfcf); border-radius: 9px; }
+.fw-attach__name { flex: 0 1 auto; min-width: 40px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fw-attach .fw-attach__chip input { flex: 0 0 46px; width: 46px; min-height: 28px; margin: 0; padding: 2px 4px; color: inherit; background: transparent; border: 1px solid var(--border, #ecdfcf); border-radius: 6px; font: inherit; }
+.fw-attach .fw-attach__chip button { width: 30px; min-height: 30px; padding: 0; color: inherit; background: none; border: 0; box-shadow: none; font-size: 17px; cursor: pointer; }
+.fw-attach__cost { min-width: 0; color: var(--muted, #816a57); }
+.fw-attach__sent { opacity: .7; font-size: 11px; }
+.ai-chat-attach { padding: 8px 16px 0; }
+.ai-chat-attach .fw-attach { margin-bottom: 0; }

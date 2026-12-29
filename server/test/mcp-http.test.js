@@ -96,6 +96,51 @@ function client() {
   r = await a.rpc('tools/call', { name: 'get_document', arguments: { id: idB } });
   ok('A kommt an Bs Dokument nicht ran', !!r.data.error || !textOf(r).includes('Von B'), JSON.stringify(r.data).slice(0, 120));
 
+  console.log('\n== Seitenansicht ==');
+  ok('view_pages vorhanden', tools.some((t) => t.name === 'view_pages'));
+  let hasCanvas = true;
+  try { require('@napi-rs/canvas'); } catch { hasCanvas = false; console.log('  --   @napi-rs/canvas fehlt, Rendern uebersprungen'); }
+  if (hasCanvas) {
+    const { createCanvas } = require('@napi-rs/canvas');
+    const png = createCanvas(200, 283).toBuffer('image/png');
+    const sha = require('crypto').createHash('sha256').update(png).digest('hex');
+    const pages = Array.from({ length: 45 }, (_, i) => ({ id: 'p' + i, bg: 'awfile:' + sha, texts: [], strokes: [], images: [] }));
+    const form = new FormData();
+    form.append('sha256', sha); form.append('file', new Blob([png], { type: 'image/png' }), 'x.png');
+    r = await a.call('POST', '/api/files', form);
+    ok('Bild hochgeladen', r.status < 300, String(r.status) + JSON.stringify(r.data));
+    r = await a.call('PUT', '/api/docs', { id: 'lang1', title: 'Lang', content: JSON.stringify({ v: 1, pages }), updatedAt: Date.now() });
+    ok('45-Seiten-Dokument angelegt', r.status < 300, String(r.status) + JSON.stringify(r.data).slice(0, 100));
+    const view = (who, fromPage, toPage) => who.rpc('tools/call', { name: 'view_pages', arguments: { id: 'lang1', fromPage, toPage } });
+    r = await view(a, 1, 45);
+    let info = r.data.result && r.data.result.structuredContent || {};
+    const image = r.data.result && r.data.result.content[1] || {};
+    ok('hoechstens 40 Seiten in genau einem Bild', info.toPage === 40 && info.nextFromPage === 41 && info.totalPages === 45 && r.data.result.content.length === 2 && !info.pagesWithMissingImages, JSON.stringify(r.data).slice(0, 200));
+    ok('Bild ist JPEG', Buffer.from(image.data || '', 'base64').subarray(0, 2).toString('hex') === 'ffd8');
+    r = await view(a, 41, 99);
+    info = r.data.result && r.data.result.structuredContent || {};
+    ok('Rest endet an der letzten Seite', info.toPage === 45 && info.nextFromPage === null, JSON.stringify(info));
+    ok('Bereich hinter dem Ende abgelehnt', !!(await view(a, 46, 50)).data.error);
+    ok('fremdes Dokument abgelehnt', !!(await view(b, 1, 5)).data.error);
+  }
+
+  console.log('\n== Chat mit Sammelbild ==');
+  let seen = null;
+  const fake = require('http').createServer((req, res) => {
+    let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => { seen = JSON.parse(raw); res.end('data: [DONE]\n\n'); });
+  });
+  await new Promise((done) => fake.listen(0, '127.0.0.1', done));
+  process.env.FW_AI_URL = 'http://127.0.0.1:' + fake.address().port;
+  const img = 'data:image/jpeg;base64,QUJD';
+  const chat = (images) => a.call('POST', '/api/ai/chat', { messages: [{ role: 'user', content: 'Hallo', images }, { role: 'user', content: 'Text' }] });
+  r = await chat([img]);
+  ok('Bild erreicht das Backend im Vision-Format', r.status === 200 && JSON.stringify(seen.messages) === JSON.stringify([
+    { role: 'user', content: [{ type: 'text', text: 'Hallo' }, { type: 'image_url', image_url: { url: img, detail: 'high' } }] },
+    { role: 'user', content: 'Text' }]), JSON.stringify(seen));
+  ok('fremde Bild-URL abgelehnt', (await chat(['https://example.org/x.png'])).status === 400);
+  ok('mehr als 8 Bilder abgelehnt', (await chat(Array(9).fill(img))).status === 413);
+  fake.closeAllConnections(); fake.close();
+
   console.log('\n== Suche und Ordner ==');
   r = await a.rpc('tools/call', { name: 'search_documents', arguments: { query: 'Von A' } });
   ok('search_documents findet es', !r.data.error && textOf(r).includes('Von A'), textOf(r).slice(0, 100));
