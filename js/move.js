@@ -287,12 +287,68 @@ const FederwerkMove = (() => {
     }
     dlg.append(list);
   }
-  function folderItems(rootLabel, currentId, allowed, run) {
+  function folderItems(rootLabel, currentId, allowed, run, copying = false) {
     const ordered = GrimoireFolders.sortTree(state.folders.slice());
-    return [{ label: rootLabel, current: !currentId, run: () => run(null) }].concat(
+    return [{ label: rootLabel, current: !copying && !currentId, run: () => run(null) }].concat(
       ordered.filter(f => f.id === currentId || allowed(f)).map(f => ({
         label: f.name || 'Ordner', depth: folderDepth(f.id) + 1, current: f.id === currentId, run: () => run(f.id)
       })));
+  }
+  function pickImport(item, prepare) {
+    const dlg = openDialog('„' + item.name + '“ übernehmen');
+    const status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    status.textContent = 'Kopie in Federwerk anlegen. Text und Quellcode werden als Notizseiten übernommen.';
+    dlg.append(status);
+    const scope = window.FederwerkScope;
+    const run = async (folderId, target) => {
+      if (liveReadonly() || scope !== window.FederwerkScope) return;
+      try {
+        const { folders, books, skipped } = await prepare(name => toast('Kopiere ' + name + ' …'));
+        if (scope !== window.FederwerkScope || liveReadonly()) throw new Error('Konto gewechselt.');
+        if (target) {
+          if (bookById(target.id) !== target || !takesPages(target) || books.length !== 1)
+            throw new Error('Zieldokument nicht verfügbar.');
+          const pages = books[0].pages;
+          protectPageList(target, pages[0].id, null);
+          target.pages = target.pages.concat(pages);
+          target.updatedAt = Date.now();
+          window.GrimoireSearch?.dropCorpusCache(target);
+        } else {
+          if (folderId && !folderById(folderId)) throw new Error('Zielordner nicht verfügbar.');
+          if (folders.length) {
+            const top = folders[0];
+            top.parentId = folderId;
+            const occupied = name => state.folders.some(f => (f.parentId || null) === folderId && f.name.toLowerCase() === name.toLowerCase());
+            const stem = top.name.slice(0, 49);
+            for (let n = 2; occupied(top.name); n++) top.name = stem + ' (' + n + ')';
+          } else if (books.length) books[0].folderId = folderId;
+          state.folders.push(...folders);
+          state.books.unshift(...books);
+        }
+        persistNow();
+        renderLibrary();
+        await lastLibraryWrite;
+        if (libraryWriteFailed) throw new Error('Speichern fehlgeschlagen. Bitte vor dem Neuladen Speicher prüfen.');
+        toast((target ? 'Seiten eingefügt' : books.length + ' Dokument(e) kopiert') +
+          (skipped ? ' · ' + skipped + ' nicht unterstützte Dateien übersprungen' : ''));
+      } catch (error) { toast(error.message); }
+    };
+    const heading = document.createElement('h4');
+    heading.textContent = 'In Ordner kopieren';
+    dlg.append(heading);
+    addList(dlg, folderItems('Oberste Ebene', null, () => true, id => run(id), true), 'Ordner suchen');
+    if (!item.folder) {
+      const targets = state.books.filter(takesPages);
+      const h = document.createElement('h4');
+      h.textContent = targets.length ? 'Als Seiten am Ende einfügen' : 'Zum Einfügen zuerst ein Notizbuch anlegen.';
+      dlg.append(h);
+      if (targets.length) addList(dlg, targets.map(book => ({
+        label: book.title, icon: 'i-pages', hint: GrimoireFolders.folderName(state.folders, book.folderId),
+        run: () => run(null, book)
+      })), 'Notizbuch suchen');
+    }
+    dlg.showModal();
   }
   function pickForBook(id, ev) {
     ev?.stopPropagation();
@@ -534,7 +590,7 @@ const FederwerkMove = (() => {
     document.getElementById(id)?.addEventListener('touchmove', e => { if (drag?.on && e.cancelable) e.preventDefault(); }, { passive: false });
   }
 
-  return Object.assign(api, { replayTransfer, dismissMoveToast, moveBook, moveFolder, movePage, movePageToBook, pickForBook, pickForFolder, pickForPage });
+  return Object.assign(api, { pickImport, replayTransfer, dismissMoveToast, moveBook, moveFolder, movePage, movePageToBook, pickForBook, pickForFolder, pickForPage });
 })();
 if (typeof window !== 'undefined') window.FederwerkMove = FederwerkMove;
 if (typeof module !== 'undefined' && module.exports) module.exports = FederwerkMove;

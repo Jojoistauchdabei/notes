@@ -283,3 +283,15 @@
 .move-quick {display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .move-position {display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0}
 #moveDialog .move-position input {width:76px;margin:0 4px}
+
+.iserv-copy-card {position:relative;min-width:0;display:grid}
+.iserv-copy-card>.iserv-document {width:100%;height:100%;text-align:left}
+.iserv-copy-card .notebook-title {padding-right:26px}
+#libraryGrid .iserv-copy-action {
+  position:absolute;right:6px;top:6px;z-index:2;display:grid;place-items:center;
+  width:34px;height:34px;padding:0;border:1px solid var(--border);border-radius:11px;
+  background:var(--surface,#fffdf9);color:var(--ink,#302820);cursor:pointer;
+  box-shadow:0 2px 6px #0001;
+}
+#libraryGrid .iserv-copy-action .ico {width:17px;height:17px}
+#libraryGrid .iserv-copy-action:is(:hover,:focus-visible) {outline:2px solid currentColor}

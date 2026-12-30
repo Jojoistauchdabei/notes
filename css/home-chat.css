@@ -128,3 +128,13 @@ body.fw-home-chat-open { overflow: hidden; }
 .fw-attach__sent { opacity: .7; font-size: 11px; }
 .ai-chat-attach { padding: 8px 16px 0; }
 .ai-chat-attach .fw-attach { margin-bottom: 0; }
+.fw-home-chat__provider[hidden] {display:none!important}
+.fw-home-chat [data-router] {font:inherit;color:inherit;background:none;border:0;padding:4px 0;cursor:pointer}
+.fw-home-chat [data-router]:hover {text-decoration:underline}
+.fw-router-setup {width:min(390px,90vw);border:1px solid var(--border);border-radius:18px;background:var(--surface,#fff);color:var(--ink,#302820);padding:22px}
+.fw-router-setup::backdrop {background:#16131070}
+.fw-router-setup form {display:grid;gap:14px;font-size:14px}
+.fw-router-setup p {margin:0;line-height:1.55}
+.fw-router-setup input {display:block;width:100%;margin-top:6px;padding:10px;border:1px solid var(--border);border-radius:8px;background:transparent;color:inherit}
+.fw-router-setup a {color:inherit}
+.fw-router-setup form>div {display:flex;justify-content:flex-end;gap:8px}

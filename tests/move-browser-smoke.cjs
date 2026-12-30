@@ -272,3 +272,44 @@ test('Split mit demselben Buch: Umsortieren zurücknehmen löscht nichts aus dem
   await page.evaluate(() => window.federwerkReady);
   assert.deepEqual(await pages(), [[a,b2,fresh,c],other]);
 });
+
+test('IServ-Ordner kopieren und eine Datei als Notizseiten einfügen', async t => {
+  const { page, ids } = await fixture(t, 1366, 800);
+  await page.evaluate(() => {
+    const file = {name:'Buch.java',id:btoa('Files/Informatik/Buch.java'),type:{id:'File'}};
+    FederwerkApi.iservList = async (_, {folder}) => ({content:{data:folder === btoa('Files')
+      ? [{name:'Informatik',id:btoa('Files/Informatik'),type:{id:'Folder'}},file] : [file]}});
+    FederwerkApi.iservPreview = async () => ({mime:'text/plain',data:btoa('class Buch {}')});
+    FederwerkIserv.workspace([{name:'Home',id:btoa('Files'),area:'folders'}]);
+  });
+  await page.getByRole('button',{name:'Informatik kopieren oder einfügen'}).click();
+  await page.locator('#moveDialog button').filter({hasText:'Sommer'}).click();
+  await page.waitForFunction(id => state.folders.some(f => f.parentId === id && f.name === 'Informatik'), ids.f);
+  await page.getByRole('button',{name:'Buch.java kopieren oder einfügen'}).click();
+  await page.locator('#moveDialog button').filter({hasText:'Archiv'}).click();
+  await page.waitForFunction(id => state.books.find(b=>b.id===id).pages.length === 2, ids.b);
+  await page.evaluate(() => lastLibraryWrite);
+  await page.reload();
+  await page.evaluate(() => window.federwerkReady);
+  assert.equal(await page.evaluate(() => state.books.filter(b => b.pages.some(p => p.texts.some(x=>x.html.includes('class Buch')))).length), 2);
+});
+
+test('Chat fragt beim Senden nach OpenRouter und speichert keinen Schlüssel', async t => {
+  const {page} = await fixture(t,1366,800);
+  await page.route('**/api/ai/chatgpt/status',route=>route.fulfill({json:{disabled:true,reason:'Fehlende Freigabe'}}));
+  let sent;
+  await page.route('https://openrouter.ai/**',route=>{
+    sent=route.request().postDataJSON();
+    return route.fulfill({json:{choices:[{message:{content:'Testantwort'}}]}});
+  });
+  await page.evaluate(()=>toggleHomeChat());
+  const input=page.locator('[data-chat-input]');
+  await page.locator('[data-chat-form] button[type=submit]:enabled').waitFor();
+  await input.fill('Hallo Test');
+  await input.press('Enter');
+  await page.locator('.fw-router-setup input').fill('sk-or-synthetic');
+  await page.getByText('Verbinden und senden').click();
+  await page.getByText('Testantwort').waitFor();
+  assert.deepEqual(sent,{model:'openrouter/free',messages:[{role:'user',content:'Hallo Test'}]});
+  assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes('sk-or-synthetic')),false);
+});

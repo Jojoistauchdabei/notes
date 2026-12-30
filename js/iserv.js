@@ -30,6 +30,70 @@
    redraw();
    if(next)syncWorkspace();
  }
+ // Prepare the entire selection before publishing any library changes.
+ async function collectImport(item,area,check,report){
+   const folders=[],books=[],seen=new Set();
+   let skipped=0,bytesRead=0;
+   async function visit(entry,parentId,depth){
+     check();
+     if(depth>32||folders.length+books.length>=250)throw new Error('Bitte einen kleineren Ordner auswählen (max. 250 Einträge).');
+     if(entry.folder){
+       if(!entry.id||seen.has(entry.id))throw new Error('Ordnerstruktur ist nicht eindeutig.');
+       seen.add(entry.id);
+       const id=uid(),now=Date.now();
+       folders.push({id,parentId,name:entry.name.slice(0,60),createdAt:now,updatedAt:now});
+       const result=await FederwerkApi.iservList(area,{folder:entry.id});
+       const rows=result.content?.data;
+       if(!Array.isArray(rows))throw new Error('Ordner konnte nicht gelesen werden.');
+       for(const row of rows){
+         const name=String(row.name?.text||row.name||'Datei');
+         await visit({name,id:row.id,folder:row.type?.id==='Folder',
+           path:row.path?filePath(row,name):entry.path+'/'+name},id,depth+1);
+       }
+       return;
+     }
+     if(!canImport(entry.name)){skipped++;return}
+     report(entry.name);
+     const result=await FederwerkApi.iservPreview(entry.path);
+     check();
+     bytesRead+=result.data.length;
+     if(bytesRead>64*1024*1024)throw new Error('Auswahl zu groß. Bitte in kleineren Teilen kopieren.');
+     const bytes=Uint8Array.from(atob(result.data),c=>c.charCodeAt(0));
+     const kind=PagesImport.documentKind(entry.name,result.mime);
+     let book;
+     if(kind==='pdf')book=await buildBookFromArchivePdf(bytes,entry.name,parentId);
+     else if(kind==='image')book=await buildBookFromArchiveImage(bytes,entry.name,entry.name,parentId);
+     else{
+       const sections=kind==='docx'
+         ? PagesImport.officeSections('docx',await GNZip.readZip(bytes,{maxEntry:PagesImport.DOCUMENT_LIMIT,maxTotal:PagesImport.DOCUMENT_LIMIT}))
+         : [{title:'Text',text:new TextDecoder('utf-8',{fatal:true}).decode(bytes)}];
+       book={id:uid(),title:entry.name,folderId:parentId,paper:'',updatedAt:Date.now(),
+         pages:PagesImport.documentTextPages(sections,entry.name)};
+     }
+     books.push(book);
+   }
+   await visit(item,null,0);
+   return {folders,books,skipped};
+ }
+ function canImport(name){return /\.(pdf|png|jpe?g|gif|webp|docx|txt|md|csv|java|py)$/i.test(name)}
+ function withCopyAction(card,item,area,scope){
+   if(!root.FederwerkMove?.pickImport||!documentActionsEnabled()||(!item.folder&&!canImport(item.name)))return card;
+   const wrap=document.createElement('div'),action=document.createElement('button');
+   wrap.className='iserv-copy-card';
+   action.className='iserv-copy-action';action.type='button';
+   action.title=item.name+' kopieren oder einfügen';
+   action.setAttribute('aria-label',action.title);
+   action.innerHTML='<svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg>';
+   action.onclick=()=>root.FederwerkMove.pickImport(item,async report=>{
+     const check=()=>{
+       if(scope!==syncAccount||!documentActionsEnabled())throw new Error('IServ-Verbindung geändert.');
+     };
+     const result=await collectImport(item,area,check,report);
+     check();return result;
+   });
+   wrap.append(card,action);
+   return wrap;
+ }
  let locationTrail=[], folderVersion=0;
  function workspace(path=[]){
    close();
@@ -67,7 +131,7 @@
          card.querySelector('.explorer-folder-name').textContent=item.name;
          card.querySelector('.explorer-folder-count').textContent=item.info||'Ordner';
          card.onclick=()=>workspace([...path,item]);
-         folders.append(card);
+         folders.append(node?withCopyAction(card,item,area,scope):card);
        }else{
          card.className='notebook-cover iserv-document';
          card.innerHTML='<span class="notebook-spine"></span><span class="notebook-body"><span class="notebook-title"></span><span class="notebook-meta"></span><span class="notebook-preview"><svg class="ico"><use href="#i-pages"/></svg></span></span>';
@@ -87,14 +151,18 @@
                const handoff=crypto.randomUUID();
                sessionStorage.setItem('federwerk-code-open-'+handoff,JSON.stringify({lang,name:item.name,source}));
                location.href=new URL('code/index.html?handoff='+encodeURIComponent(handoff),document.baseURI).href;
-             } catch(error) { setStatus('IServ-Datei konnte nicht geöffnet werden: '+error.message); }
+             } catch(error) {
+               const text='IServ-Datei konnte nicht geöffnet werden: '+error.message;
+               // Die Statuszeile steht in den Einstellungen und ist hier nicht zu sehen.
+               setStatus(text);root.FederwerkUX?.toast?.(text,{kind:'error',timeout:6500});
+             }
              return;
            }
            const host=document.createElement('section');host.className='iserv-inline-preview';
            host.textContent='Vorschau wird geladen …';grid.replaceChildren(host);
            showPreview(item.path,item.name,host,()=>renderLibrary());
          };
-         files.push(card);
+         files.push(withCopyAction(card,item,area,scope));
        }
      }
      if(folders.childNodes.length)grid.append(folders);
@@ -262,7 +330,7 @@
  function setDocumentActions(v){(globalThis.FederwerkScope?.storage || localStorage).setItem(PREF,v?'1':'0');if(!v){pendingAttachment=null;document.querySelectorAll('[data-attachment-status]').forEach(x=>x.textContent='');document.querySelectorAll('.iserv-picker').forEach(d=>{try{d.close()}catch{d.remove()}})}syncDocumentActionControls()}
  function documentActionsEnabled(){return (globalThis.FederwerkScope?.storage || localStorage).getItem(PREF)!=='0'}
  function activeAttachment(){if(!documentActionsEnabled()){pendingAttachment=null;document.querySelectorAll('[data-attachment-status]').forEach(x=>x.textContent='');return null}return pendingAttachment}
- async function open(area,folder,folderLabel){const requestId=++viewRequest;if(!serverBase){let config=null;try{config=await FederwerkApi.iservConfig()}catch{}if(requestId!==viewRequest)return;if(config?.connected){cacheScope=config.server+'|'+config.username;serverBase=config.server}else{openIservSettings();setStatus('Verbinde zuerst ein IServ-Konto in den Einstellungen.');return}}if(current!==area||((area==='folders'||area==='wolke')&&folder!==undefined&&folder!==folderId)||(area==='messages'&&folder!==undefined&&folder!==(roomId||null))||(area==='tasks'&&folder!==undefined&&folder!==(taskPath||null)))pendingAttachment=null;current=area;if(area==='folders'||area==='wolke'){if(folder===undefined){folderId=null;folderName=area==='wolke'?'Wolke':'Meine Dateien';folderTrail=[]}else if(folder!==folderId){if(folderId!==null)folderTrail.push({id:folderId,name:folderName});folderId=folder;folderName=folderLabel||'Ordner'}}if(area==='messages')roomId=folder||null;if(area==='email')emailUid=folder||null;if(area==='tasks')taskPath=folder||null;let modal=document.getElementById('iservOverlay');if(!modal){modal=document.createElement('div');modal.id='iservOverlay';modal.className='editor-overlay';modal.innerHTML='<div class="editor-modal iserv-modal"><div class="editor-header"><strong id="iservTitle">IServ</strong><button class="mini-button" onclick="FederwerkIserv.close()">Schließen</button></div><div class="settings-actions" id="iservTabs"></div><div class="iserv-modal-status" id="iservModalStatus" role="status" aria-live="polite"></div><div id="iservContent" class="iserv-content"></div></div>';document.body.appendChild(modal)}modal.classList.add('active');document.getElementById('iservTabs').innerHTML=['folders','wolke','messages','email','tasks','calendar'].map(a=>'<button class="mini-button" onclick="FederwerkIserv.open(\''+a+'\')">'+({folders:'Dateien',wolke:'Wolke',messages:'Messenger',email:'E-Mail',tasks:'Aufgaben',calendar:'Kalender'}[a])+'</button>').join('');document.getElementById('iservTitle').textContent=({folders:'Dateien',wolke:'Wolke',messages:'Messenger',email:'E-Mail',tasks:'Aufgaben',calendar:'Kalender'}[area]);const host=document.getElementById('iservContent'), monthKey=calendarDate.getFullYear()+'-'+calendarDate.getMonth(), key=area+'|'+((area==='folders'||area==='wolke')?(folderId||area+'-root'):area==='calendar'?monthKey:area==='messages'?(roomId||'rooms'):area==='email'?(emailUid?'message:'+mailFolder+':'+emailUid:'list:'+mailFolder+':'+emailOffset):area==='tasks'?(taskPath||'list'):'');host.innerHTML='<p>Lade IServ …</p>';const old=cacheRead(key);let cachedRendered=false;if(old){try{const display=area==='messages'&&roomId&&old.content?.roomEncryption==='encrypted'?await decryptMatrixRoom(old,roomId):old;if(requestId!==viewRequest)return;host.innerHTML=(area==='calendar'?calendarToolbar():'')+render(display);syncDocumentActionControls();wireFileItems(host);cachedRendered=true}catch{}}if(requestId!==viewRequest)return;try{const opts=(area==='folders'||area==='wolke')?(folderId?{folder:folderId}:{folder:btoa(area==='wolke'?'Wolke':'Files')}):area==='calendar'?calendarQuery():area==='messages'&&roomId?{room:roomId}:area==='email'?{mailbox:mailFolder,...(emailUid?{uid:emailUid}:{limit:30,offset:emailOffset})}:area==='tasks'&&taskPath?{path:taskPath}:{};let data=await FederwerkApi.iservList(area,opts);if(requestId!==viewRequest)return;cacheWrite(key,data);if(area==='messages'&&roomId&&data.content?.roomEncryption==='encrypted')data=await decryptMatrixRoom(data,roomId);if(requestId!==viewRequest)return;host.innerHTML=(area==='calendar'?calendarToolbar(): '')+render(data);syncDocumentActionControls();wireFileItems(host)}catch(e){if(requestId===viewRequest&&(!cachedRendered||e?.status===401||e?.status===403)){const reconnect=e?.status===401;host.innerHTML='<p>'+escape(e.message)+'</p>'+(reconnect?'<button type="button" class="mini-button" data-iserv-reconnect>IServ neu verbinden</button>':'');host.querySelector('[data-iserv-reconnect]')?.addEventListener('click',()=>openIservSettings())}}}
+ async function open(area,folder,folderLabel){const requestId=++viewRequest;if(!serverBase){let config=null;try{config=await FederwerkApi.iservConfig()}catch{}if(requestId!==viewRequest)return;if(config?.connected){cacheScope=config.server+'|'+config.username;serverBase=config.server}else{openIservSettings();setStatus('Verbinde zuerst ein IServ-Konto in den Einstellungen.');return}}if(current!==area||((area==='folders'||area==='wolke')&&folder!==undefined&&folder!==folderId)||(area==='messages'&&folder!==undefined&&folder!==(roomId||null))||(area==='tasks'&&folder!==undefined&&folder!==(taskPath||null)))pendingAttachment=null;current=area;if(area==='folders'||area==='wolke'){if(folder===undefined){folderId=null;folderName=area==='wolke'?'Wolke':'Meine Dateien';folderTrail=[]}else if(folder!==folderId){if(folderId!==null)folderTrail.push({id:folderId,name:folderName});folderId=folder;folderName=folderLabel||'Ordner'}}if(area==='messages')roomId=folder||null;if(area==='email')emailUid=folder||null;if(area==='tasks')taskPath=folder||null;let modal=document.getElementById('iservOverlay');if(!modal){modal=document.createElement('div');modal.id='iservOverlay';modal.className='editor-overlay';modal.innerHTML='<div class="editor-modal iserv-modal"><div class="editor-header"><strong id="iservTitle">IServ</strong><button class="mini-button" onclick="FederwerkIserv.close()">Schließen</button></div><div role="group" aria-label="IServ-Bereiche" id="iservTabs"></div><div class="iserv-modal-status" id="iservModalStatus" role="status" aria-live="polite"></div><div id="iservContent" class="iserv-content"></div></div>';document.body.appendChild(modal)}modal.classList.add('active');document.getElementById('iservTabs').innerHTML=['folders','wolke','messages','email','tasks','calendar'].map(a=>'<button type="button" aria-pressed="'+(a===area)+'" onclick="FederwerkIserv.open(\''+a+'\')">'+({folders:'Dateien',wolke:'Wolke',messages:'Messenger',email:'E-Mail',tasks:'Aufgaben',calendar:'Kalender'}[a])+'</button>').join('');document.getElementById('iservTitle').textContent=({folders:'Dateien',wolke:'Wolke',messages:'Messenger',email:'E-Mail',tasks:'Aufgaben',calendar:'Kalender'}[area]);const host=document.getElementById('iservContent'), monthKey=calendarDate.getFullYear()+'-'+calendarDate.getMonth(), key=area+'|'+((area==='folders'||area==='wolke')?(folderId||area+'-root'):area==='calendar'?monthKey:area==='messages'?(roomId||'rooms'):area==='email'?(emailUid?'message:'+mailFolder+':'+emailUid:'list:'+mailFolder+':'+emailOffset):area==='tasks'?(taskPath||'list'):'');host.innerHTML='<p>Lade IServ …</p>';const old=cacheRead(key);let cachedRendered=false;if(old){try{const display=area==='messages'&&roomId&&old.content?.roomEncryption==='encrypted'?await decryptMatrixRoom(old,roomId):old;if(requestId!==viewRequest)return;host.innerHTML=(area==='calendar'?calendarToolbar():'')+render(display);syncDocumentActionControls();wireFileItems(host);cachedRendered=true}catch{}}if(requestId!==viewRequest)return;try{const opts=(area==='folders'||area==='wolke')?(folderId?{folder:folderId}:{folder:btoa(area==='wolke'?'Wolke':'Files')}):area==='calendar'?calendarQuery():area==='messages'&&roomId?{room:roomId}:area==='email'?{mailbox:mailFolder,...(emailUid?{uid:emailUid}:{limit:30,offset:emailOffset})}:area==='tasks'&&taskPath?{path:taskPath}:{};let data=await FederwerkApi.iservList(area,opts);if(requestId!==viewRequest)return;cacheWrite(key,data);if(area==='messages'&&roomId&&data.content?.roomEncryption==='encrypted')data=await decryptMatrixRoom(data,roomId);if(requestId!==viewRequest)return;host.innerHTML=(area==='calendar'?calendarToolbar(): '')+render(data);syncDocumentActionControls();wireFileItems(host)}catch(e){if(requestId===viewRequest&&(!cachedRendered||e?.status===401||e?.status===403)){const reconnect=e?.status===401;host.innerHTML='<p>'+escape(e.message)+'</p>'+(reconnect?'<button type="button" class="mini-button" data-iserv-reconnect>IServ neu verbinden</button>':'');host.querySelector('[data-iserv-reconnect]')?.addEventListener('click',()=>openIservSettings())}}}
  function localDateKey(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
  function calendarQuery(){return {start:localDateKey(new Date(calendarDate.getFullYear(),calendarDate.getMonth(),1)),end:localDateKey(new Date(calendarDate.getFullYear(),calendarDate.getMonth()+1,0))}}
  function calendarToolbar(){return '<div class="iserv-calendar-toolbar"><button class="mini-button" data-cal-shift="-1" aria-label="Vorheriger Monat">←</button><strong>'+escape(calendarDate.toLocaleDateString('de-DE',{month:'long',year:'numeric'}))+'</strong><button class="mini-button" data-cal-shift="1" aria-label="Nächster Monat">→</button><button class="mini-button" data-cal-today="1">Heute</button></div>'}

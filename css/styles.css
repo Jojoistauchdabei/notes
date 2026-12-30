@@ -2214,3 +2214,20 @@ dialog.craft-host[open] { position:fixed; inset:0; margin:0; padding:0; border:0
   position: fixed; left: 50%; bottom: max(44px, calc(env(safe-area-inset-bottom, 0px) + 36px)); transform: translateX(-50%); z-index: 90;
   padding: 8px 14px; border-radius: 999px; background: #a33; color: #fff; font-size: 13px; cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.25);
 }
+
+#iservTabs {
+  display:flex; flex:none; gap:4px; padding:4px; border-radius:14px;
+  background:color-mix(in srgb,currentColor 7%,transparent);
+  overflow-x:auto; scrollbar-width:thin;
+}
+#iservTabs button {
+  flex:1 0 auto; border:0; border-radius:10px; padding:10px 13px;
+  color:inherit; font:inherit; font-size:13px; font-weight:550;
+  background:transparent; cursor:pointer;
+}
+#iservTabs button:hover {background:color-mix(in srgb,currentColor 9%,transparent)}
+#iservTabs button[aria-pressed=true] {
+  background:var(--surface,#fffdf9); color:var(--ink,#302820);
+  box-shadow:0 1px 5px #22160424; font-weight:700;
+}
+#iservTabs button:focus-visible {outline:2px solid currentColor;outline-offset:-3px}

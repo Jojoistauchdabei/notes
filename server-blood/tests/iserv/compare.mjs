@@ -202,7 +202,7 @@ async function main(){
   for(const f of ['big','html','empty',404,302,503])for(const r of ['content','preview'])await get(r+' '+f,r+'?path=Files/x'+f+'.pdf',{set:{file:f}});
   await get('Vorschau > 5 MB','preview?path=Files/g.pdf',{set:{file:'toolarge5'}});reset();
   for(const f of ['big','html',404])for(const r of ['content','preview'])await get('Wolke '+r+' '+f,r+'?path=Wolke/x'+f+'.pdf',{set:{cloudFile:f}});reset();
-  for(const t of ['text/plain','application/zip','application/json','image/png'])for(const e of ['docx','excalidraw','txt','md'])await get('Typ '+t+' '+e,'preview?path=Files/t'+t.length+'.'+e,{set:{fileType:t}});reset();
+  for(const t of ['text/plain','application/zip','application/json','image/png'])for(const e of ['docx','excalidraw','txt','md','java','py'])await get('Typ '+t+' '+e,'preview?path=Files/t'+t.length+'.'+e,{set:{fileType:t}});reset();
   await get('Vorschaubild','thumbnail?ref=/iserv/file/thumbnail/abc%3Fx=1');await get('Vorschaubild gemerkt','thumbnail?ref=/iserv/file/thumbnail/abc%3Fx=1');
   for(const r of ['https://evil.example/iserv/file/thumbnail/a','/iserv/file/thumbnail/../secret','/iserv/file/thumbnail/%2e%2e/x','//evil.example/iserv/file/thumbnail/a','','/iserv/file/thumbnail/a..b','pdf:x.pdf','pdf:Files/a.png'])await get('Bildpfad '+r,'thumbnail?ref='+encodeURIComponent(r));
   await get('Bild ohne ref','thumbnail');for(const t of ['big',500,'text/html','image/gif','IMAGE/JPEG'])await get('Bild '+t,'thumbnail?ref=/iserv/file/thumbnail/t'+t.length+t,{set:{thumb:t}});reset();

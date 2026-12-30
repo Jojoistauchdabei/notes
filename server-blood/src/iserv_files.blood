@@ -245,7 +245,7 @@ priv fn document_type(ext: str) -> str {
 priv fn preview_type(ext: str) -> str {
     match ext {
         "excalidraw" => "application/vnd.excalidraw+json",
-        "txt" | "md" | "csv" => "text/plain",
+        "txt" | "md" | "csv" | "java" | "py" => "text/plain",
         "pdf" | "docx" | "png" | "jpg" | "jpeg" | "gif" | "webp" => document_type(ext),
         _ => "",
     }
@@ -331,7 +331,9 @@ pub fn preview(user: str, path: str) -> str needs { Scope } fails { federwerk.we
         let got = r.mime()
         if is_login_page(got) { fail err(502, "IServ hat statt der Datei eine Anmeldeseite geliefert. Bitte erneut verbinden.") }
         let drawing = ext == "excalidraw" && one_of(got, ["application/json", "text/plain", "application/x-excalidraw"])
-        if !drawing && got != "application/octet-stream" && got != expected && !(ext == "docx" && got == "application/zip") {
+        // Für Quelltext gibt es keinen einheitlichen MIME-Typ (text/x-java, application/x-python …).
+        let code = ext == "java" || ext == "py"
+        if !code && !drawing && got != "application/octet-stream" && got != expected && !(ext == "docx" && got == "application/zip") {
             fail err(415, "Für diesen Dateityp gibt es keine Vorschau.")
         }
         bounded(r, "Vorschau ist zu groß.")?

@@ -152,3 +152,12 @@ test('fehlgeschlagenes Speichern behält die getippten Zugangsdaten', async () =
   assert.equal(el('timetableSettingsStatus').textContent, 'Login abgelehnt');
   for (const [id, value] of Object.entries(typed)) assert.equal(el(id).value, value, id);
 });
+
+test('WebUntis-Schullink übernimmt nur Server und Schulnamen', () => {
+  for (const link of ['https://meine.webuntis.com/WebUntis/?school=A+B#/basic/login',
+    'meine.webuntis.com/#/login?school=A%20B']) {
+    assert.deepEqual(T.parseSchoolLink(link), {server:'https://meine.webuntis.com', school:'A B'});
+  }
+  assert.equal(T.parseSchoolLink('https://meine.webuntis.com.example.org/?school=A'), null);
+  assert.equal(T.parseSchoolLink('https://user:pass@meine.webuntis.com'), null);
+});

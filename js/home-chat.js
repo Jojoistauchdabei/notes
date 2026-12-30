@@ -55,14 +55,55 @@
     if (!response.ok) throw new Error(result.error || 'ChatGPT nicht erreichbar.');
     return result;
   }
+  let routerKey = '', routerSession = '', accountVersion = 0;
+  function configureRouter(send) {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'fw-router-setup';
+    dlg.innerHTML = `<form method="dialog">
+      <strong>Mit OpenRouter chatten</strong>
+      <p>Deine neuen Nachrichten und der zugehörige Verlauf gehen an OpenRouter und den ausgewählten Modellanbieter. Der Schlüssel bleibt nur bis zum Neuladen im Arbeitsspeicher.</p>
+      <label>OpenRouter API-Key<input type="password" autocomplete="off" required placeholder="sk-or-…" spellcheck="false"></label>
+      <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">Schlüssel erstellen ↗</a>
+      <div><button class="mini-button" value="cancel" formnovalidate>Abbrechen</button>
+      <button class="mini-button" value="connect">${send ? 'Verbinden und senden' : 'Verbinden'}</button></div></form>`;
+    document.body.append(dlg);
+    const version = accountVersion;
+    dlg.onclose = () => {
+      const key = dlg.querySelector('input').value.trim();
+      dlg.remove();
+      if (version !== accountVersion || !key || dlg.returnValue !== 'connect') return;
+      routerKey = key;
+      routerSession = 'openrouter-' + crypto.randomUUID();
+      hint = ''; render();
+      if (send) root.querySelector('[data-chat-form]').requestSubmit();
+    };
+    dlg.showModal();
+  }
+  async function routerReply(messages) {
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST', credentials: 'omit', redirect: 'error',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + routerKey },
+      body: JSON.stringify({ model: 'openrouter/free', messages }),
+      signal: AbortSignal.timeout(90000)
+    });
+    if (response.status === 401) {
+      routerKey = '';
+      throw new Error('Bitte OpenRouter-Schlüssel prüfen.');
+    }
+    if (!response.ok) throw new Error(response.status === 429 ? 'OpenRouter-Limit erreicht. Bitte später erneut versuchen.' : 'OpenRouter ist nicht verfügbar.');
+    const text = (await response.json()).choices?.[0]?.message?.content;
+    if (typeof text !== 'string' || !text.trim()) throw new Error('Leere Antwort von OpenRouter.');
+    return { text };
+  }
   function providerBar() {
     const bar = root.querySelector('[data-provider]');
-    bar.innerHTML = provider.connected ?
+    bar.innerHTML = routerKey ? '' : provider.connected ?
       '<span>ChatGPT-Abo · Nachrichten gehen an OpenAI</span><select aria-label="ChatGPT-Modell">' +
       provider.models.map(m => '<option value="' + esc(m.slug) + '">' + esc(m.display_name) + '</option>').join('') +
       '</select><button data-provider-action="disconnect">Trennen</button>' :
-      '<span>Nur lokal · keine KI-Antworten</span>' +
-      (provider.disabled || provider.canStart === false ? '' : '<button data-provider-action="start" data-oai-siwc-button>Mit ChatGPT fortfahren</button>');
+      (!routerKey && provider.canStart === true && !provider.disabled ? '<button data-provider-action="start" data-oai-siwc-button>Mit ChatGPT fortfahren</button>' : '');
+    root.querySelector('[data-router]').textContent = routerKey ? 'OpenRouter · Trennen' : 'OpenRouter verbinden';
+    root.querySelector('[data-router]').disabled = waiting;
     const select = bar.querySelector('select');
     if (select) {
       if (provider.models.some(m => m.slug === selected)) select.value = selected;
@@ -72,13 +113,15 @@
     const note = document.createElement('span');
     note.textContent = waiting ? 'Bitte warten …' : hint;
     bar.append(note);
+    bar.hidden = !note.textContent && !bar.querySelector("button,select");
     bar.querySelectorAll('button,select').forEach(el => { el.disabled = waiting; });
-    root.querySelector('[type=submit]').disabled = waiting || (provider.connected && !selected);
+    root.querySelector('[type=submit]').disabled = waiting || (!routerKey && provider.connected && !selected);
     // Ohne Verbindung gäbe es niemanden, der die Seiten ansieht.
-    if (attachments) attachments.root.hidden = !provider.connected;
+    if (attachments) attachments.root.hidden = !!routerKey || !provider.connected;
   }
   async function connect(action) {
-    if (waiting) return;
+    if (waiting || (routerKey && action === 'status')) return;
+    const version = accountVersion;
     waiting = true; hint = ''; providerBar();
     try {
       if (action === 'start') {
@@ -101,8 +144,10 @@
         callback = null; // OAuth authorization codes must never be reused.
         await api('finish', fields);
       }
-      provider = await api(action === 'disconnect' ? action : 'status', { connection: provider.connection });
-      if (provider.reason) hint = provider.reason;
+      const next = await api(action === 'disconnect' ? action : 'status', { connection: provider.connection });
+      if (version !== accountVersion) return;
+      provider = next;
+      if (provider.reason && action !== "status") hint = provider.reason;
       else if (provider.unavailable) hint = 'Verbindung fehlgeschlagen. Chat erneut öffnen oder Verbindung trennen.';
       else if (provider.connected && !provider.models.length) hint = 'Kein Modell verfügbar.';
       if (!provider.connected && !provider.disabled && provider.canStart !== false && provider.mode !== 'approved' && activePort()) hint = 'Bereit zur Anmeldung. Klicke auf „Mit ChatGPT fortfahren“.';
@@ -184,7 +229,7 @@
             <div class="fw-home-chat__conversation" data-chat-conversation></div>
             <form class="fw-home-chat__composer" data-chat-form>
               <label class="fw-home-chat__input-wrap"><span class="fw-home-chat__sr-only">Nachricht schreiben</span><textarea rows="1" maxlength="4000" placeholder="Frag etwas oder notiere einen Gedanken …" data-chat-input></textarea><button type="submit" aria-label="Nachricht senden" title="Nachricht senden">${icon('send')}</button></label>
-              <div class="fw-home-chat__composer-foot"><span>Enter zum Senden · Shift + Enter für neue Zeile</span><span class="fw-home-chat__draft-state" data-chat-state>Entwurf lokal</span></div>
+              <div class="fw-home-chat__composer-foot"><button type="button" data-router>OpenRouter verbinden</button><span class="fw-home-chat__draft-state" data-chat-state>Entwurf lokal</span></div>
             </form>
           </main>
         </div>
@@ -209,6 +254,12 @@
   }
 
   function onClick(event) {
+    if (event.target.closest('[data-router]')) {
+      if (waiting) return;
+      if (routerKey) { routerKey = routerSession = hint = ''; render(); }
+      else configureRouter(false);
+      return;
+    }
     const action = event.target.closest('[data-provider-action]');
     if (action) return connect(action.dataset.providerAction);
     if (event.target.closest('[data-chat-close]')) close();
@@ -227,19 +278,23 @@
     event.preventDefault();
     const input = root.querySelector('[data-chat-input]');
     const text = input.value.trim();
-    if (!text || waiting || attachments?.busy() || (provider.connected && !selected)) return;
+    if (!text || waiting || attachments?.busy() || (!routerKey && provider.connected && !selected)) return;
+    if (!routerKey && !provider.connected) return configureRouter(true);
+    const version = accountVersion;
     let chat = activeChat(), payload = null;
-    if (provider.connected && attachments) {
+    if (!routerKey && provider.connected && attachments) {
       waiting = true; hint = ''; providerBar();
       try { payload = await attachments.take(text); }
       catch (error) { hint = 'Anhang nicht lesbar: ' + error.message; return; }
       finally { waiting = false; providerBar(); }
     }
+    if (version !== accountVersion) return;
     if (!chat) {
       chat = { id: (window.crypto && crypto.randomUUID ? crypto.randomUUID() : String(Date.now())), title: text.slice(0, 42), updated: Date.now(), messages: [] };
       state.chats.unshift(chat); state.activeId = chat.id;
     }
-    const message = { role: 'user', text, at: Date.now(), connection: provider.connection };
+    const connection = routerKey ? routerSession : provider.connection;
+    const message = { role: 'user', text, at: Date.now(), connection };
     if (payload) { message.files = payload.files; window.FederwerkAttachments.attach(message, payload); }
     chat.messages.push(message);
     chat.title = chat.messages.length === 1 ? text.slice(0, 42) : chat.title;
@@ -250,14 +305,15 @@
     state.draft = '';
     const stored = save(); render();
     root.querySelector('[data-chat-state]').textContent = stored ? 'Lokal gespeichert' : 'Speichern fehlgeschlagen';
-    if (!provider.connected) return;
+
     waiting = true; hint = ''; providerBar();
-    const connection = provider.connection;
+
     try {
       const recent = chat.messages.filter(m => m.connection === connection).slice(-24);
-      const messages = window.FederwerkAttachments ? window.FederwerkAttachments.toRequest(recent, m => m.text)
+      const messages = !routerKey && window.FederwerkAttachments ? window.FederwerkAttachments.toRequest(recent, m => m.text)
         : recent.map(m => ({ role: m.role, content: m.text }));
-      const reply = await api('send', { model: selected, messages, connection });
+      const reply = routerKey ? await routerReply(messages) : await api('send', { model: selected, messages, connection });
+      if (version !== accountVersion) return;
       chat.messages.push({ role: 'assistant', text: reply.text, at: Date.now(), connection });
       if (!save()) hint = 'Antwort konnte nicht lokal gespeichert werden.';
     } catch (error) { hint = 'Keine Antwort. ' + error.message; }
@@ -282,7 +338,7 @@
     ).join('') : '<p class="fw-home-chat__empty-history">Noch keine Chats</p>';
     const conversation = root.querySelector('[data-chat-conversation]');
     if (!chat || !chat.messages.length) {
-      conversation.innerHTML = `<div class="fw-home-chat__welcome"><div class="fw-home-chat__orb">${icon('spark')}</div><p class="fw-home-chat__eyebrow">Lernen beginnt mit einer Frage</p><h2>Wobei kann ich dir helfen?</h2><p class="fw-home-chat__welcome-copy">${provider.connected ? 'Beim Senden wird der verbundene Chatverlauf an OpenAI übermittelt.' : 'Deine Eingaben bleiben als lokaler Entwurf auf diesem Gerät.'}</p><div class="fw-home-chat__suggestions"><button type="button" data-suggestion="Erkläre mir ein schwieriges Thema einfach">${icon('spark')}Ein Thema einfach erklären</button><button type="button" data-suggestion="Hilf mir, einen Lernplan zu erstellen">${icon('chat')}Lernplan erstellen</button></div></div>`;
+      conversation.innerHTML = `<div class="fw-home-chat__welcome"><div class="fw-home-chat__orb">${icon('spark')}</div><p class="fw-home-chat__eyebrow">Lernen beginnt mit einer Frage</p><h2>Wobei kann ich dir helfen?</h2><p class="fw-home-chat__welcome-copy">${routerKey ? 'OpenRouter · Kostenlose Modelle' : provider.connected ? 'Beim Senden wird der verbundene Chatverlauf an OpenAI übermittelt.' : 'Zum Senden kannst du deinen OpenRouter-Schlüssel eingeben.'}</p><div class="fw-home-chat__suggestions"><button type="button" data-suggestion="Erkläre mir ein schwieriges Thema einfach">${icon('spark')}Ein Thema einfach erklären</button><button type="button" data-suggestion="Hilf mir, einen Lernplan zu erstellen">${icon('chat')}Lernplan erstellen</button></div></div>`;
       conversation.querySelectorAll('[data-suggestion]').forEach(button => button.addEventListener('click', () => {
         const input = root.querySelector('[data-chat-input]'); input.value = button.dataset.suggestion; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); input.setSelectionRange(input.value.length, input.value.length);
       }));
@@ -303,9 +359,15 @@
   window.toggleHomeChat = function () {
     if (!root || !root.classList.contains('is-open')) open(); else close();
   };
-  window.addEventListener('keydown', event => { if (event.key === 'Escape') close(); });
+  window.addEventListener('keydown', event => { if (event.key === 'Escape' && !document.querySelector('.fw-router-setup[open]')) close(); });
   load();
   window.addEventListener('federwerk:account-change', () => {
+    accountVersion++;
+    routerKey = routerSession = hint = selected = '';
+    provider = {};
+    state = { chats: [], activeId: null, draft: '' };
+    load();
+    if (root) { root.querySelector('[data-chat-input]').value = state.draft; render(); }
     if (root?.classList.contains('is-open')) connect('status');
   });
   if (setupLink) window.addEventListener('load', () => open(callback ? 'finish' : 'status'));

@@ -283,7 +283,11 @@
      const source=decodeText((await FederwerkApi.iservPreview(path)).data),handoff=crypto.randomUUID();
      sessionStorage.setItem('federwerk-code-open-'+handoff,JSON.stringify({lang,name,source}));
      location.href=new URL('code/index.html?handoff='+encodeURIComponent(handoff),document.baseURI).href;
-    }catch(e){status('IServ-Datei konnte nicht geöffnet werden: '+e.message)}
+    }catch(e){
+     const text='IServ-Datei konnte nicht geöffnet werden: '+e.message;
+     // Die Statuszeile steht in den Einstellungen und ist hier nicht zu sehen.
+     status(text);globalThis.FederwerkUX?.toast?.(text,{kind:'error',timeout:6500});
+    }
    }};
   // Zeigt die Bibliothek inzwischen etwas anderes, darf die Antwort nichts mehr malen.
   const jobs=Object.fromEntries(Object.entries(own).map(([name,fn])=>[name,args=>{const r=fn(args);return r?.then?r.then(x=>active()?x:{stale:true}):r}]));

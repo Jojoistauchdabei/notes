@@ -601,8 +601,9 @@
             </select>
           </div>
           <form id="timetableConfigForm" class="timetable-settings-form" autocomplete="off" onsubmit="event.preventDefault(); FederwerkTimetable.saveCredentials()">
-            <label for="timetableServer">Server</label>
-            <input id="timetableServer" type="url" inputmode="url" maxlength="300" placeholder="https://schule.webuntis.com" required>
+            <label for="timetableServer">WebUntis-Link oder Server</label>
+            <input id="timetableServer" type="text" inputmode="url" maxlength="1500" placeholder="WebUntis-Link aus dem Browser einfügen" required autocapitalize="none" spellcheck="false">
+            <small class="settings-hint">Ein Link mit „school=…“ füllt die Schule automatisch aus.</small>
             <label for="timetableSchool">Schule (Login-Name)</label>
             <input id="timetableSchool" type="text" maxlength="100" placeholder="z. B. gymnasium-musterstadt" required>
             <label for="timetableUsername">Benutzername</label>
@@ -611,7 +612,7 @@
             <input id="timetablePassword" type="password" maxlength="500" autocomplete="current-password" placeholder="Wird verschlüsselt auf dem Server gespeichert">
             <div class="settings-actions">
               <button type="button" class="mini-button" id="timetableTestBtn" onclick="FederwerkTimetable.testCredentials()">Verbindung testen</button>
-              <button type="submit" class="mini-button" id="timetableSaveBtn">Speichern</button>
+              <button type="submit" class="mini-button" id="timetableSaveBtn">Verbinden und speichern</button>
               <button type="button" class="inactive" id="timetableDisconnectBtn" onclick="FederwerkTimetable.disconnect()" hidden>Trennen</button>
             </div>
           </form>

@@ -936,7 +936,30 @@
 
   /* Initialisierung                                                    */
 
+  function parseSchoolLink(value) {
+    const raw = value.trim();
+    try {
+      const url = new URL(raw.includes('://') ? raw : 'https://' + raw);
+      if (url.protocol !== 'https:' || url.username || url.password ||
+          !url.hostname.endsWith('.webuntis.com')) return null;
+      const hash = new URLSearchParams(url.hash.slice(1).split('?').pop());
+      const school = url.searchParams.get('school') || hash.get('school') || '';
+      return { server: url.origin, school };
+    } catch { return null; }
+  }
+
   function init() {
+    const server = $('timetableServer');
+    const fillSchool = () => {
+      const info = parseSchoolLink(server.value);
+      if (!info) return;
+      server.value = info.server;
+      if (info.school) $('timetableSchool').value = info.school;
+    };
+    server?.addEventListener?.('change', fillSchool);
+    server?.addEventListener?.('input', event => {
+      if (event.inputType === 'insertFromPaste') fillSchool();
+    });
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || !overlayOpen || event.defaultPrevented) return;
       const ov = $('timetableOverlay');
@@ -964,7 +987,7 @@
     onSettingsOpen, saveCredentials, testCredentials, disconnect,
     setEnabled, setLessonTimer, setGongEnabled, setGongDesign,
     // Für Tests und Wiederverwendung
-    formatRemaining, computeState, dateTimeParts: zonedParts,
+    parseSchoolLink, formatRemaining, computeState, dateTimeParts: zonedParts,
     localTodayIso, isValidDate, shiftDate, formatDateLabel,
     lessonMeta, lessonTime, lessonDuration, lessonsForDate,
     setGongView, gongViewLessons,
