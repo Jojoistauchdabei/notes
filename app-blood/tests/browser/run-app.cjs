@@ -4,7 +4,7 @@
 const http = require('http'), fs = require('fs'), path = require('path'), os = require('os'), { spawn } = require('child_process');
 const here = path.join(__dirname, '../..'), repo = fs.realpathSync(fs.existsSync(here + '/.repo') ? here + '/.repo' : here + '/..');
 const MIME = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.html': 'text/html; charset=utf-8', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/json' };
-const CORE = ['bridge', 'dom', 'pack', 'app-core', 'app-settings', 'app-split', 'app-folders', 'app-conflicts', 'app-graph'];
+const PARTS = require('../app-source.cjs').names, CORE = ['bridge', 'dom', 'pack', ...PARTS.slice(0, -1).map((n) => n.replace('.js', ''))];
 const LIMIT = 55000;
 
 function start(variant) {

@@ -2,6 +2,8 @@
 
 Die Logik der App als WebAssembly. DOM, Canvas, Stift und Speicher spricht eine dünne JavaScript-Schicht
 in `host/` an. Module mit Hülle in `host/` ersetzen `../js/<modul>.js`, alle anderen bleiben Original.
+`host/app.js` besteht aus mehreren Dateien; Reihenfolge und Liste stehen in `host/PARTS.json`. Sie teilen sich
+einen Gültigkeitsbereich und werden beim Bau zu einem Skript, Tests lesen sie über `tests/app-source.cjs`.
 **Noch nicht produktiv:** ausgeliefert wird weiter `../dist`.
 
 ```sh

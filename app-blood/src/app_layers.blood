@@ -1,0 +1,87 @@
+/// Textfelder und Bilder auf der Seite: Lage, Stil, Auswahl und Griff.
+///
+/// Inhalt (HTML nach `sanitize.js`, Bildadressen) setzt die Huelle in die fertigen Knoten; er
+/// kommt nie hierher. Gleiches gilt fuer Ziehen und Klicks: Sie haengen am Objekt in JavaScript.
+namespace federapp.app_layers
+
+@derive(std.Json)
+pub struct Item {
+    id: str,
+    x: Option<f64>,
+    y: Option<f64>,
+    /// Nur Bilder.
+    w: Option<f64>,
+    /// Nur Textfelder: gespeicherter Stil, sonst gilt das CSS.
+    size: Option<f64>,
+    color: str,
+    align: str,
+    picked: bool,
+}
+@derive(std.Json)
+pub struct Page { items: Vec<Item> }
+
+priv fn percent(name: str, v: Option<f64>, mut out: str) {
+    if v is .Some(x) { out.push("$name:${federapp.value.number(x * 100.0)}%;") }
+}
+/// Fremder Wert im `style`-Attribut: nur, was keine weitere Angabe beginnen kann.
+priv fn safe(s: str) -> bool {
+    let depth: i64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '(' { depth += 1 } else if c == ')' { depth -= 1 }
+        let ok = std.text.is_ascii_alnum(c) || c == '#' || c == '(' || c == ')' || c == ',' || c == '.' || c == '%' || c == ' ' || c == '-' || c == '+'
+        if !ok || depth < 0 { return false }
+    }
+    depth == 0 && !s.is_empty()
+}
+priv fn class(base: str, picked: bool) -> str { if picked { "$base selected" } else { base.clone() } }
+
+priv fn box(t: Item) -> federapp.dom.Node {
+    let style: str = ""
+    percent("left", t.x, mut style)
+    percent("top", t.y, mut style)
+    style.push("max-width:86%;")
+    if t.size is .Some(n) && n != 0.0 { style.push("font-size:${federapp.value.number(n)}px;") }
+    if safe(t.color) { style.push("color:${t.color};") }
+    if safe(t.align) { style.push("text-align:${t.align};") }
+    federapp.dom.el("div", [("class", class("text-box", t.picked)), ("style", style)], [])
+}
+priv fn picture(t: Item) -> federapp.dom.Node {
+    let style: str = ""
+    percent("left", t.x, mut style)
+    percent("top", t.y, mut style)
+    percent("width", t.w, mut style)
+    style.push("aspect-ratio:auto;")
+    federapp.dom.el("div", [("class", class("img-item", t.picked)), ("style", style)], [
+        federapp.dom.el("img", [("draggable", "false"), ("style", "height:auto;")], []),
+        federapp.dom.say("div", "img-handle", "⤡"),
+    ])
+}
+
+pub struct Texts { items: Vec<Item> = [] }
+pub struct Images { items: Vec<Item> = [] }
+
+priv fn read(e: federapp.ui.Event) -> Option<Vec<Item>> {
+    let p = std.json.decode<Page>(e.data.encode()) ?? return .None
+    .Some(p.items)
+}
+impl federapp.ui.Component for Texts {
+    fn update(mut s: Texts, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) { if e.msg == "show" { s.items = read(e) ?? [] } }
+    fn view(s: Texts) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        for t in s.items { kids.push(box(t).key(t.id)) }
+        federapp.dom.Elem { tag: "div", kids }
+    }
+}
+impl federapp.ui.Component for Images {
+    fn update(mut s: Images, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) { if e.msg == "show" { s.items = read(e) ?? [] } }
+    fn view(s: Images) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        for t in s.items { kids.push(picture(t).key(t.id)) }
+        federapp.dom.Elem { tag: "div", kids }
+    }
+}
+
+test "fremder Stil bricht nicht aus" {
+    assert safe("rgb(1, 2, 3)") && safe("#a0b1c2") && !safe("red;position:fixed") && !safe("rgb(1") && !safe("url(\"x\")") && !safe("") && !safe("a)(")
+}

@@ -18,8 +18,8 @@ for (const crate of ['craft-wasm', 'office-wasm']) if (fs.existsSync(path.join(r
 
 // Huellen ohne eigenes Original: laufen direkt nach dem genannten Modul.
 const AFTER = { 'learn.js': 'learn-ui.js' };
-// Hilfsteil, das vor der Huelle laufen muss.
-const BEFORE = { 'app.js': ['app-core.js', 'app-settings.js', 'app-split.js', 'app-folders.js', 'app-conflicts.js', 'app-graph.js'] };
+// Teile, die vor der Huelle laufen; zusammen bilden sie ein Skript.
+const BEFORE = JSON.parse(fs.readFileSync(path.join(here, 'host', 'PARTS.json'), 'utf8')), PARTS = new Set(Object.values(BEFORE).flat());
 /* Stand der Originale beim Portieren. Aendert sich js/<modul>.js, bricht der Bau ab, statt
  * die Aenderung in der Blood-App still zu verlieren. Nach dem Nachziehen:
  *   node assemble.cjs --accept <modul.js> */
@@ -33,7 +33,7 @@ if (process.argv[2] === '--accept') {
 const drifted = [];
 const ported = [];
 for (const name of fs.readdirSync(path.join(here, 'host'))) {
-  if (!name.endsWith('.js') || RUNTIME.includes(name) || Object.values(AFTER).includes(name) || Object.values(BEFORE).flat().includes(name)) continue;
+  if (!name.endsWith('.js') || RUNTIME.includes(name) || Object.values(AFTER).includes(name) || PARTS.has(name)) continue;
   if (!fs.existsSync(path.join(repo, 'js', name))) throw new Error('host/' + name + ' hat kein Original in js/');
   const parts = [...(BEFORE[name] || []), name, AFTER[name]].filter(Boolean).map((f) => fs.readFileSync(path.join(here, 'host', f), 'utf8'));
   fs.writeFileSync(path.join(src, 'js', name), parts.join('\n;\n'));

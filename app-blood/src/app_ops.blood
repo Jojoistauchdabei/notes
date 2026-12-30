@@ -45,22 +45,13 @@ pub fn run(op: u32, b: [u8], mut out: std.bytes.Bytes) -> bool {
         631 => one(mut out, federapp.app_input.moved(int(b, 0), int(b, 1), int(b, 2), int(b, 3)).to_f64()),
         632 => one(mut out, federapp.app_input.up(int(b, 0), int(b, 1), int(b, 2), num(b, 3) == 1.0).to_f64()),
         633 => one(mut out, federapp.app_input.shortcut(after(b), int(b, 0)).to_f64()),
-        634 => { out.push_str(std.json.encode(federapp.app_input.toolbar(after(b), num(b, 0) == 1.0))); true },
         635 => { federapp.app_input.lasso(b, mut out); true },
         636 => { federapp.app_input.scratch(b, mut out); true },
-        637 => two(mut out, federapp.app_input.drag(b)),
         640 => one(mut out, federapp.app_layout.toolbar_bottom(b)),
         641 => one(mut out, federapp.app_layout.stage_height(b)),
         642 => { federapp.app_layout.fit(b, mut out); true },
         643 => one(mut out, federapp.app_layout.wheel(b)),
         644 => one(mut out, federapp.app_layout.pinch(b)),
-        645 => {
-            let v = federapp.app_history.first(b, 6)
-            two(mut out, federapp.app_layout.dock_keep(v[4], v[5], v))
-        },
-        646 => two(mut out, federapp.app_layout.dock_restore(b)),
-        647 => one(mut out, federapp.app_layout.dock_edge(num(b, 0), num(b, 1), num(b, 2)).to_f64()),
-        648 => two(mut out, federapp.app_layout.dock_drop(b)),
         650 => { federapp.library.sort(b, mut out); true },
         651 => match federapp.library.heading(std.text.from_utf8_lossy(b)) { .Some(s) => { out.push_str(s); true }, .None => false },
         652 => { out.push_str(federapp.library.ago(num(b, 0))); true },

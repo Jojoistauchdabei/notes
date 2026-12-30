@@ -1,0 +1,81 @@
+/// Seitenstapel der Buchansicht: was wird ein- und ausgehaengt, wohin wird gesprungen.
+/// Die Geometrie selbst rechnet `federapp.flow`.
+namespace federapp.app_flow
+
+priv fn tail(b: [u8], from: u64) -> [u8] { if from * 8 > b.len() { b[0..0] } else { b[from * 8..b.len()] } }
+
+/// Eingabe: alles einhaengen?, Zahl der Seiten, offene Seite (-1 = keine), Zahl der
+/// eingehaengten, deren Stellen (-1 = Seite gibt es nicht mehr), dann der Stapel wie in
+/// `flow.pages` mit Art 1. Ausgabe: Zahl der neuen, deren Stellen, dann welche eingehaengten gehen.
+/// Die offene Seite bleibt immer: Sie traegt die festen IDs.
+pub fn mount(b: [u8], mut out: std.bytes.Bytes) {
+    let r = federapp.app_history.Reader {}
+    let all = r.num(b) == 1.0
+    let pages = r.num(b)
+    let active = r.num(b)
+    let n = r.count(b)
+    let mounted = r.nums(b, n)
+    let start: f64 = 0.0
+    let end = pages - 1.0
+    if !all {
+        let range = std.bytes.Bytes.new()
+        federapp.flow.pages(tail(b, r.at), mut range)
+        start = federapp.inkbuf.at(range.view_of(), 0)
+        end = federapp.inkbuf.at(range.view_of(), 1).minimum(end)
+    }
+    let fresh: Vec<f64> = []
+    let k = start
+    while k <= end {
+        if !mounted.contains(k) { fresh.push(k) }
+        k += 1.0
+    }
+    if active >= 0.0 && (active < start || active > end) && !mounted.contains(active) { fresh.push(active) }
+    federapp.inkbuf.put(mut out, fresh.len().to_f64())
+    for x in fresh { federapp.inkbuf.put(mut out, x) }
+    for i in 0..mounted.len() {
+        let x = mounted[i]
+        if (x < start || x > end) && (x < 0.0 || x != active) { federapp.inkbuf.put(mut out, i.to_f64()) }
+    }
+}
+
+/// Zu Seite `k` scrollen: k, dann der Stapel wie in `flow.pages` mit Art 0.
+/// NaN = steht schon dort, nicht ruecken.
+pub fn target(b: [u8]) -> f64 {
+    let k = federapp.inkbuf.at(b, 0)
+    let stack = tail(b, 1)
+    let at = std.bytes.Bytes.new()
+    federapp.flow.pages(stack, mut at)
+    if federapp.inkbuf.at(at.view_of(), 0) == k { return std.f64.NAN }
+    let want = std.bytes.Bytes.new()
+    for x in [federapp.inkbuf.at(stack, 5 + k.to_u64() * 2) - federapp.inkbuf.at(stack, 3), federapp.inkbuf.at(stack, 4), federapp.inkbuf.at(stack, 2)] { federapp.inkbuf.put(mut want, x) }
+    let out = std.bytes.Bytes.new()
+    federapp.flow.scroll(want.view_of(), mut out)
+    federapp.inkbuf.at(out.view_of(), 0)
+}
+
+/// Blaettern: Stelle (-1 = unbekannt, zaehlt als erste), Richtung, Zahl der Seiten. NaN = Rand.
+/// Richtung 0: `Stelle` ist das Ziel und wird nur eingeklemmt.
+pub fn go(at: f64, dir: f64, n: f64) -> f64 {
+    let pos = (0.0f64).maximum(at)
+    let next = pos + dir
+    if dir == 0.0 { pos.minimum(n - 1.0) } else if next < 0.0 || next >= n { std.f64.NAN } else { next }
+}
+
+/// Wie viel Hoehe nimmt die Seitenvorschau der Buehne? Hoehe, Fensterhoehe, Unterkante,
+/// Oberkante der Buehne (NaN = keine). Neben der Buehne kostet sie nichts.
+pub fn rail(b: [u8]) -> f64 {
+    let v = federapp.app_history.first(b, 4)
+    let h = federapp.inkbuf.round(v[0])
+    if !(h > 0.0) || h >= v[1] * 0.6 || v[2] > v[3] { 0.0 } else { h }
+}
+/// Fenster ausrichten: Oberkante der Buehne, bisheriger Stand, Leiste, Buchleiste, Vorschau,
+/// Dokumenthoehe, Fensterhoehe. NaN = lassen.
+pub fn align(b: [u8]) -> f64 {
+    let v = federapp.app_history.first(b, 7)
+    let want = federapp.inkbuf.round(v[0] + v[1] - (v[2] + v[3] + v[4]))
+    if want > 0.0 { want.minimum((0.0f64).maximum(v[5] - v[6])) } else { std.f64.NAN }
+}
+
+test "Blaettern und Fenster" {
+    assert go(-1.0, 1.0, 3.0) == 1.0 && go(2.0, 1.0, 3.0).is_nan() && go(0.0, -1.0, 3.0).is_nan() && go(9.0, 0.0, 3.0) == 2.0
+}

@@ -1,0 +1,47 @@
+/// Operationen 680-699 und 830-899: Modell, Import, Zeiger, Seitenstapel, Suche (`host/app-bridge.js`).
+namespace federapp.app_more
+
+priv fn one(mut out: std.bytes.Bytes, x: f64) -> bool { federapp.inkbuf.put(mut out, x); true }
+priv fn two(mut out: std.bytes.Bytes, p: (f64, f64)) -> bool {
+    federapp.inkbuf.put(mut out, p.0)
+    federapp.inkbuf.put(mut out, p.1)
+    true
+}
+priv fn num(b: [u8], i: u64) -> f64 { federapp.inkbuf.at(b, i) }
+priv fn say(mut out: std.bytes.Bytes, s: Option<str>) -> bool { match s { .Some(t) => { out.push_str(t); true }, .None => false } }
+
+pub fn run(op: u32, b: [u8], mut out: std.bytes.Bytes) -> bool {
+    match op {
+        680 => { out.push_str(federapp.app_model.shape(std.text.from_utf8_lossy(b))); true },
+        681 => { federapp.app_model.adopt(b, mut out); true },
+        682 => { federapp.app_model.paper(b, mut out); true },
+        683 => say(mut out, federapp.app_import.say(std.text.from_utf8_lossy(b))),
+        684 => say(mut out, federapp.app_import.pdf_plan(std.text.from_utf8_lossy(b))),
+        685 => say(mut out, federapp.app_import.route(std.text.from_utf8_lossy(b))),
+        686 => { out.push_str(federapp.app_import.picture_type(std.text.from_utf8_lossy(b))); true },
+        687 => two(mut out, federapp.app_model.picture(num(b, 0).to_u64(), num(b, 1), num(b, 2))),
+        688 => { federapp.app_model.squeeze(num(b, 0), num(b, 1), mut out); true },
+        689 => two(mut out, federapp.app_model.thumb(num(b, 0), num(b, 1))),
+        690 => { out.push_str(federapp.library.question(std.text.from_utf8_lossy(b))); true },
+        691 => { out.push_str(federapp.library.empty_html(num(b, 0) == 1.0, num(b, 1) == 1.0, num(b, 2) == 1.0)); true },
+        692 => say(mut out, federapp.library.results(std.text.from_utf8_lossy(b))),
+        830 => { federapp.app_pointer.samples(b, mut out); true },
+        831 => { federapp.app_pointer.position(b, mut out); true },
+        832 => one(mut out, federapp.app_pointer.lasso_step(b).to_f64()),
+        833 => { federapp.app_pointer.outline(b, mut out); true },
+        834 => one(mut out, if federapp.app_pointer.grabs(b) { 1.0 } else { 0.0 }),
+        835 => { federapp.app_pointer.drag(b, mut out); true },
+        836 => two(mut out, federapp.app_pointer.box(b)),
+        837 => { federapp.app_pointer.tap(b, mut out); true },
+        838 => { federapp.app_pointer.fingers(b, mut out); true },
+        839 => two(mut out, federapp.app_pointer.anchor(b)),
+        840 => two(mut out, federapp.app_pointer.follow(b)),
+        841 => { federapp.app_pointer.laser(b, mut out); true },
+        850 => { federapp.app_flow.mount(b, mut out); true },
+        851 => one(mut out, federapp.app_flow.target(b)),
+        852 => one(mut out, federapp.app_flow.go(num(b, 0), num(b, 1), num(b, 2))),
+        853 => one(mut out, federapp.app_flow.rail(b)),
+        854 => one(mut out, federapp.app_flow.align(b)),
+        _ => false,
+    }
+}

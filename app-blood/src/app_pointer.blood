@@ -1,0 +1,222 @@
+/// Zeiger auf der Seite: Koordinaten, Strichpunkte, Lasso, Verschieben, Tippgesten, Zoomanker.
+/// Zustand steckt in den Puffern, die die Huelle unbesehen zurueckgibt; kein Handle je Strich.
+namespace federapp.app_pointer
+
+@derive(std.Copy)
+priv struct Spot { x: f64, y: f64, nx: f64, ny: f64 }
+
+/// Rechteck der Buehne (links, oben, breit, hoch), Seitenmasse, Zeiger -> Seitenkoordinaten.
+priv fn spot(b: [u8], cx: f64, cy: f64) -> Spot {
+    let w = federapp.inkbuf.at(b, 2)
+    let h = federapp.inkbuf.at(b, 3)
+    // Wie `!r.width`: 0 und NaN heissen unsichtbar.
+    if w == 0.0 || h == 0.0 || w.is_nan() || h.is_nan() { return Spot { x: 0.0, y: 0.0, nx: 0.0, ny: 0.0 } }
+    let nx = (cx - federapp.inkbuf.at(b, 0)) / w
+    let ny = (cy - federapp.inkbuf.at(b, 1)) / h
+    Spot { x: nx * federapp.inkbuf.at(b, 4), y: ny * federapp.inkbuf.at(b, 5), nx, ny }
+}
+pub fn position(b: [u8], mut out: std.bytes.Bytes) {
+    let s = spot(b, federapp.inkbuf.at(b, 6), federapp.inkbuf.at(b, 7))
+    for v in [s.x, s.y, s.nx, s.ny] { federapp.inkbuf.put(mut out, v) }
+}
+
+priv const FILTER: u64 = 19
+
+/// Alle Proben eines Ereignisses auf einmal. Eingabe: Rechteck und Masse (6), Filter schon
+/// begonnen?, Filterstand (19), je Probe (x, y, Druck, Zeit). Ausgabe: Filterstand, je Probe
+/// (gilt sie?, x, y, Druck, roh x, roh y).
+pub fn samples(b: [u8], mut out: std.bytes.Bytes) {
+    let state: Vec<f64> = []
+    if federapp.inkbuf.at(b, 6) == 1.0 { for i in 0..FILTER { state.push(federapp.inkbuf.at(b, 7 + i)) } }
+    else {
+        for _ in 0..FILTER { state.push(0.0) }
+        // Grenzfrequenz, Tempo, Ableitung, Mindestabstand: fuer den Stift abgestimmt.
+        state[0] = 1.65
+        state[1] = 0.035
+        state[2] = 2.5
+        state[3] = 0.45
+        state[18] = 0.5
+    }
+    let points = std.bytes.Bytes.new()
+    let n = federapp.inkbuf.count(b).saturating_sub(7 + FILTER) / 4
+    for i in 0..n {
+        let at = 7 + FILTER + i * 4
+        let s = spot(b, federapp.inkbuf.at(b, at), federapp.inkbuf.at(b, at + 1))
+        let input = std.bytes.Bytes.with_capacity(192)
+        for v in state { federapp.inkbuf.put(mut input, v) }
+        for v in [s.x, s.y, federapp.ink.pressure(federapp.inkbuf.at(b, at + 2)), federapp.inkbuf.at(b, at + 3), 1.0] { federapp.inkbuf.put(mut input, v) }
+        let step = std.bytes.Bytes.with_capacity(168)
+        if !federapp.ink.stabilize(input.view_of(), mut step) { continue }
+        let r = step.view_of()
+        for k in 0..FILTER { state[k] = federapp.inkbuf.at(r, k) }
+        for v in [federapp.inkbuf.at(r, 19), state[16], state[17], federapp.inkbuf.at(r, 20), s.x, s.y] { federapp.inkbuf.put(mut points, v) }
+    }
+    for v in state { federapp.inkbuf.put(mut out, v) }
+    out.push_bytes(points.view_of())
+}
+
+/// Lasso: Zahl der Punkte, letzter Punkt, neuer Punkt -> 0 weglassen, 1 anhaengen, 2 vorher ausduennen.
+pub fn lasso_step(b: [u8]) -> u64 {
+    let v = federapp.app_history.first(b, 5)
+    if !(federapp.app_input.hypot(v[3] - v[1], v[4] - v[2]) >= 2.0) { return 0 }
+    if v[0] >= 256.0 { 2 } else { 1 }
+}
+
+/// Umriss der endlichen Punkte ([x, y]*): links, rechts, oben, unten; leer = keine.
+pub fn outline(b: [u8], mut out: std.bytes.Bytes) {
+    let l = std.f64.INFINITY
+    let r = std.f64.NEG_INFINITY
+    let t = std.f64.INFINITY
+    let d = std.f64.NEG_INFINITY
+    for i in 0..federapp.inkbuf.count(b) / 2 {
+        let x = federapp.inkbuf.at(b, i * 2)
+        let y = federapp.inkbuf.at(b, i * 2 + 1)
+        if !x.is_finite() || !y.is_finite() { continue }
+        l = l.minimum(x)
+        r = r.maximum(x)
+        t = t.minimum(y)
+        d = d.maximum(y)
+    }
+    if l.is_finite() { for v in [l, r, t, d] { federapp.inkbuf.put(mut out, v) } }
+}
+/// Trifft der Zeiger die Auswahl? Umriss (links, rechts, oben, unten), x, y.
+pub fn grabs(b: [u8]) -> bool {
+    let v = federapp.app_history.first(b, 6)
+    v[4] >= v[0] - 10.0 && v[4] <= v[1] + 10.0 && v[5] >= v[2] - 10.0 && v[5] <= v[3] + 10.0
+}
+/// Auswahl ziehen: Umriss am Anfang, Seitenmasse, Weg, schon bewegt? -> gilt?, dx, dy und der
+/// mitgewanderte Umriss. Der muss nicht aus den Punkten neu entstehen: Runden erhaelt die Ordnung.
+pub fn drag(b: [u8], mut out: std.bytes.Bytes) {
+    let d = federapp.app_input.drag(b)
+    let go = federapp.inkbuf.at(b, 8) == 1.0 || !(federapp.app_input.hypot(d.0, d.1) < 1.0)
+    let yes: f64 = if go { 1.0 } else { 0.0 }
+    for v in [yes, d.0, d.1, federapp.inkbuf.at(b, 0) + d.0, federapp.inkbuf.at(b, 1) + d.0, federapp.inkbuf.at(b, 2) + d.1, federapp.inkbuf.at(b, 3) + d.1] { federapp.inkbuf.put(mut out, v) }
+}
+
+/// Textfeld oder Bild ziehen (Art 0 Text, 1 Bild): Lage am Anfang, Weg, Buehne (breit, hoch).
+/// Art 2: Bild skalieren, `x` ist dann die Breite.
+pub fn box(b: [u8]) -> (f64, f64) {
+    let v = federapp.app_history.first(b, 7)
+    let x = v[1] + v[3] / v[5]
+    if v[0] == 2.0 { return ((0.95f64).minimum((0.05f64).maximum(x)), std.f64.NAN) }
+    ((if v[0] == 0.0 { 0.9f64 } else { 0.95 }).minimum((0.0f64).maximum(x)), (0.95f64).minimum((0.0f64).maximum(v[2] + v[4] / v[6])))
+}
+
+// ---------- Tippen mit zwei oder drei Fingern ----------
+
+/// Eingabe: Ereignis (1 auf, 2 bewegt, 3 ab, 4 abgebrochen, 5 Zoom oder Stift), Stand (6 Werte:
+/// Beginn, meiste Finger, groesster Weg, Mitte bekannt?, Mitte x, y), Uhrzeit, Buch sichtbar?,
+/// wird gezeichnet?, je Finger (x, y). Ausgabe: neuer Stand, Aktion (2 zurueck, 3 vor).
+pub fn tap(b: [u8], mut out: std.bytes.Bytes) {
+    let v = federapp.app_history.first(b, 10)
+    let n = federapp.inkbuf.count(b).saturating_sub(10) / 2
+    let s = v[1..7].to_vec()
+    let action: f64 = 0.0
+    let cx: f64 = 0.0
+    let cy: f64 = 0.0
+    for i in 0..n { cx += federapp.inkbuf.at(b, 10 + i * 2); cy += federapp.inkbuf.at(b, 11 + i * 2) }
+    let many = (1.0f64).maximum(n.to_f64())
+    cx /= many
+    cy /= many
+    let running = s[0] != 0.0
+    match v[0].to_u64() {
+        1 => if v[8] == 1.0 && (n == 1 || running) {
+            if n == 1 { s[0] = v[7]; s[1] = 1.0; s[2] = 0.0 } else { s[1] = s[1].maximum(n.to_f64()) }
+            s[3] = 1.0
+            s[4] = cx
+            s[5] = cy
+        },
+        2 => if running && s[3] == 1.0 { s[2] = s[2].maximum(federapp.app_input.hypot(cx - s[4], cy - s[5])) },
+        3 => if running && n == 0 {
+            let ask = std.bytes.Bytes.new()
+            for x in [s[1], v[7] - s[0], s[2]] { federapp.inkbuf.put(mut ask, x) }
+            if v[8] == 1.0 && v[9] != 1.0 { action = federapp.erase.tap(ask.view_of()).to_f64() }
+            s[0] = 0.0
+            s[1] = 0.0
+            s[3] = 0.0
+        },
+        4 => { s[0] = 0.0; s[1] = 0.0; s[3] = 0.0 },
+        _ => { s[0] = 0.0; s[3] = 0.0 },
+    }
+    for x in s { federapp.inkbuf.put(mut out, x) }
+    federapp.inkbuf.put(mut out, action)
+}
+
+// ---------- Zoom um einen festen Punkt ----------
+
+/// Zwei Finger (ax, ay, bx, by), Rahmen (links, oben) -> Mitte im Rahmen, Abstand.
+pub fn fingers(b: [u8], mut out: std.bytes.Bytes) {
+    let v = federapp.app_history.first(b, 6)
+    for x in [(v[0] + v[2]) / 2.0 - v[4], (v[1] + v[3]) / 2.0 - v[5], federapp.app_input.hypot(v[0] - v[2], v[1] - v[3])] { federapp.inkbuf.put(mut out, x) }
+}
+/// Punkt im Rahmen, Rahmen (links, oben), Seite (links, oben, breit, hoch) -> Anteil an der Seite.
+pub fn anchor(b: [u8]) -> (f64, f64) {
+    let v = federapp.app_history.first(b, 8)
+    ((v[0] + v[2] - v[4]) / v[6], (v[1] + v[3] - v[5]) / v[7])
+}
+/// Dieselben Werte nach dem Zoom, vorn der Anteil, hinten der Zeiger -> wie weit scrollen?
+pub fn follow(b: [u8]) -> (f64, f64) {
+    let v = federapp.app_history.first(b, 10)
+    (v[4] - v[2] + v[0] * v[6] - v[8], v[5] - v[3] + v[1] * v[7] - v[9])
+}
+
+// ---------- Laserpointer ----------
+
+priv fn glow(age: f64, fade: f64) -> f64 {
+    let a = if age < 0.0 { 0.0 } else { age }
+    if a >= fade { 0.0 } else { 1.0 - a / fade }
+}
+/// Ein Bild der Laserspur. Eingabe: Uhrzeit, Ausblendzeit, Punktgroesse, je Punkt (x, y, Zeit).
+/// Ausgabe: Deckkraft des Kopfs (0 = keiner), Zahl der Teilstuecke, je Teilstueck (Deckkraft,
+/// Breite, Schein, von x, y, bis x, y), dann die noch sichtbaren Punkte (x, y, Zeit).
+pub fn laser(b: [u8], mut out: std.bytes.Bytes) {
+    let v = federapp.app_history.first(b, 3)
+    let trail: Vec<(f64, f64, f64)> = []
+    for i in 0..federapp.inkbuf.count(b).saturating_sub(3) / 3 {
+        let p = (federapp.inkbuf.at(b, 3 + i * 3), federapp.inkbuf.at(b, 4 + i * 3), federapp.inkbuf.at(b, 5 + i * 3))
+        if v[0] - p.2 <= v[1] { trail.push(p) }
+    }
+    let n = trail.len()
+    let head = if n > 0 { glow(v[0] - trail[n - 1].2, v[1]) } else { 0.0 }
+    federapp.inkbuf.put(mut out, if head > 0.0 { (1.0f64).minimum(head + 0.15) } else { 0.0 })
+    let lines = std.bytes.Bytes.new()
+    for i in 1..n {
+        let a = glow(v[0] - trail[i].2, v[1])
+        // Aelter = durchsichtiger und duenner.
+        if a > 0.0 { for x in [(1.0f64).minimum(0.55 * a + 0.05), (1.0f64).maximum(v[2] * 0.7 * a + 1.0), 12.0 * a, trail[i - 1].0, trail[i - 1].1, trail[i].0, trail[i].1] { federapp.inkbuf.put(mut lines, x) } }
+    }
+    federapp.inkbuf.put(mut out, (lines.len() / 56).to_f64())
+    out.push_bytes(lines.view_of())
+    for p in trail { for x in [p.0, p.1, p.2] { federapp.inkbuf.put(mut out, x) } }
+}
+
+priv fn buffer(xs: Vec<f64>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for x in xs { federapp.inkbuf.put(mut out, x) }
+    out
+}
+priv fn play(events: Vec<Vec<f64>>) -> f64 {
+    let state: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let action: f64 = 0.0
+    for e in events {
+        let input: Vec<f64> = [e[0]]
+        for x in state { input.push(x) }
+        for x in [e[1], 1.0, 0.0] { input.push(x) }
+        for k in 2..e.len() { input.push(e[k]) }
+        let out = std.bytes.Bytes.new()
+        tap(buffer(input).view_of(), mut out)
+        let r = federapp.app_history.first(out.view_of(), 7)
+        action = r[6]
+        state = r[0..6].to_vec()
+    }
+    action
+}
+test "Tippgeste: zwei Finger kurz = zurueck, mit Weg nichts" {
+    assert play([[1.0, 100.0, 5.0, 5.0], [1.0, 110.0, 5.0, 5.0, 9.0, 9.0], [3.0, 200.0]]) == 2.0
+    assert play([[1.0, 100.0, 5.0, 5.0], [1.0, 110.0, 5.0, 5.0, 9.0, 9.0], [2.0, 120.0, 45.0, 5.0, 49.0, 9.0], [3.0, 200.0]]) == 0.0
+    assert play([[1.0, 100.0, 5.0, 5.0], [1.0, 110.0, 5.0, 5.0, 9.0, 9.0], [3.0, 900.0]]) == 0.0
+}
+test "Ziehen bleibt auf der Seite" {
+    assert box(buffer([0.0, 0.5, 0.5, 900.0, -900.0, 100.0, 100.0]).view_of()) == (0.9, 0.0)
+    assert box(buffer([2.0, 0.5, 0.0, -90.0, 0.0, 100.0, 100.0]).view_of()).0 == 0.05
+}

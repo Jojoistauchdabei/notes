@@ -6,6 +6,7 @@ pub fn dispatch(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
     if op >= 200 && op < 300 { return federapp.inkops.run(op, input, mut out) }
     if op >= 300 && op < 400 { return federapp.importer.dispatch(op, input, mut out) }
     if op >= 700 && op < 800 { return federapp.media.run(op, input, mut out) }
+    if (op >= 680 && op < 700) || (op >= 830 && op < 900) { return federapp.app_more.run(op, input, mut out) }
     if op >= 600 && op < 700 { return federapp.app_ops.run(op, input, mut out) }
     if op == 806 { return federapp.md_store.newest(input, mut out) }
     let text = std.text.from_utf8_lossy(input)

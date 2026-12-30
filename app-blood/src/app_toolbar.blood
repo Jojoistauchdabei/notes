@@ -1,0 +1,116 @@
+/// Werkzeugleiste und schwebendes Werkzeug-Dock. Beide verwalten vorhandene Elemente aus
+/// `index.html` (`attach` in `host/dom.js`).
+namespace federapp.app_toolbar
+
+// ---------- Leiste ----------
+
+@derive(std.Json)
+pub struct Now { tool: str, color: str, size: f64, eraser: str, marker_only: bool, finger: bool }
+pub struct Bar { now: Option<Now> = .None }
+
+priv fn slot(selector: str, move attrs: Vec<(str, str)>, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el(selector, attrs, kids) }
+priv fn flag(b: bool) -> str { if b { "true" } else { "false" } }
+
+impl federapp.ui.Component for Bar {
+    fn update(mut s: Bar, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        if e.msg == "" || e.msg == "show" {
+            let next = std.json.decode<Now>(e.data.encode()) ?? return
+            s.now = .Some(next)
+        }
+    }
+    fn view(s: Bar) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        if s.now is .Some(n) {
+            let text = federapp.app_input.toolbar(n.tool, n.finger)
+            for t in ["pen", "marker", "eraser", "text", "move", "laser"] { kids.push(slot("#toolButtons .mini-button[data-tool=\"$t\"]", [("class:picked", flag(n.tool == t))], [])) }
+            kids.push(slot("#penColor", [("value", n.color.clone())], []))
+            kids.push(slot("#penSize", [("value", federapp.value.number(n.size))], []))
+            kids.push(slot("#sizeLabel", [], [federapp.dom.text("${federapp.value.number(n.size)}px")]))
+            kids.push(slot("#eraserMode", [("value", n.eraser.clone())], []))
+            kids.push(slot("#eraserHLOnly", [("checked", flag(n.marker_only))], []))
+            kids.push(slot("#fingerDrawToggle", [("class:picked", flag(n.finger)), ("title", text.title.clone()), ("aria-label", text.aria.clone())], []))
+            kids.push(slot("#fingerDrawToggle .btn-label", [], [federapp.dom.text(text.label)]))
+            for id in ["#statusTool", "#statusToolB"] { kids.push(slot(id, [], [federapp.dom.text(text.status)])) }
+        }
+        federapp.dom.Elem { tag: "", kids }
+    }
+}
+
+// ---------- Dock ----------
+
+/// Ablauf: Der Griff wird gezogen (`down`, `move`, `up`), das Dock rastet links oder rechts
+/// senkrecht ein und merkt sich die Lage. Gemessen und gesetzt wird in der Huelle, weil
+/// `ink-editor.js` das Dock ebenfalls nachrueckt: Die Ansicht kennt seine Lage nicht sicher.
+pub struct Dock { vertical: bool = false, dragging: bool = false, dx: f64 = 0.0, dy: f64 = 0.0, edge: u64 = 0, before: Vec<f64> = [], saved: Option<(f64, f64, u64)> = .None }
+
+priv const EDGES: [str; 3] = ["", "left", "right"]
+priv fn n(e: federapp.ui.Event, key: str) -> f64 { e.num(key) ?? 0.0 }
+/// Fenster und Dock: (Fenster breit, hoch, Dock breit, hoch).
+priv fn sizes(e: federapp.ui.Event) -> Vec<f64> { [n(e, "winW"), n(e, "winH"), n(e, "width"), n(e, "height")] }
+priv fn bytes(xs: Vec<f64>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for x in xs { federapp.inkbuf.put(mut out, x) }
+    out
+}
+priv fn put(p: (f64, f64), mut fx: Vec<federapp.ui.Fx>) {
+    fx.push(federapp.ui.fx("dock-place", federapp.ui.obj([("left", federapp.ui.num_of(p.0)), ("top", federapp.ui.num_of(p.1))]), ""))
+}
+
+impl federapp.ui.Component for Dock {
+    fn update(mut s: Dock, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            // Nach Neuladen, Drehen, Groessenaenderung. Ohne gemerkte Lage bleibt es unten mittig.
+            "restore" => {
+                let edge = e.text("edge")
+                let side: u64 = if edge == "left" { 1 } else if edge == "right" { 2 } else { 0 }
+                s.saved = .Some((n(e, "x"), n(e, "y"), side))
+                s.vertical = side != 0
+                // Erst nach dem Wechsel der Ausrichtung stimmen die Abmessungen.
+                fx.push(federapp.ui.fx("dock-frame", .Null, ""))
+            },
+            "restored" => if s.saved is .Some(p) {
+                let v = sizes(e)
+                v.push(p.2.to_f64())
+                v.push(p.0)
+                v.push(p.1)
+                put(federapp.app_layout.dock_restore(bytes(v).view_of()), mut fx)
+            },
+            "down" => {
+                if e.text("pointer") == "mouse" && n(e, "button") != 0.0 { return }
+                s.dragging = true
+                s.dx = n(e, "x") - n(e, "left")
+                s.dy = n(e, "y") - n(e, "top")
+                fx.push(federapp.ui.fx("dock-grab", .Null, ""))
+                fx.push(federapp.ui.fx("prevent", .Null, ""))
+            },
+            "move" => if s.dragging { put(federapp.app_layout.dock_keep(n(e, "x") - s.dx, n(e, "y") - s.dy, sizes(e)), mut fx) },
+            "up" => if s.dragging {
+                s.dragging = false
+                s.before = [n(e, "left"), n(e, "top"), n(e, "bottom")]
+                s.edge = federapp.app_layout.dock_edge(n(e, "left"), n(e, "right"), n(e, "winW"))
+                s.vertical = s.edge != 0
+                fx.push(federapp.ui.fx("dock-measure", .Null, "dropped"))
+            },
+            "dropped" => {
+                let v = sizes(e)
+                v.push(s.edge.to_f64())
+                for x in s.before { v.push(x) }
+                let p = federapp.app_layout.dock_drop(bytes(v).view_of())
+                put(p, mut fx)
+                fx.push(federapp.ui.fx("dock-save", federapp.ui.obj([
+                    ("x", federapp.ui.num_of(federapp.inkbuf.or_zero(federapp.inkbuf.round(p.0)))),
+                    ("y", federapp.ui.num_of(federapp.inkbuf.or_zero(federapp.inkbuf.round(p.1)))),
+                    ("edge", federapp.ui.str_of(EDGES[s.edge])),
+                ]), ""))
+            },
+            "reset" => {
+                s.vertical = false
+                fx.push(federapp.ui.fx("dock-reset", .Null, ""))
+            },
+            _ => {},
+        }
+    }
+    fn view(s: Dock) -> federapp.dom.Elem {
+        federapp.dom.Elem { tag: "", kids: [slot("#toolbar", [("class:is-vertical", flag(s.vertical)), ("class:is-dragging", flag(s.dragging))], [])] }
+    }
+}

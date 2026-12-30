@@ -64,19 +64,18 @@ pub fn shortcut(key: str, flags: u64) -> u64 {
     match key { "PageDown" => 6, "PageUp" => 7, "Home" => 8, "End" => 9, _ => 0 }
 }
 
-@derive(std.Json)
-pub struct Toolbar { pub status: str, pub label: str, pub short: str, pub title: str, pub aria: str }
+pub struct Toolbar { pub status: str, pub label: str, pub title: str, pub aria: str }
 pub fn toolbar(tool: str, finger: bool) -> Toolbar {
     let name = match tool { "pen" => "Stift", "marker" => "Marker", "eraser" => "Radierer", "text" => "Text", "move" => "Auswahl", "laser" => "Laser", _ => tool }
     if finger {
         return Toolbar {
-            status: "$name · Finger schreiben", label: "Schreiben: an", short: "✍ an",
+            status: "$name · Finger schreiben", label: "Schreiben: an",
             title: "Finger SCHREIBEN – zum Scrollen mit dem Finger ausschalten",
             aria: "Finger-Schreiben ist an – ausschalten, um mit dem Finger zu scrollen",
         }
     }
     Toolbar {
-        status: "$name · Finger scrollen", label: "Schreiben: aus", short: "✍ aus",
+        status: "$name · Finger scrollen", label: "Schreiben: aus",
         title: "Finger SCROLLEN – zum Schreiben mit dem Finger einschalten",
         aria: "Finger-Schreiben ist aus – einschalten, um mit dem Finger zu schreiben",
     }

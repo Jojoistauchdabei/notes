@@ -163,7 +163,6 @@
   }
   const KEYS = [null, 'split', 'right', 'left', 'laser', 'pen', 'next', 'previous', 'first', 'last'];
   const shortcut = (e, s) => KEYS[new Float64Array(blood().callBytes(633, lead([bits(e.ctrlKey || e.metaKey, e.shiftKey, e.altKey, s.laser, s.pages)], String(e.key ?? ''))).buffer)[0]];
-  const toolbar = (name, finger) => JSON.parse(textOf(634, flag(finger), name));
 
   /** Striche, die das Lasso trifft. */
   function lassoStrokes(strokes, polygon) {
@@ -193,7 +192,6 @@
     }
     return out;
   }
-  const dragBy = (b, page, dx, dy) => P.nums(637, [b.left, b.right, b.top, b.bottom, page.w, page.h, dx, dy]);
 
   /* ---------- Masse ---------- */
 
@@ -204,14 +202,6 @@
     const out = P.nums(642, input);
     return { scroller: out[0], pages: out.subarray(1) };
   }
-  const EDGES = ['', 'left', 'right'];
-  const edge = (name) => Math.max(0, EDGES.indexOf(name));
-  const dock = {
-    keep: (x, y, win, box) => P.nums(645, [win.w, win.h, box.width, box.height, x, y]),
-    restore: (p, win, box) => P.nums(646, [win.w, win.h, box.width, box.height, edge(p.edge), p.x, p.y]),
-    edge: (box, win) => EDGES[P.num(647, box.left, box.right, win.w)],
-    drop: (name, before, win, box) => P.nums(648, [win.w, win.h, box.width, box.height, edge(name), before.left, before.top, before.bottom]),
-  };
 
   /** Lage der Knoten: [{x, y, r}], fehlende Lage = NaN. */
   function graphLayout(g, local) {
@@ -265,10 +255,10 @@
     saver, tombstones,
     fileName: (s) => textOf(620, 0, s), pdfName: (s) => textOf(620, 1, s), attachmentName: (s) => textOf(620, 2, s),
     fileKind, nextNumber, goodnotesPlace, strokeError,
-    pointerDown, pointerMove, pointerUp, shortcut, toolbar, lassoStrokes, scratchPasses, dragBy,
+    pointerDown, pointerMove, pointerUp, shortcut, lassoStrokes, scratchPasses,
     toolbarBottom: (vh, header, bar, safe) => P.num(640, vh, header, flag(bar), bar ? bar.top : 0, bar ? Math.round(bar.height) : 0, safe),
     stageHeight: (...parts) => P.num(641, ...parts),
-    fitWidths, dock,
+    fitWidths,
     wheelZoom: (zoom, dy, mode, height) => P.num(643, zoom, dy, mode, height),
     /** 0 = noch Zittern der Finger. */
     pinchZoom: (start, now, zoom, moved) => P.num(644, start.distance, start.x, start.y, now.distance, now.x, now.y, zoom, flag(moved)),
@@ -279,6 +269,6 @@
     ago: (ms) => P.text(652, ms),
     folderTint: (id) => P.toText(653, String(id || '')),
   };
-  if (node) module.exports = api;
-  else root.FederwerkAppCore = api;
+  if (node) module.exports = Object.assign(api, require('./app-bridge.js'));
+  else root.FederwerkAppCore = api; // app-bridge.js ergaenzt den Rest
 })(typeof globalThis !== 'undefined' ? globalThis : this);

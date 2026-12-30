@@ -43,6 +43,17 @@ const text = () => { let s = ''; for (let i = r(9); i > 0; i--) s += pick(['Doku
     (g, { folders, prev }, t) => { g.state.folders = folders; t.env.storage.set('federwerkFoldersV1', prev); g.pushFoldersToMirror(); g.state.folders = []; return t.env.storage.get('federwerkFoldersV1'); });
   check('Seitenbreiten', N, () => ({ n: r(1e6), w: 200 + r(1500), h: r(1400), sizes: Array.from({ length: 1 + r(5) }, () => pick([undefined, { w: 1 + r(3000), h: 1 + r(3000) }, { w: 1000, h: 1000 }])) }), (g, { n, w, h, sizes }, t) => { t.env.sizes = n; g.innerWidth = w; g.innerHeight = h; g.state.books = [{ id: 'm', paper: '', pages: sizes.map((size, i) => ({ id: 'p' + i, size, strokes: [], texts: [], images: [] })) }]; g.__set((x) => { x.split.panes[0] = { bookId: 'm', pageId: 'p0' }; }); g.ensureStackFor(0); g.measureFlow(0); g.syncStageViewport(); return [t.el('stageStack').childNodes.map((c) => c.css), t.el('stageScroll').css, t.el('root').css]; });
 
+  const Search = require(require('path').join(require('./pair.cjs').repo, 'js/search.js')), Core = require('../host/app-core.js');
+  const word = () => pick(['mathe', 'Übung', 'OR', '-x', '"im zell"', '"offen', 'file:A b', 'tag:#Ä', 'task:', 'task-todo:x', '-', 'path:', 'İ', '😀', 'ß', '   ', '\u00a0', 'x'.repeat(50), '-"a b"', 'File:"Q r"']);
+  check('Suchanfrage', N, () => Array.from({ length: r(5) }, word).join(pick([' ', '  ', ''])), (g, raw) => { // Original: renderLibrary in js/app.js
+    if (g === b.g) { const q = Core.question(raw); return [q.searched, q.lang, q.text, q.needles, q.shown]; }
+    const searched = !!raw.trim(), parsed = searched ? Search.parseQuery(raw) : null, lang = !!(parsed && !parsed.isEmpty && (parsed.groups.length > 1 || parsed.terms.some((t) => t.field !== 'text' || t.negated || t.phrase)));
+    return [searched, lang, (lang && parsed.terms.find((x) => !x.negated && x.field === 'text' && x.value)?.value) || '', (lang ? parsed.terms.filter((t) => !t.negated && t.field === 'text' && t.value).map((t) => t.value) : [raw.trim()]).filter(Boolean).map((v) => v.toLowerCase()), raw.trim().slice(0, 80)]; }, (o) => JSON.parse(o)[1]);
+  const tidy = (html) => html.replace(/&#39;/g, "'").replace(/>\s+/g, '>').replace(/\s+</g, '<').replace(/<use ([^>]*?)\/?>(<\/use>)?/g, '<use $1>');
+  check('leere Ansicht', 200, () => [r(2), r(2), r(2)].map(Boolean), (g, a) => tidy(g.libraryEmptyState(...a)));
+  check('Suchblock im Text', 3000, () => ({ q: Array.from({ length: r(4) }, word).join(' '), books: Array.from({ length: r(8) }, () => ({ title: pick([text(), null, '<b>&"x\'']), pages: pick([[], undefined, [{ texts: [{ html: '<p>' + text() + '</p>' }] }]]) })) }), (g, { q, books }) => {
+    let got; g.GrimoireSearch = { parseQuery: () => ({ isEmpty: false }), rankBooks: (l) => l.map((book) => ({ book })) }; g.renderQueryBlocks({ querySelectorAll: () => [{ textContent: q, parentElement: { replaceWith: (x) => { got = [x.className, x.innerHTML.replace(/\ud83d(?![\udc00-\udfff])/g, '\ufffd')]; } } }] }, books); delete g.GrimoireSearch; return got; });
+
   // GoodNotes laeuft asynchron.
   for (let i = 0; i < N; i++) {
     const doc = { title: 'x', stats: {}, pages: [{ dim: pick([null, { w: 0, h: 0 }, { w: f(), h: f() }, { w: '400', h: 'x' }]), images: Array.from({ length: r(4) }, () => ({ ie: { x: f(), y: f(), w: f() }, bytes: 0 })), texts: Array.from({ length: r(4) }, () => ({ x: f() / 500 - 0.5, y: f() / 500 - 0.5, html: 'h' })) }] };

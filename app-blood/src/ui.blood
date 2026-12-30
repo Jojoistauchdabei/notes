@@ -118,6 +118,10 @@ pub enum Any {
     SharedOffice(federapp.guest.Office),
     GuestWeb(federapp.guest.Web),
     WebEditor(federapp.web_editor.State),
+    TextLayer(federapp.app_layers.Texts),
+    ImageLayer(federapp.app_layers.Images),
+    Toolbar(federapp.app_toolbar.Bar),
+    ToolbarDock(federapp.app_toolbar.Dock),
 }
 
 priv fn create(name: str) -> Option<Any> {
@@ -176,6 +180,10 @@ priv fn create(name: str) -> Option<Any> {
         "conflict-review" => .Some(.ConflictReview(federapp.app_conflicts.Review {})),
         "graph-panel" => .Some(.GraphPanel(federapp.app_graph.Panel {})),
         "graph-tip" => .Some(.GraphTip(federapp.app_graph.Tip {})),
+        "text-layer" => .Some(.TextLayer(federapp.app_layers.Texts {})),
+        "image-layer" => .Some(.ImageLayer(federapp.app_layers.Images {})),
+        "toolbar" => .Some(.Toolbar(federapp.app_toolbar.Bar {})),
+        "toolbar-dock" => .Some(.ToolbarDock(federapp.app_toolbar.Dock {})),
         _ => .None,
     }
 }
@@ -235,6 +243,10 @@ priv fn Any.update(move a: Any, e: Event, mut fx: Vec<Fx>) -> Any {
         .ConflictReview(s) => { Component.update(mut s, e, mut fx); .ConflictReview(s) },
         .GraphPanel(s) => { Component.update(mut s, e, mut fx); .GraphPanel(s) },
         .GraphTip(s) => { Component.update(mut s, e, mut fx); .GraphTip(s) },
+        .TextLayer(s) => { Component.update(mut s, e, mut fx); .TextLayer(s) },
+        .ImageLayer(s) => { Component.update(mut s, e, mut fx); .ImageLayer(s) },
+        .Toolbar(s) => { Component.update(mut s, e, mut fx); .Toolbar(s) },
+        .ToolbarDock(s) => { Component.update(mut s, e, mut fx); .ToolbarDock(s) },
     }
 }
 priv fn Any.view(a: Any) -> federapp.dom.Elem {
@@ -293,6 +305,10 @@ priv fn Any.view(a: Any) -> federapp.dom.Elem {
         .ConflictReview(s) => Component.view(s),
         .GraphPanel(s) => Component.view(s),
         .GraphTip(s) => Component.view(s),
+        .TextLayer(s) => Component.view(s),
+        .ImageLayer(s) => Component.view(s),
+        .Toolbar(s) => Component.view(s),
+        .ToolbarDock(s) => Component.view(s),
     }
 }
 

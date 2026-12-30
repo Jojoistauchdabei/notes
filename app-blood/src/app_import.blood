@@ -1,0 +1,184 @@
+/// Import und Export aus `js/app.js`: welcher Weg fuer welche Datei, Grenzen und alle Meldungen.
+/// Die Dateien selbst lesen `gnzip`, `goodnotes` und `document`.
+namespace federapp.app_import
+
+pub const MAX_PDF_PAGES: u64 = 200
+
+// ---------- PDF ----------
+
+@derive(std.Json)
+priv struct PdfAsk { range: str, total: f64, strict: bool }
+/// `offline`: PDF nicht lesbar, nur eine Hinweisseite anlegen.
+@derive(std.Json)
+priv struct PdfPlan { offline: bool = false, error: str = "", pages: Vec<u64> = [] }
+
+priv fn pdf(q: PdfAsk) -> PdfPlan {
+    if !(q.total > 0.0) {
+        return if q.strict { PdfPlan { error: "PDF nicht lesbar oder PDF-Renderer nicht verfügbar" } } else { PdfPlan { offline: true } }
+    }
+    let total = q.total.to_u64()
+    if federapp.text.trim(q.range).is_empty() && total > MAX_PDF_PAGES { return PdfPlan { error: "PDF enthält mehr als 200 Seiten; bitte Seitenbereich auswählen" } }
+    let pages = federapp.document.page_range(q.range, total)
+    if pages.len() > MAX_PDF_PAGES { return PdfPlan { error: "PDF enthält mehr als 200 Seiten" } }
+    PdfPlan { pages }
+}
+pub fn pdf_plan(text: str) -> Option<str> { .Some(std.json.encode(pdf(std.json.decode<PdfAsk>(text) ?? return .None))) }
+
+// ---------- Dokumente als Seiten ----------
+
+@derive(std.Json)
+priv struct Route { go: str = "", error: str = "", take: Vec<u64> = [] }
+priv fn no(why: str) -> Route { Route { error: why.clone() } }
+priv fn to(go: str) -> Route { Route { go: go.clone() } }
+
+/// Erster Schritt nach Dateityp und Groesse. `archive` heisst: erst auspacken.
+priv fn by_kind(kind: str, size: f64, archive_limit: f64, limit: f64) -> Route {
+    match kind {
+        "" => no("Dateityp nicht unterstützt; bitte als PDF exportieren"),
+        "image" | "pdf" => to(kind),
+        "goodnotes" | "zip" => if size > archive_limit { no("Datei ist zu groß") } else { to("archive") },
+        "docx" | "xlsx" | "pptx" => if size > limit { no("Datei ist zu groß") } else { to("archive") },
+        _ => if size > limit { no("Datei ist zu groß (maximal 32 MB)") } else { to(if kind == "html" || kind == "htm" { "html" } else { "text" }) },
+    }
+}
+/// Zweiter Schritt: was steckt wirklich im Archiv?
+priv fn by_content(kind: str, actual: str, nested: bool) -> Route {
+    if kind != "zip" && actual != kind { return no("Archivinhalt stimmt nicht mit Dateityp überein") }
+    if actual == "goodnotes" { return to("goodnotes") }
+    if actual != "zip" { return to("office") }
+    if nested { no("Verschachtelte ZIP-Archive werden nicht unterstützt") } else { to("zip") }
+}
+/// Brauchbare Dateien eines ZIP. `craft` sind Stellen, die ein ArtCraft-Import kennt.
+priv fn members(names: Vec<str>, craft: Vec<f64>) -> Route {
+    let take: Vec<u64> = []
+    for i in 0..names.len() {
+        if names[i].starts_with("__MACOSX/") { continue }
+        let kind = federapp.document.kind(names[i], "")
+        if kind != "zip" && (!kind.is_empty() || craft.contains(i.to_f64())) { take.push(i) }
+    }
+    if take.is_empty() || take.len() > 40 { return no("ZIP enthält keine oder zu viele unterstützte Dateien (max. 40)") }
+    Route { go: "zip", take }
+}
+pub fn route(text: str) -> Option<str> {
+    let v = std.json.Value.parse(text) ?? return .None
+    let kind = federapp.value.text(v, "kind")
+    let r = match federapp.value.text(v, "step") {
+        "kind" => by_kind(kind, num(v, "size"), num(v, "archive"), num(v, "limit")),
+        "content" => by_content(kind, federapp.value.text(v, "actual"), federapp.value.on(v, "nested")),
+        "members" => {
+            let names: Vec<str> = []
+            for x in federapp.value.list(v, ["names"]) { names.push(x.as_str() ?? "") }
+            let craft: Vec<f64> = []
+            for x in federapp.value.list(v, ["craft"]) { craft.push(x.as_f64() ?? -1.0) }
+            members(names, craft)
+        },
+        _ => return .None,
+    }
+    .Some(std.json.encode(r))
+}
+
+priv fn s(v: std.json.Value, key: str) -> str { federapp.value.text(v, key) }
+priv fn num(v: std.json.Value, key: str) -> f64 { federapp.value.num(v, key) ?? 0.0 }
+priv fn n(v: std.json.Value, key: str) -> str { federapp.value.number(num(v, key)) }
+priv fn zero(v: std.json.Value, key: str) -> bool { num(v, key) == 0.0 }
+
+/// Bildtyp einer Archivdatei nach der Endung; Unbekanntes gilt als PNG.
+pub fn picture_type(name: str) -> str {
+    let parts = std.text.ascii_lower_str(name).split(".")
+    match parts[parts.len() - 1] { "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", _ => "image/png" }
+}
+
+// ---------- Meldungen ----------
+
+priv fn lines(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(x) { for i in federapp.value.items(x) { out.push(i.as_str() ?? "") } }
+    out
+}
+priv fn bullets(list: Vec<str>) -> str { std.text.join(list, "\n• ") }
+
+/// Alle Texte rund um Import, Export und Seitenwechsel. `.None` = unbekannte Meldung.
+pub fn say(text: str) -> Option<str> {
+    let v = std.json.Value.parse(text) ?? return .None
+    let out: str = match s(v, "what") {
+        "limit" => "Import abgelehnt: ${if s(v, "name").is_empty() { "Datei" } else { s(v, "name") }} überschreitet ${n(v, "mb")} MB.",
+        "page" => if zero(v, "n") { "Seite 1/1" } else { "Seite ${n(v, "k")}/${n(v, "n")} · ${s(v, "format")}" },
+        "picture-step" => "Importiere Bild ${n(v, "i")}/${n(v, "n")} …",
+        "pictures" => if zero(v, "n") { "💾 gespeichert" } else { "💾 gespeichert (${n(v, "n")} Bild-Seite(n))" },
+        "pdf-pages" => "💾 gespeichert (${n(v, "n")} PDF-Seite(n))",
+        "copied" => "💾 gespeichert (${n(v, "n")} Seite(n) aus „${s(v, "title")}“ importiert)",
+        "step" => step(v),
+        "documents" => documents(v),
+        "books" => "${lines(v, "titles").len()} Dokument(e) importiert:\n• ${bullets(lines(v, "titles"))}",
+        "goodnotes" => goodnotes(v),
+        "goodnotes-book" => book(v),
+        "goodnotes-folder" => folder(v),
+        "no-background" => {
+            let why = federapp.text.head16(if s(v, "reason").is_empty() { "unbekannter Renderfehler" } else { s(v, "reason") }, 180)
+            "<p><i>GoodNotes-Import: PDF-Hintergrund nicht gerendert (${federapp.dom_html.escape(why)}). Dokument erneut importieren, um es noch einmal zu versuchen.</i></p>"
+        },
+        "pick-source" => {
+            let list: Vec<str> = []
+            for b in federapp.value.list(v, ["books"]) {
+                let title = federapp.value.text(b, "title")
+                list.push("${list.len() + 1}. ${if title.is_empty() { "Unbenannt" } else { title }} (${n(b, "pages")} S.)")
+            }
+            "Aus welchem Dokument importieren? (Nummer eingeben)\nZiel: ${s(v, "target")}\n\n${std.text.join(list, "\n")}"
+        },
+        "pick-pages" => "Seitenbereich aus „${s(v, "title")}“ (z. B. 1-3,5 – leer = alle ${n(v, "pages")} Seiten):",
+        _ => return .None,
+    }
+    .Some(out)
+}
+/// Fortschritt: Datei i von n, dazu Name und PDF-Seite, soweit bekannt.
+priv fn step(v: std.json.Value) -> str {
+    let out = "Importiere ${n(v, "i")}/${n(v, "n")}"
+    let name = federapp.value.text(v, "name")
+    if !name.is_empty() { out.push(" · $name") }
+    if federapp.value.num(v, "page") is .Some(p) { out.push(" · PDF-Seite ${federapp.value.number(p)}/${n(v, "pages")}") }
+    out.push(" …")
+    out
+}
+priv fn documents(v: std.json.Value) -> str {
+    let out = "${n(v, "n")} Seite(n) importiert."
+    let craft = lines(v, "craft")
+    let failed = lines(v, "failed")
+    if !craft.is_empty() { out.push("\nGrafik/IDML:\n• ${bullets(craft)}") }
+    if federapp.value.on(v, "text") { out.push("\nOffice/HTML/Text: Text übernommen, Original-Layout, Formeln und eingebettete Bilder nicht. Für Layouttreue als PDF importieren.") }
+    if !failed.is_empty() { out.push("\nNicht importiert:\n• ${bullets(failed)}") }
+    out
+}
+/// Schluss: `ok` und `fail` sind fertige Zeilen.
+priv fn goodnotes(v: std.json.Value) -> str {
+    let ok = lines(v, "ok")
+    let fail_ = lines(v, "fail")
+    let out: str = if ok.is_empty() { "Nichts importiert." } else { "${ok.len()} Dokument(e) importiert:\n${std.text.join(ok, "\n")}" }
+    if !fail_.is_empty() { out.push("\nFehlgeschlagen:\n${std.text.join(fail_, "\n")}") }
+    out
+}
+priv fn book(v: std.json.Value) -> str {
+    let out = "• ${federapp.value.string(v.get_view("title").cloned() ?? std.json.Value.Null)} (${n(v, "pages")} S., ${n(v, "strokes")} Striche, ${n(v, "images")} Bilder, ${n(v, "texts")} Texte"
+    if federapp.value.on(v, "pending") { out.push(", PDF-HG rendert nach") }
+    if federapp.value.on(v, "boxes") { out.push(", ${n(v, "boxes")} Textbox(en)") }
+    if federapp.value.on(v, "shapes") { out.push(", ${n(v, "shapes")} Shape(s)") }
+    out.push(")")
+    out
+}
+priv fn folder(v: std.json.Value) -> str {
+    let out = "• ${federapp.value.text(v, "name")}: ${n(v, "imported")} Dokument(e), ${n(v, "pages")} Seite(n), Ordnerstruktur übernommen"
+    if federapp.value.on(v, "unsupported") { out.push(", ${n(v, "unsupported")} nicht unterstützte Datei(en) ignoriert") }
+    out
+}
+
+test "Wege und Grenzen" {
+    assert by_kind("docx", 9.0, 100.0, 8.0).error == "Datei ist zu groß" && by_kind("zip", 9.0, 100.0, 8.0).go == "archive" && by_kind("htm", 1.0, 1.0, 1.0).go == "html"
+    assert by_content("docx", "xlsx", false).go.is_empty() && by_content("zip", "zip", true).error.starts_with("Versch") && by_content("zip", "pptx", true).go == "office"
+    assert members(["__MACOSX/a.pdf", "b.pdf", "c.zip", "d.psd"], [3.0]).take == [1, 3]
+    assert pdf(PdfAsk { range: " ", total: 201.0, strict: true }).error.contains("auswählen") && pdf(PdfAsk { range: "2-3", total: 201.0, strict: true }).pages == [2, 3]
+    assert picture_type("a.b.JPG") == "image/jpeg" && picture_type("") == "image/png"
+}
+test "Meldungen" {
+    assert (say(r#"{"what":"step","i":1,"n":2,"name":"a","page":3,"pages":4}"#) ?? "") == "Importiere 1/2 · a · PDF-Seite 3/4 …"
+    assert (say(r#"{"what":"goodnotes","ok":[],"fail":["• x"]}"#) ?? "") == "Nichts importiert.\nFehlgeschlagen:\n• x"
+    assert say("{}").is_none()
+}

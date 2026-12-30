@@ -261,6 +261,85 @@ priv fn read<T: std.Json>(e: federapp.ui.Event) -> Option<T> {
     .Some(std.json.decode<T>(raw) ?? return .None)
 }
 
+// ---------- Leere Ansicht ----------
+
+priv fn act(label: str, msg: str) -> federapp.dom.Node { el("button", [("type", "button")], [t(label)]).on("click", msg) }
+/// Nichts zu zeigen: warum, und was jetzt hilft.
+priv fn blank(searched: bool, conflicts: bool, folder: bool) -> federapp.dom.Node {
+    let title = if searched { "Keine Treffer" } else if conflicts { "Keine Konfliktkopien" } else if folder { "Dieser Ordner ist leer" } else { "Noch keine Dateien" }
+    let icon = if searched { "i-solid-search" } else if folder { "i-folder" } else { "i-outline-file" }
+    let actions: Vec<federapp.dom.Node> = if searched { [act("Suche leeren", "clear-search")] }
+        else if conflicts { [act("Filter entfernen", "all-files")] }
+        else { [act("Neues Notizbuch", "create"), act("Importieren", "import")] }
+    el("section", [("class", "library-empty library-start")], [
+        el("svg", [("aria-hidden", "true"), ("class", "ico")], [el("use", [("href", "#$icon")], [])]),
+        el("h3", [("role", "status")], [t(title)]),
+        el("div", [], actions),
+    ])
+}
+/// Dasselbe als HTML fuer Stellen ohne Bauteil; dort ruft `onclick` die Funktionen der App.
+pub fn empty_html(searched: bool, conflicts: bool, folder: bool) -> str { federapp.dom_html.html([inline(blank(searched, conflicts, folder))]) }
+priv fn inline(move n: federapp.dom.Node) -> federapp.dom.Node {
+    match move n {
+        .Elem(e) => {
+            for o in e.on {
+                let call = match o.1 { "clear-search" => "clearLibraryQuery()", "all-files" => "toggleConflictsOnly(event)", "create" => "createNotebook()", _ => "document.getElementById('libraryImport').click()" }
+                e.attrs.push(("onclick", call))
+            }
+            let kids: Vec<federapp.dom.Node> = []
+            for k in move e.kids { kids.push(inline(move k)) }
+            .Elem(federapp.dom.Elem { tag: e.tag, attrs: e.attrs, kids })
+        },
+        other => other,
+    }
+}
+
+// ---------- Eingebettete Suche ----------
+
+@derive(std.Json)
+priv struct Found { title: str, text: str }
+@derive(std.Json)
+priv struct Results { query: str, total: f64, rows: Vec<Found> }
+/// Trefferliste eines ```query-Blocks in einem Textfeld, als HTML.
+pub fn results(input: str) -> Option<str> {
+    let r = std.json.decode<Results>(input) ?? return .None
+    let asked = federapp.text.head16(r.query, 80)
+    let out: Vec<federapp.dom.Node> = [el("div", [("style", "font-size:12px;opacity:.75;margin-bottom:4px")], [
+        t("🔎 "), federapp.dom.say("code", "", "query"),
+        t(": ${if asked.is_empty() { "–" } else { asked }} · ${int(r.total)} Treffer (nur Anzeige, max 5 – Klick springt nicht)"),
+    ])]
+    if r.rows.is_empty() { out.push(el("div", [("style", "opacity:.7")], [t("Keine Treffer.")])) }
+    for x in r.rows {
+        out.push(el("div", [("style", "padding:2px 0;border-top:1px solid rgba(139,90,43,.25)")], [
+            t("📖 "), federapp.dom.say("b", "", x.title), el("span", [("style", "opacity:.75")], [t(" – ${x.text}")]),
+        ]))
+    }
+    .Some(federapp.dom_html.html(out))
+}
+
+// ---------- Suchanfrage ----------
+
+/// `lang`: mehr als ein einfacher Suchtext, also `search.js` statt Index. `text`: erster
+/// gesuchter Text, `needles`: was auf der Trefferseite stehen muss (klein geschrieben).
+@derive(std.Json)
+priv struct Question { searched: bool, lang: bool, text: str, needles: Vec<str>, shown: str }
+pub fn question(raw: str) -> str {
+    let plain = federapp.text.trim(raw)
+    let q = Question { searched: !plain.is_empty(), lang: false, text: "", needles: [], shown: federapp.text.head16(plain, 80) }
+    if q.searched {
+        let groups = federapp.search.parse(raw)
+        q.lang = groups.len() > 1
+        for g in groups { for x in g { if x.field != "text" || x.negated || x.phrase { q.lang = true } } }
+        if q.lang {
+            for g in groups { for x in g { if !x.negated && x.field == "text" && !x.value.is_empty() {
+                if q.needles.is_empty() { q.text = x.value.clone() }
+                q.needles.push(federapp.text.lower_js(x.value))
+            } } }
+        } else { q.needles.push(federapp.text.lower_js(plain)) }
+    }
+    std.json.encode(q)
+}
+
 // ---------- Raster ----------
 
 @derive(std.Json)
@@ -275,6 +354,8 @@ pub struct Page {
     /// Nur auf der Aktivitaetsseite, sonst fehlt die Liste.
     activity: Option<Vec<Row>>,
     kinds: Vec<Kind>,
+    /// Falls nichts da ist: gesucht?, Konfliktfilter?, in einem Ordner?
+    empty: Vec<bool>,
 }
 /// Nur, was sich ohne neue Suche aendert (IServ meldet sich spaeter).
 @derive(std.Json)
@@ -339,6 +420,10 @@ priv fn grid(p: Page, open: str, mut kids: Vec<federapp.dom.Node>) {
     }
     if !p.hint.is_empty() {
         kids.push(el("div", [("class", "library-hints")], [el("div", [("style", "font-size:12px;opacity:.75;margin-bottom:8px")], [t(p.hint)])]).key("hint"))
+    }
+    if !p.root && p.cards.is_empty() && p.folders.is_empty() {
+        kids.push(blank(p.empty.get_cloned(0) ?? false, p.empty.get_cloned(1) ?? false, p.empty.get_cloned(2) ?? false).key("empty"))
+        return
     }
     if !p.folders.is_empty() { kids.push(federapp.dom.say("div", "explorer-section-label", "Ordner").key("folders-label")) }
     if p.root || !p.folders.is_empty() {
@@ -483,4 +568,9 @@ test "Zeit, Farbe, Reihenfolge" {
     assert ago(59999.0) == "gerade eben" && ago(3600000.0) == "vor 1 Std." && ago(90000000.0) == "gestern" && ago(-1.0) == "" && ago(700000000.0) == ""
     assert hue("") == 154 && tint("") == "#aecbe8"
     assert parts("do:move:a:b") == ("do", "move:a:b") && parts("new") == ("new", "")
+}
+test "Suchanfrage und leere Ansicht" {
+    assert question(" Über x ") == r#"{"searched":true,"lang":false,"text":"","needles":["über x"],"shown":"Über x"}"#
+    assert question("a OR \"B c\"").contains(r#""lang":true,"text":"a","needles":["a","b c"]"#) && question("  ").starts_with(r#"{"searched":false"#)
+    assert empty_html(false, true, true).contains("onclick=\"toggleConflictsOnly(event)\"") && !empty_html(true, true, true).contains("createNotebook")
 }

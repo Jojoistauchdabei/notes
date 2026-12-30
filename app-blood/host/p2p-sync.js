@@ -179,7 +179,7 @@
     }
     channel = ch;
     const machine = B.callText(OPEN, 'p2p-session');
-    let gone = false, timer = 0, pending = Promise.resolve();
+    let gone = false, finished = false, timer = 0, pending = Promise.resolve();
     let raw = null;        // die gerade bearbeitete Nachricht
     let incoming = null;   // das gerade gepruefte Buch
     let folderMap = Object.create(null);
@@ -206,6 +206,8 @@
     function reject() {
       if (ch !== channel) return;
       cleanupPeer();
+      // Schliesst die Gegenseite nach getaner Arbeit, meldet der Browser das als Fehler.
+      if (finished) return;
       setStatus('P2P beendet. Beide Geräte müssen online und im selben Konto angemeldet sein.');
     }
     function enqueue(fn) {
@@ -269,6 +271,7 @@
       send,
       timer({ kind }) {
         clearInterval(timer);
+        finished = kind === 'done'; // Abgleich in beide Richtungen fertig
         if (kind === 'pairing') timer = setTimeout(reject, 30000);
         else if (kind === 'done') timer = setTimeout(() => { if (current()) cleanupPeer(); }, 10000);
         else timer = setInterval(() => { drive('beat').catch(reject); }, 4000);

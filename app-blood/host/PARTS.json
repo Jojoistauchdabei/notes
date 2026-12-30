@@ -1,0 +1,17 @@
+{
+  "app.js": [
+    "app-core.js",
+    "app-bridge.js",
+    "app-settings.js",
+    "app-split.js",
+    "app-folders.js",
+    "app-conflicts.js",
+    "app-graph.js",
+    "app-flow.js",
+    "app-pages.js",
+    "app-stage.js",
+    "app-layers.js",
+    "app-transfer.js",
+    "app-toolbar.js"
+  ]
+}

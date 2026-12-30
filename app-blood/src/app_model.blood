@@ -1,0 +1,103 @@
+/// Notizbuch und Seiten: Vorlagen, Uebernahme fremder Buecher, Papierwechsel, Bildmasse.
+/// Seiteninhalte bleiben in JavaScript; herueber kommen je Seite nur Merkmale und Masse.
+namespace federapp.app_model
+
+@derive(std.Json)
+priv struct Page { strokes: Vec<u64>, texts: Vec<u64>, images: Vec<u64>, bg: Option<str> }
+@derive(std.Json)
+priv struct Shape { title: str, kind: str, paper: str, page: Page }
+
+/// Vorlage eines neuen Buchs samt leerer Seite; ID, Uhrzeit und Ordner setzt die Huelle.
+pub fn shape(kind: str) -> str {
+    std.json.encode(Shape {
+        title: "Neues Buch",
+        kind: if kind == "flashcards" { "flashcards" } else { "notebook" },
+        paper: "dots-a4",
+        page: Page { strokes: [], texts: [], images: [], bg: .None },
+    })
+}
+
+/// Fremdes Buch uebernehmen. Eingabe: Art (0 Notizbuch, 1 Karten, 2 PDF), Office?, Zahl der
+/// Karten (-1 = keine Liste), dann je Seite Bits (1 Striche, 2 Texte, 4 Bilder, 8 Hintergrund
+/// brauchbar), Breite, Hoehe. Ausgabe: leere Seite anhaengen?, Karten (0 lassen, 1 neue IDs
+/// und Deck pruefen, 2 Deck pruefen, 3 leere Liste entfernen), je Seite (zu leerende Felder,
+/// Breite, Hoehe; NaN = Standardformat).
+pub fn adopt(b: [u8], mut out: std.bytes.Bytes) {
+    let kind = federapp.inkbuf.at(b, 0)
+    let office = federapp.inkbuf.at(b, 1) == 1.0
+    let cards = federapp.inkbuf.at(b, 2)
+    let n = federapp.inkbuf.count(b).saturating_sub(3) / 3
+    federapp.inkbuf.put(mut out, if n == 0 && !office { 1.0 } else { 0.0 })
+    federapp.inkbuf.put(mut out, if kind == 1.0 { if cards >= 0.0 { 1.0 } else { 2.0 } } else if cards == 0.0 { 3.0 } else { 0.0 })
+    for i in 0..n {
+        let good = federapp.inkbuf.index(b, 3 + i * 3, 15)
+        let size = federapp.document.page_size(federapp.inkbuf.at(b, 4 + i * 3), federapp.inkbuf.at(b, 5 + i * 3)) ?? (std.f64.NAN, std.f64.NAN)
+        federapp.inkbuf.put(mut out, (15 - good).to_f64())
+        federapp.inkbuf.put(mut out, size.0)
+        federapp.inkbuf.put(mut out, size.1)
+    }
+}
+
+priv fn edge_ok(x: f64) -> bool { x >= 200.0 && x <= 2400.0 }
+
+/// Papierwechsel: alte Masse, neue Masse, je Seite eigenes Format (NaN = keins).
+/// Ausgabe: zu speicherndes Format (NaN = A4 hoch, nicht speichern), je Seite 1 = umrechnen.
+/// Seiten mit eigenem Bild- oder PDF-Format bleiben unberuehrt.
+pub fn paper(b: [u8], mut out: std.bytes.Bytes) {
+    let v = federapp.app_history.first(b, 4)
+    let plain = v[2] == 1000.0 && v[3] == 1414.0
+    federapp.inkbuf.put(mut out, if plain { std.f64.NAN } else { v[2] })
+    federapp.inkbuf.put(mut out, if plain { std.f64.NAN } else { v[3] })
+    let old_w = federapp.inkbuf.round(v[0])
+    let old_h = federapp.inkbuf.round(v[1])
+    if !edge_ok(old_w) || !edge_ok(old_h) { old_w = 1000.0; old_h = 1414.0 }
+    for i in 0..federapp.inkbuf.count(b).saturating_sub(4) / 2 {
+        let w = federapp.inkbuf.round(federapp.inkbuf.at(b, 4 + i * 2))
+        let h = federapp.inkbuf.round(federapp.inkbuf.at(b, 5 + i * 2))
+        let own = edge_ok(w) && edge_ok(h)
+        federapp.inkbuf.put(mut out, if !own || (w == old_w && h == old_h) { 1.0 } else { 0.0 })
+    }
+}
+
+/// Bild verkleinern. Art: 0 Bild auf der Seite (800), 1 Bild als Seite (1600), 2 aus GoodNotes (1000).
+pub fn picture(kind: u64, w: f64, h: f64) -> (f64, f64) {
+    match kind {
+        0 => { let s = (1.0f64).minimum(800.0 / w.maximum(h)); (federapp.inkbuf.round(w * s), federapp.inkbuf.round(h * s)) },
+        1 => {
+            let a = if w == 0.0 { 1.0 } else { w }
+            let c = if h == 0.0 { 1.0 } else { h }
+            let s = (1.0f64).minimum(1600.0 / a.maximum(c))
+            ((1.0f64).maximum(federapp.inkbuf.round(a * s)), (1.0f64).maximum(federapp.inkbuf.round(c * s)))
+        },
+        _ => { let s = (1.0f64).minimum(1000.0 / w.maximum(h)); ((1.0f64).maximum(federapp.inkbuf.round(w * s)), (1.0f64).maximum(federapp.inkbuf.round(h * s))) },
+    }
+}
+/// Seitenvorschau: ganz in 140 x 198.
+pub fn thumb(w: f64, h: f64) -> (f64, f64) {
+    let s = (140.0 / w).minimum(198.0 / h)
+    ((1.0f64).maximum(federapp.inkbuf.round(w * s)), (1.0f64).maximum(federapp.inkbuf.round(h * s)))
+}
+
+/// Versuche, eine Seite unter das Anhangslimit zu bringen: je (Breite, Hoehe, Qualitaet).
+/// Breite NaN = Leinwand unveraendert.
+pub fn squeeze(w: f64, h: f64, mut out: std.bytes.Bytes) {
+    let scale: f64 = 1.0
+    while scale >= 0.42 {
+        let same = !(scale < 0.999)
+        for q in [0.9f64, 0.82, 0.72, 0.62] {
+            federapp.inkbuf.put(mut out, if same { std.f64.NAN } else { (1.0f64).maximum((w * scale).floor()) })
+            federapp.inkbuf.put(mut out, (1.0f64).maximum((h * scale).floor()))
+            federapp.inkbuf.put(mut out, q)
+        }
+        scale *= 0.82
+    }
+}
+
+test "Vorlagen und Masse" {
+    assert shape("flashcards").starts_with(r#"{"title":"Neues Buch","kind":"flashcards","paper":"dots-a4","page":{"strokes":[],"texts":[],"images":[],"bg":null}"#)
+    assert picture(0, 1600.0, 400.0) == (800.0, 200.0) && picture(1, 0.0, 0.0) == (1.0, 1.0) && picture(2, 10.0, 20.0) == (10.0, 20.0)
+    assert thumb(1000.0, 1414.0) == (140.0, 198.0)
+    let out = std.bytes.Bytes.new()
+    squeeze(1000.0, 1000.0, mut out)
+    assert out.len() == 5 * 4 * 24
+}

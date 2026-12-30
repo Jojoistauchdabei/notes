@@ -32,8 +32,13 @@ if (process.env.FW_ORIGINAL !== '1') {
   // app.js wird in Ausschnitten ausgefuehrt: dort gleich beim Lesen die Huelle liefern und
   // ihre Hilfe in jeden Kontext legen (auch global, fuer new Function).
   if (fs.existsSync(path.join(host, 'app.js'))) {
-    fs.readFileSync = function (file, ...rest) { return read.call(this, typeof file === 'string' && path.resolve(file) === js + 'app.js' && !/review-findings\.test\.js$/.test(process.argv[1] || '') ? path.join(host, 'app.js') : file, ...rest); };
+    const app = require('./app-source.cjs');
+    fs.readFileSync = function (file, ...rest) { return typeof file === 'string' && path.resolve(file) === js + 'app.js' && !/review-findings\.test\.js$/.test(process.argv[1] || '') ? app.read(read) : read.call(this, file, ...rest); };
     globalThis.FederwerkAppCore = require('../host/app-core.js');
+    // Bauteile der App haengen sich ueber dom.js selbst ein: Attrappen ohne Baum bekommen Ersatz.
+    const Dom = require('../host/dom.js'), { mount, attach } = Dom;
+    Dom.mount = (el, ...a) => mount(!el || typeof el.replaceChildren === 'function' ? el : fake.createElement('div'), ...a);
+    Dom.attach = (doc, ...a) => attach(typeof doc.querySelector === 'function' ? doc : Object.assign(fake.createElement('div'), { createElement: (t) => fake.createElement(t), createTextNode: (t) => fake.createTextNode(t), querySelector: () => null, ownerDocument: null }), ...a);
     for (const part of ['settings', 'split', 'folders', 'conflicts', 'graph']) require('../host/app-' + part + '.js');
   }
   const runtime = (ctx) => {

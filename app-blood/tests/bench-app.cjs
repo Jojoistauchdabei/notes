@@ -27,7 +27,7 @@ const line = (id) => ({ id, tool: 'pen', color: '#123456', size: 3, points: Arra
   }
   console.table(rows);
   const ev = { pointerType: 'pen', isPrimary: true, buttons: 1 }, s = { tool: 'pen', drawing: { pointerType: 'pen' } }, box = { left: 1, right: 9, top: 1, bottom: 9 };
-  for (const [name, f] of [['Entscheidung je pointermove', () => Core.pointerMove(ev, s)], ['Auswahl ziehen je pointermove', (i) => Core.dragBy(box, { w: 1000, h: 1414 }, i % 50, 3)]]) {
+  for (const [name, f] of [['Entscheidung je pointermove', () => Core.pointerMove(ev, s)], ['Auswahl ziehen je pointermove', (i) => Core.dragStep(box, { w: 1000, h: 1414 }, { x: 0, y: 0 }, { x: i % 50, y: 3 }, true)]]) {
     const all = []; for (let i = 0; i < 100000; i++) { const t0 = performance.now(); f(i); all.push(performance.now() - t0); }
     all.sort((a, b) => a - b); console.log(`${name}: Median ${(all[50000] * 1000).toFixed(1)} µs, 99,9 % ${(all[99900] * 1000).toFixed(1)} µs, Maximum ${all[99999].toFixed(2)} ms`);
   }
