@@ -675,6 +675,8 @@ priv fn replace_ci(s: str, needle: str, to: str) -> str {
 priv fn form_fields(html: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for t in tags(html, "input") {
+        // Ein Anmeldeformular hat eine Handvoll Felder.
+        if out.len() >= 500 { break }
         let name = attr(t, "name") ?? continue
         set_field(mut out, name, attr(t, "value", true) ?? "")
     }

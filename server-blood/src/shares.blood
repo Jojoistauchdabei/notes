@@ -196,11 +196,15 @@ pub fn revoke_all(user: str) needs { federwerk.native.Sys, federwerk.db.Db, std.
     }?
 }
 
-/// Alle Freigaben eines Kontos als JSON-Liste.
+/// Alle Freigaben eines Kontos als JSON-Liste. Wird sie zu gross, fehlen den uebrigen die
+/// Schnappschuesse; der Client laedt sie beim Oeffnen einer Freigabe.
 priv fn list_owned(user: str) -> str needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
-    let rows = all("SELECT $COLUMNS, snapshot FROM shares WHERE owner_id = ? ORDER BY created_at DESC", [.Text(user.clone())])?
+    let ids = all("SELECT share_id FROM shares WHERE owner_id = ? ORDER BY created_at DESC", [.Text(user.clone())])?
     let out = std.bytes.Bytes.new()
-    for r in mut rows {
+    for id in ids {
+        let last = if out.len() < 33_554_432 { "snapshot" } else { "NULL" }
+        let row = one("SELECT $COLUMNS, $last FROM shares WHERE share_id = ? AND owner_id = ?", [.Text(id.text(0)), .Text(user.clone())])?
+        let r = row ?? continue
         out.push_byte(if out.is_empty() { '[' } else { ',' })
         push_share(mut out, from_row(mut r))
     }

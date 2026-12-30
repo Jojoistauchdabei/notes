@@ -6,7 +6,7 @@ pub fn open_file(path: str, read_only: bool) -> Handle needs { federwerk.native.
     let raw = federwerk.native.Sys.db_open_file(path, if read_only { 0 } else { 1 })
     if raw == 0 { fail SqlError { message: "unable to open database file" } }
     if federwerk.native.Sys.db_errcode(raw) != 0 {
-        let e = last_error(raw)
+        let e = last_error()
         federwerk.native.Sys.db_close(raw)
         fail move e
     }

@@ -96,6 +96,7 @@ pub fn api(mut req: http.Request, started_ms: i64) -> Answer
         for c in (if wanted.is_empty() { "docs,folders,shares,share_events" } else { wanted }).split(",") {
             if !c.trim().is_empty() { channels.push(c.trim()) }
         }
+        if federwerk.events.Live.count(user.id) >= 128 { fail federwerk.web.err(429, "Zu viele offene Verbindungen für dieses Konto.") }
         // Vor dem Abonnieren pruefen, sonst liessen sich fremde Codes beobachten.
         let share = federwerk.web.query(req, "share") ?? ""
         if !share.is_empty() { let _ = federwerk.shares.read(share, false)? }

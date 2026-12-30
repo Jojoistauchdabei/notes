@@ -23,6 +23,8 @@ pub fn page_id(v: str) -> str {
 pub shareable service Live {
     fn add(move c: Client)
     fn drop(conn: http.ConnId)
+    /// Offene Verbindungen eines Nutzers.
+    fn count(user: str) -> u64
     /// Meldet `channel` an alle Verbindungen von `user`; `share` leer = ohne Freigabebezug.
     fn notify(user: str, channel: str, share: str)
     /// Wie `notify`, aber ohne die Seite des Absenders - ausser ein weiterer Tab derselben
@@ -48,6 +50,13 @@ pub layer Live.Memory: Live needs { http.SseHub, std.sys.Clock } {
     defer clients_drop(move clients)
 
     fn add(move c: Client) { clients.with { mut v => v.push(move c) } }
+    fn count(user: str) -> u64 {
+        clients.with { mut v =>
+            let n: u64 = 0
+            for c in v { if c.user == user { n += 1 } }
+            n
+        }
+    }
     fn drop(conn: http.ConnId) { clients.with { mut v => v.retain { c => c.conn != conn } } }
 
     fn notify(user: str, channel: str, share: str) {

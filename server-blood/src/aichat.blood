@@ -178,6 +178,9 @@ pub shareable service Jobs {
 priv fn queue_new() -> std.sync.Channel<Job> { std.sync.Channel.new<Job>(0) }
 priv fn queue_drop(move ch: std.sync.Channel<Job>) { std.sync.Channel.release(move ch) }
 
+/// So viele KI-Antworten laufen je Konto hoechstens gleichzeitig.
+pub const MAX_PER_USER: i32 = 32
+
 /// Unbegrenzt, weil die Zahl offener Streams in `fw_stream_new` begrenzt ist.
 pub layer Jobs.Queue: Jobs {
     let ch: std.sync.Channel<Job> = queue_new()
@@ -232,6 +235,7 @@ priv fn ask(id: u64, req: http.Request, origin: Option<str>)
     needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock } fails { federwerk.web.HttpError }
 {
     let _ = federwerk.auth.require_user(req)?
+    if federwerk.native.Sys.stream_own(id, MAX_PER_USER) != 0 { fail federwerk.web.err(429, "Zu viele KI-Anfragen gleichzeitig. Bitte warte, bis eine fertig ist.") }
     let body = federwerk.web.body_json(req)?
     let base = federwerk.web.env("FW_AI_URL")
     while base.ends_with("/") { base = base[0..base.len() - 1].clone() }

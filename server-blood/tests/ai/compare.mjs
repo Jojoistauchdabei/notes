@@ -424,10 +424,10 @@ async function betrieb() {
     const freed = (await s.call('POST', p + 'status', gpt(s, {}))).status;
     check('nach Abbruch wieder frei', freed === 200, String(freed));
 
-    // Mehr Streams als erlaubt: sauber 503, danach geht es weiter.
+    // Mehr Streams als ein Konto darf: sauber 429, danach geht es weiter.
     const flood = Array.from({ length: 262 }, () => s.call('POST', '/api/ai/chat', chat('late:900')));
     const codes = (await Promise.all(flood)).map((r) => r.status);
-    check('Obergrenze 256', codes.filter((c) => c === 200).length === 256 && codes.filter((c) => c === 503).length === 6, JSON.stringify(Object.groupBy(codes, String)).slice(0, 200));
+    check('Obergrenze je Konto', codes.filter((c) => c === 200).length === 32 && codes.filter((c) => c === 429 || c === 503).length === 230, JSON.stringify(Object.groupBy(codes, String)).slice(0, 200));
     check('danach wieder frei', (await s.call('POST', '/api/ai/chat', chat('normal:1'))).status === 200);
 
     // Herunterfahren mit offenem Stream.

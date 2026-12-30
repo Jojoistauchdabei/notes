@@ -58,17 +58,6 @@ priv fn local_allowed(host: str) -> bool needs { federwerk.web.Vars } {
     federwerk.web.env("FW_ISERV_ALLOW_LOCAL") == "1" && (host == "127.0.0.1" || host == "localhost" || host == "[::1]")
 }
 
-/// Private und lokale Adressen; strenger als die Vorlage bei `0.x` und IPv4 in IPv6.
-pub fn is_private(ip: str) -> bool {
-    let a = std.text.ascii_lower_str(ip)
-    for p in ["127.", "10.", "192.168.", "169.254.", "0.", "fc", "fd", "fe80:"] { if a.starts_with(p) { return true } }
-    if a == "::1" || a == "::" { return true }
-    if a.starts_with("::ffff:") { return is_private(a[7..a.len()]) }
-    if !a.starts_with("172.") { return false }
-    let second = std.num.parse_u64(a.split(".")[1]) ?? 0
-    second >= 16 && second <= 31
-}
-
 enum Address { Local, Public(str), Unknown, Private }
 
 /// Loest `host` auf; `Public` enthaelt die geprueften Adressen im Format von `net.Request.pin`.
@@ -79,7 +68,7 @@ priv fn address(host: str) -> Address needs { federwerk.native.Sys, federwerk.we
     let out: Vec<str> = []
     for ip in ips {
         if ip.is_empty() { continue }
-        if is_private(ip) { return .Private }
+        if federwerk.net.is_private(ip) { return .Private }
         out.push(if ip.contains(":") { "[$ip]" } else { ip.clone() })
     }
     if out.is_empty() { .Unknown } else { .Public(std.text.join(out, ",")) }
@@ -132,9 +121,4 @@ priv fn fetch(move c: Call) -> Res needs { federwerk.native.Sys, federwerk.web.V
     let (answer, over) = move got
     let federwerk.net.Response { status, headers: received, body: bytes } = move answer
     Res { status, headers: received, body: bytes, url, over }
-}
-
-test "private Adressen" {
-    for a in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.9.9", "192.168.1.1", "169.254.1.1", "::1", "::", "fd00::1", "FE80::1", "::ffff:10.0.0.1", "0.0.0.0"] { assert is_private(a) }
-    for a in ["203.0.113.1", "172.15.0.1", "172.32.0.1", "2001:db8::1", "100.1.1.1", "11.0.0.1"] { assert !is_private(a) }
 }

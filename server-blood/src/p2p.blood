@@ -7,6 +7,8 @@ namespace federwerk.p2p
 const TTL_MS: i64 = 30_000
 const MAX_TICKETS: u64 = 4096
 const MAX_PER_SESSION: u64 = 16
+/// Ein Konto darf die Paarung nicht fuer alle blockieren.
+const MAX_PER_USER: u64 = 128
 
 struct Ticket { challenge: str, session: str, user: str, role: str, local: str, remote: str, until: i64, peer: str = "", confirmed: bool = false }
 
@@ -69,8 +71,12 @@ pub layer Tickets.Memory: Tickets needs { federwerk.native.Sys } {
         let ok = tickets.with { mut v =>
             v.retain { t => t.until > now }
             let own: u64 = 0
-            for t in v { if t.session == session { own += 1 } }
-            let free = v.len() < MAX_TICKETS && own < MAX_PER_SESSION
+            let account: u64 = 0
+            for t in v {
+                if t.session == session { own += 1 }
+                if t.user == user { account += 1 }
+            }
+            let free = v.len() < MAX_TICKETS && own < MAX_PER_SESSION && account < MAX_PER_USER
             if free {
                 v.push(Ticket {
                     challenge: challenge.clone(), session: session.clone(), user: user.clone(), role: ask.role.clone(),

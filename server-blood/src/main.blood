@@ -4,6 +4,9 @@ namespace federwerk
 /// ein haengender Fremdserver nicht den ganzen Dienst aufhaelt.
 const WORKERS: u64 = 32
 
+/// Stumme Verbindungen kosten kaum Speicher; zu wenige Plaetze sperren alle aus.
+const MAX_CONNS: u64 = 4096
+
 struct Stop { message: str }
 
 priv fn parse_addr(host: str) -> u32 fails { Stop } {
@@ -63,6 +66,7 @@ priv fn run() needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, s
 {
     let addr = parse_addr(federwerk.web.env_or("FW_HOST", "0.0.0.0"))?
     let port = std.num.parse_u64(federwerk.web.env_or("FW_PORT", "8080")) ?? 8080
+    federwerk.native.Sys.raise_files(MAX_CONNS.to_i64() * 2)
     let data = federwerk.web.env_or("FW_DATA_DIR", "/srv/federwerk/data")
     let root = "${federwerk.web.env_or("FW_APP_DIR", "/srv/federwerk/app")}/dist"
     let fails = (std.num.parse_i64(federwerk.web.env("FW_LOGIN_MAX_FAILS")) ?? 5)
@@ -72,11 +76,11 @@ priv fn run() needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, s
 
     let config = http.ServerConfig {
         addr, port: port.to_u16(),
-        max_conns: 1024,
+        max_conns: MAX_CONNS,
         // Node wartet beim Beenden hoechstens drei Sekunden auf laufende Anfragen.
         drain_ms: 2000,
-        // Grosse Sync-Pakete duerfen beliebig lange brauchen, solange Daten fliessen.
-        config: http.Config { max_body: 68_157_440, max_head: 32_768, max_headers: 100, idle_ms: 3_600_000, read_progress_ms: 120_000, write_ms: 120_000 },
+        // `idle_ms` gilt fuer stumme Verbindungen und fuer eine ganze Anfrage: 64 MB brauchen dafuer 1 Mbit/s.
+        config: http.Config { max_body: 68_157_440, max_head: 32_768, max_headers: 100, idle_ms: 600_000, read_progress_ms: 120_000, write_ms: 120_000 },
     }
     let pool = http.WorkerPool.new(http.WorkerConfig { workers: std.num.min(WORKERS, http.WorkerPool.max_workers()), max_response_bytes: 1_073_741_824, offload: http.OffloadOptions { max_in_flight: 256 } }) catch { e => fail Stop { message: "$e" } }
     defer pool.release()
@@ -96,6 +100,7 @@ priv fn run() needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, s
         federwerk.workos.Logins.Memory,
         federwerk.iserv.State.Memory,
         federwerk.iserv.Docs.Memory,
+        federwerk.assets.Assets.Memory,
         federwerk.server.Worker(root, federwerk.web.now_ms()),
         federwerk.server.Edge,
     } {

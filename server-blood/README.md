@@ -17,6 +17,7 @@ Node-Vorlage unter `.ref/` (nicht eingecheckt):
 
 ```sh
 mkdir .ref && cp -r ../server ../mcpserver ../js .ref/ && ln -s ../../node_modules .ref/node_modules
+node tests/limits.mjs ./fwserver              # ein Client darf den Dienst nicht lahmlegen
 node tests/compare-docs.mjs ./fwserver        # ebenso -shares, -webuntis, hang, bomb, echo
 node tests/iserv/compare.mjs ./fwserver routes  # und data; tests/iserv/smtp.sh, tests/ai/run.sh
 node tests/mcp/compare.mjs ./fwserver

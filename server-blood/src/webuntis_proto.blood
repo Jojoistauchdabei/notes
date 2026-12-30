@@ -108,52 +108,11 @@ priv fn pick(input: std.json.Value, key: str, old: str) -> str {
 
 // SSRF
 
-priv fn private_v4(ip: str) -> bool {
-    let p: Vec<u64> = []
-    for part in ip.split(".") {
-        let n = std.num.parse_u64(part) ?? return true
-        if n > 255 { return true }
-        p.push(n)
-    }
-    if p.len() != 4 { return true }
-    let (a, b, c) = (p[0], p[1], p[2])
-    a == 0 || a == 10 || a == 127 || a >= 224
-        || (a == 100 && b >= 64 && b <= 127)
-        || (a == 169 && b == 254)
-        || (a == 172 && b >= 16 && b <= 31)
-        || (a == 192 && b == 168)
-        || (a == 192 && b == 0 && (c == 0 || c == 2))
-        || (a == 198 && (b == 18 || b == 19))
-        || (a == 198 && b == 51 && c == 100)
-        || (a == 203 && b == 0 && c == 113)
-}
-
-priv fn private_v6(ip: str) -> bool {
-    let s = std.text.ascii_lower_str(bare_host(ip)).split("%")[0].clone()
-    if s == "::" || s == "::1" { return true }
-    if (try std.text.strip_prefix(s, "::ffff:")) is .Ok(tail) {
-        if tail.contains(".") { return private_v4(tail) }
-        let halves = tail.split(":")
-        if halves.len() == 2 {
-            let (hi, lo) = (hex16(halves[0]) ?? return true, hex16(halves[1]) ?? return true)
-            return private_v4("${hi / 256}.${hi % 256}.${lo / 256}.${lo % 256}")
-        }
-    }
-    for p in ["fc", "fd", "fe8", "fe9", "fea", "feb", "ff", "2001:db8:"] { if s.starts_with(p) { return true } }
-    false
-}
-priv fn hex16(s: str) -> Option<u64> {
-    if s.is_empty() || s.len() > 4 { return .None }
-    let n: u64 = 0
-    for i in 0..s.len() { n = n * 16 + (std.enc.hex_nibble(s.byte(i))?).to_u64() }
-    .Some(n)
-}
-
 /// `host:port:adresse[,adresse]` fuer `net.Request.pin`, wenn jede Adresse oeffentlich ist.
 pub fn pin_public(host: str, port: u16, addresses: Vec<str>) -> str fails { federwerk.web.HttpError } {
     if addresses.is_empty() { fail coded(502, "WebUntis-Server nicht gefunden.", "webuntis_dns") }
     for ip in addresses {
-        if if ip.contains(":") { private_v6(ip) } else { private_v4(ip) } {
+        if federwerk.net.is_private(ip) {
             fail coded(400, "WebUntis-Server-Adresse ist nicht erlaubt.", "webuntis_ssrf")
         }
     }

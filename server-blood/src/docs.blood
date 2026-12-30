@@ -115,9 +115,14 @@ pub fn page(user: str, q: PageQuery) -> std.bytes.Bytes
         if q.after.is_empty() {
             let n = match one(h, "SELECT count(*) FROM docs WHERE updated_at > ?", [.Real(from)])? { .Some(r) => r.int(0), .None => 0 }
             if n <= lim {
-                push_docs(h, all(h, "SELECT $META FROM docs WHERE updated_at > ? ORDER BY updated_at ASC, id ASC", [.Real(from)])?, !q.metadata, mut out)?
-                out.push_str("],\"next\":null}")
-                return
+                let found = all(h, "SELECT $META FROM docs WHERE updated_at > ? ORDER BY updated_at ASC, id ASC", [.Real(from)])?
+                if push_docs(h, found, !q.metadata, mut out)? == found.len() {
+                    out.push_str("],\"next\":null}")
+                    return
+                }
+                // Zu gross fuer eine Antwort: doch seitenweise nach `id`.
+                out.clear()
+                out.push_str("{\"items\":[")
             }
         }
         let start: str = ""
@@ -126,9 +131,9 @@ pub fn page(user: str, q: PageQuery) -> std.bytes.Bytes
             check_id(start)?
         }
         let rows = all(h, "SELECT $META FROM docs WHERE updated_at > ? AND id > ? ORDER BY id ASC LIMIT ?", [.Real(from), .Text(start), .Int(lim)])?
-        push_docs(h, rows, !q.metadata, mut out)?
+        let sent = push_docs(h, rows, !q.metadata, mut out)?
         out.push_str("],\"next\":")
-        let last: str = if rows.is_empty() { "" } else { rows[rows.len() - 1].text(1) }
+        let last: str = if sent == 0 { "" } else { rows[sent - 1].text(1) }
         let more = !last.is_empty() && one(h, "SELECT 1 FROM docs WHERE updated_at > ? AND id > ? LIMIT 1", [.Real(from), .Text(last.clone())])? is .Some(_)
         push_or_null(mut out, "", if more { federwerk.auth.base64url(last) } else { "" })
         out.push_byte('}')
@@ -136,13 +141,19 @@ pub fn page(user: str, q: PageQuery) -> std.bytes.Bytes
     out
 }
 
-priv fn push_docs(h: federwerk.db.Handle, rows: Vec<federwerk.db.Row>, content: bool, mut out: std.bytes.Bytes)
+/// Ab hier endet eine Seite: viele grosse Dokumente duerfen nicht zusammen im Speicher liegen.
+const PAGE_BYTES: u64 = 67_108_864
+
+/// Haengt Zeilen an, bis die Seite voll ist, mindestens eine; liefert, wie viele es wurden.
+priv fn push_docs(h: federwerk.db.Handle, rows: Vec<federwerk.db.Row>, content: bool, mut out: std.bytes.Bytes) -> u64
     needs { federwerk.native.Sys } fails { federwerk.web.HttpError }
 {
     for i in 0..rows.len() {
+        if out.len() >= PAGE_BYTES { return i }
         if i > 0 { out.push_byte(',') }
         push_doc(h, rows[i], content, mut out)?
     }
+    rows.len()
 }
 
 // Schreiben

@@ -245,6 +245,8 @@ pub fn require_user(req: http.Request) -> User
 {
     let user = resolve(session_token(req))? ?? fail federwerk.web.err(401, "Nicht angemeldet.")
     if req.header("X-Federwerk-Account") is .Some(want) && want != user.id { fail federwerk.web.err(409, "Konto gewechselt.") }
+    // Ab hier zaehlen Abrufe bei Fremden auf dieses Konto.
+    federwerk.native.Sys.owner_set(user.id)
     user
 }
 

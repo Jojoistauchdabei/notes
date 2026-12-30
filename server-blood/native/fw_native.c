@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
 #include <time.h>
@@ -60,18 +61,64 @@ static pthread_rwlock_t g_active = PTHREAD_RWLOCK_INITIALIZER;
 void fw_enter(void) { pthread_rwlock_rdlock(&g_active); }
 void fw_leave(void) { pthread_rwlock_unlock(&g_active); }
 int32_t fw_try_alone(void) { return pthread_rwlock_trywrlock(&g_active) == 0; }
-/* Zaehlt Worker, die gerade auf Fremdes warten: 0 = Netz, 1 = Render-Prozess. */
-static int g_outside[2];
-int32_t fw_outside_enter(uint32_t kind, int32_t limit) {
-  if (kind > 1) return 0;
-  if (__atomic_add_fetch(&g_outside[kind], 1, __ATOMIC_ACQ_REL) <= limit) return 1;
-  __atomic_sub_fetch(&g_outside[kind], 1, __ATOMIC_ACQ_REL);
-  return 0;
+/* Fuer wen dieser Thread gerade arbeitet; 0 = ohne Konto. */
+static _Thread_local uint64_t t_owner;
+void fw_owner_set(const uint8_t *p, size_t n) {
+  uint64_t h = 0;
+  if (n) { h = 1469598103934665603ull; for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull; h |= 1; }
+  t_owner = h;
 }
-void fw_outside_leave(uint32_t kind) { if (kind <= 1) __atomic_sub_fetch(&g_outside[kind], 1, __ATOMIC_ACQ_REL); }
+/* Worker, die gerade auf Fremdes warten: 0 = Netz, 1 = Render-Prozess. Ein Konto darf hoechstens
+ * die Haelfte belegen, sonst sperrt es alle anderen aus. */
+#define OUTSIDE_MAX 64
+static pthread_mutex_t g_outside_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { int n; uint64_t who[OUTSIDE_MAX]; } g_outside[2];
+int32_t fw_outside_enter(uint32_t kind, int32_t limit) {
+  if (kind > 1 || limit > OUTSIDE_MAX) return 0;
+  pthread_mutex_lock(&g_outside_lock);
+  int own = 0, n = g_outside[kind].n;
+  for (int i = 0; i < n; i++) own += g_outside[kind].who[i] == t_owner;
+  int ok = n < limit && own < (limit + 1) / 2;
+  if (ok) g_outside[kind].who[g_outside[kind].n++] = t_owner;
+  pthread_mutex_unlock(&g_outside_lock);
+  return ok;
+}
+/* Auf demselben Thread und fuer dasselbe Konto wie fw_outside_enter. */
+void fw_outside_leave(uint32_t kind) {
+  if (kind > 1) return;
+  pthread_mutex_lock(&g_outside_lock);
+  for (int i = 0; i < g_outside[kind].n; i++) {
+    if (g_outside[kind].who[i] != t_owner) continue;
+    g_outside[kind].who[i] = g_outside[kind].who[--g_outside[kind].n];
+    break;
+  }
+  pthread_mutex_unlock(&g_outside_lock);
+}
+/* Mehr Verbindungen als die uebliche Vorgabe von 1024 Dateien. */
+void fw_raise_files(int64_t want) {
+  struct rlimit l;
+  if (getrlimit(RLIMIT_NOFILE, &l) || l.rlim_cur >= (rlim_t)want) return;
+  l.rlim_cur = l.rlim_max < (rlim_t)want ? l.rlim_max : (rlim_t)want;
+  setrlimit(RLIMIT_NOFILE, &l);
+}
 void fw_unlock(void) { pthread_mutex_unlock(&g_lock); }
 
-/* ---- SQLite ---- */
+/* ---- SQLite ----
+ * Threads teilen sich eine Verbindung. Fehlertext, Zeilenzahl und letzte ID gehoeren zum letzten
+ * Aufruf auf ihr; sie werden deshalb noch unter ihrem Mutex fuer diesen Thread gemerkt. */
+static _Thread_local char t_error[400];
+static _Thread_local int64_t t_changes, t_last_id;
+static sqlite3_mutex *db_enter(sqlite3 *db) {
+  sqlite3_mutex *m = sqlite3_db_mutex(db);
+  sqlite3_mutex_enter(m);
+  return m;
+}
+static int db_leave(sqlite3 *db, sqlite3_mutex *m, int rc) {
+  if (rc != SQLITE_OK && rc != SQLITE_ROW && rc != SQLITE_DONE) snprintf(t_error, sizeof t_error, "%s", sqlite3_errmsg(db));
+  else if (rc != SQLITE_ROW) { t_changes = sqlite3_changes64(db); t_last_id = sqlite3_last_insert_rowid(db); }
+  sqlite3_mutex_leave(m);
+  return rc;
+}
 static char *dupz(const uint8_t *p, size_t n) {
   char *s = malloc(n + 1);
   if (!s) return NULL;
@@ -96,34 +143,45 @@ void fw_db_close(uint64_t h) { sqlite3_close_v2((sqlite3 *)(uintptr_t)h); }
 int32_t fw_db_script(uint64_t h, const uint8_t *sql, size_t n) {
   char *s = dupz(sql, n);
   if (!s) return -SQLITE_NOMEM;
-  int rc = sqlite3_exec((sqlite3 *)(uintptr_t)h, s, NULL, NULL, NULL);
+  sqlite3 *db = (sqlite3 *)(uintptr_t)h;
+  sqlite3_mutex *m = db_enter(db);
+  int rc = db_leave(db, m, sqlite3_exec(db, s, NULL, NULL, NULL));
   free(s);
   return -rc;
 }
-int64_t fw_db_changes(uint64_t h) { return sqlite3_changes64((sqlite3 *)(uintptr_t)h); }
-int64_t fw_db_last_id(uint64_t h) { return sqlite3_last_insert_rowid((sqlite3 *)(uintptr_t)h); }
-int64_t fw_db_errmsg(uint64_t h, uint8_t *out, size_t cap) {
-  const char *m = sqlite3_errmsg((sqlite3 *)(uintptr_t)h);
-  size_t n = strlen(m);
+/* Alle drei: vom letzten Aufruf dieses Threads. */
+int64_t fw_db_changes(void) { return t_changes; }
+int64_t fw_db_last_id(void) { return t_last_id; }
+int64_t fw_db_errmsg(uint8_t *out, size_t cap) {
+  size_t n = strlen(t_error);
   if (n > cap) n = cap;
-  memcpy(out, m, n);
+  memcpy(out, t_error, n);
   return (int64_t)n;
 }
 uint64_t fw_stmt_prepare(uint64_t h, const uint8_t *sql, size_t n) {
   sqlite3_stmt *st = NULL;
-  if (n > INT_MAX || sqlite3_prepare_v2((sqlite3 *)(uintptr_t)h, (const char *)sql, (int)n, &st, NULL) != SQLITE_OK) return 0;
+  if (n > INT_MAX) return 0;
+  sqlite3 *db = (sqlite3 *)(uintptr_t)h;
+  sqlite3_mutex *m = db_enter(db);
+  if (db_leave(db, m, sqlite3_prepare_v2(db, (const char *)sql, (int)n, &st, NULL)) != SQLITE_OK) return 0;
   return (uint64_t)(uintptr_t)st;
 }
-int32_t fw_bind_null(uint64_t s, int32_t i) { return -sqlite3_bind_null((sqlite3_stmt *)(uintptr_t)s, i); }
-int32_t fw_bind_i64(uint64_t s, int32_t i, int64_t v) { return -sqlite3_bind_int64((sqlite3_stmt *)(uintptr_t)s, i, v); }
-int32_t fw_bind_f64(uint64_t s, int32_t i, double v) { return -sqlite3_bind_double((sqlite3_stmt *)(uintptr_t)s, i, v); }
+static int32_t bound(int rc) {
+  if (rc != SQLITE_OK) snprintf(t_error, sizeof t_error, "%s", sqlite3_errstr(rc));
+  return -rc;
+}
+int32_t fw_bind_null(uint64_t s, int32_t i) { return bound(sqlite3_bind_null((sqlite3_stmt *)(uintptr_t)s, i)); }
+int32_t fw_bind_i64(uint64_t s, int32_t i, int64_t v) { return bound(sqlite3_bind_int64((sqlite3_stmt *)(uintptr_t)s, i, v)); }
+int32_t fw_bind_f64(uint64_t s, int32_t i, double v) { return bound(sqlite3_bind_double((sqlite3_stmt *)(uintptr_t)s, i, v)); }
 /* STATIC: der Blood-Aufrufer haelt den Puffer bis fw_stmt_finalize. Spart bei
  * 64-MB-Dokumenten eine vollstaendige Kopie. */
 int32_t fw_bind_text(uint64_t s, int32_t i, const uint8_t *p, size_t n) {
-  return -sqlite3_bind_text64((sqlite3_stmt *)(uintptr_t)s, i, n ? (const char *)p : "", n, SQLITE_STATIC, SQLITE_UTF8);
+  return bound(sqlite3_bind_text64((sqlite3_stmt *)(uintptr_t)s, i, n ? (const char *)p : "", n, SQLITE_STATIC, SQLITE_UTF8));
 }
 int32_t fw_stmt_step(uint64_t s) { /* 1 Zeile, 0 fertig, <0 Fehler */
-  int rc = sqlite3_step((sqlite3_stmt *)(uintptr_t)s);
+  sqlite3 *db = sqlite3_db_handle((sqlite3_stmt *)(uintptr_t)s);
+  sqlite3_mutex *m = db_enter(db);
+  int rc = db_leave(db, m, sqlite3_step((sqlite3_stmt *)(uintptr_t)s));
   return rc == SQLITE_ROW ? 1 : rc == SQLITE_DONE ? 0 : -(rc & 0xff);
 }
 void fw_stmt_finalize(uint64_t s) { sqlite3_finalize((sqlite3_stmt *)(uintptr_t)s); }
@@ -145,14 +203,16 @@ int64_t fw_col_copy(uint64_t s, int32_t i, uint8_t *out, size_t cap) {
 uint64_t fw_blob_open(uint64_t h, const uint8_t *table, size_t tn, const uint8_t *col, size_t cn, int64_t rowid) {
   char *t = dupz(table, tn), *c = dupz(col, cn);
   sqlite3_blob *b = NULL;
-  int rc = t && c ? sqlite3_blob_open((sqlite3 *)(uintptr_t)h, "main", t, c, rowid, 0, &b) : SQLITE_NOMEM;
+  sqlite3 *db = (sqlite3 *)(uintptr_t)h;
+  sqlite3_mutex *m = db_enter(db);
+  int rc = db_leave(db, m, t && c ? sqlite3_blob_open(db, "main", t, c, rowid, 0, &b) : SQLITE_NOMEM);
   free(t); free(c);
   return rc == SQLITE_OK ? (uint64_t)(uintptr_t)b : 0;
 }
 int64_t fw_blob_len(uint64_t b) { return sqlite3_blob_bytes((sqlite3_blob *)(uintptr_t)b); }
 int32_t fw_blob_read(uint64_t b, int64_t at, uint8_t *out, size_t n) {
   if (at < 0 || at > INT_MAX || n > INT_MAX) return -SQLITE_RANGE;
-  return -sqlite3_blob_read((sqlite3_blob *)(uintptr_t)b, out, (int)n, (int)at);
+  return bound(sqlite3_blob_read((sqlite3_blob *)(uintptr_t)b, out, (int)n, (int)at));
 }
 void fw_blob_close(uint64_t b) { sqlite3_blob_close((sqlite3_blob *)(uintptr_t)b); }
 
@@ -301,7 +361,10 @@ static int add(struct curl_slist **l, const uint8_t *p, size_t n) {
 }
 int32_t fw_req_header(uint64_t h, const uint8_t *p, size_t n) { return add(&R(h)->hdr, p, n); }
 /* "host:port:adresse" - bindet die zuvor gepruefte IP (gegen DNS-Rebinding). */
-int32_t fw_req_resolve(uint64_t h, const uint8_t *p, size_t n) { return add(&R(h)->resolve, p, n); }
+int32_t fw_req_resolve(uint64_t h, const uint8_t *p, size_t n) {
+  /* '-' und '+' am Anfang sind fuer curl Befehle, kein Name. */
+  return n && (*p == '-' || *p == '+') ? -1 : add(&R(h)->resolve, p, n);
+}
 int32_t fw_req_rcpt(uint64_t h, const uint8_t *p, size_t n) { return add(&R(h)->rcpt, p, n); }
 int32_t fw_req_smtp(uint64_t h, const uint8_t *from, size_t fn, const uint8_t *user, size_t un, const uint8_t *pw, size_t pn) {
   char *f = dupz(from, fn), *u = dupz(user, un), *p = dupz(pw, pn);
@@ -440,7 +503,8 @@ int64_t fw_fs_rename(const uint8_t *from, size_t fn, const uint8_t *to, size_t t
   free(a); free(b);
   return rc;
 }
-/* what: 0 Groesse, 1 ist Verzeichnis (0/1), 2 freie Bytes des Dateisystems */
+/* what: 0 Groesse, 1 ist Verzeichnis (0/1), 2 freie Bytes des Dateisystems, 3 Aenderungszeit in ns,
+ * 4 ist gewoehnliche Datei (0/1) */
 int64_t fw_fs_info(int32_t what, const uint8_t *path, size_t n) {
   char *p = cpath(path, n);
   if (!p) return -EINVAL;
@@ -452,10 +516,40 @@ int64_t fw_fs_info(int32_t what, const uint8_t *path, size_t n) {
   } else {
     struct stat s;
     rc = NEG(stat(p, &s));
-    if (!rc) rc = what ? S_ISDIR(s.st_mode) : (int64_t)s.st_size;
+    if (!rc) rc = what == 1 ? S_ISDIR(s.st_mode) : what == 4 ? S_ISREG(s.st_mode)
+               : what == 3 ? (int64_t)s.st_mtim.tv_sec * 1000000000 + s.st_mtim.tv_nsec : (int64_t)s.st_size;
   }
   free(p);
   return rc;
+}
+static int open_file(const uint8_t *path, size_t n) {
+  char *p = cpath(path, n);
+  int fd = p ? open(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK) : -1;
+  free(p);
+  return fd;
+}
+/* Hoechstens cap Bytes ab at; -1, wenn die Datei fehlt oder nicht mehr die mit size und mtime ist. */
+int64_t fw_fs_chunk(const uint8_t *path, size_t n, int64_t size, int64_t mtime, int64_t at, uint8_t *out, size_t cap) {
+  int fd = open_file(path, n);
+  if (fd < 0) return -1;
+  struct stat s;
+  int64_t got = -1;
+  if (!fstat(fd, &s) && s.st_size == size && (int64_t)s.st_mtim.tv_sec * 1000000000 + s.st_mtim.tv_nsec == mtime) got = pread(fd, out, cap, at);
+  close(fd);
+  return got;
+}
+int32_t fw_fs_sha256(const uint8_t *path, size_t n, uint8_t *out, size_t cap) {
+  int fd = open_file(path, n);
+  uint8_t *buf = malloc(1 << 16);
+  EVP_MD_CTX *c = EVP_MD_CTX_new();
+  ssize_t got = -1;
+  if (fd >= 0 && buf && c && cap == 32 && EVP_DigestInit_ex(c, EVP_sha256(), NULL) == 1)
+    while ((got = read(fd, buf, 1 << 16)) > 0 && EVP_DigestUpdate(c, buf, (size_t)got) == 1) {}
+  int ok = got == 0 && EVP_DigestFinal_ex(c, out, NULL) == 1;
+  EVP_MD_CTX_free(c);
+  free(buf);
+  if (fd >= 0) close(fd);
+  return ok ? 0 : -1;
 }
 static int64_t write_all(int fd, const uint8_t *p, size_t n) {
   while (n) {
@@ -634,6 +728,7 @@ uint64_t fw_db_open_file(const uint8_t *path, size_t n, int32_t mode) {
   sqlite3 *db = NULL;
   int flags = mode ? SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE : SQLITE_OPEN_READONLY;
   if (sqlite3_open_v2(p, &db, flags | SQLITE_OPEN_FULLMUTEX, NULL) == SQLITE_OK) sqlite3_busy_timeout(db, 5000);
+  else if (db) snprintf(t_error, sizeof t_error, "%s", sqlite3_errmsg(db));
   free(p);
   return (uint64_t)(uintptr_t)db;
 }
@@ -711,6 +806,7 @@ typedef struct stream {
   struct stream *next;
   uint64_t id;
   int64_t born;
+  uint64_t owner;
   req_t *r;
   uint8_t *up; /* eigener Anfragekoerper */
   size_t upn;
@@ -851,7 +947,11 @@ static void *st_main(void *unused) {
     curl_multi_poll(st_multi, NULL, 0, unclaimed ? 1000 : 60000, NULL);
   }
 }
-static void st_kick(void) { if (st_thread_on) curl_multi_wakeup(st_multi); }
+static void st_kick(void) {
+  pthread_mutex_lock(&st_lock); /* fw_stream_stop raeumt st_multi weg */
+  if (st_thread_on) curl_multi_wakeup(st_multi);
+  pthread_mutex_unlock(&st_lock);
+}
 
 /* eventfd fuer den Reactor; bleibt bis zum Prozessende offen. */
 int32_t fw_stream_fd(void) {
@@ -885,6 +985,16 @@ uint64_t fw_stream_new(void) {
   uint64_t id = s->id;
   pthread_mutex_unlock(&st_lock);
   return id;
+}
+/* Schreibt den Stream dem Konto dieses Threads zu; -1, wenn es schon max offene hat. */
+int32_t fw_stream_own(uint64_t id, int32_t max) {
+  int own = 0;
+  pthread_mutex_lock(&st_lock);
+  stream_t *s = st_find(id);
+  for (stream_t *o = st_all; o; o = o->next) own += o != s && o->owner == t_owner;
+  if (s && own < max) s->owner = t_owner;
+  pthread_mutex_unlock(&st_lock);
+  return own < max ? 0 : -1;
 }
 /* Der Reactor hat den Stream uebernommen und verwirft ihn spaeter selbst. */
 int32_t fw_stream_claim(uint64_t id) {

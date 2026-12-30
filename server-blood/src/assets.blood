@@ -1,0 +1,84 @@
+/// Dateien aus `dist/`: gemerkte Pruefsummen und grosse Dateien stueckweise. Eine Antwort liegt
+/// bis zum letzten Byte im Speicher; wer sie nicht abnimmt, soll dafuer nichts Grosses belegen.
+namespace federwerk.assets
+
+/// Ab dieser Groesse kommt eine Datei in Stuecken.
+pub const LARGE: i64 = 262_144
+const CHUNK: u64 = 65_536
+/// Vergebene Downloads, die der Reactor nie abgeholt hat.
+const FORGET_MS: i64 = 60_000
+
+@derive(Copy)
+pub struct Stamp { pub size: i64, pub mtime: i64 }
+struct Tag { path: str, stamp: Stamp, tag: str }
+struct Download { id: u64, conn: Option<http.ConnId>, path: str, stamp: Stamp, at: i64, born: i64 }
+struct State { tags: Vec<Tag> = [], open: Vec<Download> = [], next: u64 = 1 }
+
+pub shareable service Assets {
+    /// ETag aus dem Inhalt; die Datei wird nur gelesen, wenn sie neu oder geaendert ist.
+    fn tag(path: str, stamp: Stamp) -> Option<str>
+    /// Merkt einen Download vor; seine Nummer geht als `flight` an den Reactor.
+    fn begin(path: str, stamp: Stamp, now: i64) -> u64
+    fn pull(conn: http.ConnId, id: u64, mut out: std.bytes.Bytes) -> http.PullStep
+    fn end(conn: http.ConnId)
+}
+
+/// Groesse und Aenderungszeit einer gewoehnlichen Datei.
+pub fn stamp(path: str) -> Option<Stamp> needs { federwerk.native.Sys } {
+    if federwerk.native.Sys.fs_info(4, path) != 1 { return .None }
+    let s = Stamp { size: federwerk.native.Sys.fs_info(0, path), mtime: federwerk.native.Sys.fs_info(3, path) }
+    if s.size < 0 { .None } else { .Some(s) }
+}
+
+priv fn state_new() -> std.sync.Mutex<State> { std.sync.Mutex.new<State>(State {}) }
+priv fn state_drop(move m: std.sync.Mutex<State>) { let _ = std.sync.Mutex.into_inner(move m) }
+priv fn same(a: Stamp, b: Stamp) -> bool { a.size == b.size && a.mtime == b.mtime }
+
+pub layer Assets.Memory: Assets needs { federwerk.native.Sys } {
+    let state: std.sync.Mutex<State> = state_new()
+    defer state_drop(move state)
+
+    fn tag(path: str, stamp: Stamp) -> Option<str> {
+        let known = state.with { mut st =>
+            for t in st.tags { if t.path == path && same(t.stamp, stamp) { return Option<str>.Some(t.tag.clone()) } }
+            Option<str>.None
+        }
+        if known is .Some(_) { return known }
+        let sum = Vec.filled<u8>(32, 0)
+        if federwerk.native.Sys.fs_sha256(path, mut sum.items.slice_mut(0, 32)) != 0 { return .None }
+        let tag = "W/\"${std.enc.hex_str(sum.view_of())[0..32]}\""
+        state.with { mut st =>
+            st.tags.retain { t => t.path != path }
+            st.tags.push(Tag { path: path.clone(), stamp, tag: tag.clone() })
+        }
+        .Some(tag)
+    }
+
+    fn begin(path: str, stamp: Stamp, now: i64) -> u64 {
+        state.with { mut st =>
+            st.open.retain { d => d.conn is .Some(_) || now - d.born < FORGET_MS }
+            let id = st.next
+            st.next += 1
+            st.open.push(Download { id, conn: .None, path: path.clone(), stamp, at: 0, born: now })
+            id
+        }
+    }
+
+    fn pull(conn: http.ConnId, id: u64, mut out: std.bytes.Bytes) -> http.PullStep {
+        state.with { mut st =>
+            let i = st.open.find_index { d => d.id == id } ?? return http.PullStep.Abort
+            st.open[i].conn = .Some(conn)
+            let left = st.open[i].stamp.size - st.open[i].at
+            let want = std.num.min(left.to_u64(), CHUNK)
+            let buf = Vec.filled<u8>(want, 0)
+            // Wurde die Datei inzwischen ersetzt, bricht der Download ab, statt zwei Staende zu mischen.
+            let got = federwerk.native.Sys.fs_chunk(st.open[i].path, st.open[i].stamp.size, st.open[i].stamp.mtime, st.open[i].at, mut buf.items.slice_mut(0, want))
+            if got <= 0 { return http.PullStep.Abort }
+            out.push_bytes(buf.view_of()[0..got.to_u64()])
+            st.open[i].at += got
+            if st.open[i].at < st.open[i].stamp.size { http.PullStep.More } else { http.PullStep.Done }
+        }
+    }
+
+    fn end(conn: http.ConnId) { state.with { mut st => st.open.retain { d => !(d.conn is .Some(c) && c == conn) } } }
+}

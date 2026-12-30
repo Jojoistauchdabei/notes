@@ -115,32 +115,67 @@ priv fn etag_matches(header: str, tag: str) -> bool {
 
 /// Eine Datei aus `dist/`, `.None` wenn es sie nicht gibt. Der ETag kommt aus dem
 /// Inhalt, nicht aus der mtime: die ist nach jedem Build neu.
-priv fn file_reply(req: http.Request, root: str, path: str) -> Option<http.Response> needs { federwerk.native.Sys, std.sys.Fs } {
-    let data = try { std.sys.Fs.read_regular_bounded("$root$path", 268_435_456)? } catch { _ => return .None }
-    let tag = "W/\"${federwerk.crypto.sha256_hex(data)[0..32]}\""
-    let known = etag_matches(req.header("If-None-Match") ?? "", tag)
-    let r = if known { http.Response.empty(304) } else { http.Response.bytes(200, std.bytes.Bytes.into_vec(move data)).with_content_type(mime(path)) }
+priv fn file_reply(req: http.Request, root: str, path: str, origin: Option<str>) -> Option<http.Outcome>
+    needs { federwerk.native.Sys, federwerk.assets.Assets, std.sys.Fs, std.sys.Clock }
+{
+    let full = "$root$path"
+    let stamp = federwerk.assets.stamp(full) ?? return .None
+    let tag = federwerk.assets.Assets.tag(full, stamp) ?? return .None
     // Kein Last-Modified: ohne max-age raten Browser daraus eine Frische-Dauer
     // und bleiben auf der alten App haengen.
-    .Some(r.with_header("ETag", tag)
-        .with_header("Cache-Control", if immutable(path) { "public, max-age=31536000, immutable" } else { "must-revalidate" })
-        .with_header("X-Content-Type-Options", "nosniff"))
+    let lines: Vec<(str, str)> = [("ETag", tag.clone()), ("Cache-Control", if immutable(path) { "public, max-age=31536000, immutable" } else { "must-revalidate" }), ("X-Content-Type-Options", "nosniff")]
+    let known = etag_matches(req.header("If-None-Match") ?? "", tag)
+    if !known && stamp.size > federwerk.assets.LARGE {
+        let head = http.ResponseHead { status: 200 }
+        for h in cors_headers(origin) { lines.push((h.0.clone(), h.1.clone())) }
+        lines.push(("Content-Type", mime(path)))
+        for h in lines { head.headers.append(h.0, h.1) ?? () }
+        return .Some(.Pull { head, flight: http.FlightId.new(federwerk.assets.Assets.begin(full, stamp, federwerk.web.now_ms())) })
+    }
+    let r = if known { http.Response.empty(304) } else {
+        let data = try { std.sys.Fs.read_regular_bounded(full, federwerk.assets.LARGE.to_u64() * 2)? } catch { _ => return .None }
+        http.Response.bytes(200, std.bytes.Bytes.into_vec(move data)).with_content_type(mime(path))
+    }
+    for h in lines { r = r.with_header(h.0, h.1) }
+    .Some(.Reply(cors(move r, origin)))
 }
 
-priv fn static_reply(req: http.Request, root: str) -> http.Response needs { federwerk.native.Sys, std.sys.Fs } {
+priv fn static_reply(req: http.Request, root: str, origin: Option<str>) -> http.Outcome
+    needs { federwerk.native.Sys, federwerk.assets.Assets, std.sys.Fs, std.sys.Clock }
+{
     if safe_path(federwerk.web.path(req)) is .Some(path) {
-        if file_reply(req, root, path) is .Some(r) { return r.clone() }
+        match move file_reply(req, root, path, origin) { .Some(r) => return r, .None => {} }
         // Pfade ohne Endung gehoeren der App: Shell ausliefern.
-        if !path.contains(".") { if file_reply(req, root, "/index.html") is .Some(r) { return r.clone() } }
+        if !path.contains(".") { match move file_reply(req, root, "/index.html", origin) { .Some(r) => return r, .None => {} } }
     }
-    to_response(federwerk.web.error_reply(federwerk.web.err(404, "Nicht gefunden.")))
+    .Reply(cors(to_response(federwerk.web.error_reply(federwerk.web.err(404, "Nicht gefunden."))), origin))
+}
+
+/// Ohne Anmeldung hoechstens so viel Koerper.
+const MAX_ANONYMOUS: u64 = 65_536
+/// Wege ohne Konto, die ihre Groesse selbst begrenzen.
+priv fn open_routes() -> Vec<str> { ["/api/guest/join", "/api/guest/events", "/api/auth/login", "/api/auth/register", "/api/auth/logout", "/api/mobile/redeem", "/api/guest-office/content"] }
+
+/// Laeuft auf dem Reactor, bevor der Koerper im Speicher landet: grosse nur mit gueltiger Sitzung.
+priv fn admit(req: http.Request) -> Option<federwerk.web.HttpError> needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } {
+    let size = std.num.parse_u64((req.header("Content-Length") ?? "0").trim()) ?? std.u64.MAX
+    if size <= MAX_ANONYMOUS && req.header("Transfer-Encoding") is .None { return .None }
+    let path = federwerk.web.path(req)
+    for p in open_routes() { if p == path { return .None } }
+    if !path.starts_with("/api/") { return .Some(federwerk.web.err(413, "Anfrage zu groß.")) }
+    match (try federwerk.auth.resolve(federwerk.auth.session_token(req))) {
+        .Ok(.Some(_)) => .None,
+        .Ok(.None) => .Some(federwerk.web.err(401, "Nicht angemeldet.")),
+        .Err(e) => .Some(e.clone()),
+    }
 }
 
 pub layer Worker(static_root: str, started_ms: i64): http.WorkerHandler
-    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, federwerk.events.Live, federwerk.mobile.Codes, federwerk.p2p.Tickets, federwerk.guests.Budget, federwerk.webuntis.Upstream, federwerk.chatgpt.Flow, federwerk.workos.Logins, std.sys.Clock, federwerk.web.Vars, std.sys.Fs, std.sys.Stdio, federwerk.iserv.State, federwerk.iserv.Docs, std.sys.Process }
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, federwerk.events.Live, federwerk.mobile.Codes, federwerk.p2p.Tickets, federwerk.guests.Budget, federwerk.webuntis.Upstream, federwerk.chatgpt.Flow, federwerk.workos.Logins, std.sys.Clock, federwerk.web.Vars, std.sys.Fs, std.sys.Stdio, federwerk.iserv.State, federwerk.iserv.Docs, std.sys.Process, federwerk.assets.Assets }
 {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         federwerk.native.Sys.enter()
+        federwerk.native.Sys.owner_set("")
         defer {
             federwerk.native.Sys.leave()
             if federwerk.native.Sys.try_alone() == 1 {
@@ -150,7 +185,7 @@ pub layer Worker(static_root: str, started_ms: i64): http.WorkerHandler
         }
         let origin = try { check_origin(req)? } catch { e => return .Reply(to_response(federwerk.web.error_reply(e))) }
         if req.method() is .Options { return .Reply(cors(http.Response.empty(204), origin)) }
-        if !federwerk.web.path(req).starts_with("/api/") { return .Reply(cors(static_reply(req, static_root), origin)) }
+        if !federwerk.web.path(req).starts_with("/api/") { return static_reply(req, static_root, origin) }
         match move (try federwerk.router.api(mut req, started_ms)) {
             .Ok(.Reply(r)) => .Reply(cors(to_response(move r), origin)),
             .Ok(.Events { client }) => {
@@ -172,7 +207,7 @@ pub layer Worker(static_root: str, started_ms: i64): http.WorkerHandler
     }
 }
 
-pub layer Edge: http.Exchange needs { federwerk.events.Live, federwerk.aichat.Jobs, federwerk.native.Sys } {
+pub layer Edge: http.Exchange needs { federwerk.events.Live, federwerk.aichat.Jobs, federwerk.native.Sys, federwerk.assets.Assets, federwerk.db.Db, std.sys.Clock } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add_with_plan(.Post, "/api/ai/chat", CHAT_ROUTE, http.BodyPlan.Buffer { max_bytes: .Some(MAX_BODY) })?
         // Andere Methoden derselben Adresse; ohne sie antwortet der Router selbst mit 405.
@@ -199,6 +234,14 @@ pub layer Edge: http.Exchange needs { federwerk.events.Live, federwerk.aichat.Jo
         }
     }
 
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        match admit(req) { .Some(e) => .Reply(to_response(federwerk.web.error_reply(e))), .None => .Proceed }
+    }
+
+    fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        federwerk.assets.Assets.pull(meta.conn_id, flight.raw(), mut out)
+    }
+
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if meta.route_id == CHAT_ROUTE { return federwerk.aichat.accept(mut req) }
         .Reply(http.Response.status(meta.match_status))
@@ -215,7 +258,10 @@ pub layer Edge: http.Exchange needs { federwerk.events.Live, federwerk.aichat.Jo
         })
     }
 
-    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { federwerk.events.Live.drop(meta.conn_id) }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        federwerk.events.Live.drop(meta.conn_id)
+        federwerk.assets.Assets.end(meta.conn_id)
+    }
 }
 
 test "unveraenderliche Namen" {

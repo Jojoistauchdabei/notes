@@ -148,11 +148,17 @@ priv fn replace_links(move b: std.bytes.Bytes, attr: str, wiki: bool) -> std.byt
         }
     }
     let i = std.bytes.find_byte(b, 0, n, '<')
+    // Tags teilen sich oft dasselbe `>`; nichts doppelt suchen.
+    let limit: u64 = 0
+    let barren: u64 = 0
     while i < n && i < last {
         let next = std.bytes.find_byte(b, i + 1, n, '<')
         if !federwerk.mcp_js.word_at(b, i + 1, "a") { i = next; continue }
-        let limit = std.bytes.find_byte(b, i + 1, n, '>')
-        if limit == n { break }
+        if limit <= i { limit = std.bytes.find_byte(b, i + 1, n, '>') }
+        // Hinter dem letzten `</a>` schliesst nichts mehr.
+        if limit >= last { break }
+        if limit == barren { i = next; continue }
+        barren = limit
         // Wie der gierige Ausdruck: das letzte passende Attribut im Tag gewinnt.
         let s = limit
         while s > i + 2 {

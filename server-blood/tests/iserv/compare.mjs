@@ -378,12 +378,12 @@ async function smtp(){
   await new Promise(r=>web.listen(443,'0.0.0.0',r));
   const same=async(name,m,p,b)=>{const out=[];for(const k of ['node','blood']){seen=[];const r=await app[k].call(m,p,b);out.push([r.status,r.body,[...new Set(seen)].sort()])}diff(name,out[0],out[1],'HTTPS');return out[1]};
   const ok=await same('HTTPS verbinden','POST','/api/iserv/connect',creds(S,{username:'u@School.example',server:'https://SCHOOL.example:443/iserv/'}));if(ok[0]!==200)console.log('Hinweis',ok);
-  const cloud=await same('HTTPS Wolke','GET','/api/iserv/preview?path=Wolke/a.pdf');diff('eigener Wolken-Host',['cloudfiles.school.example 203.0.113.5'],cloud[2],'HTTPS');
+  const cloud=await same('HTTPS Wolke','GET','/api/iserv/preview?path=Wolke/a.pdf');diff('eigener Wolken-Host',['cloudfiles.school.example 93.184.216.34'],cloud[2],'HTTPS');
   await same('HTTPS Adresse','GET','/api/iserv/config?checkAddress=1');
   await same('falscher Name im Zertifikat','POST','/api/iserv/connect',creds(S,{server:'https://falsch.example'}));
   await same('interner Name','POST','/api/iserv/connect',creds(S,{server:'https://intern.example'}));
   // Nach dem Verbinden zeigt der Name ploetzlich ins interne Netz: Blood darf nicht hin.
-  fs.writeFileSync('/etc/hosts',hosts.replace('203.0.113.5','10.0.0.7'));seen=[];
+  fs.writeFileSync('/etc/hosts',hosts.replace('93.184.216.34','10.0.0.7'));seen=[];
   const moved=await app.blood.call('GET','/api/iserv/files?folder='+b64('Files/neu'));diff('Umzug ins interne Netz',[502,[]],[moved.status,seen],'HTTPS');
   await same('Adresse nach Umzug','GET','/api/iserv/config?checkAddress=1');
   await both(a=>a.stop());

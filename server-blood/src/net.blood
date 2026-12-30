@@ -59,6 +59,7 @@ priv struct Done { rc: i32, response: Response }
 
 /// So viele Abrufe warten hoechstens gleichzeitig. Weniger als `federwerk.WORKERS`, damit
 /// ein haengender Fremdserver nie alle Worker belegt; darueber gilt sofort "Zeitlimit".
+/// Ein einzelnes Konto bekommt hoechstens die Haelfte (`fw_outside_enter`).
 pub const MAX_WAITING: i32 = 24
 
 priv fn perform(r: Request) -> Done needs { federwerk.native.Sys } {
@@ -130,12 +131,94 @@ pub fn send_mail(m: Mail) needs { federwerk.native.Sys } fails { NetError } {
     if rc != 0 { fail to_error(rc) }
 }
 
-/// Alle Adressen eines Hostnamens.
+/// Alle Adressen eines Hostnamens. Ein stummer Nameserver haelt den Worker sekundenlang auf,
+/// deshalb zaehlt auch das zu den wartenden Abrufen.
 pub fn lookup(host: str) -> Vec<str> needs { federwerk.native.Sys } fails { NetError } {
+    if federwerk.native.Sys.outside_enter(0, MAX_WAITING) != 1 { fail .Timeout }
+    defer federwerk.native.Sys.outside_leave(0)
     let out = Vec.filled<u8>(4096, 0)
     let n = federwerk.native.Sys.resolve(host, mut out.items.slice_mut(0, 4096))
     if n <= 0 { fail .Dns }
     std.text.from_utf8_lossy(out.view_of()[0..n.to_u64()]).trim().split("\n")
+}
+
+/// Lokale, private und reservierte Adressen; Unlesbares zaehlt dazu. Auch IPv4 in IPv6.
+pub fn is_private(ip: str) -> bool {
+    let s = std.text.ascii_lower_str(ip.replace("[", "").replace("]", "")).split("%")[0].clone()
+    if !s.contains(":") { return private_v4(s) }
+    let w = words(s) ?? return true
+    // ::, ::1, ::a.b.c.d und ::ffff:a.b.c.d
+    let zero = true
+    for i in 0..5 { if w[i] != 0 { zero = false } }
+    if zero && (w[5] == 0 || w[5] == 0xffff) { return inner_v4(w[6], w[7]) }
+    // NAT64 und 6to4 fuehren zu einer IPv4-Adresse.
+    if w[0] == 0x64 && w[1] == 0xff9b { return w[2] != 0 || inner_v4(w[6], w[7]) }
+    if w[0] == 0x2002 { return inner_v4(w[1], w[2]) }
+    (w[0] & 0xfe00) == 0xfc00 || w[0] >= 0xfe80 || (w[0] == 0x2001 && w[1] == 0xdb8) || (w[0] == 0x2001 && w[1] == 0)
+}
+priv fn inner_v4(hi: u64, lo: u64) -> bool { private_v4("${hi / 256}.${hi % 256}.${lo / 256}.${lo % 256}") }
+
+/// Die acht 16-Bit-Woerter einer IPv6-Adresse.
+priv fn words(s: str) -> Option<Vec<u64>> {
+    let halves = s.split("::")
+    if halves.len() > 2 { return .None }
+    let head = side(halves[0]) ?? return .None
+    if halves.len() == 1 { return if head.len() == 8 { .Some(head) } else { .None } }
+    let tail = side(halves[1]) ?? return .None
+    if head.len() + tail.len() > 7 { return .None }
+    let gap = 8 - head.len() - tail.len()
+    for _ in 0..gap { head.push(0) }
+    for x in tail { head.push(x) }
+    .Some(head)
+}
+priv fn side(s: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    if s.is_empty() { return .Some(out) }
+    for part in s.split(":") {
+        if part.contains(".") {
+            let p = part.split(".")
+            if p.len() != 4 { return .None }
+            let n: Vec<u64> = []
+            for x in p {
+                let v = std.num.parse_u64(x) ?? return .None
+                if v > 255 { return .None }
+                n.push(v)
+            }
+            out.push(n[0] * 256 + n[1])
+            out.push(n[2] * 256 + n[3])
+            continue
+        }
+        if part.is_empty() || part.len() > 4 { return .None }
+        let n: u64 = 0
+        for i in 0..part.len() { n = n * 16 + (std.enc.hex_nibble(part.byte(i)) ?? return .None).to_u64() }
+        out.push(n)
+    }
+    .Some(out)
+}
+priv fn private_v4(ip: str) -> bool {
+    let p: Vec<u64> = []
+    for part in ip.split(".") {
+        let n = std.num.parse_u64(part) ?? return true
+        if n > 255 { return true }
+        p.push(n)
+    }
+    if p.len() != 4 { return true }
+    let (a, b, c) = (p[0], p[1], p[2])
+    a == 0 || a == 10 || a == 127 || a >= 224
+        || (a == 100 && b >= 64 && b <= 127)
+        || (a == 169 && b == 254)
+        || (a == 172 && b >= 16 && b <= 31)
+        || (a == 192 && b == 168)
+        || (a == 192 && b == 0 && (c == 0 || c == 2))
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+}
+
+test "private Adressen" {
+    for a in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.9.9", "192.168.1.1", "169.254.1.1", "100.64.0.1", "198.18.0.1", "192.0.0.8", "0.0.0.0", "x", "1.2.3",
+        "::1", "::", "fd00::1", "FE80::1%eth0", "ff02::1", "::ffff:10.0.0.1", "::ffff:7f00:1", "::127.0.0.1", "64:ff9b::a00:1", "64:ff9b:1::1", "2002:7f00:1::", "1::2::3", "2001:db8::1"] { assert is_private(a) }
+    for a in ["93.184.216.34", "172.15.0.1", "172.32.0.1", "100.1.1.1", "11.0.0.1", "2606:2800::1", "::ffff:5db8:d822", "64:ff9b::5db8:d822", "2002:5db8:d822::1", "2a00:1450:4001:81b::200e"] { assert !is_private(a) }
 }
 
 test "Antwortkopf und Aufloesung" {

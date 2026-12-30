@@ -520,6 +520,10 @@ priv fn steps(c: Call, m: Mode, mut saved: str) -> Done
     let list = federwerk.aichat.messages(c.body)?
     let id = federwerk.native.Sys.stream_new()
     if id == 0 { fail no("ChatGPT ist noch beschäftigt.", 503) }
+    if federwerk.native.Sys.stream_own(id, federwerk.aichat.MAX_PER_USER) != 0 {
+        federwerk.native.Sys.stream_drop(id)
+        fail no("ChatGPT ist noch beschäftigt.", 503)
+    }
     let up = federwerk.aichat.Upload {
         url: "${resource_url()}/responses", headers: [bearer, ("Content-Type", "application/json")],
         body: question(c.body, list), timeout_ms: TIMEOUT_MS, collect: MAX_ANSWER, tag: "gpt\t${c.user}\t${c.origin}",

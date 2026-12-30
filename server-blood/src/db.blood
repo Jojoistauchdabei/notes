@@ -37,15 +37,15 @@ pub fn Row.take_text(mut r: Row, i: u64) -> str {
 @derive(Copy)
 pub struct Handle { priv raw: u64 }
 
-priv fn last_error(h: u64) -> SqlError needs { federwerk.native.Sys } {
+priv fn last_error() -> SqlError needs { federwerk.native.Sys } {
     let out = Vec.filled<u8>(400, 0)
-    let n = federwerk.native.Sys.db_errmsg(h, mut out.items.slice_mut(0, 400))
+    let n = federwerk.native.Sys.db_errmsg(mut out.items.slice_mut(0, 400))
     SqlError { message: std.text.from_utf8_lossy(out.view_of()[0..n.to_u64()]) }
 }
 
 /// Mehrere Anweisungen ohne Parameter.
 pub fn Handle.script(h: Handle, sql: str) needs { federwerk.native.Sys } fails { SqlError } {
-    if federwerk.native.Sys.db_script(h.raw, sql) != 0 { fail last_error(h.raw) }
+    if federwerk.native.Sys.db_script(h.raw, sql) != 0 { fail last_error() }
 }
 
 priv fn read_row(st: u64) -> Row needs { federwerk.native.Sys } {
@@ -72,7 +72,7 @@ priv fn run(h: Handle, sql: str, params: Vec<Val>, limit: u64) -> Vec<Row>
     needs { federwerk.native.Sys } fails { SqlError }
 {
     let st = federwerk.native.Sys.prepare(h.raw, sql)
-    if st == 0 { fail last_error(h.raw) }
+    if st == 0 { fail last_error() }
     // `params` lebt bis nach dem finalize: bind_text kopiert nicht.
     defer federwerk.native.Sys.finalize(st)
     let at: i32 = 1
@@ -83,13 +83,13 @@ priv fn run(h: Handle, sql: str, params: Vec<Val>, limit: u64) -> Vec<Row>
             .Real(v) => federwerk.native.Sys.bind_f64(st, at, v),
             .Text(s) => federwerk.native.Sys.bind_text(st, at, s),
         }
-        if rc != 0 { fail last_error(h.raw) }
+        if rc != 0 { fail last_error() }
         at += 1
     }
     let rows: Vec<Row> = []
     loop {
         let rc = federwerk.native.Sys.step(st)
-        if rc < 0 { fail last_error(h.raw) }
+        if rc < 0 { fail last_error() }
         if rc == 0 { break }
         rows.push(read_row(st))
         if rows.len() >= limit { break }
@@ -109,10 +109,10 @@ pub fn Handle.one(h: Handle, sql: str, params: Vec<Val>) -> Option<Row> needs { 
 /// Schreibende Anweisung; liefert die Zahl geaenderter Zeilen.
 pub fn Handle.exec(h: Handle, sql: str, params: Vec<Val>) -> i64 needs { federwerk.native.Sys } fails { SqlError } {
     let _ = run(h, sql, params, std.u64.MAX)?
-    federwerk.native.Sys.db_changes(h.raw)
+    federwerk.native.Sys.db_changes()
 }
 
-pub fn Handle.last_id(h: Handle) -> i64 needs { federwerk.native.Sys } { federwerk.native.Sys.db_last_id(h.raw) }
+pub fn Handle.last_id(h: Handle) -> i64 needs { federwerk.native.Sys } { federwerk.native.Sys.db_last_id() }
 
 /// Fuehrt `body` in einer Transaktion aus; ein Fehler rollt zurueck.
 pub fn Handle.tx<R>(h: Handle, body: || -> R from { body } fails E) -> R needs { federwerk.native.Sys } fails { SqlError, E } {

@@ -3,7 +3,7 @@ namespace federwerk.db
 
 const CHUNK: u64 = 65_536
 
-priv fn blob_fail(h: Handle) -> SqlError needs { federwerk.native.Sys } { last_error(h.raw) }
+priv fn blob_fail(h: Handle) -> SqlError needs { federwerk.native.Sys } { last_error() }
 
 /// Ruft `each` mit aufeinanderfolgenden Stuecken der Textspalte auf, bis es `false` liefert.
 priv fn walk(h: Handle, table: str, column: str, rowid: i64, each: [u8] -> bool)
