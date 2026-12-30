@@ -81,10 +81,13 @@ test('IServ document cache spreads refreshes of equally old files over the week'
   const s=await setup(t),names=Array.from({length:40},(_,i)=>'f'+i+'.pdf');
   t.mock.method(global,'setTimeout',setImmediate);
   s.data={Files:[],Wolke:names.map(name=>({name,date:{display:'x'}}))};
+  s.now=Date.UTC(2026,0,1,12,0,0);
   await s.scan();
-  const start=s.now,days=[];
+  const start=s.now;
+  for(const name of names) await fs.utimes(path.join(s.person,'Wolke',name),start/1000,start/1000);
+  const days=[];
   for(let day=1;day<=7;day++){
-    const reads=await s.scan(start+day*DAY+HOUR-s.now);
+    const reads=await s.scan(start+day*DAY-s.now);
     days.push(reads.length);
     for(const name of reads)await fs.utimes(path.join(s.person,name),s.now/1000,s.now/1000);
   }
