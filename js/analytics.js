@@ -139,18 +139,24 @@
     document.body.append(card);
   }
 
-  /* Vor der Anmeldung ist die Zustimmung Pflicht. Widerrufen geht danach in den Einstellungen. */
+  /* Nur ein neues Konto braucht die Zustimmung, Anmelden geht ohne. Der Server legt ueber
+   * die normale Anmeldung kein Konto an und schickt dann mit #konto-fehlt hierher. */
   function requireConsent() {
     const required = document.getElementById('consentRequired'), hint = document.getElementById('consentHint');
     if (!required) return;
-    required.addEventListener('change', () => { hint.hidden = true; set(required.checked); });
-    document.querySelector('.aw-workos-login')?.addEventListener('click', e => {
+    const say = text => { hint.textContent = text; hint.hidden = !text; };
+    required.addEventListener('change', () => { say(''); set(required.checked); });
+    document.getElementById('workosSignup')?.addEventListener('click', e => {
       if (required.checked) return;
       e.preventDefault();
-      e.stopImmediatePropagation();
-      hint.hidden = false;
+      say('Bitte stimme zuerst zu. Ohne Zustimmung ist kein neues Konto möglich.');
       required.focus();
-    }, true);
+    });
+    if (location.hash === '#konto-fehlt') {
+      history.replaceState(null, '', location.pathname + location.search);
+      say('Zu dieser Anmeldung gibt es noch kein Konto. Stimme zu und wähle „Konto erstellen“.');
+      addEventListener('load', () => window.FederwerkFilesUI?.openSettings());
+    }
   }
 
   window.FederwerkAnalytics = { set };

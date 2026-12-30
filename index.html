@@ -694,9 +694,11 @@
       </div>
       <div id="fwSignIn">
         <p class="fw-login-copy">Melde dich mit deinem Organisationskonto an, um deine Notizbücher zu synchronisieren.</p>
-        <label class="settings-status fw-consent"><input type="checkbox" id="consentRequired"> <span>Ich habe die <a href="datenschutz.html" target="_blank" rel="noopener">Datenschutzerklärung</a> gelesen und stimme zu, dass Federwerk meine Kontodaten (E-Mail, Name) und Nutzungsstatistiken an PostHog (EU) sendet.</span></label>
-        <p id="consentHint" role="alert" hidden>Bitte stimme zuerst zu. Ohne Zustimmung ist kein Konto möglich.</p>
         <a class="aw-workos-login" href="/api/auth/workos/login">Mit WorkOS anmelden</a>
+        <h3 class="fw-new-account">Noch kein Konto?</h3>
+        <label class="settings-status fw-consent"><input type="checkbox" id="consentRequired"> <span>Ich habe die <a href="datenschutz.html" target="_blank" rel="noopener">Datenschutzerklärung</a> gelesen und stimme zu, dass Federwerk meine Kontodaten (E-Mail, Name) und Nutzungsstatistiken an PostHog (EU) sendet.</span></label>
+        <p id="consentHint" role="alert" hidden></p>
+        <a class="aw-workos-login" id="workosSignup" href="/api/auth/workos/signup">Konto erstellen</a>
       </div>
       <nav class="settings-actions info-links" aria-label="Hilfe und Datenschutz">
         <a href="datenschutz.html">Datenschutzerklärung</a>

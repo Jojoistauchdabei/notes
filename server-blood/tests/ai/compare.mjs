@@ -325,8 +325,8 @@ async function workos() {
     await t.step('Login fremde Herkunft', 'GET', p + 'login', { headers: { origin: 'https://evil.example' } });
     await t.step('Login mit Parametern', 'GET', p + 'login?x=1');
     await t.step('Login POST', 'POST', p + 'login', { body: {} });
-    const begin = async () => {
-      const r = await t.step('Login', 'GET', p + 'login', { headers: { 'x-forwarded-proto': 'https' } });
+    const begin = async (way = 'login') => {
+      const r = await t.step(way, 'GET', p + way, { headers: { 'x-forwarded-proto': 'https' } });
       [t.a, t.b].forEach((s, i) => { s.state = new URL(r[i].headers.location).searchParams.get('state'); s.proof = r[i].headers['set-cookie'][0].split(';')[0]; });
     };
     // Ohne ip_address: Bloods http-Paket gibt die Gegenstelle nicht heraus (bekannte Abweichung).
@@ -346,7 +346,9 @@ async function workos() {
       400: [400, { code: 'invalid_grant', message: 'x' }], 401: [401, {}], 302: [302, {}, { location: '/x' }], 'ungültige Mail': verified({ email: 'kaputt' }) })) {
       t.set((m) => { m.workos = [reply]; }); await begin(); await cb('Antwort ' + name, '&code=c');
     }
-    t.set((m) => { m.workos = [[503, {}, { 'retry-after': '0' }], [0], verified()]; }); await begin();
+    t.set((m) => { m.workos = [verified()]; }); await begin(); const none = await cb('Anmeldung legt kein Konto an', '&code=c');
+    check('Hinweis statt Konto', none.every((x) => x.headers.location === '/#konto-fehlt' && !x.headers['set-cookie'].join().includes('fw_session')));
+    t.set((m) => { m.workos = [[503, {}, { 'retry-after': '0' }], [0], verified()]; }); await begin('signup');
     const r = await cb('Anmeldung nach Wiederholung', '&code=c%20%2B%C3%A4');
     check('gleicher Idempotency-Key', [t.a, t.b].every((s) => s.mock.log.length === 3 && new Set(s.mock.log.map((e) => e.once)).size === 1));
     [t.a, t.b].forEach((s, i) => { s.cookie = r[i].headers['set-cookie'][0].split(';')[0]; });

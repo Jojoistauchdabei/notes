@@ -12,7 +12,7 @@ const MAX_PENDING: u64 = 10_000
 const BUDGET_MS: i64 = 60_000
 const NOT_CONFIGURED: str = "WorkOS ist nicht konfiguriert."
 
-pub struct Pending { state: str, until: i64, redirect: str, client: str, verifier: str, proof: str, binding: str, owner: str }
+pub struct Pending { state: str, until: i64, redirect: str, client: str, verifier: str, proof: str, binding: str, owner: str, signup: bool = false }
 
 /// Begonnene Anmeldungen.
 pub shareable service Logins {
@@ -133,11 +133,12 @@ priv fn go(location: str) -> federwerk.web.Reply {
     federwerk.web.Reply { status: 302, content_type: "", headers: [("Location", location.clone()), ("Referrer-Policy", "no-referrer")] }
 }
 
-/// `GET /api/auth/workos/{login,callback}`
+/// `GET /api/auth/workos/{login,signup,callback}`. Nur `signup` darf ein Konto anlegen: die
+/// App fragt davor nach der Zustimmung.
 pub fn route(req: http.Request, path: str, method: str) -> Option<federwerk.router.Answer>
     needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, federwerk.mobile.Codes, federwerk.web.Vars, Logins, std.sys.Clock } fails { federwerk.web.HttpError }
 {
-    if method != "GET" || (path != "/api/auth/workos/login" && path != "/api/auth/workos/callback") { return .None }
+    if method != "GET" || (path != "/api/auth/workos/login" && path != "/api/auth/workos/signup" && path != "/api/auth/workos/callback") { return .None }
     let client = federwerk.web.env("WORKOS_CLIENT_ID")
     let key = federwerk.web.env("WORKOS_API_KEY")
     let public_url = federwerk.web.env("FW_PUBLIC_URL")
@@ -159,22 +160,25 @@ pub fn route(req: http.Request, path: str, method: str) -> Option<federwerk.rout
     let owner = match federwerk.auth.resolve(token)? { .Some(u) => u.id.clone(), .None => "" }
     let binding = federwerk.upstream.digest(token)
     let base = federwerk.upstream.base("FW_WORKOS_TEST_URL", API)
-    .Some(.Reply(if path == "/api/auth/workos/login" {
-        login(req, base, client, redirect, binding, owner)?
+    .Some(.Reply(if path != "/api/auth/workos/callback" {
+        login(req, base, client, redirect, binding, owner, path == "/api/auth/workos/signup")?
     } else {
         callback(req, base, key, client, redirect, token, binding, owner)?
     }))
 }
 
-priv fn login(req: http.Request, base: str, client: str, redirect: str, binding: str, owner: str) -> federwerk.web.Reply
+priv fn login(req: http.Request, base: str, client: str, redirect: str, binding: str, owner: str, signup: bool) -> federwerk.web.Reply
     needs { federwerk.native.Sys, Logins, std.sys.Clock } fails { federwerk.web.HttpError }
 {
     if req.query().len() > 0 { fail federwerk.web.err(400, "Ungültiger Anmeldepfad.") }
     let (state, proof, verifier) = (federwerk.auth.random_token(32), federwerk.auth.random_token(32), federwerk.auth.random_token(32))
     let now = federwerk.web.now_ms()
-    Logins.begin(Pending { state: state.clone(), until: now + PENDING_MS, redirect: redirect.clone(), client: client.clone(), verifier: verifier.clone(), proof: proof.clone(), binding: binding.clone(), owner: owner.clone() }, now)
-    let q = federwerk.upstream.encode([("client_id", client.clone()), ("code_challenge", federwerk.upstream.digest(verifier)), ("code_challenge_method", "S256"),
-        ("provider", "authkit"), ("redirect_uri", redirect.clone()), ("response_type", "code"), ("state", state)], KEEP)
+    Logins.begin(Pending { state: state.clone(), until: now + PENDING_MS, redirect: redirect.clone(), client: client.clone(), verifier: verifier.clone(), proof: proof.clone(), binding: binding.clone(), owner: owner.clone(), signup }, now)
+    let params: Vec<(str, str)> = [("client_id", client.clone()), ("code_challenge", federwerk.upstream.digest(verifier)), ("code_challenge_method", "S256"),
+        ("provider", "authkit"), ("redirect_uri", redirect.clone()), ("response_type", "code")]
+    if signup { params.push(("screen_hint", "sign-up")) }
+    params.push(("state", state))
+    let q = federwerk.upstream.encode(params, KEEP)
     go("$base/user_management/authorize?$q").with("Set-Cookie", state_cookie(proof, 300))
 }
 
@@ -203,6 +207,7 @@ priv fn callback(req: http.Request, base: str, key: str, client: str, redirect: 
         let same = federwerk.auth.find_by_mail(who.email)? is .Some(b) && b.id == owner
         if !still || !same { return problem(409, "Konto gewechselt.").with("Set-Cookie", clear) }
     }
+    if !p.signup && federwerk.auth.find_by_mail(who.email)? is .None { return go("/#konto-fehlt").with("Set-Cookie", clear) }
     let user = federwerk.auth.create_federated(who.email, who.name)?
     let session = federwerk.auth.issue(user.id, agent ?? "")?
     if !owner.is_empty() { federwerk.auth.logout(token)? }

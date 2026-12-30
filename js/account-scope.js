@@ -17,6 +17,11 @@
       link.href = 'https://federwerk.ponnet.org/api/auth/workos/login';
       link.referrerPolicy = 'no-referrer';
     }
+    const signup = document.getElementById?.('workosSignup');
+    if (signup) {
+      signup.href = 'https://federwerk.ponnet.org/api/auth/workos/signup';
+      signup.referrerPolicy = 'no-referrer';
+    }
   }
   const base = native ? '' : String(new URLSearchParams(location.search).get('api') ||
     read(localStorage, 'federwerkApiV1')?.base || '').replace(/\/+$/, '');

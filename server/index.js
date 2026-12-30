@@ -345,7 +345,7 @@ async function handleApi(req, res, u) {
     return sendJson(res, 200, { user: s.user }, { 'Set-Cookie': auth.cookieHeader(s.token, 90 * 86400) });
   }
 
-  if (m === 'GET' && (p === '/api/auth/workos/login' || p === '/api/auth/workos/callback')) {
+  if (m === 'GET' && (p === '/api/auth/workos/login' || p === '/api/auth/workos/signup' || p === '/api/auth/workos/callback')) {
     const clientId = process.env.WORKOS_CLIENT_ID;
     const origin = (process.env.FW_PUBLIC_URL || '').replace(/\/$/, '');
     // The public origin is configured at the trusted TLS terminator. Host,
@@ -370,16 +370,18 @@ async function handleApi(req, res, u) {
     const attributes = '; Path=/api/auth/workos; HttpOnly; Secure; SameSite=Lax; Max-Age=';
     const headers = { 'Cache-Control':'no-store', 'Referrer-Policy':'no-referrer' };
     const provider = new WorkOS(process.env.WORKOS_API_KEY, {clientId}).userManagement;
-    if (p === '/api/auth/workos/login') {
+    // Nur /signup darf ein Konto anlegen: die App fragt davor nach der Zustimmung.
+    const signup = p === '/api/auth/workos/signup';
+    if (signup || p === '/api/auth/workos/login') {
       if (u.search) return sendJson(res, 400, {error:'Ungültiger Anmeldepfad.'});
       const state = crypto.randomBytes(32).toString('base64url');
       const proof = crypto.randomBytes(32).toString('base64url');
       const codeVerifier = crypto.randomBytes(32).toString('base64url');
       const url = provider.getAuthorizationUrl({provider:'authkit', clientId, redirectUri, state,
-        codeChallenge:digest(codeVerifier), codeChallengeMethod:'S256'});
+        codeChallenge:digest(codeVerifier), codeChallengeMethod:'S256', ...(signup && {screenHint:'sign-up'})});
       for (const [key, value] of workosStates) if (value.until <= Date.now()) workosStates.delete(key);
       workosStates.set(state, {until:Date.now()+300000, redirectUri, clientId, codeVerifier,
-        proof, binding, owner:account?.id});
+        proof, binding, owner:account?.id, signup});
       res.writeHead(302, {...headers, Location:url, 'Set-Cookie':stateCookie + proof + attributes + '300'});
       return res.end();
     }
@@ -411,6 +413,10 @@ async function handleApi(req, res, u) {
       return reject(403, 'WorkOS hat kein bestätigtes Nutzerkonto geliefert.');
     if (account && (auth.resolve(token)?.id !== account.id || auth.getUserByEmail(result.user.email)?.id !== account.id))
       return reject(409, 'Konto gewechselt.');
+    if (!pending.signup && !auth.getUserByEmail(result.user.email)) {
+      res.writeHead(302, {...headers, Location:'/#konto-fehlt', 'Set-Cookie':clearState});
+      return res.end();
+    }
     // Auch fuer angemeldete Konten: nur dieser Weg bestaetigt die Adresse und
     // entwertet Zugaenge, die vor der Bestaetigung entstanden sind.
     const user = auth.createFederatedUser(result.user.email,
