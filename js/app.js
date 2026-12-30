@@ -1086,6 +1086,7 @@ function bindFlowFor(i) {
 function bindFlow() { bindFlowFor(0); bindFlowFor(1); }
 
 let undoStack = [], redoStack = [];
+let pendingStep = null; // laufender Schritt, siehe startStep()
 let drawing = null, selectedBox = null, selectedImg = null;
 let selectedStrokeIds = [], selectedStrokePageId = null;
 let saveTimer = null, lastLibraryWrite;
@@ -1385,6 +1386,7 @@ window.FederwerkSmartInkHost = {
     }
     snapshot();
     page.strokes.push(...strokes);
+    sealStep();
     touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(page.id);
   }
 };
@@ -1691,6 +1693,7 @@ function setActivePane(i, silent) {
   const next = (i === 1) ? 1 : 0;
   if (split && split.active === next && !silent) { applySplitLayout(); return next; }
   if (!splitEnabled() && next === 1) return 0;
+  sealStep(); // ab jetzt aendert der andere Bereich
   parkActiveUI();
   GrimoireSplit.setActive(split, next);
   drawing = null; eraseTrail = null;
@@ -1713,6 +1716,7 @@ function toggleSplit(ev) {
 }
 function closeSplit(ev) {
   if (ev) { try { ev.stopPropagation(); } catch { /* ignore */ } }
+  sealStep();
   parkActiveUI();
   // Offenen Pane behalten: wer aktiv ist, überlebt
   const keep = activePaneIdx();
@@ -2312,20 +2316,17 @@ function setActivePageId(pid) {
   // Eine Aufnahme gehoert genau einer Seite (SPEC-39): Blaettern beendet sie.
   window.FederwerkVoice?.onPageChange?.(pid);
 }
-function historyState(allPages = false, reorder = false) {
+// Dokumentweite Stände. Schritte auf einer einzelnen Seite: startStep().
+function historyState(reorder = false) {
   const b = openBook(); if (!b) return null;
   const pid = activePageId();
   // Umsortieren merkt sich nur die Reihenfolge. Ein Gesamtstand würde beim
   // Undo löschen, was inzwischen im anderen Bereich desselben Buchs entstand.
   if (reorder) return JSON.stringify({ bookId: b.id, pageId: pid, order: b.pages.map(p => p.id) });
-  if (allPages) return JSON.stringify({ bookId: b.id, pageId: pid, pages: b.pages });
-  const p = b.pages.find(p => p.id === pid); if (!p) return null;
-  return JSON.stringify({ bookId: b.id, pageId: p.id, page: p });
+  return JSON.stringify({ bookId: b.id, pageId: pid, pages: b.pages });
 }
-/* Undo-Budget. Bisher nur 60 Eintraege – das begrenzt die Tiefe, aber nicht
- * den Speicher: eine vollgeschriebene Seite serialisiert in die Groessenordnung
- * Megabyte, und snapshot() feuert bei jedem pointerdown eines Strichs. 60
- * davon im Speicher zu halten ist der eigentliche Kostentreiber. Deshalb
+/* Undo-Budget. 60 Eintraege begrenzen die Tiefe, aber nicht den Speicher:
+ * Seitenaktionen und „Seite leeren“ koennen Megabyte gross sein. Deshalb
  * zusaetzlich ein Byte-Budget, das den aeltesten Eintrag zuerst fallen laesst.
  * Mindestens ein Eintrag bleibt immer stehen, damit Undo symmetrisch bleibt. */
 const UNDO_MAX_ENTRIES = 60;
@@ -2336,15 +2337,208 @@ function trimHistory(stack) {
   for (const entry of stack) bytes += entry.length;
   while (stack.length > 1 && bytes > UNDO_MAX_BYTES) bytes -= stack.shift().length;
 }
+/* Vor einer Aenderung aufrufen, danach sealStep(). */
 function snapshot(allPages = false) {
-  recordHistory(historyState(allPages));
+  if (allPages) recordHistory(historyState());
+  else startStep(activePaneIdx(), openBook()?.pages.find(p => p.id === activePageId()));
 }
 function recordHistory(entry) {
   if (!entry) return;
+  sealStep();
   undoStack.push(entry);
   trimHistory(undoStack);
   redoStack = [];
   window.refreshInkEditor?.();
+}
+
+/* ---------- Verlauf auf einer Seite ----------
+ * Ein Schritt haelt nur fest, was er selbst geaendert hat: je Strich, Textfeld
+ * und Bild vorher/nachher. Beide Bereiche koennen dieselbe Seite zeigen; ein
+ * Seitenstand wuerde beim Undo die Arbeit des anderen Bereichs loeschen.
+ * Eintrag: { bookId, pageId, dims, step: [op…], order, fields }
+ *   op    { l: Liste, k: Schluessel, from, to }  Elemente mit diesem Schluessel;
+ *         mit `one` nur die geaenderten Felder eines einzelnen Elements.
+ *   skip  dieser Teil wurde zuletzt uebersprungen, weil das Element inzwischen
+ *         anders aussieht. Die Gegenrichtung laesst ihn dann ebenfalls aus.
+ * Der Praezisionsradierer teilt Striche, die Teile behalten dieselbe ID:
+ * deshalb gehoeren zu einem Schluessel immer alle Elemente mit dieser ID. */
+const STEP_LISTS = ['strokes', 'texts', 'images'];
+const STEP_CONTEXT = 32; // so viele Nachbarn merkt sich `order` je Seite
+// Stempel begleiten eine Aenderung, machen aber allein keinen Konflikt aus.
+const STEP_STAMPS = new Set(['updatedAt', 'rec', 'recT']);
+
+function historyOf(idx) {
+  return idx === activePaneIdx() ? { undo: undoStack, redo: redoStack } : paneUI[idx];
+}
+function setRedoOf(idx, redo) {
+  if (idx === activePaneIdx()) redoStack = redo; else paneUI[idx].redo = redo;
+}
+function pageFields(page) {
+  return Object.fromEntries(Object.entries(page).filter(([k]) => k !== 'id' && k !== 'audio' && !STEP_LISTS.includes(k)));
+}
+function startStep(idx, page) {
+  sealStep();
+  const book = paneBook(idx);
+  if (!page || !book?.pages.includes(page)) return;
+  const { undo, redo } = historyOf(idx);
+  // Flache Kopien reichen: Punktlisten werden ersetzt, nie veraendert.
+  const before = { fields: pageFields(page) };
+  for (const l of STEP_LISTS) before[l] = (page[l] || []).map(item => ({ ...item }));
+  const entry = JSON.stringify({ bookId: book.id, pageId: page.id, step: [] });
+  pendingStep = { idx, book, pageId: page.id, dims: pageDimsOf(page, book.paper), before, stack: undo, redo, entry };
+  undo.push(entry);
+  setRedoOf(idx, []);
+  window.refreshInkEditor?.();
+}
+/* Schliesst den laufenden Schritt ab. Muss spaetestens geschehen, bevor der
+ * andere Bereich dieselbe Seite aendert. Ohne Aenderung verschwindet er. */
+function sealStep() {
+  const step = pendingStep; if (!step) return;
+  pendingStep = null;
+  const at = step.stack.lastIndexOf(step.entry); if (at < 0) return;
+  const book = state.books.find(b => b.id === step.book.id) || step.book;
+  const page = book.pages.find(p => p.id === step.pageId);
+  const change = page && pageStepChange(step.before, page);
+  if (change) {
+    step.stack[at] = JSON.stringify({ bookId: book.id, pageId: page.id, dims: step.dims, ...change });
+    trimHistory(step.stack);
+    return;
+  }
+  step.stack.splice(at, 1);
+  const own = historyOf(step.idx);
+  if (own.undo === step.stack && !own.redo.length) setRedoOf(step.idx, step.redo);
+  window.refreshInkEditor?.();
+}
+function stepKey(item) {
+  if (item?.id != null) return 'i' + item.id;
+  // Altbestand ohne ID: am Inhalt erkennen.
+  const json = JSON.stringify(item) || '';
+  let h = 5381;
+  for (let i = 0; i < json.length; i++) h = (h * 33 ^ json.charCodeAt(i)) >>> 0;
+  return 'h' + json.length + '-' + h.toString(36);
+}
+function stepGroups(list, keys) {
+  const groups = new Map();
+  keys.forEach((k, i) => { if (groups.has(k)) groups.get(k).push(list[i]); else groups.set(k, [list[i]]); });
+  return groups;
+}
+function sameJson(a, b) { return a === b || JSON.stringify(a) === JSON.stringify(b); }
+function changedFields(a, b) {
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(k => !sameJson(a[k], b[k]));
+}
+function sameItems(a, b) {
+  return a.length === b.length && a.every((x, i) => changedFields(x, b[i]).every(k => STEP_STAMPS.has(k)));
+}
+function pickFields(item, keys) {
+  return Object.fromEntries(Object.keys(item).filter(k => keys.includes(k)).map(k => [k, item[k]]));
+}
+function pageStepChange(before, page) {
+  const step = [], order = {};
+  const untouched = (a, b) => {
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(k => a[k] === b[k]);
+  };
+  for (const l of STEP_LISTS) {
+    const a = before[l], b = page[l] || [];
+    let head = 0, tail = 0;
+    while (head < a.length && head < b.length && untouched(a[head], b[head])) head++;
+    if (head === a.length && head === b.length) continue;
+    while (tail < a.length - head && tail < b.length - head && untouched(a[a.length - 1 - tail], b[b.length - 1 - tail])) tail++;
+    const ka = a.map(stepKey), kb = b.map(stepKey), ga = stepGroups(a, ka), gb = stepGroups(b, kb);
+    for (const k of new Set([...ka.slice(head, a.length - tail), ...kb.slice(head, b.length - tail)])) {
+      const from = ga.get(k) || [], to = gb.get(k) || [];
+      if (sameItems(from, to)) continue;
+      if (from.length === 1 && to.length === 1) {
+        const keys = changedFields(from[0], to[0]);
+        step.push({ l, k, one: true, from: pickFields(from[0], keys), to: pickFields(to[0], keys) });
+      } else {
+        step.push({ l, k, from, to });
+        order[l] = [ka, kb].map(keys => keys.slice(Math.max(0, head - STEP_CONTEXT), keys.length - tail + STEP_CONTEXT));
+      }
+    }
+  }
+  const now = pageFields(page), keys = changedFields(before.fields, now);
+  const fields = keys.length ? { from: pickFields(before.fields, keys), to: pickFields(now, keys) } : undefined;
+  return step.length || fields ? { step, order, fields } : null;
+}
+/* Setzt die Felder aus op.to auf op.from zurueck, soweit sie noch so aussehen.
+ * Rueckgabe: true, wenn eine fremde Aenderung stehen blieb. */
+function revertFields(target, op) {
+  const { from, to } = op, last = op.skip || [], skip = [];
+  delete op.skip;
+  const keys = [...new Set([...Object.keys(from), ...Object.keys(to)])].filter(k => !last.includes(k));
+  const intact = k => sameJson(target[k], to[k]);
+  let kept = false;
+  // Eine Position besteht aus x und y und wird nie halb zurueckgesetzt.
+  const xy = keys.filter(k => k === 'x' || k === 'y'), xyIntact = xy.every(intact);
+  for (const k of keys) {
+    if (xy.includes(k) ? !xyIntact : !intact(k)) {
+      skip.push(k);
+      if (!STEP_STAMPS.has(k) && !sameJson(target[k], from[k])) kept = true;
+    } else if (k in from) target[k] = from[k];
+    else delete target[k];
+  }
+  if (skip.length) op.skip = skip;
+  return kept;
+}
+function stepInsertAt(keys, order, k) {
+  const at = order.indexOf(k);
+  for (let i = at - 1; i >= 0; i--) { const n = keys.lastIndexOf(order[i]); if (n >= 0) return n + 1; }
+  for (let i = at + 1; i < order.length; i++) { const n = keys.indexOf(order[i]); if (n >= 0) return n; }
+  return 0; // nur Neueres uebrig, das liegt darueber
+}
+function revertPageStep(page, s, dims) {
+  let kept = false;
+  // Nach einem Formatwechsel liegen die Striche der Seite in neuen Massen.
+  const fit = (l, items) => l === 'strokes' && s.dims ? PagesImport.retargetStrokes(items, s.dims, dims) : items;
+  for (const l of STEP_LISTS) {
+    let ops = s.step.filter(op => op.l === l); if (!ops.length) continue;
+    const order = s.order?.[l]?.[0] || [], rank = new Map(order.map((k, i) => [k, i]));
+    if (ops.length > 1) ops = ops.slice().sort((a, b) => (rank.get(a.k) ?? Infinity) - (rank.get(b.k) ?? Infinity) || 0);
+    const list = (page[l] || []).slice(), keys = list.map(stepKey);
+    for (const op of ops) {
+      const at = keys.indexOf(op.k), current = at < 0 ? [] : list.filter((_, i) => keys[i] === op.k);
+      if (op.one) {
+        if (op.skip === true) { delete op.skip; continue; }
+        if (current.length !== 1) { op.skip = true; kept = kept || !!current.length; continue; }
+        const view = { from: fit(l, [op.from])[0], to: fit(l, [op.to])[0], skip: op.skip };
+        list[at] = { ...current[0] };
+        if (revertFields(list[at], view)) kept = true;
+        if (view.skip) op.skip = view.skip; else delete op.skip;
+        continue;
+      }
+      if (op.skip) { delete op.skip; continue; }
+      const from = fit(l, op.from), to = fit(l, op.to);
+      if (!sameItems(current, to)) {
+        op.skip = true;
+        if (current.length && !sameItems(current, from)) kept = true;
+        continue;
+      }
+      for (let i = keys.length - 1; i >= 0 && current.length; i--) if (keys[i] === op.k) { keys.splice(i, 1); list.splice(i, 1); }
+      const slot = at >= 0 ? at : stepInsertAt(keys, order, op.k);
+      list.splice(slot, 0, ...from);
+      keys.splice(slot, 0, ...from.map(() => op.k));
+    }
+    page[l] = list;
+  }
+  if (s.fields && revertFields(page, s.fields)) kept = true;
+  return kept;
+}
+function replayPageStep(from, to, s, b) {
+  const page = b.pages.find(p => p.id === s.pageId);
+  from.pop();
+  if (!page) { window.refreshInkEditor?.(); return; }
+  const kept = revertPageStep(page, s, pageDimsOf(page, b.paper));
+  const swap = o => ({ ...o, from: o.to, to: o.from });
+  for (const l in s.order) s.order[l].reverse();
+  to.push(JSON.stringify({ ...s, step: s.step.map(swap), fields: s.fields && swap(s.fields) }));
+  trimHistory(to);
+  setActivePageId(page.id);
+  showRestored();
+  persistSoon();
+  renderAll();
+  window.refreshInkEditor?.();
+  if (kept) window.FederwerkUX?.toast?.('Inzwischen bearbeitete Inhalte bleiben erhalten.');
 }
 /* Eine Sprachaufnahme entsteht neben den Strichen und steht nicht im Verlauf:
  * Undo eines Strichs darf sie nicht loeschen. */
@@ -2352,29 +2546,28 @@ function keepAudio(page, current) {
   if (current?.audio) page.audio = current.audio;
   return page;
 }
-function restore(json) {
-  const b = openBook(); if (!b) return;
-  const s = JSON.parse(json);
-  if (s.bookId !== b.id) return;
-  // Strokes aendern sich hier ohne den Seitenstempel -> Rail neu aufbauen.
-  invalidateRail();
-  if (s.order) {
-    b.pages = FederwerkMove.applyOrder(b.pages, s.order);
-    if (!b.pages.some(p => p.id === s.pageId)) s.pageId = null;
-  } else if (s.pages) {
-    const now = new Map(b.pages.map(p => [p.id, p]));
-    b.pages = s.pages.map(p => keepAudio(p, now.get(p.id)));
-    if (!b.pages.some(p => p.id === s.pageId)) s.pageId = (b.pages[0] && b.pages[0].id) || null;
-  } else {
-    const idx = b.pages.findIndex(p => p.id === s.pageId);
-    if (idx === -1) return;
-    b.pages[idx] = keepAudio(s.page, b.pages[idx]);
-  }
-  if (s.pageId) setActivePageId(s.pageId);
+function showRestored() {
+  // Strokes aendern sich hier ohne den Seitenstempel -> Rails neu aufbauen.
+  invalidateRail(0); invalidateRail(1);
   selectedBox = null; selectedImg = null;
   selectedStrokeIds = []; selectedStrokePageId = null;
   try { clearOverlayFor(0); clearOverlayFor(1); } catch { /* optional */ }
   touchBook();
+}
+function restore(json) {
+  const b = openBook(); if (!b) return;
+  const s = JSON.parse(json);
+  if (s.bookId !== b.id) return;
+  if (s.order) {
+    b.pages = FederwerkMove.applyOrder(b.pages, s.order);
+    if (!b.pages.some(p => p.id === s.pageId)) s.pageId = null;
+  } else {
+    const now = new Map(b.pages.map(p => [p.id, p]));
+    b.pages = s.pages.map(p => keepAudio(p, now.get(p.id)));
+    if (!b.pages.some(p => p.id === s.pageId)) s.pageId = (b.pages[0] && b.pages[0].id) || null;
+  }
+  if (s.pageId) setActivePageId(s.pageId);
+  showRestored();
   if (s.order) {
     persistNow();
     if ($('viewLibrary').classList.contains('active')) renderLibrary();
@@ -2386,19 +2579,14 @@ function moveHistory(from, to) {
   const entry = from[from.length - 1], s = JSON.parse(entry);
   const b = openBook(); if (!b || b.id !== s.bookId) return;
   if (s.change) return replayPageChange(from, to, s, b);
+  if (s.step) return replayPageStep(from, to, s, b);
   // Die Gegen-Aufzeichnung traegt die Seiten-ID, die VOR dem Rueckgang aktiv
-  // war – historyState() liest sie selbst. Gehoert der Eintrag zu einer einzelnen
-  // Seite, muss sie dafuer offen sein: Sonst hielte die Gegen-Aufzeichnung eine
-  // andere Seite fest, und Redo verloere den Strich.
-  if (s.page) {
-    if (!b.pages.some(p => p.id === s.pageId)) { from.pop(); window.refreshInkEditor?.(); return; }
-    setActivePageId(s.pageId);
-  }
+  // war – historyState() liest sie selbst.
   // Bei Seitenaktionen ist auch der Seitenwechsel Teil des Zustands,
   // den die Historie aufzeichnet (u.a. abgesichert in tests/app-history.test.js).
   if (s.transfer) return FederwerkMove.replayTransfer(from, to, s, from === undoStack);
   if (s.order) FederwerkMove.dismissMoveToast(entry);
-  const inverse = historyState(!!s.pages, !!s.order); if (!inverse) return;
+  const inverse = historyState(!!s.order); if (!inverse) return;
   to.push(inverse);
   trimHistory(to); // auch die Gegen-Aufzeichnung budgetieren
   from.pop();
@@ -2451,8 +2639,9 @@ function replayPageChange(from, to, s, b) {
   window.refreshInkEditor?.();
   if (kept) window.FederwerkUX?.toast?.('Inzwischen bearbeitete Seiten bleiben erhalten.');
 }
-function undo() { moveHistory(undoStack, redoStack); }
-function redo() { moveHistory(redoStack, undoStack); }
+// Erst abschliessen: das kann die Stapel noch veraendern.
+function undo() { sealStep(); moveHistory(undoStack, redoStack); }
+function redo() { sealStep(); moveHistory(redoStack, undoStack); }
 /* Expliziter Seitenwechsel (Rail, Tastatur, Vorlagen-Button, Import). Die
  * Undo-Historie bleibt bewusst erhalten: sie ist dokumentweit, und restore()
  * springt ueber die gespeicherte Seiten-ID ohnehin auf die richtige Seite
@@ -2564,6 +2753,7 @@ async function clearPage() {
   if (!ok) return;
   snapshot();
   p.strokes = []; p.texts = []; p.images = [];
+  sealStep();
   window.FederwerkVoice?.onPageCleared?.(p);
   touchBook(); persistSoon(); renderAll();
 }
@@ -2676,7 +2866,15 @@ function renderPageCanvas(st, page, d) {
 }
 function renderCanvasFor(idx) { renderPageCanvas($(eid('stage', idx)), panePage(idx), paneDims(idx)); }
 function renderCanvas() {
-  renderCanvasFor(activePaneIdx());
+  const active = activePaneIdx(), other = 1 - active;
+  renderCanvasFor(active);
+  // Auch eine sichtbare Nachbarseite im zweiten Bereich kann dasselbe Blatt zeigen.
+  if (splitEnabled() && paneBookId(active) === paneBookId(other)) {
+    const page = panePage(active);
+    const mirror = page && stageForPageId(other, page.id);
+    if (mirror) renderPageCanvas(mirror, page, paneDims(active));
+    if (page) redrawPageThumb(page.id, other);
+  }
   // SPEC-38: einziger Sammelpunkt fuer inhaltliche Aenderungen der aktiven
   // Seite (Strich, Radierer, Undo, Import, Live-Uebernahme). Wer waehrend einer
   // Praesentation im Hauptfenster etwas ergaenzt, traegt es damit sofort auf den
@@ -2792,7 +2990,7 @@ function deleteSelectedStrokes() {
   if (!page || !selectedStrokeIds.length || selectedStrokePageId !== page.id || liveReadonly()) return false;
   const ids = new Set(selectedStrokeIds), removed = page.strokes.filter(stroke => ids.has(stroke.id));
   if (!removed.length) return false;
-  snapshot(); page.strokes = page.strokes.filter(stroke => !ids.has(stroke.id));
+  snapshot(); page.strokes = page.strokes.filter(stroke => !ids.has(stroke.id)); sealStep();
   selectedStrokeIds = []; selectedStrokePageId = null;
   touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(page.id);
   try { clearOverlayFor(activePaneIdx()); } catch { /* optional */ }
@@ -2971,10 +3169,12 @@ function bindStageFor(idx, el) {
     // (kein Commit), damit Zwei-/Drei-Finger-Tap kein Undo-Artefakt hinterlässt.
     if (ev.isPrimary === false) {
       if (drawing && !drawing.erasing) {
+        const moved = drawing.moved;
         drawing = null;
         try { clearOverlayFor(idx); } catch { /* ignore */ }
-        undoStack.pop(); // eben genommener Snapshot war leer -> zurückrollen
+        if (moved) { touchBook(); persistSoon(); }
       } else if (drawing) { drawing = null; }
+      sealStep();
       eraseTrail = null;
       return;
     }
@@ -2999,7 +3199,6 @@ function bindStageFor(idx, el) {
     const pos = stagePosFor(ev, idx, stage);
     const p = currentPage(); if (!p) return;
     if (tool === 'pen' || tool === 'marker') {
-      snapshot();
       try { stage.setPointerCapture(ev.pointerId); } catch { /* Touch-Scroll darf nicht capturen */ }
       const stab = GrimoirePencil.createStabilizer({ minDistance: 0.45, minCutoff: 1.65, beta: 0.035, dcutoff: 2.5 });
       drawing = { tool, color: penColor, size: tool === 'marker' ? penSize * 3 : penSize, points: [], started: Date.now(), trail: tool === 'pen' ? [] : null, stabilizer: stab, pointerType: String(ev.pointerType || 'mouse') };
@@ -3007,7 +3206,7 @@ function bindStageFor(idx, el) {
       if (!drawing.points.length) drawing.points.push({ x: pos.x, y: pos.y, p: pos.p });
       previewStroke(drawing.points, drawing.color, drawing.size, drawing.tool, stage, idx);
     } else if (tool === 'eraser') {
-      snapshot();
+      sealStep(); // der Schritt beginnt erst mit dem ersten Treffer
       try { stage.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
       drawing = { erasing: true, pointerType: String(ev.pointerType || 'mouse') };
       eraseTrail = [{ x: pos.x, y: pos.y, t: Date.now() }];
@@ -3036,14 +3235,15 @@ function bindStageFor(idx, el) {
     } else if (tool === 'text') {
       const el = ev.target.closest('.text-box');
       if (el) return; // Klick auf Box wird dort behandelt
-      snapshot();
       if (liveReadonly()) return; // Liveshare-Gast im Lesemodus legt keine Texte an
+      snapshot();
       const box = { id: uid(), x: pos.nx, y: pos.ny, html: 'Neuer Text – doppelklicken für Editor', updatedAt: Date.now() };
       // Textfeld-Upgrade: neue Boxen übernehmen den Default-Stil (grimoireTextDefault).
       GrimoirePencil.applyDefaultToBox(box, GrimoirePencil.getTextDefault());
       p.texts.push(box);
+      sealStep();
       selectedBox = box.id;
-      touchBook(); persistSoon(); renderTextLayer();
+      touchBook(); persistSoon(); renderTextChange(idx, p);
       try { if (typeof window !== 'undefined' && window.FederwerkLive) window.FederwerkLive.emitLocalText(box); } catch { /* Liveshare optional */ }
     }
   });
@@ -3121,6 +3321,7 @@ function bindStageFor(idx, el) {
       drawing = null;
       if (moved.moved && p && p.id === moved.pageId) {
         for (const item of moved.strokes) item.stroke.updatedAt = Date.now();
+        sealStep();
         touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(p.id);
         try { moved.strokes.forEach(item => window.FederwerkLive?.emitLocalStroke?.(item.stroke)); } catch { /* Live sync optional */ }
       }
@@ -3136,6 +3337,7 @@ function bindStageFor(idx, el) {
           if (victims.length) {
             const gone = new Set(victims);
             const goneIds = victims.map(s => s && s.id).filter(Boolean);
+            if (!pendingStep) snapshot();
             p.strokes = p.strokes.filter(s => !gone.has(s));
             touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(p.id);
             try { if (goneIds.length && typeof window !== 'undefined' && window.FederwerkLive) window.FederwerkLive.emitLocalStrokeDeletes(goneIds); } catch { /* Liveshare optional */ }
@@ -3149,7 +3351,9 @@ function bindStageFor(idx, el) {
         const victims = scratchVictims(p.strokes,drawing.trail);
         if (victims.length) {
           const gone = new Set(victims);
+          snapshot();
           p.strokes = p.strokes.filter(s => !gone.has(s));
+          sealStep();
           drawing = null;
           clearOverlayFor(idx);
           touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(p.id);
@@ -3168,12 +3372,15 @@ function bindStageFor(idx, el) {
       const clean = { id: uid(), tool: drawing.tool, color: drawing.color, size: drawing.size, points: drawing.points, updatedAt: Date.now() };
       if (!liveReadonly()) {
         window.FederwerkVoice?.noteStroke?.(p, clean); // Zeitpunkt in der Aufnahme
-          p.strokes.push(clean);
+        snapshot();
+        p.strokes.push(clean);
+        sealStep();
         touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(p.id);
         try { if (typeof window !== 'undefined' && window.FederwerkLive) window.FederwerkLive.emitLocalStroke(clean); } catch { /* Liveshare optional */ }
       }
     }
     drawing = null;
+    sealStep();
     try { clearOverlayFor(activePaneIdx()); } catch { /* ignore */ }
   };
   stage.addEventListener('pointerup', finish);
@@ -3194,6 +3401,7 @@ function eraseAt(pos) {
     changed = res.kept.some(s => !origSet.has(s));
   }
   if (changed) {
+    if (!pendingStep) snapshot();
     p.strokes = res.kept; touchBook(); persistSoon(); renderCanvas(); redrawPageThumb(p.id);
     try { const ids = (res.removed || []).map(s => s && s.id).filter(Boolean); if (ids.length && typeof window !== 'undefined' && window.FederwerkLive) window.FederwerkLive.emitLocalStrokeDeletes(ids); } catch { /* Liveshare optional */ }
   }
@@ -3286,7 +3494,7 @@ function renderTextInto(layer, p, sel, idx) {
     } catch { /* kaputter Block bleibt Code, kein Crash */ }
     d.onclick = e => { e.stopPropagation(); setActivePane(idx, true); selectedBox = t.id; selectedImg = null; parkActiveUI(); renderAll(); };
     d.ondblclick = e => { e.stopPropagation(); setActivePane(idx, true); openTextEditorForBox(t.id, 'Textbox'); };
-    if (tool === 'move' || tool === 'text') makeDraggable(d, t, 'text');
+    makeDraggable(d, t, 'text', idx);
     layer.appendChild(d);
   });
 }
@@ -3296,6 +3504,15 @@ function renderTextLayerFor(idx) {
   renderTextInto($(eid('textLayer', idx)), panePage(idx), sel, idx);
 }
 function renderTextLayer() { renderTextLayerFor(activePaneIdx()); }
+function renderTextChange(idx, page) {
+  renderTextLayerFor(idx);
+  redrawPageThumb(page.id, idx);
+  const other = 1 - idx;
+  if (!splitEnabled() || paneBookId(other) !== paneBookId(idx)) return;
+  const stage = stageForPageId(other, page.id);
+  if (stage) renderTextInto(stagePartOf(stage, 'textLayer'), page, paneUI[other].selBox, other);
+  redrawPageThumb(page.id, other);
+}
 /* SPEC-07 light: eingebetteter ```query-Block in Textboxen.
  * Rendert die Query als Live-Trefferliste (Titel + Snippet), max 5 Treffer
  * (limit unten). LIMIT (bewusst Anzeige-only):
@@ -3365,9 +3582,9 @@ function renderImgInto(layer, p, sel, idx) {
     d.ondblclick = async e => {
       e.stopPropagation(); setActivePane(idx, true);
       const ok = await FederwerkDialog.confirm('Bild entfernen?', { title: 'Bild entfernen', danger: true }).catch(() => false);
-      if (ok) { snapshot(); const pg = currentPage(); pg.images = pg.images.filter(x => x.id !== im.id); selectedImg = null; touchBook(); persistSoon(); renderAll(); }
+      if (ok) { snapshot(); const pg = currentPage(); pg.images = pg.images.filter(x => x.id !== im.id); sealStep(); selectedImg = null; touchBook(); persistSoon(); renderAll(); }
     };
-    if (tool === 'move') makeDraggable(d, im, 'img');
+    makeDraggable(d, im, 'img', idx);
     layer.appendChild(d);
   });
 }
@@ -3402,11 +3619,21 @@ function patchResolvedAssetUrls() {
   }
   return found;
 }
-function makeDraggable(el, obj, kind) {
+function makeDraggable(el, obj, kind, idx = activePaneIdx()) {
   el.onpointerdown = e => {
     if (tool !== 'move' && !(kind === 'text' && tool === 'text')) return;
     if (e.target.classList && e.target.classList.contains('img-handle')) return;
     e.preventDefault();
+    // Beim Bereichswechsel baut renderAll die Ebenen neu auf. Das Element
+    // für die laufende Geste danach aus der richtigen Ebene holen.
+    const text = kind === 'text';
+    if (idx !== activePaneIdx()) {
+      setActivePane(idx, true);
+      const items = text ? currentPage().texts : currentPage().images;
+      const layer = $(eid(text ? 'textLayer' : 'imgLayer', idx));
+      el = layer?.children[items.indexOf(obj)];
+      if (!el) return;
+    }
     const stage = $(eid('stage', activePaneIdx())).getBoundingClientRect();
     const startX = e.clientX, startY = e.clientY, ox = obj.x, oy = obj.y;
     e.stopPropagation();
@@ -3416,7 +3643,16 @@ function makeDraggable(el, obj, kind) {
     el.classList.add('selected');
     const maxX = kind === 'text' ? .9 : .95;
     const move = me => { obj.x = Math.min(maxX, Math.max(0, ox + (me.clientX - startX) / stage.width)); obj.y = Math.min(.95, Math.max(0, oy + (me.clientY - startY) / stage.height)); el.style.left = obj.x * 100 + '%'; el.style.top = obj.y * 100 + '%'; };
-    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); touchBook(); persistSoon(); };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      sealStep(); touchBook(); persistSoon();
+      if (splitEnabled() && panePage(1 - idx) === currentPage()) {
+        if (text) renderTextLayerFor(1 - idx);
+        else renderImgLayerFor(1 - idx);
+      }
+    };
     snapshot();
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
@@ -3428,7 +3664,14 @@ function startResize(e, im) {
   const startX = e.clientX, ow = im.w;
   snapshot();
   const move = me => { im.w = Math.min(.95, Math.max(.05, ow + (me.clientX - startX) / stage.width)); renderImgLayer(); };
-  const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); touchBook(); persistSoon(); renderImgLayer(); };
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    sealStep(); touchBook(); persistSoon(); renderImgLayer();
+    const other = 1 - activePaneIdx();
+    if (splitEnabled() && panePage(other) === currentPage()) renderImgLayerFor(other);
+  };
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', up);
   window.addEventListener('pointercancel', up);
@@ -3462,12 +3705,16 @@ function importImageFileAsOverlay(f) {
 }
 function importImageBlob(blob) {
   // Canvas-Blob (oder Datei) in Blob-Store legen -> kurze blob:-Ref statt dataURL
-  const p = currentPage(); if (!p) return;
+  const idx = activePaneIdx(), b = openBook(), pid = currentPage()?.id; if (!b || !pid) return;
   GrimoireStore.putBlob(blob).then(src => {
-    if (!src) return;
-    snapshot();
+    // Bis hier kann ein anderer Bereich oder eine andere Seite aktiv sein.
+    const p = b.pages.find(x => x.id === pid);
+    if (!src || !p) return;
+    startStep(idx, p);
     p.images.push({ id: uid(), x: 0.15, y: 0.25, w: 0.5, src });
-    touchBook(); persistSoon(); renderImgLayer();
+    sealStep();
+    if (openBook() === b) touchBook(); else b.updatedAt = Date.now();
+    persistSoon(); renderAll();
     setTool('move');
   });
 }
@@ -3967,6 +4214,7 @@ function clearPageBg() {
   const p = currentPage(); if (!p || !p.bg) return;
   snapshot();
   p.bg = null;
+  sealStep();
   touchBook(); persistSoon(); renderAll();
 }
 function renderAllFor(idx) {

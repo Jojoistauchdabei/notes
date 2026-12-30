@@ -506,3 +506,220 @@ describe('app/history: dasselbe Buch in beiden Bereichen', () => {
     assert.equal(b.pages.length, 1);
   });
 });
+
+describe('app/history: beide Bereiche auf derselben Seite', () => {
+  const plain = v => JSON.parse(JSON.stringify(v));
+  const line = (id, y = 10) => ({ id, tool: 'pen', size: 2, points: [10, 20, 30, 40, 50].map(x => ({ x, y, p: 1 })) });
+  function setup(content = {}) {
+    const ctx = loadApp(), t = T(ctx), b = freshBook(ctx, [content]), page = b.pages[0];
+    ctx.syncPaneChrome = ctx.applySplitLayout = ctx.syncToolbar = () => {};
+    ctx.renderCanvas = ctx.redrawPageThumb = () => {};
+    ctx.toasts = [];
+    ctx._windowStub.FederwerkUX = { toast: m => ctx.toasts.push(m) };
+    t.split.enabled = true;
+    t.split.panes[1] = { bookId: b.id, pageId: page.id };
+    const edit = (pane, change) => { ctx.setActivePane(pane, true); ctx.snapshot(); change(page); ctx.sealStep(); };
+    return { ctx, t, b, page, edit,
+      draw: (pane, id, y) => edit(pane, p => p.strokes.push(line(id, y))),
+      undo: pane => { ctx.setActivePane(pane, true); ctx.undo(); },
+      redo: pane => { ctx.setActivePane(pane, true); ctx.redo(); },
+      ids: (list = 'strokes') => page[list].map(s => s.id).join('') };
+  }
+  const drag = (ctx, obj, kind, dx) => {
+    const el = makeEl();
+    ctx.tool = 'move';
+    ctx.makeDraggable(el, obj, kind);
+    el.onpointerdown({ preventDefault() {}, stopPropagation() {}, target: {}, clientX: 0, clientY: 0 });
+    for (const type of ['pointermove', 'pointerup']) ctx._windowStub._listeners[type].at(-1)({ clientX: dx, clientY: 0 });
+  };
+
+  it('Striche: Undo und Redo verschränkt, Reihenfolge bleibt', () => {
+    const { draw, undo, redo, ids } = setup();
+    draw(0, 'a'); draw(1, 'x'); draw(0, 'b'); draw(1, 'y');
+    undo(0); assert.equal(ids(), 'axy');
+    undo(0); assert.equal(ids(), 'xy');
+    undo(1); assert.equal(ids(), 'x');
+    redo(0); redo(0); assert.equal(ids(), 'axb');
+    redo(1); assert.equal(ids(), 'axby');
+  });
+
+  it('neuer Strich nach Undo lässt den Verlauf des anderen Bereichs unberührt', () => {
+    const { draw, undo, redo, ids } = setup();
+    draw(0, 'a'); draw(1, 'x'); undo(0); draw(0, 'b'); redo(0);
+    assert.equal(ids(), 'xb');
+    undo(1); assert.equal(ids(), 'b');
+    redo(1); assert.deepEqual([...ids()].sort().join(''), 'bx');
+  });
+
+  it('Präzisionsradierer: Undo fügt den Strich an seiner Stelle zusammen', () => {
+    const { ctx, page, draw, undo, redo, ids } = setup({ strokes: [line('a', 10), line('b', 60), line('c', 110)] });
+    const before = plain(page.strokes);
+    vm.runInContext("eraserMode = 'precision'", ctx);
+    ctx.eraseAt({ x: 30, y: 60 }); ctx.sealStep();
+    assert.equal(ids(), 'abbc');
+    const erased = plain(page.strokes);
+    draw(1, 'x', 200);
+    undo(0);
+    assert.deepEqual(plain(page.strokes.slice(0, 3)), before);
+    assert.equal(ids(), 'abcx');
+    redo(0);
+    assert.deepEqual(plain(page.strokes.slice(0, 4)), erased);
+  });
+
+  it('Radierer ohne Treffer kostet weder Undo noch Redo', () => {
+    const { ctx, t, draw, undo } = setup();
+    draw(0, 'a'); undo(0);
+    ctx.eraseAt({ x: 900, y: 900 });
+    ctx.snapshot(); ctx.sealStep();
+    assert.equal(t.undoStack.length, 0);
+    assert.equal(t.redoStack.length, 1);
+  });
+
+  it('vom anderen Bereich radierter Strich kehrt durch Undo und Redo nicht zurück', () => {
+    const { page, edit, draw, undo, redo, ids } = setup();
+    draw(0, 'a'); draw(0, 'b');
+    edit(1, p => { p.strokes = p.strokes.filter(s => s.id !== 'b'); });
+    undo(0); redo(0);
+    assert.equal(ids(), 'a');
+    undo(1);
+    assert.equal(ids(), 'ab');
+    undo(0);
+    assert.equal(ids(), 'a');
+    assert.equal(page.strokes.length, 1);
+  });
+
+  it('vom anderen Bereich verschobener Strich bleibt, mit Hinweis', () => {
+    const { ctx, page, edit, draw, undo, redo, ids } = setup();
+    draw(0, 'a');
+    edit(1, p => { p.strokes[0].points = p.strokes[0].points.map(q => ({ ...q, x: q.x + 5 })); });
+    undo(0);
+    assert.equal(ids(), 'a');
+    assert.equal(page.strokes[0].points[0].x, 15);
+    assert.equal(ctx.toasts.length, 1);
+    redo(0); undo(1); undo(0);
+    assert.equal(ids(), '');
+  });
+
+  it('Textfeld: Verschieben zurücknehmen behält den Text des anderen Bereichs', () => {
+    const { ctx, page, edit, undo, redo } = setup({ texts: [{ id: 't', x: .2, y: .3, html: 'alt', updatedAt: 1 }] });
+    drag(ctx, page.texts[0], 'text', 40);
+    const moved = page.texts[0].x;
+    edit(1, p => { p.texts[0].html = 'neu'; p.texts[0].updatedAt = 2; });
+    undo(0);
+    assert.equal(page.texts[0].x, .2);
+    assert.equal(page.texts[0].html, 'neu');
+    redo(0);
+    assert.equal(page.texts[0].x, moved);
+    undo(1);
+    assert.deepEqual(plain(page.texts), [{ id: 't', x: moved, y: .3, html: 'alt', updatedAt: 1 }]);
+  });
+
+  it('Textfeld: eine teilweise fremde Position wird nicht halb zurückgesetzt', () => {
+    const { page, edit, undo } = setup({ texts: [{ id: 't', x: .1, y: .1, html: '' }] });
+    edit(0, p => { p.texts[0].x = .2; p.texts[0].y = .2; });
+    edit(1, p => { p.texts[0].y = .5; });
+    undo(0);
+    assert.deepEqual([page.texts[0].x, page.texts[0].y], [.2, .5]);
+  });
+
+  it('Bilder: Größe, Löschen und Leeren der Seite', async () => {
+    const { ctx, page, edit, draw, undo, redo, ids } = setup({ images: [{ id: 'i', x: .1, y: .1, w: .5 }, { id: 'j', x: 0, y: 0, w: .1 }] });
+    edit(0, p => { p.images[0].w = .8; });
+    edit(1, p => { p.images[0].x = .4; });
+    undo(0);
+    assert.deepEqual(plain(page.images[0]), { id: 'i', x: .4, y: .1, w: .5 });
+    draw(0, 'a');
+    ctx.setActivePane(0, true);
+    await ctx.clearPage();
+    edit(1, p => p.images.push({ id: 'k', x: 0, y: 0, w: .2 }));
+    draw(1, 'x');
+    undo(0);
+    assert.equal(ids(), 'ax');
+    assert.equal(ids('images'), 'ijk');
+    redo(0);
+    assert.equal(ids() + ids('images'), 'xk');
+  });
+
+  it('Hintergrund und Aufnahme bleiben unabhängig vom Strich', () => {
+    const { page, edit, draw, undo } = setup({ bg: 'blob:alt' });
+    draw(0, 'a');
+    page.strokes[0].rec = 'take'; // Marken ändert die Aufnahme, nicht der Verlauf
+    page.audio = { id: 'take' };
+    edit(1, p => { p.bg = null; });
+    undo(0);
+    assert.equal(page.strokes.length, 0);
+    assert.equal(page.bg, null);
+    assert.deepEqual(plain(page.audio), { id: 'take' });
+    undo(1);
+    assert.equal(page.bg, 'blob:alt');
+  });
+
+  it('Formatwechsel im anderen Bereich: Strich lässt sich trotzdem zurücknehmen', () => {
+    const { ctx, page, draw, undo, redo, ids } = setup();
+    draw(0, 'a', 100);
+    ctx.setActivePane(1, true);
+    ctx.setPageSize('square');
+    const scaled = plain(page.strokes);
+    undo(0); assert.equal(ids(), '');
+    redo(0); assert.deepEqual(plain(page.strokes), scaled);
+  });
+
+  it('Striche ohne ID aus altem Bestand', () => {
+    const old = [1, 2, 3].map(n => { const s = line('', n * 50); delete s.id; return s; });
+    const { page, edit, draw, undo, redo } = setup({ strokes: old });
+    const before = plain(page.strokes);
+    edit(0, p => p.strokes.splice(1, 1));
+    draw(1, 'x');
+    undo(0); assert.deepEqual(plain(page.strokes.slice(0, 3)), before);
+    redo(0); assert.equal(page.strokes.length, 3);
+  });
+
+  it('Grenze von 60 Schritten gilt je Bereich, Einträge enthalten nur die Änderung', () => {
+    const { ctx, t, draw, undo, ids } = setup({ strokes: Array.from({ length: 500 }, (_, i) => line('s' + i, i)) });
+    for (let i = 0; i < 65; i++) draw(0, 'a' + i);
+    draw(1, 'x');
+    ctx.setActivePane(0, true);
+    assert.equal(t.undoStack.length, 60);
+    assert.ok(t.undoStack.every(e => e.length < 4000));
+    for (let i = 0; i < 70; i++) undo(0);
+    assert.ok(ids().endsWith('s499a0a1a2a3a4x'));
+  });
+
+  it('48-MB-Grenze gilt auch für abgeschlossene Schritte', () => {
+    const { t, edit } = setup();
+    const html = 'x'.repeat(10 * 1024 * 1024);
+    for (let i = 0; i < 6; i++) edit(0, p => p.texts.push({ id: 't' + i, x: 0, y: 0, html }));
+    assert.equal(t.undoStack.length, 4);
+  });
+
+  it('zufällige Folgen: allein exakt, zu zweit ohne Verlust fremder Arbeit', () => {
+    let seed = 7;
+    const rnd = n => (seed = (seed * 48271) % 2147483647) % n;
+    for (let round = 0; round < 60; round++) {
+      const { ctx, page, edit, undo, redo } = setup({ strokes: [line('0a'), line('1a'), line('0b'), line('1b')] });
+      const both = round % 2, own = pane => plain(page.strokes.filter(s => s.id[0] === String(pane)));
+      const states = [[both ? own(0) : plain(page)], [own(1)]];
+      for (let i = 0; i < 25; i++) {
+        const pane = both ? rnd(2) : 0, other = own(1 - pane), kind = rnd(3), n = rnd(9);
+        edit(pane, p => {
+          const mine = p.strokes.filter(s => s.id[0] === String(pane)), s = mine[n % (mine.length || 1)];
+          if (kind === 0 || !s) p.strokes.push(line(pane + 'n' + i, i));
+          else if (kind === 1) p.strokes = p.strokes.filter(x => x !== s);
+          else s.points = s.points.map(q => ({ ...q, x: q.x + 1 }));
+        });
+        states[pane].push(both ? own(pane) : plain(page));
+        assert.deepEqual(own(1 - pane), other);
+      }
+      const at = states.map(s => s.length - 1);
+      const sorted = v => Array.isArray(v) ? v.slice().sort((a, b) => a.id < b.id ? -1 : 1) : v;
+      for (let i = 0; i < 80; i++) {
+        const pane = both ? rnd(2) : 0, back = i < 20 || rnd(2), other = own(1 - pane);
+        (back ? undo : redo)(pane);
+        at[pane] = Math.max(0, Math.min(states[pane].length - 1, at[pane] + (back ? -1 : 1)));
+        assert.deepEqual(sorted(both ? own(pane) : plain(page)), sorted(states[pane][at[pane]]));
+        assert.deepEqual(own(1 - pane), other);
+      }
+      assert.equal(ctx.toasts.length, 0);
+    }
+  });
+});

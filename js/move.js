@@ -115,7 +115,7 @@ const FederwerkMove = (() => {
     if (!book || locked(book)) return false;
     const next = book.pages.slice();
     if (!reorder(next, id, beforeId)) return false;
-    const mark = historyState(false, true);
+    const mark = historyState(true);
     recordHistory(mark);
     book.pages = next;
     setActivePageId(id);

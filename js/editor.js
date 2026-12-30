@@ -57,6 +57,7 @@ function saveTextEditor() {
     const page = panePage(paneIdx);
     const box = page ? page.texts.find(t => t.id === currentEditorBoxId) : null;
     if (box) {
+      startStep(paneIdx, page); // eigener Undo-Schritt in dem Bereich, der den Editor geöffnet hat
       box.html = editorSafeHtml(editorContent.innerHTML);
       box.updatedAt = Date.now();
       // Such-Korpus verwerfen: der Stempel fasst Laenge+updatedAt, aber eine
@@ -65,12 +66,11 @@ function saveTextEditor() {
       // Box-Stil aus dem Editor-Container übernehmen (Roundtrip zum Default-Stil).
       const st = collectEditorStyle();
       if (st) { box.fontSize = st.fontSize; box.color = st.color; box.align = st.align; }
+      sealStep();
       try { if (typeof window !== 'undefined' && window.FederwerkLive) window.FederwerkLive.emitLocalText(box); } catch { /* Liveshare optional */ }
       touchPaneBook(paneIdx); // ohne neuen Stempel am Buch startet kein Sync
       persistSoon();
-      renderTextLayerFor(paneIdx);
-      // Nur der Thumb dieser einen Seite ist betroffen -> kein Rail-Volldurchlauf.
-      redrawPageThumb(page.id, paneIdx);
+      renderTextChange(paneIdx, page);
     }
   }
   closeTextEditor();

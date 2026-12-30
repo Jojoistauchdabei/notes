@@ -373,3 +373,114 @@ test('Konflikt ohne Original bleibt als Kopie erhalten, mit Original ist Überna
   await dialog.getByText('Bestätigen').click();
   assert.equal(await page.evaluate(()=>liveConflictCopies().length),0);
 });
+
+for (const reload of [true, false]) {
+  test('Split-Zeichnen auf derselben Seite: ' + (reload ? 'Undo und Neuladen' : 'verschränktes Undo und Redo'), async t => {
+    const { page, ids, click, el } = await fixture(t, 1366, 850);
+    await page.evaluate(id => {
+      openBookView(id);
+      openBookInSplit(id);
+      setActivePane(0, true);
+    }, ids.a);
+    const strokes = () => page.evaluate(id => state.books.find(b => b.id === id).pages[0].strokes, ids.a);
+    const original = await strokes();
+    const draw = async (side, y) => {
+      const box = await el(side ? '#stageB' : '#stage').boundingBox();
+      const x = box.x + box.width * .35;
+      await page.mouse.move(x, box.y + y);
+      await page.mouse.down();
+      await page.mouse.move(x + 75, box.y + y + 20, { steps: 8 });
+      await page.mouse.up();
+      assert.equal(await page.evaluate(() => activePaneIdx()), side);
+      return (await strokes()).at(-1);
+    };
+    const history = async (side, action) => {
+      await page.keyboard.press('Control+Alt+Arrow' + (side ? 'Right' : 'Left'));
+      await click(action);
+    };
+    const left = await draw(0, 170);
+    const right = await draw(1, 220);
+    assert.deepEqual(await strokes(), [...original, left, right]);
+    await history(0, undo);
+    assert.deepEqual(await strokes(), [...original, right]);
+    if (reload) {
+      await page.waitForFunction(() => !saveTimer);
+      await page.evaluate(() => lastLibraryWrite);
+      await page.reload();
+      await page.evaluate(() => window.federwerkReady);
+      assert.deepEqual(await strokes(), [...original, right]);
+      return;
+    }
+    await history(0, redo);
+    assert.deepEqual(await strokes(), [...original, left, right]);
+    await history(0, undo);
+    const fresh = await draw(0, 270);
+    assert.equal(await el(redo).isDisabled(), true);
+    await history(1, undo);
+    assert.deepEqual(await strokes(), [...original, fresh]);
+    await history(1, redo);
+    assert.deepEqual(await strokes(), [...original, right, fresh]);
+  });
+}
+
+test('Split-Ansicht zeigt den neuen Strich sofort in beiden Fenstern', async t => {
+  const { page, ids, el } = await fixture(t, 1366, 850);
+  await page.evaluate(id => { openBookView(id); openBookInSplit(id); setActivePane(0, true); }, ids.a);
+  const box = await el('#stage').boundingBox();
+  const x = box.x + box.width / 2, y = box.y + 180;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 60, y, {steps: 6});
+  await page.mouse.up();
+  const painted = await page.evaluate(() => {
+    const point = currentPage().strokes.at(-1).points[0];
+    return [0,1].map(i => {
+      const canvas = stagePartOf(stageForPageId(i, currentPage().id), 'drawCanvas');
+      const ctx = canvas.getContext('2d');
+      const {x,y} = ctx.getTransform().transformPoint(point);
+      return ctx.getImageData(Math.floor(x),Math.floor(y),1,1).data[3] > 0;
+    });
+  });
+  assert.deepEqual(painted, [true,true]);
+});
+
+test('Split-Textfeld: Verschieben rechts bleibt nach Undo links erhalten', async t => {
+  const { page, ids, click, el } = await fixture(t,1366,850);
+  await page.evaluate(id=>{ openBookView(id); openBookInSplit(id); setActivePane(0,true); },ids.a);
+  const x = () => page.evaluate(()=>currentPage().texts[0].x);
+  const before = await x();
+  const box = await el('#stage').boundingBox();
+  await page.mouse.click(box.x+120,box.y+190);
+  await page.evaluate(()=>setTool('move'));
+  const r = await el('#stageB .text-box').boundingBox();
+  await page.mouse.move(r.x+5,r.y+5);
+  await page.mouse.down();
+  await page.mouse.move(r.x+65,r.y+8,{steps:5});
+  await page.mouse.up();
+  const moved = await x();
+  assert.ok(moved>before);
+  assert.equal(await page.evaluate(()=>activePaneIdx()),1);
+  await page.keyboard.press('Control+Alt+ArrowLeft');
+  await click(undo);
+  assert.equal(await x(),moved);
+  await page.keyboard.press('Control+Alt+ArrowRight');
+  await click(undo);
+  assert.equal(await x(),before);
+});
+
+test('Split-Textfeld: Neue und gespeicherte Texte erscheinen direkt in beiden Bereichen', async t => {
+  const { page, ids, el, click } = await fixture(t,1366,850);
+  await page.evaluate(id => { openBookView(id); openBookInSplit(id); setActivePane(0,true); setTool('text'); }, ids.a);
+  const box = await el('#stage').boundingBox();
+  await page.mouse.click(box.x+120,box.y+190);
+  const texts = () => page.locator('#stage .text-box, #stageB .text-box').allTextContents();
+  const added = await texts();
+  assert.equal(added.length,4);
+  assert.equal(added[1],added[3]);
+  await page.evaluate(()=>openTextEditorForBox(currentPage().texts.at(-1).id));
+  await page.locator('#editorContent').fill('Gemeinsame Notiz');
+  await click('#editorOverlay [aria-label="Übernehmen"]');
+  assert.equal((await texts()).filter(s=>s==='Gemeinsame Notiz').length,2);
+  await click(undo);
+  assert.deepEqual(await texts(),added);
+});
