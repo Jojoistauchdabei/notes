@@ -93,7 +93,7 @@
       g.save();
       g.strokeStyle = s.color; g.lineWidth = s.size || 2;
       g.lineCap = 'round'; g.lineJoin = 'round';
-      if (s.tool === 'marker') g.globalAlpha = 0.35;
+      if (s.tool === 'marker') g.globalAlpha = 0.24;
       g.beginPath();
       g.moveTo(s.points[0].x, s.points[0].y);
       for (let i = 1; i < s.points.length; i++) g.lineTo(s.points[i].x, s.points[i].y);

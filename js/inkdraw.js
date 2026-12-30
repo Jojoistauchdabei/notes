@@ -86,7 +86,7 @@
     c.strokeStyle = s.color;
     c.lineWidth = s.size;
     c.lineCap = 'round'; c.lineJoin = 'round';
-    if (s.tool === 'marker') { c.globalAlpha = 0.35; c.globalCompositeOperation = 'multiply'; }
+    if (s.tool === 'marker') { c.globalAlpha = 0.24; c.globalCompositeOperation = 'multiply'; }
     if (s.alpha != null && s.alpha < 1) c.globalAlpha *= s.alpha;
     if (s.dash && s.dash.length) { try { c.setLineDash(s.dash); } catch { /* ignore */ } }
     // Cleaner-Look: Punkte vor dem Rendern leicht glätten (Chaikin, 1x),
@@ -103,7 +103,8 @@
     // Pressure-Stift: Punkte mit p -> segweise variable Breite (round caps),
     // gerendert als Midpoint-Quadratics statt LineTo-Polygon (cleaner, ruhiger);
     // Punkte ohne p (Altbestand, Shapes, Fills, Dashes) -> single size wie bisher.
-    const usePressure = !closed && !(s.dash && s.dash.length) && pts.some(q => q && typeof q.p === 'number');
+    // A single path avoids stacking translucent marker caps at every sample.
+    const usePressure = s.tool !== 'marker' && !closed && !(s.dash && s.dash.length) && pts.some(q => q && typeof q.p === 'number');
     if (usePressure) {
       // Breite 0.35x..1.25x der Basis je nach Druck, nie unter 0.5x.
       const wOf = q => Math.max(s.size * 0.5, s.size * (0.35 + 0.9 * press(q.p)));

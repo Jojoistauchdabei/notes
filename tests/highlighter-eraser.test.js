@@ -10,7 +10,7 @@ const marker = (pts) => ({ tool: 'marker', color: '#ffff00', size: 9, points: pt
 const P = (x, y) => ({ x, y });
 
 describe('SPEC-25 marker-konstanten', () => {
-  it('drawStroke malt Marker mit multiply + alpha 0.35, Stift deckend', () => {
+  it('drawStroke malt Marker mit multiply + alpha 0.24, Stift deckend', () => {
     const gemalt = (s) => {
       const stile = [];
       const c = {
@@ -22,7 +22,8 @@ describe('SPEC-25 marker-konstanten', () => {
       return stile;
     };
     const punkte = [P(0, 0), P(10, 5), P(20, 0)];
-    assert.deepEqual(gemalt(marker(punkte)), [[0.35, 'multiply']]);
+    assert.deepEqual(gemalt(marker(punkte)), [[0.24, 'multiply']]);
+    assert.deepEqual(gemalt(marker(punkte.map(q => ({...q, p:0.6})))), [[0.24, 'multiply']]);
     assert.deepEqual(gemalt(pen(punkte)), [[1, 'source-over']]);
   });
 });

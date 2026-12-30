@@ -245,3 +245,30 @@ body.split-on .ink-editor .split-pane.active {outline:2px solid #deba95}
   background:var(--field-bg); color:var(--ink); border:1px solid var(--border);
   border-radius:10px; padding:8px; min-height:44px; font-size:16px;
 }
+
+/* One row for navigation and drawing. The tools scroll within the row. */
+body:has(.ink-editor.active) {--ink-nav:62px}
+#viewBook .ink-nav {height:var(--ink-nav);margin-bottom:0;gap:clamp(3px,.7vw,12px)}
+#viewBook .ink-history {margin-left:0;flex:none}
+#viewBook .ink-nav>#toolbar:not(.is-hidden):not([style*="left:"]):not(.is-dragging) {
+  position:static;transform:none;min-width:0;flex:0 1 auto;margin-inline:auto;
+  padding:3px 5px;max-width:100%;overflow:auto hidden;scrollbar-width:none;
+}
+#viewBook .ink-nav #toolButtons {flex:none;flex-wrap:nowrap}
+#viewBook .ink-nav>#toolbar .toolbar-grip {flex:none}
+#viewBook .ink-nav>.ink-page-add {margin-left:0}
+#viewBook .ink-nav #fingerDrawToggle[aria-pressed=true] {box-shadow:inset 0 -3px currentColor}
+#inkToolTip {
+  position:fixed;z-index:2000;pointer-events:none;max-width:min(280px,90vw);
+  background:#27221f;color:#fffaf6;font:500 13px/1.35 system-ui;
+  padding:7px 10px;border-radius:8px;box-shadow:0 3px 14px #0003;
+}
+@media(max-width:800px){
+  #viewBook .ink-nav {padding-inline:6px;gap:3px}
+  #viewBook .ink-nav>#toolbar:not(.is-dragging):not([style*="left:"]) #toolButtons button {width:36px}
+  #viewBook .ink-nav>#toolbar:not([style*="left:"]) .toolbar-grip {display:none}
+}
+@media(max-width:560px){
+  #viewBook .ink-nav {overflow-x:auto;scrollbar-width:none}
+  #viewBook .ink-nav>#toolbar:not(.is-hidden):not([style*="left:"]):not(.is-dragging) {flex:none;max-width:none}
+}

@@ -124,18 +124,31 @@ function showConflictResolver(selected) {
     el.className = 'mini-button';
     el.onclick = action;
   };
-  button(dialog, 'Schließen', () => dialog.close());
-  add(dialog, 'h2', 'Konflikt lösen');
-  const picker = add(dialog, 'select', '');
-  picker.setAttribute('aria-label', 'Konflikt auswählen');
-  copies.forEach(b => { add(picker, 'option', b.title).selected = b === copy; });
-  picker.onchange = () => { dialog.close(); showConflictResolver(copies[picker.selectedIndex]); };
+  const head = add(dialog, 'header', '');
+  const caption = add(head, 'div', '');
+  add(caption, 'small', 'Synchronisierung · ' + (copies.indexOf(copy) + 1) + ' von ' + copies.length);
+  add(caption, 'h2', source ? 'Versionen vergleichen' : 'Lokale Kopie sichern');
+  button(head, '×', () => dialog.close());
+  head.lastElementChild.setAttribute('aria-label', 'Schließen');
+  if (copies.length > 1) {
+    const picker = add(dialog, 'select', '');
+    picker.setAttribute('aria-label', 'Konflikt auswählen');
+    copies.forEach(b => { add(picker, 'option', b.title).selected = b === copy; });
+    picker.onchange = () => { dialog.close(); showConflictResolver(copies[picker.selectedIndex]); };
+  }
   const title = copy.title.replace(/\s*\(Konflikt [^)]*\)\s*$/, '').trim() || 'Notizen';
   const describe = b => b.office?.kind || (b.drawing ? 'Zeichnung' :
-    b.cards?.length ? b.cards.length + ' Karten' : b.pages.length + ' Seiten');
-  add(dialog, 'p', 'Lokal · ' + title + ' · ' + describe(copy));
-  add(dialog, 'p', source ? 'Cloud · ' + source.title + ' · ' + describe(source)
-    : 'Original nicht zugeordnet. Die Kopie kann als eigene Datei erhalten bleiben.');
+    b.cards?.length ? b.cards.length + ' Karten' : b.pages.length === 1 ? '1 Seite' : b.pages.length + ' Seiten');
+  const summary = add(dialog, 'section', '');
+  summary.className = 'conflict-summary';
+  for (const book of source ? [copy,source] : [copy]) {
+    const card = add(summary, 'article', '');
+    add(card, 'small', book === copy ? 'Auf diesem Gerät' : 'In der Cloud');
+    add(card, 'strong', book === copy ? title : book.title);
+    const date = new Date(book.updatedAt);
+    add(card, 'span', describe(book) + (book.updatedAt && Number.isFinite(date.getTime()) ? ' · ' + date.toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'}) : ''));
+  }
+  if (!source) add(dialog, 'p', 'Das Original ist nicht zugeordnet. Du kannst diese Version als „' + title + ' (Kopie)“ behalten. Andere Dokumente bleiben unverändert.');
   const rows = sync.conflictPages(source, copy);
   function details(parent, local, cloud) {
     const box = add(parent, 'details', '');
@@ -178,14 +191,20 @@ function showConflictResolver(selected) {
   }
   const status = add(dialog, 'p', '');
   status.setAttribute('role', 'alert');
-  const actions = add(dialog, 'div', '');
-  function apply(mode) {
+  const actions = add(dialog, 'footer', '');
+  function apply(mode, confirmed = false) {
     if (window.FederwerkSyncUI?.running) {
       status.textContent = 'Sync läuft. Bitte danach erneut anwenden.';
       return;
     }
     if (!state.books.includes(copy) || (source && !state.books.includes(source)) || before !== snapshot()) {
       status.textContent = 'Die Dateien haben sich geändert. Bitte den Vergleich neu öffnen.';
+      return;
+    }
+    if (mode !== 'keep' && !confirmed) {
+      status.textContent = ({local:'Die lokale Version ersetzt die Cloud-Version.', cloud:'Die lokale Kopie wird entfernt.', merge:'Die Seitenauswahl ersetzt beide Versionen.'})[mode];
+      button(status, 'Bestätigen', () => apply(mode, true));
+      button(status, 'Abbrechen', () => { status.textContent = ''; });
       return;
     }
     if (mode === 'keep') {
@@ -217,6 +236,10 @@ function showConflictResolver(selected) {
     button(actions, 'Cloud übernehmen', () => apply('cloud'));
   }
   button(actions, source ? 'Beide behalten' : 'Als eigene Datei behalten', () => apply('keep'));
+  if (!source) button(actions, 'Später', () => dialog.close());
+  actions.querySelector(source ? 'button:last-child' : 'button:first-child').classList.add('conflict-keep');
+  dialog.append(actions);
+  dialog.addEventListener('change', () => { status.textContent = ''; });
   document.body.append(dialog);
   dialog.showModal();
 }
@@ -242,7 +265,11 @@ const palmGuard = GrimoirePencil.createPalmGuard(1200);
 function saveInputPrefs() { inputPrefs = GrimoirePencil.setInputPrefs(inputPrefs); }
 function setFingerDraw(v) {
   inputPrefs.fingerDraw = !!v;
-  saveInputPrefs(); syncToolbar(); applyStageTouchAction();
+  saveInputPrefs();
+  if (v && !['pen','marker','eraser'].includes(tool)) setTool('pen');
+  else if (!v && tool === 'laser') setTool('pen');
+  else { syncToolbar(); applyStageTouchAction(); }
+  window.FederwerkUX?.toast?.(v ? 'Mit dem Finger zeichnen' : 'Mit dem Finger scrollen');
 }
 function applyStageTouchAction() {
   // Continuous Scroll: der Scroller (.stage-scroll) darf immer nativ pan-y.
@@ -2557,7 +2584,10 @@ function setPaperInPane(v, i) { setActivePane(i === 1 ? 1 : 0, true); setPaper(v
 function setPageSizeInPane(v, i) { setActivePane(i === 1 ? 1 : 0, true); setPageSize(v); }
 
 /* ---------- Toolbar ---------- */
+let markerColor = '#ffdb24', writingColor = penColor;
 function setTool(t) {
+  if (tool !== 'marker' && t === 'marker') { writingColor = penColor; penColor = markerColor; }
+  if (tool === 'marker' && t !== 'marker') { markerColor = penColor; penColor = writingColor; }
   tool = t; selectedBox = null; selectedImg = null;
   try { stopLaser(); } catch { /* ignore */ }
   parkActiveUI();
@@ -2584,6 +2614,7 @@ function syncToolbar() {
   const fd = $('fingerDrawToggle');
   if (fd) {
     fd.classList.toggle('picked', !!inputPrefs.fingerDraw);
+    fd.setAttribute('aria-pressed', String(!!inputPrefs.fingerDraw));
     // Das Label steckt in einem Span (Icon-only-Dock); auf dem iPad hat
     const lbl = fd.querySelector('.btn-label');
     const txt = inputPrefs.fingerDraw ? 'Schreiben: an' : 'Schreiben: aus';
@@ -2964,7 +2995,7 @@ function bindStageFor(idx, el) {
     }
     const inkTool = (tool === 'pen' || tool === 'marker' || tool === 'eraser');
     if (inkTool && !wantsInk(ev)) return;
-    if (inkTool && ev.pointerType === 'pen' && ev.cancelable) ev.preventDefault();
+    if (inkTool && (ev.pointerType === 'pen' || ev.pointerType === 'touch') && ev.cancelable) ev.preventDefault();
     const pos = stagePosFor(ev, idx, stage);
     const p = currentPage(); if (!p) return;
     if (tool === 'pen' || tool === 'marker') {
@@ -5134,6 +5165,11 @@ if ('serviceWorker' in navigator) {
       return { x: Math.round(px), y: Math.round(py) };
     };
     const restore = () => {
+      if (window.innerWidth <= 800) {
+        dock.classList.remove('is-vertical');
+        for (const prop of ['left','top','bottom','transform']) dock.style.removeProperty(prop);
+        return;
+      }
       const p = saved();
       if (!p) return;
       dock.classList.toggle('is-vertical', p.edge === 'left' || p.edge === 'right');

@@ -713,3 +713,39 @@ mark { background: none; color: var(--fx-accent); font-weight: 700; }
   :is(.notebook-cover, .dash-recent-card, .explorer-folder-card, .fx-quick button, .fx-btn):hover { transform: none !important; }
 }
 @media print { .fx-hero, .fx-quick, #fxToasts, .fx-drop { display: none !important; } }
+
+#awOverlay #fwSignedIn button + button {
+  margin-top:14px;background:transparent;color:inherit;
+  border:1px solid var(--edge,currentColor);font-weight:500;
+}
+#awOverlay #fwSignedIn button + button:hover {background:color-mix(in srgb,currentColor 7%,transparent)}
+#awOverlay .info-links {gap:12px 18px;margin-block:20px}
+:is(#viewLibrary,#viewOffice) .dash-topbar .dash-user {
+  padding:0 14px;margin:0;gap:8px;border:1px solid var(--fx-line);
+  border-radius:14px;background:transparent;color:var(--fx-ink);font-size:15px;
+}
+:is(#viewLibrary,#viewOffice) .dash-topbar .dash-user:is(:hover,:focus-visible) {
+  padding:0 14px;margin:0;border-width:1px;background:var(--fx-tint);color:var(--fx-ink)
+}
+
+dialog.conflict-review {
+  margin:auto;width:min(92vw,640px);max-height:88dvh;border-radius:22px;
+  padding:clamp(16px,4vw,28px);background:var(--card,Canvas);color:var(--text,CanvasText);
+  box-shadow:0 20px 70px #100b0633;overscroll-behavior:contain;
+}
+.conflict-review::backdrop {background:#15100b80;backdrop-filter:blur(4px)}
+.conflict-review header,.conflict-review footer {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.conflict-review header h2 {margin:3px 0 0;font-size:clamp(20px,4vw,25px);line-height:1.2}
+.conflict-review header button {font-size:23px;border:0;background:transparent;color:inherit;width:40px;height:40px;flex:none}
+.conflict-review small,.conflict-review article span {font-size:13px;line-height:1.5;color:var(--muted)}
+.conflict-review .conflict-summary {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:12px;margin:18px 0}
+.conflict-review article,.conflict-review fieldset {border:1px solid var(--border);background:color-mix(in srgb,currentColor 4%,transparent);padding:14px;border-radius:14px}
+.conflict-review article {display:grid;gap:4px;align-content:start;min-width:0}
+.conflict-review p {font-size:14px;line-height:1.55;margin:10px 0}
+.conflict-review select {margin-top:14px;min-height:44px;border-radius:10px;border:1px solid var(--border);color:inherit;background:var(--card,Canvas)}
+.conflict-review footer {margin-top:20px;flex-wrap:wrap;justify-content:flex-end}
+.conflict-review footer button {min-height:44px;padding:8px 14px;border-radius:12px;font-size:14px}
+.conflict-review footer .conflict-keep {background:var(--accent,#865329);color:var(--accent-contrast,#fff);order:1}
+.conflict-review [role=alert]:empty {display:none}
+@media(max-width:480px){.conflict-review footer button{width:100%}.conflict-review .conflict-versions{grid-template-columns:1fr}}
+.conflict-review [role=alert] button {margin:8px 8px 0 0;min-height:40px}

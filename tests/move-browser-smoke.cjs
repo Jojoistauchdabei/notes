@@ -313,3 +313,63 @@ test('Chat fragt beim Senden nach OpenRouter und speichert keinen Schlüssel', a
   assert.deepEqual(sent,{model:'openrouter/free',messages:[{role:'user',content:'Hallo Test'}]});
   assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes('sk-or-synthetic')),false);
 });
+
+test('Kompakte Werkzeugleiste, Finger, Marker und Hinweise', async t => {
+  const {page,ids} = await fixture(t,647,900);
+  await page.evaluate(id=>openBookView(id),ids.a);
+  await page.locator('#stage').waitFor();
+  const hand = page.locator('#fingerDrawToggle');
+  const marker = page.locator('#toolbar [data-tool=marker]');
+  await page.waitForFunction(()=>document.querySelector('.ink-nav #toolbar')?.offsetWidth);
+  const layout = await page.evaluate(()=>['.ink-nav','#toolbar','#fingerDrawToggle','#toolButtons button:last-child','.ink-mobile-timer'].map(s=>{
+    const {x,y,width,height}=document.querySelector(s).getBoundingClientRect();
+    return {x,y,width,height};
+  }));
+  const [nav,dock,first,last,timer]=layout;
+  assert.ok(dock.y>=nav.y && dock.y+dock.height<=nav.y+nav.height && first.x>=dock.x && last.x+last.width<=timer.x+1 && timer.x+timer.width<=648,JSON.stringify(layout));
+  await marker.focus();
+  await page.locator('#inkToolTip').waitFor();
+  assert.equal(await page.locator('#inkToolTip').textContent(),'Marker');
+  await marker.tap();
+  await hand.tap();
+  assert.equal(await hand.getAttribute('aria-pressed'),'true');
+  const strokeCount=()=>page.evaluate(()=>currentPage().strokes.length);
+  const n=await strokeCount();
+  const box=await page.locator('#stage').boundingBox();
+  await page.touchscreen.tap(box.x+box.width/2,box.y+120);
+  assert.equal(await strokeCount(),n+1);
+  assert.equal(await page.evaluate(()=>currentPage().strokes.at(-1).tool),'marker');
+  await hand.tap();
+  assert.equal(await hand.getAttribute('aria-pressed'),'false');
+  await page.touchscreen.tap(box.x+box.width/2,box.y+155);
+  assert.equal(await strokeCount(),n+1);
+  assert.match(await page.locator('#stage').evaluate(el=>getComputedStyle(el).touchAction),/pan-y|manipulation/);
+});
+
+test('Konflikt ohne Original bleibt als Kopie erhalten, mit Original ist Übernahme bestätigt', async t => {
+  const {page,ids} = await fixture(t,393,850);
+  await page.evaluate(()=>{
+    const b = newBook('Biologie (Konflikt 26.12.2026)');
+    b.conflictSource = 'fehlend';
+    state.books.push(b);
+    showConflictResolver(b);
+  });
+  const dialog=page.locator('.conflict-review');
+  await dialog.waitFor();
+  assert.equal(await dialog.locator('select').count(),0);
+  assert.ok(await dialog.evaluate(el=>el.getBoundingClientRect().top>20 && el.scrollWidth<=el.clientWidth));
+  await dialog.getByText('Als eigene Datei behalten').click();
+  assert.ok(await page.evaluate(()=>state.books.some(b=>b.title==='Biologie (Kopie)'&&!b.conflictSource)));
+  await page.evaluate(id=>{
+    const b=newBook('Archiv (Konflikt 26.12.2026)');
+    b.conflictSource=id;
+    state.books.push(b);
+    showConflictResolver(b);
+  },ids.b);
+  await dialog.getByText('Cloud übernehmen').click();
+  await dialog.getByText('Abbrechen').click();
+  assert.equal(await page.evaluate(()=>liveConflictCopies().length),1);
+  await dialog.getByText('Cloud übernehmen').click();
+  await dialog.getByText('Bestätigen').click();
+  assert.equal(await page.evaluate(()=>liveConflictCopies().length),0);
+});
