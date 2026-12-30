@@ -58,7 +58,8 @@ void fw_lock(void) { pthread_once(&g_once, init_once); pthread_mutex_lock(&g_loc
 /* Laufende Anfragen halten g_active lesend; nur wenn keine laeuft, darf Db.trim
  * Datenbanken schliessen, deren Handles sonst noch jemand benutzen koennte. */
 static pthread_rwlock_t g_active = PTHREAD_RWLOCK_INITIALIZER;
-void fw_enter(void) { pthread_rwlock_rdlock(&g_active); }
+static void outside_reset(void);
+void fw_enter(void) { outside_reset(); pthread_rwlock_rdlock(&g_active); }
 void fw_leave(void) { pthread_rwlock_unlock(&g_active); }
 int32_t fw_try_alone(void) { return pthread_rwlock_trywrlock(&g_active) == 0; }
 /* Fuer wen dieser Thread gerade arbeitet; 0 = ohne Konto. */
@@ -68,32 +69,87 @@ void fw_owner_set(const uint8_t *p, size_t n) {
   if (n) { h = 1469598103934665603ull; for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull; h |= 1; }
   t_owner = h;
 }
-/* Worker, die gerade auf Fremdes warten: 0 = Netz, 1 = Render-Prozess. Ein Konto darf hoechstens
- * die Haelfte belegen, sonst sperrt es alle anderen aus. */
-#define OUTSIDE_MAX 64
+
+/* Aufrufe, die auf Fremdes warten: 0 = Netz, 1 = Render-Prozess. Nur `run` laufen gleichzeitig,
+ * davon `own` je Konto; weitere stehen an, und das Konto mit den wenigsten laufenden kommt zuerst.
+ * Wer wartet, belegt einen Worker. Deshalb sind auch die Plaetze samt Schlange begrenzt: so
+ * bleiben immer Worker fuer andere Anfragen und andere Konten frei. */
+static const struct { int run, own, room, own_room; } OUTSIDE[2] = {{48, 24, 160, 112}, {2, 2, 12, 6}};
+typedef struct waiter { struct waiter *next; uint64_t owner; int running; pthread_cond_t go; } waiter_t;
 static pthread_mutex_t g_outside_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct { int n; uint64_t who[OUTSIDE_MAX]; } g_outside[2];
-int32_t fw_outside_enter(uint32_t kind, int32_t limit) {
-  if (kind > 1 || limit > OUTSIDE_MAX) return 0;
+static waiter_t *g_outside[2]; /* aelteste zuerst */
+static atomic_int g_net_stop;
+static _Thread_local waiter_t t_waiter[2];
+static _Thread_local int t_refused;
+static int running(uint32_t kind, uint64_t owner, int all) {
+  int n = 0;
+  for (waiter_t *w = g_outside[kind]; w; w = w->next) n += w->running && (all || w->owner == owner);
+  return n;
+}
+static void outside_next(uint32_t kind) {
+  while (running(kind, 0, 1) < OUTSIDE[kind].run) {
+    waiter_t *best = NULL;
+    int least = OUTSIDE[kind].own;
+    for (waiter_t *w = g_outside[kind]; w; w = w->next) {
+      int n = w->running ? least : running(kind, w->owner, 0);
+      if (n < least) { least = n; best = w; }
+    }
+    if (!best) return;
+    best->running = 1;
+    pthread_cond_signal(&best->go);
+  }
+}
+static void outside_drop(uint32_t kind, waiter_t *me) {
+  for (waiter_t **p = &g_outside[kind]; *p; p = &(*p)->next)
+    if (*p == me) { *p = me->next; break; }
+  pthread_cond_destroy(&me->go);
+}
+/* 1 = darf laufen, danach auf demselben Thread fw_outside_leave; 0 = kein Platz oder Frist um. */
+int32_t fw_outside_enter(uint32_t kind, int64_t wait_ms) {
+  if (kind > 1) return 0;
+  waiter_t *me = &t_waiter[kind];
+  struct timespec end;
+  clock_gettime(CLOCK_MONOTONIC, &end);
+  if (wait_ms < 0) wait_ms = 0;
+  end.tv_sec += wait_ms / 1000;
+  end.tv_nsec += wait_ms % 1000 * 1000000;
+  if (end.tv_nsec >= 1000000000) { end.tv_sec++; end.tv_nsec -= 1000000000; }
   pthread_mutex_lock(&g_outside_lock);
-  int own = 0, n = g_outside[kind].n;
-  for (int i = 0; i < n; i++) own += g_outside[kind].who[i] == t_owner;
-  int ok = n < limit && own < (limit + 1) / 2;
-  if (ok) g_outside[kind].who[g_outside[kind].n++] = t_owner;
+  int all = 0, own = 0;
+  waiter_t **tail = &g_outside[kind];
+  for (; *tail; tail = &(*tail)->next) { all++; own += (*tail)->owner == t_owner; }
+  if (all >= OUTSIDE[kind].room || own >= OUTSIDE[kind].own_room) {
+    t_refused = 1;
+    pthread_mutex_unlock(&g_outside_lock);
+    return 0;
+  }
+  me->next = NULL;
+  me->owner = t_owner;
+  me->running = 0;
+  pthread_condattr_t a;
+  pthread_condattr_init(&a);
+  pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+  pthread_cond_init(&me->go, &a);
+  pthread_condattr_destroy(&a);
+  *tail = me;
+  outside_next(kind);
+  while (!me->running && !atomic_load(&g_net_stop))
+    if (pthread_cond_timedwait(&me->go, &g_outside_lock, &end) == ETIMEDOUT) break;
+  int ok = me->running;
+  if (!ok) { t_refused = 1; outside_drop(kind, me); }
   pthread_mutex_unlock(&g_outside_lock);
   return ok;
 }
-/* Auf demselben Thread und fuer dasselbe Konto wie fw_outside_enter. */
 void fw_outside_leave(uint32_t kind) {
   if (kind > 1) return;
   pthread_mutex_lock(&g_outside_lock);
-  for (int i = 0; i < g_outside[kind].n; i++) {
-    if (g_outside[kind].who[i] != t_owner) continue;
-    g_outside[kind].who[i] = g_outside[kind].who[--g_outside[kind].n];
-    break;
-  }
+  outside_drop(kind, &t_waiter[kind]);
+  outside_next(kind);
   pthread_mutex_unlock(&g_outside_lock);
 }
+/* Bekam die laufende Anfrage keinen Platz? */
+int32_t fw_outside_refused(void) { return t_refused; }
+static void outside_reset(void) { t_refused = 0; }
 /* Mehr Verbindungen als die uebliche Vorgabe von 1024 Dateien. */
 void fw_raise_files(int64_t want) {
   struct rlimit l;
@@ -295,9 +351,13 @@ static int grow(uint8_t **p, size_t *cap, size_t need) {
   *p = q; *cap = c;
   return 1;
 }
-static atomic_int g_net_stop;
-/* Beim Herunterfahren: laufende Abrufe brechen binnen etwa einer Sekunde ab. */
-void fw_net_stop(void) { atomic_store(&g_net_stop, 1); }
+/* Beim Herunterfahren: laufende Abrufe brechen binnen etwa einer Sekunde ab, wartende sofort. */
+void fw_net_stop(void) {
+  pthread_mutex_lock(&g_outside_lock);
+  atomic_store(&g_net_stop, 1);
+  for (int k = 0; k < 2; k++) for (waiter_t *w = g_outside[k]; w; w = w->next) pthread_cond_signal(&w->go);
+  pthread_mutex_unlock(&g_outside_lock);
+}
 static int on_progress(void *u, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) {
   (void)u; (void)a; (void)b; (void)c; (void)d;
   return atomic_load(&g_net_stop);

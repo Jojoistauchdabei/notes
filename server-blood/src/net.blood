@@ -57,14 +57,11 @@ priv fn parse_head(raw: str) -> Vec<(str, str)> {
 
 priv struct Done { rc: i32, response: Response }
 
-/// So viele Abrufe warten hoechstens gleichzeitig. Weniger als `federwerk.WORKERS`, damit
-/// ein haengender Fremdserver nie alle Worker belegt; darueber gilt sofort "Zeitlimit".
-/// Ein einzelnes Konto bekommt hoechstens die Haelfte (`fw_outside_enter`).
-pub const MAX_WAITING: i32 = 24
-
+/// Platz fuer einen Abruf; stehen zu viele an, wartet er hoechstens so lange wie der Abruf selbst.
+/// Bekommt er keinen, antwortet `federwerk.server` mit 503 (`outside_refused`).
 priv fn perform(r: Request) -> Done needs { federwerk.native.Sys } {
     let none = Response { status: 0, headers: [], body: [] }
-    if federwerk.native.Sys.outside_enter(0, MAX_WAITING) != 1 { return Done { rc: 0 - 28, response: none } }
+    if federwerk.native.Sys.outside_enter(0, r.timeout_ms) != 1 { return Done { rc: 0 - 28, response: none } }
     defer federwerk.native.Sys.outside_leave(0)
     let h = federwerk.native.Sys.req_new(r.url, r.timeout_ms, r.limit)
     if h == 0 { return Done { rc: 0 - 2, response: none } }
@@ -119,7 +116,7 @@ pub struct Mail { pub url: str, pub user: str, pub password: str, pub from: str,
 
 /// Versendet eine fertige MIME-Nachricht; `url` ist `smtps://host:465` oder `smtp://host:587` (STARTTLS erzwungen).
 pub fn send_mail(m: Mail) needs { federwerk.native.Sys } fails { NetError } {
-    if federwerk.native.Sys.outside_enter(0, MAX_WAITING) != 1 { fail .Timeout }
+    if federwerk.native.Sys.outside_enter(0, m.timeout_ms) != 1 { fail .Timeout }
     defer federwerk.native.Sys.outside_leave(0)
     let h = federwerk.native.Sys.req_new(m.url, m.timeout_ms, 65_536)
     if h == 0 { fail .Failed(0) }
@@ -134,7 +131,7 @@ pub fn send_mail(m: Mail) needs { federwerk.native.Sys } fails { NetError } {
 /// Alle Adressen eines Hostnamens. Ein stummer Nameserver haelt den Worker sekundenlang auf,
 /// deshalb zaehlt auch das zu den wartenden Abrufen.
 pub fn lookup(host: str) -> Vec<str> needs { federwerk.native.Sys } fails { NetError } {
-    if federwerk.native.Sys.outside_enter(0, MAX_WAITING) != 1 { fail .Timeout }
+    if federwerk.native.Sys.outside_enter(0, 15_000) != 1 { fail .Timeout }
     defer federwerk.native.Sys.outside_leave(0)
     let out = Vec.filled<u8>(4096, 0)
     let n = federwerk.native.Sys.resolve(host, mut out.items.slice_mut(0, 4096))

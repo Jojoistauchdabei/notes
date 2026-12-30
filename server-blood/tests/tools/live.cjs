@@ -37,7 +37,7 @@ const gc = () => new Promise((r) => { const c = spawn(path.join(BIN, 'fw-gc'), [
   ok('keine beiseitegelegten Reste', !fs.readdirSync(p('hot'), { recursive: true }).some((f) => String(f).endsWith('.geloescht')));
   a.close(); b.close();
 
-  const port = 19600 + Math.floor(Math.random() * 300), start = async () => { const s = spawn(SERVER, [], { env: { ...env, FW_HOST: '127.0.0.1', FW_PORT: String(port), FW_APP_DIR: p('app') }, stdio: 'ignore' }); await wait(900); await fetch(`http://127.0.0.1:${port}/api/auth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'a@example.org', password: 'passwort123', name: 'N' }) }).catch(() => {}); return s; };
+  const port = 19600 + Math.floor(Math.random() * 300), start = async () => { const s = spawn(SERVER, [], { env: { ...env, FW_HOST: '127.0.0.1', FW_PORT: String(port), FW_APP_DIR: p('app') }, stdio: 'ignore' }); process.on('exit', () => s.kill('SIGKILL')); await wait(900); await fetch(`http://127.0.0.1:${port}/api/auth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'a@example.org', password: 'passwort123', name: 'N' }) }).catch(() => {}); return s; };
   let s = await start();
   ok('Backup neben dem Server', spawnSync(path.join(BIN, 'fw-backup'), ['--out', p('backup')], { env }).status === 0);
   const restore = () => spawnSync(path.join(BIN, 'fw-restore'), [], { env, encoding: 'utf8' }), before = fs.statSync(p('data/auth.db')).ino;

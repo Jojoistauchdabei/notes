@@ -1,8 +1,9 @@
 namespace federwerk
 
-/// Ausgehende Aufrufe (Schulserver, KI) blockieren ihren Worker; genug Reserve, damit
-/// ein haengender Fremdserver nicht den ganzen Dienst aufhaelt.
-const WORKERS: u64 = 32
+/// Ausgehende Aufrufe (Schulserver) blockieren ihren Worker, hoechstens 160 und 12 zugleich
+/// (`OUTSIDE` in `native/fw_native.c`); der Rest bleibt fuer alles andere. Ein wartender Thread
+/// kostet kaum Speicher.
+const WORKERS: u64 = 192
 
 /// Stumme Verbindungen kosten kaum Speicher; zu wenige Plaetze sperren alle aus.
 const MAX_CONNS: u64 = 4096
@@ -82,7 +83,7 @@ priv fn run() needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, s
         // `idle_ms` gilt fuer stumme Verbindungen und fuer eine ganze Anfrage: 64 MB brauchen dafuer 1 Mbit/s.
         config: http.Config { max_body: 68_157_440, max_head: 32_768, max_headers: 100, idle_ms: 600_000, read_progress_ms: 120_000, write_ms: 120_000 },
     }
-    let pool = http.WorkerPool.new(http.WorkerConfig { workers: std.num.min(WORKERS, http.WorkerPool.max_workers()), max_response_bytes: 1_073_741_824, offload: http.OffloadOptions { max_in_flight: 256 } }) catch { e => fail Stop { message: "$e" } }
+    let pool = http.WorkerPool.new(http.WorkerConfig { workers: std.num.min(WORKERS, http.WorkerPool.max_workers()), max_response_bytes: 1_073_741_824, offload: http.OffloadOptions { max_in_flight: 1024 } }) catch { e => fail Stop { message: "$e" } }
     defer pool.release()
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()

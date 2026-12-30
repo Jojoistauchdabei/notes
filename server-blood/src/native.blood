@@ -6,7 +6,8 @@ pub shareable extern service Sys {
     fn lock() = "fw_lock"
     fn unlock() = "fw_unlock"
     fn enter() = "fw_enter"
-    fn outside_enter(kind: u32, limit: i32) -> i32 = "fw_outside_enter"
+    fn outside_refused() -> i32 = "fw_outside_refused"
+    fn outside_enter(kind: u32, wait_ms: i64) -> i32 = "fw_outside_enter"
     fn outside_leave(kind: u32) = "fw_outside_leave"
     fn leave() = "fw_leave"
     /// Konto, fuer das dieser Thread ab jetzt arbeitet; leer = keines.

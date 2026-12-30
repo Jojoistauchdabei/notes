@@ -42,7 +42,7 @@ pub fn render(user: str, pages: [u8], first: u64, paper: [u8]) -> Sheet
     needs { federwerk.native.Sys, std.sys.Process, federwerk.web.Vars } fails { federwerk.web.HttpError }
 {
     // Jeder Prozess kostet ueber 100 MB.
-    if federwerk.native.Sys.outside_enter(1, 2) != 1 { fail federwerk.web.err(503, "Seitenansicht ist gerade ausgelastet. Bitte erneut versuchen.") }
+    if federwerk.native.Sys.outside_enter(1, 15_000) != 1 { fail federwerk.web.err(503, "Seitenansicht ist gerade ausgelastet. Bitte erneut versuchen.") }
     defer federwerk.native.Sys.outside_leave(1)
     let input = std.bytes.Bytes.with_capacity(pages.len() + 200)
     input.push_str("{\"userId\":")

@@ -198,6 +198,10 @@ pub layer Worker(static_root: str, started_ms: i64): http.WorkerHandler
             },
             .Ok(.Stream { id }) => federwerk.aichat.outcome(id),
             .Err(e) => {
+                if federwerk.native.Sys.outside_refused() == 1 {
+                    let busy = to_response(federwerk.web.error_reply(federwerk.web.err(503, "Gerade laufen zu viele Abrufe. Bitte gleich noch einmal versuchen.")))
+                    return .Reply(cors(busy.with_header("Retry-After", "5"), origin))
+                }
                 if !e.upstream.is_empty() {
                     std.sys.Stdio.eprintln("[federwerk] AUSFALL ${e.status} ${std.Name.name(req.method())} ${federwerk.web.path(req)} ${e.message} [${e.upstream}]")
                 } else if e.status >= 500 { std.sys.Stdio.eprintln("[federwerk] FEHLER ${federwerk.web.path(req)}: ${e.message}") }
