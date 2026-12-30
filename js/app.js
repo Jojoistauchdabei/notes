@@ -1065,7 +1065,7 @@ let saveTimer = null, lastLibraryWrite;
 async function flushLibraryBeforeSwitch() {
   await window.federwerkReady;
   // A passive tab must not overwrite edits saved by the active tab on logout.
-  if (saveTimer || libraryRevision !== contentRevision()) persistNow('sync');
+  if (saveTimer || libraryWriteFailed || libraryRevision !== contentRevision()) persistNow('sync');
   await lastLibraryWrite;
 }
 // SPEC-25: Scribble-Trail (Radierer) für Scribble-Erase
@@ -1174,6 +1174,8 @@ function load() {
   ensureFoldersLocal();
 }
 let libraryRevision;
+// Der letzte Schreibversuch ist gescheitert: der aktuelle Stand ist noch nicht gesichert.
+let libraryWriteFailed = false;
 function contentRevision() {
   return JSON.stringify([state.books.map(b => [b.id, b.updatedAt, b.title, b.folderId]), state.folders]);
 }
@@ -1198,8 +1200,17 @@ function persistNow(origin) {
     syncSplitToState();
     ensureFoldersLocal();
     pushFoldersToMirror();
-    lastLibraryWrite = GrimoireStore.saveNow(state).then(() => setSaveStatus(GrimoireStore.backupOnly() ? '⚠ Nur als Zweitkopie gespeichert – bitte neu laden' : 'Lokal gespeichert'), () => setSaveStatus('⚠ Speichern fehlgeschlagen'));
+    // Nur der jüngste Versuch zählt: ein älterer Erfolg verdeckt keinen neueren Fehlschlag.
+    const write = GrimoireStore.saveNow(state).then(() => {
+      if (lastLibraryWrite === write) libraryWriteFailed = false;
+      setSaveStatus(GrimoireStore.backupOnly() ? '⚠ Nur als Zweitkopie gespeichert – bitte neu laden' : 'Lokal gespeichert');
+    }, () => {
+      if (lastLibraryWrite === write) libraryWriteFailed = true;
+      setSaveStatus('⚠ Speichern fehlgeschlagen');
+    });
+    lastLibraryWrite = write;
   } catch {
+    libraryWriteFailed = true;
     setSaveStatus('⚠ Speicher voll (Bilder verkleinern)');
   }
   if (foreign?.size) showOtherTabChanges(foreign);
