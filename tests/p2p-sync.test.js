@@ -140,10 +140,10 @@ test('p2p: zwei gepaarte Geräte tauschen ihre Bücher in beide Richtungen aus',
   const vm = require('node:vm'), fs = require('node:fs'), path = require('node:path');
   const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'p2p-sync.js'), 'utf8');
   const print = byte => 'v=0\r\na=fingerprint:sha-256 ' + Array(32).fill(byte).join(':');
-  const peers = [];
+  const peers = [], channels = [];
   let challenges = 0;
   class Channel {
-    constructor() { this.label = 'federwerk'; this.ordered = true; this.readyState = 'open'; }
+    constructor() { this.label = 'federwerk'; this.ordered = true; this.readyState = 'open'; channels.push(this); }
     send(raw) { const other = this.other; setImmediate(() => other.onmessage({ data: raw })); }
     close() { this.readyState = 'closed'; }
   }
@@ -195,5 +195,8 @@ test('p2p: zwei gepaarte Geräte tauschen ihre Bücher in beide Richtungen aus',
       assert.match(d.fields.p2pStatus.textContent, /^Abgleich abgeschlossen: 1 neu/);
       assert.deepEqual([...d.ctx.state.books].map(x => x.id).sort(), ['A', 'B']);
     }
+    // Der Browser meldet das Schliessen der Gegenseite als Fehler: kein Fehlschlag.
+    for (const ch of channels) ch.onerror?.(new Error('User-Initiated Abort'));
+    for (const d of [a, b]) assert.match(d.fields.p2pStatus.textContent, /^Abgleich abgeschlossen: 1 neu/);
   } finally { a.p2p.close(); b.p2p.close(); }
 });

@@ -390,6 +390,8 @@
     function reject() {
       if (ch !== channel) return;
       cleanupPeer();
+      // Schliesst die Gegenseite nach getaner Arbeit, meldet der Browser das als Fehler.
+      if (session.finished) return;
       setStatus('P2P beendet. Beide Geräte müssen online und im selben Konto angemeldet sein.');
     }
     async function authorize(action, extra = {}) {
