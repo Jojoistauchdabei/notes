@@ -136,7 +136,7 @@ test('p2p: eine neuere Fassung verdrängt nur lokale Stände, die nicht verloren
 });
 
 // Zwei Browser-Kontexte über einen simulierten DataChannel.
-test('p2p: zwei gepaarte Geräte tauschen ihre Bücher in beide Richtungen aus', async () => {
+function pairedDevices() {
   const vm = require('node:vm'), fs = require('node:fs'), path = require('node:path');
   const src = fs.readFileSync(path.join(__dirname, '..', 'js', 'p2p-sync.js'), 'utf8');
   const print = byte => 'v=0\r\na=fingerprint:sha-256 ' + Array(32).fill(byte).join(':');
@@ -181,12 +181,19 @@ test('p2p: zwei gepaarte Geräte tauschen ihre Bücher in beide Richtungen aus',
     vm.runInContext(src, ctx);
     return { ctx, fields, p2p: ctx.FederwerkP2P };
   };
-  const a = device('A'), b = device('B');
+  return { a: device('A'), b: device('B'), channels };
+}
+async function connect(a, b) {
   await a.p2p.hostOffer();
   b.fields.p2pOfferIn = { value: a.fields.p2pOfferOut.value };
   await b.p2p.join();
   a.fields.p2pAnswerIn = { value: b.fields.p2pAnswerOut.value };
   await a.p2p.finishHost();
+}
+
+test('p2p: zwei gepaarte Geräte tauschen ihre Bücher in beide Richtungen aus', async () => {
+  const { a, b, channels } = pairedDevices();
+  await connect(a, b);
   for (let i = 0; i < 200 && ![a, b].every(d => /^Abgleich abgeschlossen|beendet/.test(d.fields.p2pStatus.textContent)); i++) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
@@ -198,5 +205,16 @@ test('p2p: zwei gepaarte Geräte tauschen ihre Bücher in beide Richtungen aus',
     // Der Browser meldet das Schliessen der Gegenseite als Fehler: kein Fehlschlag.
     for (const ch of channels) ch.onerror?.(new Error('User-Initiated Abort'));
     for (const d of [a, b]) assert.match(d.fields.p2pStatus.textContent, /^Abgleich abgeschlossen: 1 neu/);
+  } finally { a.p2p.close(); b.p2p.close(); }
+});
+
+test('p2p: bricht die Verbindung mitten im Abgleich ab, erfährt es der Nutzer', async () => {
+  const { a, b, channels } = pairedDevices();
+  await connect(a, b);
+  try {
+    for (let i = 0; i < 400 && !/^Verbunden|^Vergleiche|^Sende/.test(a.fields.p2pStatus.textContent); i++) await new Promise(resolve => setImmediate(resolve));
+    assert.match(a.fields.p2pStatus.textContent, /^Verbunden|^Vergleiche|^Sende/, 'Abgleich läuft');
+    channels[0].onerror(new Error('Netz weg'));
+    assert.match(a.fields.p2pStatus.textContent, /^P2P beendet/);
   } finally { a.p2p.close(); b.p2p.close(); }
 });
