@@ -118,6 +118,25 @@ const host = block.parentNode;
 
   /* -- Speichern aus dem DOM --------------------------------------------- */
 
+  /* Zeilen eines Blocks in Reihenfolge. Beim ersten Enter lässt der Browser die
+   * bisherige Zeile lose stehen und packt nur die neue in ein <div>. */
+  function lines(node, rows) {
+    const out = [];
+    let loose = null;
+    for (const child of Array.from(node.childNodes || rows)) {
+      if (child.tagName === 'DIV') { loose = null; out.push({ html: child.innerHTML }); continue; }
+      const empty = child.nodeType === 8 || (child.nodeType === 3 && !child.nodeValue.trim());
+      if (!loose) {
+        if (empty) continue;
+        loose = { loose: true, index: out.length, box: document.createElement('div') };
+        out.push(loose);
+      }
+      loose.box.appendChild(child.cloneNode(true));
+    }
+    for (const row of out) if (row.box) row.html = row.box.innerHTML;
+    return out;
+  }
+
   /* Liest die aktuellen Blöcke zurück aus dem DOM. contentEditable-Umbrüche
    * (Div/Enter) erzeugen <div>-Verschachtelung – die wird zu einem Block pro
    * Zeile flachgezogen, damit das Modell wieder Blockform hat. */
@@ -134,11 +153,13 @@ const host = block.parentNode;
       }
       const rows = Array.from(node.children).filter((c) => c.tagName === 'DIV');
       if (rows.length) {
-        for (const row of rows) {
+        for (const row of lines(node, rows)) {
+          // Vor dem ersten <div> steht die ursprüngliche Zeile: sie bleibt der Block.
+          const first = row.loose && row.index === 0;
           out.push({
-            id: node.dataset.blockId + ':' + out.length,
-            type: /^[h][1-3]$/.test(type) ? 'p' : type,
-            html: sanitize(row.innerHTML),
+            id: first ? node.dataset.blockId : node.dataset.blockId + ':' + out.length,
+            type: !first && /^[h][1-3]$/.test(type) ? 'p' : type,
+            html: sanitize(row.html),
           });
         }
       } else {

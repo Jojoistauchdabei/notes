@@ -129,3 +129,64 @@ test('ink timer mirrors initial state before relying on update events', () => {
   const source=read('js/ink-editor.js');
   assert.match(source,/nav\.append\(mobileTimer\);[\s\S]*function syncTimer\(\)[\s\S]*addEventListener\('federwerk:timer-update',syncTimer\);[\s\S]*syncTimer\(\);/);
 });
+
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const lum = c => c.map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
+  .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
+const mix = (a, b, share) => a.map((v, i) => v * share + b[i] * (1 - share));
+// [hell, dunkel]: Token-Leser fuer css/themes/<datei>.css
+const schemes = file => read('css/themes/' + file + '.css').split('[data-scheme="dark"] {').map(block =>
+  name => rgb(block.match(new RegExp('--' + name + ': ?(#[0-9a-f]{6})'))[1]));
+
+test('account button stays readable on hover in light and dark paper', () => {
+  const epic = read('css/epic.css'), dark = read('css/dark.css');
+  const hover = epic.match(/\[data-theme="papier"\] \.dash-user:hover \{([^}]*)\}/)[1];
+  assert.match(hover, /background: var\(--fx-tint\)/);
+  assert.match(hover, /color: var\(--fx-ink\)/);
+  assert.match(epic, /\.dash-user:focus-visible \{ outline-color: var\(--fx-accent\); \}/);
+  const tint = Number(epic.match(/--fx-tint: color-mix\(in srgb, var\(--fx-accent\) (\d+)%/)[1]) / 100;
+  // dark.css setzt die Schrift dort mit hoeherem Gewicht auf sein eigenes --accent.
+  assert.match(dark, /:is\(\.dash-user,[^{]*\{\s*color:var\(--accent\)/);
+  const [light, night] = schemes('papier');
+  const darkText = rgb(dark.match(/--accent: (#[0-9a-f]{6})/)[1]);
+  for (const [token, text] of [[light, light('ink')], [night, darkText]]) {
+    assert.ok(contrast(text, mix(token('accent'), token('app-bg'), tint)) >= 4.5);
+    assert.ok(contrast(token('accent'), token('app-bg')) >= 3);
+  }
+});
+
+// Farbe des Kontos aus den Regeln in css/epic.css, sonst aus dem Hover des Designs selbst.
+test('account button stays readable on hover and focus in every other affected theme', () => {
+  const css = read('css/epic.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]*\.dash-user[^{}]*)\{([^{}]*)\}/g)]
+    .flatMap(([, selectors, body]) => selectors.trim().split(/,\s*(?=:root)/).map(selector => ({ selector, body })));
+  const declared = (id, scheme, state, name) => rules
+    .filter(({ selector }) => selector.includes(`"${id}"`) && selector.includes(':' + state) &&
+      (!selector.includes('data-scheme') || selector.includes(`[data-scheme="${scheme}"]`)))
+    .map(({ body }) => body.match(new RegExp('(?:^|[ ;])' + name + ': ([^;]+);'))?.[1]).filter(Boolean).at(-1);
+  // Design, Schema, Zustand, Flaeche ohne eigene Regel
+  const cases = [
+    ...['01-crayon', '12-herbarium', '15-werkstattpapier'].map(id => [id, 'light', 'hover', 'accent']),
+    ...['01-crayon', '04-neobrutalism', '07-blueprint', '12-herbarium', '13-feldlabor', '15-werkstattpapier'].map(id => [id, 'dark', 'hover', 'accent']),
+    ...['02-terminal', '10-swiss'].map(id => [id, 'dark', 'hover', 'text']),
+    ...['06-neonglass', '08-botanical', '11-feldnotiz', '14-werkbank'].flatMap(id => ['light', 'dark'].map(scheme => [id, scheme, 'hover'])),
+    ['03-zen', 'light', 'focus-visible', 'bg'], ['14-werkbank', 'light', 'focus-visible', 'bg'], ['13-feldlabor', 'light', 'focus-visible']
+  ];
+  for (const [id, scheme, state, own] of cases) {
+    const name = [id, scheme, state].join(' '), token = schemes(id)[scheme === 'light' ? 0 : 1];
+    const surface = declared(id, scheme, state, 'background') || `var(--${own})`;
+    const share = surface.match(/var\(--accent\) (\d+)%, #000/)?.[1];
+    const area = share ? mix(token('accent'), [0, 0, 0], share / 100)
+      : surface === 'var(--fx-tint)' ? mix(token('accent'), token('bg'), .11) : token(surface.match(/^var\(--([\w-]+)\)$/)[1]);
+    const color = declared(id, scheme, state, 'color') || (scheme === 'light' && 'var(--accent-contrast)');
+    assert.ok(color, name + ': dunkel braucht das Konto eine eigene Schriftfarbe');
+    assert.ok(contrast(token(color.match(/^var\(--([\w-]+)\)$/)[1]), area) >= 4.5, name);
+    // Ohne ID-Gewicht gewinnt in dark.css color:var(--accent).
+    if (scheme === 'dark') assert.ok(rules.some(rule => rule.selector.includes(`"${id}"`) && rule.selector.includes('#viewLibrary')), name);
+  }
+  // Glas ist durchscheinend: Werte dafuer stammen aus der Messung im Browser, hier nur die Regeln.
+  assert.equal(declared('16-liquidglass', 'light', 'hover', 'color'), 'var(--text)');
+  assert.equal(declared('16-liquidglass', 'dark', 'hover', 'color'), 'var(--accent-contrast)');
+  assert.equal(declared('16-liquidglass', 'dark', 'focus-visible', 'color'), 'var(--accent-contrast)');
+});

@@ -1227,6 +1227,9 @@ async function adoptOtherTab() {
 }
 function showOtherTabChanges(changed) {
   libraryRevision = contentRevision();
+  if (state.books.some(b => changed.has(b.id) && /\(Konflikt /.test(b.title || ''))) {
+    window.FederwerkUX?.toast?.('In zwei Tabs gleichzeitig bearbeitet: Beide Fassungen sind gespeichert, eine als Konfliktkopie in der Bibliothek.');
+  }
   // Rückgängig-Stände geänderter Bücher würden die fremde Änderung löschen.
   for (const i of [0, 1]) if (changed.has(paneBookId(i))) {
     if (i === activePaneIdx()) { undoStack = []; redoStack = []; }
@@ -1238,6 +1241,7 @@ function showOtherTabChanges(changed) {
   else if ($('viewLibrary').classList.contains('active')) renderLibrary();
   window.refreshInkEditor?.();
 }
+if (typeof GrimoireStore !== 'undefined') GrimoireStore.onMerged = showOtherTabChanges;
 if (typeof window !== 'undefined') window.addEventListener?.('storage', e => {
   if (e.key && e.key.endsWith(GrimoireStore.STAMP_KEY)) void adoptOtherTab();
 });

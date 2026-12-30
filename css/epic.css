@@ -115,6 +115,28 @@ mark { background: none; color: var(--fx-accent); font-weight: 700; }
 .dash-ai, .dash-user { transition: background var(--fx-fast) ease, border-color var(--fx-fast) ease, transform var(--fx-fast) var(--fx-ease), box-shadow var(--fx-fast) ease; }
 .dash-ai:hover { background: var(--fx-tint); border-color: color-mix(in srgb, var(--fx-accent) 45%, var(--fx-line)); color: var(--fx-accent); transform: translateY(-1px); box-shadow: var(--fx-elev-1); }
 .dash-ai:hover .ico { animation: fx-twinkle .7s var(--fx-ease); }
+/* Konto im Papier-Design: ohne eigene Regel faerbt button:hover (styles.css) die Flaeche in Akzent
+   und die braune Schrift verschwindet. Innen- und Aussenabstand heben sich auf,
+   die Beschriftung bleibt also stehen. */
+[data-theme="papier"] .dash-user:is(:hover, :focus-visible) { padding-left: 23px; padding-right: 12px; margin-right: -12px; border-left-width: 0; border-radius: 12px; }
+[data-theme="papier"] .dash-user:hover { background: var(--fx-tint); color: var(--fx-ink); }
+[data-theme="papier"] .dash-user:focus-visible { outline-color: var(--fx-accent); }
+/* Uebrige Designs: nur die Faelle, in denen "Konto" unter 4,5:1 (Ring unter 3:1) lag. Die IDs sind noetig,
+   weil dark.css die Schrift dort per ID-Gewicht auf --accent setzt.
+   1) Flaeche in Akzent bzw. Textfarbe: dunkel die dazu vorgesehene Schrift, hell eine etwas dunklere Flaeche. */
+:root:is([data-theme="01-crayon"], [data-theme="04-neobrutalism"], [data-theme="07-blueprint"], [data-theme="12-herbarium"], [data-theme="13-feldlabor"], [data-theme="15-werkstattpapier"])[data-scheme="dark"] :is(#viewLibrary, #viewOffice) .dash-user:hover { color: var(--accent-contrast); }
+:root:is([data-theme="02-terminal"], [data-theme="10-swiss"])[data-scheme="dark"] :is(#viewLibrary, #viewOffice) .dash-user:hover { color: var(--bg); }
+:root:is([data-theme="01-crayon"], [data-theme="12-herbarium"], [data-theme="15-werkstattpapier"])[data-scheme="light"] :is(#viewLibrary, #viewOffice) .dash-user:hover { background: color-mix(in srgb, var(--accent) 85%, #000); }
+/* 2) Ohne eigene Flaeche schlug das Terrakotta aus styles.css durch: gleiche Toenung wie beim KI-Knopf daneben. */
+:root:is([data-theme="06-neonglass"], [data-theme="08-botanical"], [data-theme="11-feldnotiz"], [data-theme="14-werkbank"]) :is(#viewLibrary, #viewOffice) .dash-user:hover { background: var(--fx-tint); color: var(--text); }
+:root[data-theme="16-liquidglass"][data-scheme="light"] :is(#viewLibrary, #viewOffice) .dash-user:hover { color: var(--text); }
+/* 3) Tastaturfokus */
+:root:is([data-theme="03-zen"], [data-theme="14-werkbank"])[data-scheme="light"] :is(#viewLibrary, #viewOffice) .dash-user:focus-visible { color: var(--text); }
+:root[data-theme="13-feldlabor"][data-scheme="light"] :is(#viewLibrary, #viewOffice) .dash-user:focus-visible { background: var(--accent); color: var(--accent-contrast); }
+:root[data-theme="13-feldlabor"][data-scheme="light"] #viewLibrary .dash-user:focus-visible { outline-color: var(--bg); }
+:root[data-theme="16-liquidglass"][data-scheme="dark"] :is(#viewLibrary, #viewOffice) .dash-user:is(:hover, :focus-visible) { background: var(--glass-hover) padding-box, var(--glass-edge) border-box; color: var(--accent-contrast); }
+:root[data-theme="06-neonglass"][data-scheme="light"] :is(#viewLibrary, #viewOffice) .dash-user:hover:focus-visible,
+:root[data-theme="16-liquidglass"][data-scheme="light"] :is(#viewLibrary, #viewOffice) .dash-user:focus-visible { outline-color: color-mix(in srgb, var(--accent) 85%, #000); }
 @keyframes fx-twinkle { 40% { transform: scale(1.18) rotate(12deg); } }
 
 /* --- Begruessung -------------------------------------------------------- */

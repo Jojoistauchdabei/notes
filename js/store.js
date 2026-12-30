@@ -32,9 +32,18 @@
   const inflight = new Map(); // ref -> Promise
   const subs = [];
   let lastSavedAt = 0;
-  // Zuletzt gemeinsam gespeicherte Fassungen (ID -> Fassung). Nur damit lässt
-  // sich unterscheiden, ob dieser oder ein anderer Tab etwas geändert hat.
-  let known = { books: new Map(), folders: new Map() };
+  // Jeder gespeicherte Stand nennt in tabSaves, welche Speicherungen welcher Tabs er
+  // enthält (Tab -> savedAt). Nur so fällt auf, dass zwei Tabs gleichzeitig vom
+  // selben Stand aus gespeichert haben: die Uhrzeit allein sagt das nicht.
+  const TAB_ID = bid();
+  const DAY = 864e5;
+  let seen = {};
+  // Stände, von denen aus verglichen werden kann: {seen, books, folders} mit ID -> Fassung.
+  // Nur damit lässt sich unterscheiden, ob dieser oder ein anderer Tab etwas geändert hat.
+  let bases = [];
+  let settled = null; // der jüngste davon, den andere Tabs lesen konnten
+  let lastRaw = null; // zuletzt gelesener oder geschriebener Stand in IndexedDB
+  let merges = 0;     // zählt Übernahmen; vorher erzeugtes JSON ist danach veraltet
   // Gesetzt, solange IndexedDB existiert, beim Start aber nicht lesbar war:
   // {base: savedAt der Kopie, mit der die Sitzung begann, books: IDs der seither
   // geänderten Bücher}. Steht mit im localStorage, bis init() beide Stände kennt.
@@ -43,6 +52,8 @@
 
   const Store = {
     init, saveNow, saveVerified, importCopies, mergeOtherTab, absorbOtherTab, STAMP_KEY,
+    // Setzt die App: meldet Bücher, die beim Speichern aus einem anderen Tab übernommen wurden.
+    onMerged: null,
     // IndexedDB war beim Start nicht lesbar: gezeigt und gespeichert wird nur die Zweitkopie.
     backupOnly: () => !!missed,
     putBlob, putDataUrl,
@@ -306,7 +317,9 @@
   // scheitert. Der Zeitstempel zeigt init(), welche Kopie neuer ist.
   function stampedJson(state) {
     lastSavedAt = Math.max(Date.now(), lastSavedAt + 1);
-    return persistJson({ ...state, savedAt: lastSavedAt });
+    seen = { ...Object.fromEntries(Object.entries(seen).filter(([, at]) => at >= lastSavedAt - DAY)), [TAB_ID]: lastSavedAt };
+    remember(state, seen);
+    return persistJson({ ...state, savedAt: lastSavedAt, tabSaves: seen });
   }
   const savedAt = (state) => Number(state && state.savedAt) || 0;
 
@@ -319,10 +332,42 @@
     folders: f => JSON.stringify([f.updatedAt || 0, f.name || '', f.parentId || null]),
   };
   const listOf = (state, kind) => ((state && state[kind]) || []).filter(x => x && x.id && !x._guestSession);
-  function remember(state) {
-    for (const kind of ['books', 'folders']) {
-      known[kind] = new Map(listOf(state, kind).map(x => [x.id, versions[kind](x)]));
-    }
+  function remember(state, saves) {
+    const base = { seen: { ...saves } };
+    for (const kind of ['books', 'folders']) base[kind] = new Map(listOf(state, kind).map(x => [x.id, versions[kind](x)]));
+    bases = [...bases.slice(-11), base];
+  }
+  // Ein Stand ohne tabSaves (oder nur mit übernommenen) stammt von einer älteren App-Version.
+  function savesOf(state) {
+    const saves = state && state.tabSaves;
+    return saves && Object.values(saves).includes(savedAt(state)) ? saves : null;
+  }
+  // Enthält ein Stand mit den Speicherungen a (von `at`) alle aus b? Einträge, die
+  // über einen Tag älter sind, wirft stampedJson weg; sie gelten als enthalten.
+  function covers(a, b, at) {
+    return Object.entries(b).every(([tab, n]) => tab in a ? a[tab] >= n : n < at - DAY);
+  }
+  function unseen(other) {
+    const saves = savesOf(other);
+    return saves ? !covers(seen, saves, lastSavedAt) : savedAt(other) > lastSavedAt;
+  }
+  const NO_BASE = { books: new Map(), folders: new Map() };
+  // Der jüngste Stand, auf dem auch der andere Tab aufbaut. Ohne gemeinsamen Stand
+  // gilt alles als beidseitig geändert: lieber eine Kopie zu viel als ein Verlust.
+  function baseFor(other) {
+    const saves = savesOf(other);
+    if (!saves) return settled || NO_BASE;
+    return [...bases].reverse().find(b => covers(saves, b.seen, savedAt(other))) || NO_BASE;
+  }
+  // Gleiche Fassung heißt nur gleiche Millisekunde. Bild-Kennungen vergibt jeder Tab
+  // selbst (z. B. beim Cloud-Abgleich) und sagen nichts über den Inhalt.
+  function sameContent(a, b) {
+    const text = x => JSON.stringify(x, (k, v) => {
+      if (k && k[0] === '_') return undefined;
+      if (isBlobRef(v)) return 'blob:';
+      return v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x1], [x2]) => x1 < x2 ? -1 : 1)) : v;
+    });
+    return text(a) === text(b);
   }
   function readStamp() {
     try { return Number(tabStorage().getItem(STAMP_KEY)) || 0; } catch { return 0; }
@@ -338,7 +383,7 @@
   /* Führt den gespeicherten Stand eines anderen Tabs in state zusammen:
    * übernommen wird, was nur dort geändert, angelegt oder gelöscht wurde.
    * Haben beide dasselbe Buch geändert, bleiben beide Fassungen erhalten. */
-  function mergeSaved(state, other) {
+  function mergeSaved(state, other, from = baseFor(other)) {
     const changed = new Set();
     for (const kind of ['books', 'folders']) {
       const version = versions[kind];
@@ -346,11 +391,17 @@
       const theirs = new Map(listOf(other, kind).map(x => [x.id, x]));
       const copies = [], added = [];
       for (const [id, x] of theirs) {
-        const mine = own.get(id), base = known[kind].get(id), v = version(x);
+        const mine = own.get(id), base = from[kind].get(id), v = version(x);
         if (!mine) {
           if (base === v) continue; // hier gelöscht, dort unverändert
           added.push(x); changed.add(id);
-        } else if (v !== base && v !== version(mine)) {
+        } else if (v !== base && v === version(mine)) {
+          if (kind === 'folders' || sameContent(mine, x)) continue;
+          copies.push(conflictCopy(x));
+          // Sonst hielte der andere Tab diese Fassung für seine eigene und überschriebe sie.
+          mine.updatedAt = (mine.updatedAt || 0) + 1;
+          changed.add(id);
+        } else if (v !== base) {
           if (version(mine) !== base) {
             if (kind === 'folders') { if ((mine.updatedAt || 0) >= (x.updatedAt || 0)) continue; }
             else { copies.push(conflictCopy(x)); continue; }
@@ -358,33 +409,75 @@
           replaceInPlace(mine, x); changed.add(id);
         }
       }
-      const gone = new Set([...own].filter(([id, x]) => !theirs.has(id) && known[kind].get(id) === version(x)).map(([id]) => id));
+      const gone = new Set([...own].filter(([id, x]) => !theirs.has(id) && from[kind].get(id) === version(x)).map(([id]) => id));
       for (const copy of copies) changed.add(copy.id);
       for (const id of gone) changed.add(id);
       if (added.length || copies.length || gone.size) {
         state[kind] = [...copies, ...(state[kind] || []).filter(x => !gone.has(x?.id)), ...added];
       }
     }
-    remember(other);
-    lastSavedAt = savedAt(other);
+    const saves = savesOf(other) || {};
+    for (const [tab, at] of Object.entries(saves)) seen[tab] = Math.max(seen[tab] || 0, at);
+    remember(other, saves);
+    settled = bases[bases.length - 1];
+    lastSavedAt = Math.max(lastSavedAt, savedAt(other));
+    merges++;
     return changed;
   }
-  // Sofort, solange die Zweitkopie im localStorage aktuell ist. null = nichts Neues
-  // oder nur über IndexedDB lesbar (dann übernimmt absorbOtherTab).
+  function readBackup() {
+    try { return parseLegacy(tabStorage().getItem(LS_KEY)); } catch { return null; }
+  }
+  // Nur ohne IndexedDB: dann ist die Zweitkopie im localStorage der einzige Treffpunkt.
+  // Sonst gleicht commit() ab, denn localStorage kennt kein "lesen und dann schreiben"
+  // am Stück und zeigt Schreibvorgänge anderer Tabs verzögert. null = nichts Neues.
   function mergeOtherTab(state) {
-    const stamp = readStamp();
-    if (missed || stamp <= lastSavedAt) return null;
-    let other = null;
-    try { other = parseLegacy(tabStorage().getItem(LS_KEY)); } catch { return null; }
-    if (!other || savedAt(other) < stamp || other.idbMissed) return null;
-    return mergeSaved(state, other);
+    if (hasIdb() || missed || readStamp() <= lastSavedAt) return null;
+    const other = readBackup();
+    return other && !other.idbMissed && unseen(other) ? mergeSaved(state, other) : null;
   }
   async function absorbOtherTab(state) {
-    const now = mergeOtherTab(state);
-    if (now || missed || readStamp() <= lastSavedAt) return now;
-    let other = null;
-    try { other = parseLegacy(await kvGet(STATE_KEY)); } catch { return null; }
-    return other && savedAt(other) > lastSavedAt ? mergeSaved(state, other) : null;
+    if (!hasIdb() || missed) return mergeOtherTab(state);
+    let raw = null;
+    try { raw = await kvGet(STATE_KEY); } catch { return null; }
+    let other = raw === lastRaw ? null : parseLegacy(raw);
+    if (raw !== lastRaw) lastRaw = raw;
+    if (!other || !unseen(other)) {
+      // Konnte der andere Tab nur die Zweitkopie schreiben, ist deren Stempel neuer.
+      const stamp = readStamp();
+      if (stamp <= lastSavedAt || stamp <= savedAt(other)) return null;
+      other = readBackup();
+      if (!other || other.idbMissed || savedAt(other) !== stamp || !unseen(other)) return null;
+    }
+    return mergeSaved(state, other);
+  }
+  /* Lesen, zusammenführen und schreiben in einer Transaktion. Der Browser führt sie
+   * für alle Tabs nacheinander aus; so sieht jeder, was der vorige geschrieben hat.
+   * null = IndexedDB hat den Stand nicht angenommen. */
+  async function commit(state, json, mark, base) {
+    const db = await openDb();
+    if (!db) return null;
+    let changed = null;
+    try {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(KV, 'readwrite'), kv = tx.objectStore(KV);
+        let failure;
+        tx.oncomplete = () => { settled = base; resolve(); };
+        tx.onabort = () => reject(failure || tx.error);
+        const previous = kv.get(STATE_KEY);
+        previous.onsuccess = () => {
+          try {
+            const raw = previous.result;
+            const other = raw === lastRaw ? null : parseLegacy(raw);
+            if (other && unseen(other)) changed = mergeSaved(state, other);
+            if (mark !== merges) { json = stampedJson(state); base = bases[bases.length - 1]; }
+            kv.put(json, STATE_KEY);
+            lastRaw = json;
+          } catch (e) { failure = e; tx.abort(); }
+        };
+      });
+    } catch { json = null; }
+    if (changed?.size) try { Store.onMerged?.(changed); } catch (e) { console.error(e); }
+    return json;
   }
 
   // The new books, their images and the retry markers commit together.
@@ -405,7 +498,7 @@
       tx.oncomplete = () => {
         signal.removeEventListener('abort', abort);
         state.books.unshift(...added);
-        if (added.length) { remember(state); writeStamp(); }
+        if (added.length) { merges++; remember(state, seen); settled = bases[bases.length - 1]; writeStamp(); }
         resolve(added.length);
       };
       const previous = kv.get(STATE_KEY);
@@ -442,19 +535,20 @@
       (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, backup);
       return backup;
     }
-    // Ohne neueren Stand eines anderen Tabs läuft bis zur Zweitkopie alles synchron.
-    if (!mergeOtherTab(state) && readStamp() > lastSavedAt) await absorbOtherTab(state);
-    const json = stampedJson(state);
-    remember(state);
+    mergeOtherTab(state);
+    const mark = merges, json = stampedJson(state), base = bases[bases.length - 1];
     // Ein sofortiger Reload kann die IDB-Transaktion abbrechen. Die lokale
     // Zweitkopie, sofern sie passt, muss schon vor dem ersten await stehen.
     let backupError;
-    try { (globalThis.FederwerkScope?.storage || localStorage).setItem(LS_KEY, json); writeStamp(); }
-    catch (e) { backupError = e; }
-    const inIdb = await idbPut(KV, STATE_KEY, json);
-    if (backupError && inIdb) writeStamp(); // erst jetzt ist der Stand für andere Tabs lesbar
-    if (!inIdb && backupError) throw backupError;
-    return json;
+    const backup = text => { backupError = null; try { tabStorage().setItem(LS_KEY, text); } catch (e) { backupError = e; } };
+    backup(json);
+    if (!hasIdb() && !backupError) { settled = base; writeStamp(); }
+    const saved = await commit(state, json, mark, base);
+    if (saved && saved !== json) backup(saved);
+    if (!saved && backupError) throw backupError;
+    // Erst jetzt: andere Tabs lesen auf den Stempel hin den gespeicherten Stand.
+    writeStamp();
+    return saved || json;
   }
   // Vor einem Neustart zählt nur, was sich danach wieder lesen lässt (die
   // Lesetransaktion wartet auf den Commit). init() nimmt die neuere Kopie,
@@ -468,10 +562,13 @@
   }
 
   async function init() {
+    seen = {}; bases = []; lastRaw = null;
     const state = await readLibrary();
-    remember(state);
+    if (!bases.length) startFrom(state);
     return state;
   }
+  // Ausgangsstand der Sitzung; vor dem ersten Speichern festhalten.
+  function startFrom(state) { seen = { ...savesOf(state) }; remember(state, seen); settled = bases[bases.length - 1]; }
   // Boot: neuere Kopie aus IDB und LS (+Migration) -> frisch. Migriert dataURLs zu Blobs.
   async function readLibrary() {
     missed = null;
@@ -490,13 +587,25 @@
     // IndexedDB; die in der Sitzung geänderten Bücher kommen dazu.
     if (fromIdb && backup && !(backup.base && backup.base >= savedAt(fromIdb))) {
       const state = withDefaults(fromIdb);
+      startFrom(state);
       await keepBackupBooks(state, legacy.books.filter(b => b && backup.books.includes(b.id)));
       await saveNow(state).catch(() => {}); // die Zweitkopie bleibt für den nächsten Start
+      return state;
+    }
+    // Zwei Tabs haben gleichzeitig gespeichert und wurden vor dem Abgleich geschlossen:
+    // keiner der Stände enthält den anderen, also beide zusammenführen.
+    const a = savesOf(fromIdb), b = savesOf(legacy);
+    if (a && b && !covers(a, b, savedAt(fromIdb)) && !covers(b, a, savedAt(legacy))) {
+      const state = withDefaults(fromIdb);
+      startFrom(state);
+      mergeSaved(state, legacy, NO_BASE);
+      await saveNow(state).catch(() => {}); // beide Stände liegen noch getrennt vor
       return state;
     }
     if (fromIdb && savedAt(legacy) <= savedAt(fromIdb)) return withDefaults(fromIdb);
     if (legacy) {
       const state = withDefaults(legacy);
+      startFrom(state);
       let migrated = 0;
       for (const b of state.books) {
         const before = collectRefs(b).filter(isDataUrl).length;
