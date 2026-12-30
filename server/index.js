@@ -345,7 +345,8 @@ async function handleApi(req, res, u) {
     return sendJson(res, 200, { user: s.user }, { 'Set-Cookie': auth.cookieHeader(s.token, 90 * 86400) });
   }
 
-  if (m === 'GET' && (p === '/api/auth/workos/login' || p === '/api/auth/workos/signup' || p === '/api/auth/workos/callback')) {
+  if ((m === 'GET' && (p === '/api/auth/workos/login' || p === '/api/auth/workos/callback')) ||
+      (m === 'POST' && p === '/api/auth/workos/confirm')) {
     const clientId = process.env.WORKOS_CLIENT_ID;
     const origin = (process.env.FW_PUBLIC_URL || '').replace(/\/$/, '');
     // The public origin is configured at the trusted TLS terminator. Host,
@@ -370,18 +371,33 @@ async function handleApi(req, res, u) {
     const attributes = '; Path=/api/auth/workos; HttpOnly; Secure; SameSite=Lax; Max-Age=';
     const headers = { 'Cache-Control':'no-store', 'Referrer-Policy':'no-referrer' };
     const provider = new WorkOS(process.env.WORKOS_API_KEY, {clientId}).userManagement;
-    // Nur /signup darf ein Konto anlegen: die App fragt davor nach der Zustimmung.
-    const signup = p === '/api/auth/workos/signup';
-    if (signup || p === '/api/auth/workos/login') {
+    const ticketCookie = 'fw_workos_new=';
+    // Die Anmeldung allein legt kein Konto an, das tut erst die Zustimmung.
+    if (p === '/api/auth/workos/confirm') {
+      requireJson(req);
+      const body = await readJson(req, 1024);
+      if (body?.consent !== true) return sendJson(res, 400, {error:'Zustimmung erforderlich.'});
+      const key = 'new:' + (cookies.fw_workos_new || '');
+      const fresh = workosStates.get(key);
+      if (!fresh || fresh.until <= Date.now() || fresh.binding !== binding)
+        return sendJson(res, 400, {error:'Anmeldung abgelaufen. Bitte erneut anmelden.'});
+      workosStates.delete(key);
+      const user = auth.createFederatedUser(fresh.email, fresh.name);
+      const session = auth.issue(user.id, req.headers['user-agent']);
+      auth.linkWorkos(session.token, fresh.accessToken);
+      return sendJson(res, 200, {user:session.user},
+        {'Set-Cookie':[auth.cookieHeader(session.token, 90 * 86400), ticketCookie + attributes + '0']});
+    }
+    if (p === '/api/auth/workos/login') {
       if (u.search) return sendJson(res, 400, {error:'Ungültiger Anmeldepfad.'});
       const state = crypto.randomBytes(32).toString('base64url');
       const proof = crypto.randomBytes(32).toString('base64url');
       const codeVerifier = crypto.randomBytes(32).toString('base64url');
-      const url = provider.getAuthorizationUrl({provider:'authkit', clientId, redirectUri, state,
-        codeChallenge:digest(codeVerifier), codeChallengeMethod:'S256', ...(signup && {screenHint:'sign-up'})});
+      const url = provider.getAuthorizationUrl({provider:'authkit', prompt:'login', clientId, redirectUri, state,
+        codeChallenge:digest(codeVerifier), codeChallengeMethod:'S256'});
       for (const [key, value] of workosStates) if (value.until <= Date.now()) workosStates.delete(key);
       workosStates.set(state, {until:Date.now()+300000, redirectUri, clientId, codeVerifier,
-        proof, binding, owner:account?.id, signup});
+        proof, binding, owner:account?.id});
       res.writeHead(302, {...headers, Location:url, 'Set-Cookie':stateCookie + proof + attributes + '300'});
       return res.end();
     }
@@ -413,15 +429,18 @@ async function handleApi(req, res, u) {
       return reject(403, 'WorkOS hat kein bestätigtes Nutzerkonto geliefert.');
     if (account && (auth.resolve(token)?.id !== account.id || auth.getUserByEmail(result.user.email)?.id !== account.id))
       return reject(409, 'Konto gewechselt.');
-    if (!pending.signup && !auth.getUserByEmail(result.user.email)) {
-      res.writeHead(302, {...headers, Location:'/#konto-fehlt', 'Set-Cookie':clearState});
+    const name = [result.user.firstName, result.user.lastName].filter(Boolean).join(' ') || result.user.email;
+    if (!auth.getUserByEmail(result.user.email)) {
+      const ticket = crypto.randomBytes(32).toString('base64url');
+      workosStates.set('new:' + ticket, {until:Date.now()+900000, binding, email:result.user.email, name, accessToken:result.accessToken});
+      res.writeHead(302, {...headers, Location:'/#konto-neu', 'Set-Cookie':[clearState, ticketCookie + ticket + attributes + '900']});
       return res.end();
     }
     // Auch fuer angemeldete Konten: nur dieser Weg bestaetigt die Adresse und
     // entwertet Zugaenge, die vor der Bestaetigung entstanden sind.
-    const user = auth.createFederatedUser(result.user.email,
-      [result.user.firstName, result.user.lastName].filter(Boolean).join(' ') || result.user.email);
+    const user = auth.createFederatedUser(result.user.email, name);
     const session = auth.issue(user.id, req.headers['user-agent']);
+    auth.linkWorkos(session.token, result.accessToken);
     if (account) auth.logout(token);
     res.writeHead(302, {...headers, Location:'/', 'Set-Cookie':[auth.cookieHeader(session.token, 90 * 86400), clearState]});
     return res.end();
@@ -430,7 +449,15 @@ async function handleApi(req, res, u) {
   if (p === '/api/auth/logout' && m === 'POST') {
     if (req.headers['x-federwerk-account']) requireUser(req);
     const cookies = auth.parseCookies(req.headers.cookie);
+    const sid = auth.takeWorkos(cookies[auth.COOKIE]);
     auth.logout(cookies[auth.COOKIE]);
+    // Ohne das waere man beim naechsten Anmelden sofort wieder drin. Ein Ausfall des
+    // Anbieters darf das Abmelden hier nicht verhindern.
+    if (sid && process.env.WORKOS_API_KEY) {
+      const provider = new WorkOS(process.env.WORKOS_API_KEY, {clientId:process.env.WORKOS_CLIENT_ID}).userManagement;
+      await Promise.race([provider.revokeSession({sessionId:sid}).catch(() => log('WorkOS-Sitzung nicht beendet')),
+        new Promise(done => setTimeout(done, 5000).unref())]);
+    }
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': auth.clearCookie() });
   }
 

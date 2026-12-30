@@ -269,6 +269,21 @@ function resolve(token) {
   return getUser(row.user_id);
 }
 
+/* Merkt sich die Sitzung beim SSO-Anbieter, damit Abmelden auch sie beendet. */
+function linkWorkos(token, accessToken) {
+  let sid = '';
+  try { sid = JSON.parse(Buffer.from(String(accessToken).split('.')[1], 'base64url')).sid; } catch { /* keine Kennung */ }
+  db.auth().exec('DELETE FROM workos_sessions WHERE token_hash NOT IN (SELECT token_hash FROM sessions)');
+  if (typeof sid === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(sid))
+    db.auth().prepare('INSERT OR REPLACE INTO workos_sessions VALUES (?,?)').run(tokenHash(token), sid);
+}
+
+/* Kennung der Anbietersitzung, leer wenn keine. Verbraucht den Eintrag. */
+function takeWorkos(token) {
+  if (!token) return '';
+  return db.auth().prepare('DELETE FROM workos_sessions WHERE token_hash = ? RETURNING sid').get(tokenHash(token))?.sid || '';
+}
+
 function logout(token) {
   if (!token) return false;
   const r = db.auth().prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(token));
@@ -302,7 +317,7 @@ function cookieHeader(token, maxAgeSeconds) {
 const clearCookie = () => cookieHeader('', 0);
 
 module.exports = {
-  COOKIE, createUser, createFederatedUser, getUser, getUserByEmail, login, logout, resolve,
+  COOKIE, createUser, createFederatedUser, getUser, getUserByEmail, login, logout, linkWorkos, takeWorkos, resolve,
   issue, parseCookies, cookieHeader, clearCookie, httpError, validateCredentials,
   purgeSessions,
   /* Nur fuer Tests und Diagnose: die Limiter selbst und ein Zuruecksetzen.

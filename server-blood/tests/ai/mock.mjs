@@ -40,6 +40,7 @@ export async function startMock() {
       res.writeHead(s, { 'content-type': s === 200 ? 'text/event-stream' : 'application/json' });
       return res.end(typeof v === 'string' ? v : JSON.stringify(v));
     }
+    if (req.url === '/user_management/sessions/revoke') return json(200, {});
     if (req.url === '/user_management/authenticate') {
       const [s, v, headers] = m.workos.length > 1 ? m.workos.shift() : m.workos[0];
       if (s === 0) return req.socket.destroy();

@@ -314,7 +314,7 @@ async function chatgpt() {
 }
 
 /* ---------------- WorkOS und Kontolöschung ---------------- */
-const verified = (extra = {}) => [200, { user: { object: 'user', id: 'user_1', email: 'Neu@B.de', email_verified: true, first_name: 'Ä', last_name: 'B', ...extra }, access_token: 'x', refresh_token: 'y' }];
+const verified = (extra = {}) => [200, { user: { object: 'user', id: 'user_1', email: 'Neu@B.de', email_verified: true, first_name: 'Ä', last_name: 'B', ...extra }, access_token: 'x.' + Buffer.from('{"sid":"session_1"}').toString('base64url') + '.y', refresh_token: 'y' }];
 async function workos() {
   const env = (s) => ({ FW_PUBLIC_URL: 'https://fw.example/', WORKOS_CLIENT_ID: 'client_1', WORKOS_API_KEY: KEY, WORKOS_API_HOSTNAME: '127.0.0.1', WORKOS_API_HTTPS: 'false', WORKOS_API_PORT: new URL(s.mock.url).port, FW_WORKOS_TEST_URL: s.mock.url });
   await pair(env, async (t) => {
@@ -325,8 +325,8 @@ async function workos() {
     await t.step('Login fremde Herkunft', 'GET', p + 'login', { headers: { origin: 'https://evil.example' } });
     await t.step('Login mit Parametern', 'GET', p + 'login?x=1');
     await t.step('Login POST', 'POST', p + 'login', { body: {} });
-    const begin = async (way = 'login') => {
-      const r = await t.step(way, 'GET', p + way, { headers: { 'x-forwarded-proto': 'https' } });
+    const begin = async () => {
+      const r = await t.step('Login', 'GET', p + 'login', { headers: { 'x-forwarded-proto': 'https' } });
       [t.a, t.b].forEach((s, i) => { s.state = new URL(r[i].headers.location).searchParams.get('state'); s.proof = r[i].headers['set-cookie'][0].split(';')[0]; });
     };
     // Ohne ip_address: Bloods http-Paket gibt die Gegenstelle nicht heraus (bekannte Abweichung).
@@ -346,11 +346,16 @@ async function workos() {
       400: [400, { code: 'invalid_grant', message: 'x' }], 401: [401, {}], 302: [302, {}, { location: '/x' }], 'ungültige Mail': verified({ email: 'kaputt' }) })) {
       t.set((m) => { m.workos = [reply]; }); await begin(); await cb('Antwort ' + name, '&code=c');
     }
-    t.set((m) => { m.workos = [verified()]; }); await begin(); const none = await cb('Anmeldung legt kein Konto an', '&code=c');
-    check('Hinweis statt Konto', none.every((x) => x.headers.location === '/#konto-fehlt' && !x.headers['set-cookie'].join().includes('fw_session')));
-    t.set((m) => { m.workos = [[503, {}, { 'retry-after': '0' }], [0], verified()]; }); await begin('signup');
-    const r = await cb('Anmeldung nach Wiederholung', '&code=c%20%2B%C3%A4');
+    t.set((m) => { m.workos = [[503, {}, { 'retry-after': '0' }], [0], verified()]; }); await begin();
+    const fresh = await cb('Neue Adresse nach Wiederholung', '&code=c%20%2B%C3%A4');
     check('gleicher Idempotency-Key', [t.a, t.b].every((s) => s.mock.log.length === 3 && new Set(s.mock.log.map((e) => e.once)).size === 1));
+    check('Noch kein Konto', fresh.every((x) => x.headers.location === '/#konto-neu' && !x.headers['set-cookie'].join().includes('fw_session')));
+    [t.a, t.b].forEach((s, i) => { s.ticket = fresh[i].headers['set-cookie'][1].split(';')[0]; });
+    const confirm = (name, body, cookie = true, headers = {}) => t.step(name, 'POST', p + 'confirm', (s) => ({ body, headers: { ...(cookie ? { cookie: s.ticket } : {}), ...headers } }));
+    await confirm('Ohne Zustimmung', {}); await confirm('Zustimmung als Text', { consent: 'true' }); await confirm('Ohne Nachweis', { consent: true }, false);
+    await confirm('Fremde Herkunft', { consent: true }, true, { origin: 'https://evil.example' }); await confirm('Falscher Typ', { consent: true }, true, { 'content-type': 'text/plain' });
+    await t.step('Nachweis ist kein Zustand', 'GET', (s) => p + 'callback?code=c&state=' + encodeURIComponent('new:' + s.ticket.split('=')[1]), (s) => ({ headers: { cookie: s.ticket } }));
+    const r = await confirm('Zustimmung', { consent: true }); await confirm('Zustimmung verbraucht', { consent: true });
     [t.a, t.b].forEach((s, i) => { s.cookie = r[i].headers['set-cookie'][0].split(';')[0]; });
     const me = await t.step('Angemeldet', 'GET', '/api/auth/me');
     check('Name übernommen', me.every((x) => x.json.user.name === 'Ä B' && x.json.user.email === 'neu@b.de'), me[1].text);
@@ -377,6 +382,9 @@ async function workos() {
     same('Erster Zeitpunkt bleibt', first[1], rows(t.b));
     const big = await t.b.call('POST', d, acc(t.b, { confirmAccountId: t.b.user, x: 'x'.repeat(1100) }));
     check('Löschung zu groß', big.status === 413, big.text);
+    // Der Vergleich der ausgehenden Anfragen prueft Adresse und Kennung mit.
+    await t.step('Abmelden beendet auch die Anbietersitzung', 'POST', '/api/auth/logout'); await t.step('danach abgemeldet', 'GET', '/api/auth/me');
+    await t.step('Doppelt abmelden', 'POST', '/api/auth/logout');
     for (const s of [t.a, t.b]) { s.cookie = ''; }
     await t.step('Löschung ohne Sitzung', 'POST', d, { body: {} });
   });

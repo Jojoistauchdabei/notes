@@ -12,21 +12,21 @@ test('Ereignisse verlieren Codes, Titel und zitierte Inhalte', () => {
   assert.equal(sanitize(null), null);
 });
 
-function page(stored, id = 'u_1', hash = '') {
+function page(stored, id = 'u_1') {
   const store = new Map(Object.entries(stored)), log = [], scripts = [], body = [];
   const element = () => ({ append() {}, setAttribute() {}, addEventListener() {}, remove() {} });
   const localStorage = new Proxy({ getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }, { ownKeys: () => [...store.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) });
-  const box = { checked: false }, on = {}, hint = { hidden: true }, required = { checked: false, focus() {}, addEventListener: (n, f) => { on.change = f; } }, link = { addEventListener: (n, f) => { on.click = f; } };
+  const box = { checked: false };
   const window = { FederwerkScope: { id } };
-  const context = { window, localStorage, sessionStorage: {}, addEventListener: (n, f) => { on[n] = f; }, console, location: { hash, pathname: '/', search: '' }, history: { replaceState: () => { on.cleared = true; } },
-    document: { getElementById: n => ({ workosSignup: link, analyticsChoice: box, consentRequired: required, consentHint: hint }[n] || null), createElement: element, head: { append() {}, appendChild: s => scripts.push(s) }, body: { append: c => body.push(c) } } };
+  const context = { window, localStorage, sessionStorage: { getItem: () => null }, addEventListener() {}, console,
+    document: { getElementById: n => ({ analyticsChoice: box }[n] || null), createElement: element, head: { append() {}, appendChild: s => scripts.push(s) }, body: { append: c => body.push(c) } } };
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), context);
   const load = known => {
     window.posthog = Object.fromEntries(['init', 'identify', 'reset', 'register', 'capture', 'opt_out_capturing', 'opt_in_capturing'].map(n => [n, (...a) => log.push([n, ...a])]));
     window.posthog.get_property = () => known;
     scripts[0].onload();
   };
-  return { window, store, log, scripts, body, box, load, on, hint, required };
+  return { window, store, log, scripts, body, box, load };
 }
 
 test('ohne Zustimmung wird weder geladen noch nachgefragt', () => {
@@ -58,17 +58,18 @@ test('Gast- und Infoseiten bleiben ohne Statistik', () => {
   for (const f of ['guest-web', 'shared-office', 'present', 'datenschutz', 'support', 'agent', 'code/index']) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', f + '.html'), 'utf8'), /analytics\.js|posthog\.init/);
 });
 
-test('Neues Konto nur mit Zustimmung', () => {
-  const p = page({}, ''); let blocked = 0; const e = { preventDefault: () => blocked++ };
-  p.on.click(e); assert.equal(blocked, 1); assert.equal(p.hint.hidden, false); assert.equal(p.scripts.length, 0);
-  p.required.checked = true; p.on.change(); p.on.click(e);
-  assert.equal(blocked, 1); assert.equal(p.hint.hidden, true); assert.equal(p.store.get('fw-analytics'), 'yes');
-  assert.equal(page({ 'fw-analytics': 'yes' }, '').required.checked, true);
-});
-
-test('Anmelden ohne Konto fuehrt zur Kontoerstellung', () => {
-  const p = page({}, '', '#konto-fehlt'); let opened = 0; p.window.FederwerkFilesUI = { openSettings: () => opened++ };
-  p.on.load(); assert.equal(opened, 1); assert.ok(p.on.cleared); assert.equal(p.hint.hidden, false); assert.equal(p.scripts.length, 0);
-  const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
-  assert.ok(html.indexOf('workos/login') < html.indexOf('consentRequired'), 'Anmelden steht vor der Zustimmung');
+test('Neues Konto: erst Zustimmung, dann Anlegen', async () => {
+  const run = async (hash, reply) => {
+    const calls = [], on = {}, classes = new Set(), button = { disabled: false, focus() {}, addEventListener: (n, f) => { on.click = f; } }, hint = { textContent: '' };
+    const window = { FederwerkFilesUI: { openSettings: () => calls.push('auf') }, FederwerkAnalytics: { accept: () => calls.push('statistik') }, FederwerkScope: { change: (_, id) => calls.push(id) } };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../js/signup.js'), 'utf8'), { window, location: { hash, pathname: '/', search: '' }, history: { replaceState() {} }, addEventListener: (n, f) => { on[n] = f; },
+      document: { getElementById: n => ({ awOverlay: { classList: { add: c => classes.add(c), remove: c => classes.delete(c) } }, consentAccept: button, consentHint: hint }[n]) },
+      fetch: async (url, o) => { calls.push(url + o.body); return { ok: reply.ok, json: async () => reply }; } });
+    if (on.load) { on.load(); assert.ok(classes.has('fw-consenting')); await on.click(); }
+    return { calls, hint, open: classes.has('fw-consenting') };
+  };
+  assert.deepEqual((await run('', {})).calls, []);
+  assert.deepEqual((await run('#konto-neu', { ok: true, user: { id: 'u_9' } })).calls, ['auf', '/api/auth/workos/confirm{"consent":true}', 'statistik', 'u_9']);
+  const bad = await run('#konto-neu', { ok: false, error: 'Anmeldung abgelaufen.' });
+  assert.equal(bad.hint.textContent, 'Anmeldung abgelaufen.'); assert.ok(!bad.open); assert.ok(!bad.calls.includes('statistik'));
 });

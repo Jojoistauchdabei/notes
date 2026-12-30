@@ -296,9 +296,9 @@
 #libraryGrid .iserv-copy-action .ico {width:17px;height:17px}
 #libraryGrid .iserv-copy-action:is(:hover,:focus-visible) {outline:2px solid currentColor}
 
-/* Zustimmung beim Erstellen eines Kontos (js/analytics.js) */
-.fw-new-account { margin: 24px 0 8px; font-size: 16px; }
-.fw-consent { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 12px; text-align: left; }
-.fw-consent a { color: inherit; }
-#consentHint { margin: 0 0 12px; font-size: 14px; }
-.fw-consent input { flex: none; margin-top: 4px; }
+/* Zustimmung beim Erstellen eines Kontos (js/signup.js) */
+#fwConsent, .fw-consenting #fwSignIn, .fw-consenting #fwSignedIn, .fw-consenting details { display: none; }
+.fw-consenting #fwConsent { display: block; }
+#fwConsent a { color: inherit; }
+#consentHint { margin: 0 0 12px; font-size: 14px; text-align: center; }
+#consentHint:empty { display: none; }

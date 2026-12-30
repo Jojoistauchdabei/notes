@@ -13,6 +13,7 @@
   const KEY = 'phc_siKLFSZWXQroq8nbUp9n24FXdg8pzeAGsAUNqKdTHdYH'; // oeffentlicher Projektschluessel, kein Geheimnis
   const HOST = 'https://eu.i.posthog.com';
   const CHOICE = 'fw-analytics';
+  const NEW = 'fw-new-account';
 
   /* ---- Bereinigung (rein, in Node getestet) ---- */
 
@@ -85,6 +86,10 @@
       client.register({ $geoip_disable: true, app_version: document.getElementById('settingsBuild')?.textContent?.slice(0, 40) || 'dev', platform: scope?.native ? 'desktop' : 'web' });
       identify();
       client.capture('$pageview');
+      if (scope?.id && sessionStorage.getItem(NEW)) {
+        sessionStorage.removeItem(NEW);
+        client.capture('user_signed_up', { method: 'workos' });
+      }
     };
     document.head.appendChild(script);
   }
@@ -109,32 +114,14 @@
   function sync() {
     const box = document.getElementById('analyticsChoice');
     if (box) box.checked = choice() === 'yes';
-    const required = document.getElementById('consentRequired');
-    if (required) required.checked = choice() === 'yes';
   }
 
-  /* Gefragt wird nur beim Erstellen eines Kontos, Anmelden geht ohne. Der Server legt ueber
-   * die normale Anmeldung kein Konto an und schickt dann mit #konto-fehlt hierher. */
-  function requireConsent() {
-    const required = document.getElementById('consentRequired'), hint = document.getElementById('consentHint');
-    if (!required) return;
-    const say = text => { hint.textContent = text; hint.hidden = !text; };
-    required.addEventListener('change', () => { say(''); set(required.checked); });
-    document.getElementById('workosSignup')?.addEventListener('click', e => {
-      if (required.checked) return;
-      e.preventDefault();
-      say('Bitte stimme zuerst zu. Ohne Zustimmung ist kein neues Konto möglich.');
-      required.focus();
-    });
-    if (location.hash === '#konto-fehlt') {
-      history.replaceState(null, '', location.pathname + location.search);
-      say('Zu dieser Anmeldung gibt es noch kein Konto. Stimme zu und wähle „Konto erstellen“.');
-      addEventListener('load', () => window.FederwerkFilesUI?.openSettings());
-    }
+  /* Zustimmung beim Erstellen eines Kontos (js/signup.js). Danach laedt die Seite neu. */
+  function accept() {
+    try { localStorage.setItem(CHOICE, 'yes'); sessionStorage.setItem(NEW, '1'); } catch { /* Speicher gesperrt */ }
   }
 
-  window.FederwerkAnalytics = { set };
-  requireConsent();
+  window.FederwerkAnalytics = { set, accept };
   addEventListener('storage', e => { if (e.key === CHOICE) { sync(); if (choice() === 'yes') start(); else stop(); } });
   sync();
   if (choice() === 'yes') start();

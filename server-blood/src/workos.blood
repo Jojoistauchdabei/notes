@@ -6,13 +6,15 @@ const API: str = "https://api.workos.com"
 /// `encodeURIComponent` ohne `!'*`, wie `toQueryString` im SDK.
 const KEEP: str = "-_.~()"
 const PENDING_MS: i64 = 300_000
+/// So lange wartet eine neue Adresse auf die Zustimmung.
+const CONFIRM_MS: i64 = 900_000
 const MAX_PENDING: u64 = 10_000
 /// Das SDK wiederholt bis zu dreimal mit je 60 s; hier haelt das einen Worker fest,
 /// deshalb gilt die Grenze fuer alle Versuche zusammen.
 const BUDGET_MS: i64 = 60_000
 const NOT_CONFIGURED: str = "WorkOS ist nicht konfiguriert."
 
-pub struct Pending { state: str, until: i64, redirect: str, client: str, verifier: str, proof: str, binding: str, owner: str, signup: bool = false }
+pub struct Pending { state: str, until: i64, redirect: str, client: str, verifier: str, proof: str, binding: str, owner: str, email: str = "", name: str = "", sid: str = "" }
 
 /// Begonnene Anmeldungen.
 pub shareable service Logins {
@@ -126,6 +128,7 @@ priv fn identity(v: std.json.Value) -> Option<Identity> {
 }
 
 priv fn state_cookie(value: str, seconds: i64) -> str { "fw_workos_state=$value; Path=/api/auth/workos; HttpOnly; Secure; SameSite=Lax; Max-Age=$seconds" }
+priv fn ticket_cookie(value: str, seconds: i64) -> str { "fw_workos_new=$value; Path=/api/auth/workos; HttpOnly; Secure; SameSite=Lax; Max-Age=$seconds" }
 priv fn problem(status: u16, message: str) -> federwerk.web.Reply {
     federwerk.web.error_reply(federwerk.web.err(status, message)).with("Referrer-Policy", "no-referrer")
 }
@@ -133,12 +136,13 @@ priv fn go(location: str) -> federwerk.web.Reply {
     federwerk.web.Reply { status: 302, content_type: "", headers: [("Location", location.clone()), ("Referrer-Policy", "no-referrer")] }
 }
 
-/// `GET /api/auth/workos/{login,signup,callback}`. Nur `signup` darf ein Konto anlegen: die
-/// App fragt davor nach der Zustimmung.
+/// `GET /api/auth/workos/{login,callback}` und `POST /api/auth/workos/confirm`. Die Anmeldung
+/// allein legt kein Konto an, das tut erst die Zustimmung in `confirm`.
 pub fn route(req: http.Request, path: str, method: str) -> Option<federwerk.router.Answer>
     needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, federwerk.mobile.Codes, federwerk.web.Vars, Logins, std.sys.Clock } fails { federwerk.web.HttpError }
 {
-    if method != "GET" || (path != "/api/auth/workos/login" && path != "/api/auth/workos/signup" && path != "/api/auth/workos/callback") { return .None }
+    let confirming = path == "/api/auth/workos/confirm" && method == "POST"
+    if !confirming && (method != "GET" || (path != "/api/auth/workos/login" && path != "/api/auth/workos/callback")) { return .None }
     let client = federwerk.web.env("WORKOS_CLIENT_ID")
     let key = federwerk.web.env("WORKOS_API_KEY")
     let public_url = federwerk.web.env("FW_PUBLIC_URL")
@@ -160,25 +164,22 @@ pub fn route(req: http.Request, path: str, method: str) -> Option<federwerk.rout
     let owner = match federwerk.auth.resolve(token)? { .Some(u) => u.id.clone(), .None => "" }
     let binding = federwerk.upstream.digest(token)
     let base = federwerk.upstream.base("FW_WORKOS_TEST_URL", API)
-    .Some(.Reply(if path != "/api/auth/workos/callback" {
-        login(req, base, client, redirect, binding, owner, path == "/api/auth/workos/signup")?
+    .Some(.Reply(if confirming { confirm(req, binding)? } else if path == "/api/auth/workos/login" {
+        login(req, base, client, redirect, binding, owner)?
     } else {
         callback(req, base, key, client, redirect, token, binding, owner)?
     }))
 }
 
-priv fn login(req: http.Request, base: str, client: str, redirect: str, binding: str, owner: str, signup: bool) -> federwerk.web.Reply
+priv fn login(req: http.Request, base: str, client: str, redirect: str, binding: str, owner: str) -> federwerk.web.Reply
     needs { federwerk.native.Sys, Logins, std.sys.Clock } fails { federwerk.web.HttpError }
 {
     if req.query().len() > 0 { fail federwerk.web.err(400, "Ungültiger Anmeldepfad.") }
     let (state, proof, verifier) = (federwerk.auth.random_token(32), federwerk.auth.random_token(32), federwerk.auth.random_token(32))
     let now = federwerk.web.now_ms()
-    Logins.begin(Pending { state: state.clone(), until: now + PENDING_MS, redirect: redirect.clone(), client: client.clone(), verifier: verifier.clone(), proof: proof.clone(), binding: binding.clone(), owner: owner.clone(), signup }, now)
-    let params: Vec<(str, str)> = [("client_id", client.clone()), ("code_challenge", federwerk.upstream.digest(verifier)), ("code_challenge_method", "S256"),
-        ("provider", "authkit"), ("redirect_uri", redirect.clone()), ("response_type", "code")]
-    if signup { params.push(("screen_hint", "sign-up")) }
-    params.push(("state", state))
-    let q = federwerk.upstream.encode(params, KEEP)
+    Logins.begin(Pending { state: state.clone(), until: now + PENDING_MS, redirect: redirect.clone(), client: client.clone(), verifier: verifier.clone(), proof: proof.clone(), binding: binding.clone(), owner: owner.clone() }, now)
+    let q = federwerk.upstream.encode([("client_id", client.clone()), ("code_challenge", federwerk.upstream.digest(verifier)), ("code_challenge_method", "S256"),
+        ("prompt", "login"), ("provider", "authkit"), ("redirect_uri", redirect.clone()), ("response_type", "code"), ("state", state)], KEEP)
     go("$base/user_management/authorize?$q").with("Set-Cookie", state_cookie(proof, 300))
 }
 
@@ -207,11 +208,73 @@ priv fn callback(req: http.Request, base: str, key: str, client: str, redirect: 
         let same = federwerk.auth.find_by_mail(who.email)? is .Some(b) && b.id == owner
         if !still || !same { return problem(409, "Konto gewechselt.").with("Set-Cookie", clear) }
     }
-    if !p.signup && federwerk.auth.find_by_mail(who.email)? is .None { return go("/#konto-fehlt").with("Set-Cookie", clear) }
+    if federwerk.auth.find_by_mail(who.email)? is .None {
+        // Neues Konto: die bestaetigte Adresse wartet hier auf die Zustimmung. Ohne `redirect`
+        // kann der Eintrag nie als Anmeldezustand durchgehen.
+        let ticket = federwerk.auth.random_token(32)
+        let now = federwerk.web.now_ms()
+        Logins.begin(Pending { state: "new:$ticket", until: now + CONFIRM_MS, redirect: "", client: "", verifier: "", proof: "", binding: binding.clone(), owner: "", email: who.email.clone(), name: who.name.clone(), sid: session_id(result) }, now)
+        return go("/#konto-neu").with("Set-Cookie", clear).with("Set-Cookie", ticket_cookie(ticket, CONFIRM_MS / 1000))
+    }
     let user = federwerk.auth.create_federated(who.email, who.name)?
     let session = federwerk.auth.issue(user.id, agent ?? "")?
+    link(session.0, session_id(result))?
     if !owner.is_empty() { federwerk.auth.logout(token)? }
     go("/").with("Set-Cookie", federwerk.auth.cookie_header(session.0, federwerk.auth.SESSION_SECONDS)).with("Set-Cookie", clear)
+}
+
+/// Kennung `sid` der Anbietersitzung aus dem Zugangstoken. Es kommt direkt von WorkOS und
+/// dient nur zum Abmelden, deshalb ohne Pruefung der Unterschrift.
+priv fn session_id(result: std.json.Value) -> str {
+    let parts = federwerk.web.text(result, "access_token").split(".")
+    if parts.len() != 3 { return "" }
+    let raw = std.enc.base64_decode_vec_with(parts[1], .UrlNoPad, .Lenient) catch { _ => return "" }
+    let claims = std.json.Value.parse_bytes(raw) catch { _ => return "" }
+    federwerk.llm_analytics.safe_id(federwerk.web.text(claims, "sid"))
+}
+
+/// Merkt sich die Anbietersitzung, damit Abmelden auch sie beendet.
+priv fn link(token: str, sid: str) needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    try {
+        let h = federwerk.db.Db.auth()?
+        h.script("DELETE FROM workos_sessions WHERE token_hash NOT IN (SELECT token_hash FROM sessions)")?
+        if !sid.is_empty() { let _ = h.exec("INSERT OR REPLACE INTO workos_sessions VALUES (?,?)", [.Text(federwerk.auth.token_hash(token)), .Text(sid.clone())])? }
+    } catch { e => fail federwerk.web.sql(e) }
+}
+
+/// Beendet die Sitzung hier und beim Anbieter. Ohne Letzteres waere man beim naechsten
+/// Anmelden sofort wieder drin. Ein Ausfall dort verhindert das Abmelden hier nicht.
+pub fn logout(token: str) needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Stdio } fails { federwerk.web.HttpError } {
+    let row = try {
+        federwerk.db.Db.auth()?.one("DELETE FROM workos_sessions WHERE token_hash = ? RETURNING sid", [.Text(federwerk.auth.token_hash(token))])?
+    } catch { e => fail federwerk.web.sql(e) }
+    federwerk.auth.logout(token)?
+    let key = federwerk.web.env("WORKOS_API_KEY")
+    let .Some(r) = row else { return }
+    if key.is_empty() { return }
+    let res = try federwerk.net.send(federwerk.net.Request {
+        method: "POST", url: "${federwerk.upstream.base("FW_WORKOS_TEST_URL", API)}/user_management/sessions/revoke", timeout_ms: 5_000,
+        body: std.bytes.of_str(federwerk.web.obj([("session_id", federwerk.web.s(r.text(0)))]).encode()),
+        headers: [("Accept", "application/json, text/plain, */*"), ("Content-Type", "application/json"), ("User-Agent", "workos-node/12.6.0"), ("Idempotency-Key", "retry-${federwerk.upstream.uuid()}"), ("Authorization", "Bearer $key")],
+    })
+    if !(res is .Ok(x) && x.ok()) { std.sys.Stdio.eprintln("[federwerk] WorkOS-Sitzung nicht beendet") }
+}
+
+/// Legt das Konto an, dem der Nutzer gerade zugestimmt hat, und meldet ihn an.
+priv fn confirm(req: http.Request, binding: str) -> federwerk.web.Reply
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, federwerk.mobile.Codes, federwerk.web.Vars, Logins, std.sys.Clock } fails { federwerk.web.HttpError }
+{
+    federwerk.web.require_json_type(req)?
+    let body = federwerk.web.body_json(req, 1024)?
+    if !(body.get_view("consent") is .Some(v) && v.as_bool() == .Some(true)) { fail federwerk.web.err(400, "Zustimmung erforderlich.") }
+    let expired = federwerk.web.err(400, "Anmeldung abgelaufen. Bitte erneut anmelden.")
+    let p = Logins.find("new:${federwerk.web.cookie(req, "fw_workos_new") ?? ""}") ?? fail expired
+    if p.until <= federwerk.web.now_ms() || p.binding != binding || !Logins.consume(p.state) { fail expired }
+    let user = federwerk.auth.create_federated(p.email, p.name)?
+    let session = federwerk.auth.issue(user.id, req.header("User-Agent") ?? "")?
+    link(session.0, p.sid)?
+    federwerk.web.json(200, federwerk.web.obj([("user", session.1.json())]))
+        .with("Set-Cookie", federwerk.auth.cookie_header(session.0, federwerk.auth.SESSION_SECONDS)).with("Set-Cookie", ticket_cookie("", 0))
 }
 
 test "Query mehrfach und leer" {

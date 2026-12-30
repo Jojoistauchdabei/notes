@@ -692,13 +692,14 @@
         <button type="button" class="inactive" onclick="window.FederwerkFilesUI && FederwerkFilesUI.logout()" aria-label="Ausloggen">Abmelden</button>
         <button type="button" class="inactive" onclick="FederwerkFilesUI.requestAccountDeletion(this)">Kontolöschung beantragen</button>
       </div>
+      <div id="fwConsent">
+        <p class="fw-login-copy">Fast fertig. Für dein neues Konto brauchen wir deine Zustimmung: Federwerk sendet deine Kontodaten (E-Mail, Name) und Nutzungsstatistiken an PostHog (EU). Notizen sind nie dabei. Die Statistik kannst du später in den Einstellungen abschalten. <a href="datenschutz.html" target="_blank" rel="noopener">Datenschutzerklärung</a></p>
+        <button type="button" id="consentAccept">Zustimmen und Konto erstellen</button>
+      </div>
+      <p id="consentHint" role="alert"></p>
       <div id="fwSignIn">
         <p class="fw-login-copy">Melde dich mit deinem Organisationskonto an, um deine Notizbücher zu synchronisieren.</p>
         <a class="aw-workos-login" href="/api/auth/workos/login">Mit WorkOS anmelden</a>
-        <h3 class="fw-new-account">Noch kein Konto?</h3>
-        <label class="settings-status fw-consent"><input type="checkbox" id="consentRequired"> <span>Ich habe die <a href="datenschutz.html" target="_blank" rel="noopener">Datenschutzerklärung</a> gelesen und stimme zu, dass Federwerk meine Kontodaten (E-Mail, Name) und Nutzungsstatistiken an PostHog (EU) sendet.</span></label>
-        <p id="consentHint" role="alert" hidden></p>
-        <a class="aw-workos-login" id="workosSignup" href="/api/auth/workos/signup">Konto erstellen</a>
       </div>
       <nav class="settings-actions info-links" aria-label="Hilfe und Datenschutz">
         <a href="datenschutz.html">Datenschutzerklärung</a>
@@ -1108,6 +1109,7 @@
   <script src="js/api.js"></script>
   <script src="js/ping.js"></script>
   <script src="js/analytics.js"></script>
+  <script src="js/signup.js"></script>
   <script src="js/md-store.js"></script>
   <script src="js/legacy-import.js"></script>
   <script src="js/timetable.js"></script>

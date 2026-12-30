@@ -18,7 +18,7 @@ priv fn with_session(status: u16, session: (str, federwerk.auth.User)) -> Answer
 }
 
 priv fn auth_routes(req: http.Request, path: str, method: str) -> Option<Answer>
-    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, std.sys.Clock, federwerk.web.Vars }
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, std.sys.Clock, federwerk.web.Vars, std.sys.Stdio }
     fails { federwerk.web.HttpError }
 {
     let agent = req.header("User-Agent") ?? ""
@@ -40,7 +40,7 @@ priv fn auth_routes(req: http.Request, path: str, method: str) -> Option<Answer>
     }
     if path == "/api/auth/logout" && method == "POST" {
         if req.header("X-Federwerk-Account") is .Some(_) { let _ = federwerk.auth.require_user(req)? }
-        federwerk.auth.logout(federwerk.auth.session_token(req))?
+        federwerk.workos.logout(federwerk.auth.session_token(req))?
         let r = federwerk.web.json(200, federwerk.web.obj([("ok", federwerk.web.b(true))]))
         return .Some(.Reply(r.with("Set-Cookie", federwerk.auth.cookie_header("", 0))))
     }
