@@ -1,0 +1,13 @@
+/// Operationen 900-949: was nach dem Zusammenfuehren noch in den Huellen entschieden wurde.
+namespace federapp.app_rest
+
+pub fn run(op: u32, b: [u8], mut out: std.bytes.Bytes) -> bool {
+    match op {
+        900 => { federapp.library.shown(b, mut out); true },
+        901 => { federapp.order.transfer(b, mut out); true },
+        902 => { federapp.wire.put(mut out, federapp.order.roll(b)); true },
+        903 => { federapp.cards.figures(b, mut out); true },
+        904 => { out.push_str(federapp.cards.stage_label(std.text.from_utf8_lossy(b))); true },
+        _ => false,
+    }
+}

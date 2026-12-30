@@ -41,6 +41,12 @@ let bad = 0; const ok = (name, c, extra = '') => { if (!c) bad++; console.log((c
     await b.page.evaluate(() => FederwerkSync.syncNow());
     const got = await b.page.evaluate((id) => { const x = state.books.find((b) => b.id === id); return x && { t: x.title, n: x.pages[0].strokes[0]?.points.length, h: x.pages[0].texts[0]?.html }; }, id);
     ok('Strich und Text kommen an', got && got.t === 'Übung – Größe' && got.n === 3 && /😀/.test(got.h), JSON.stringify(got));
+    const typed = await a.page.evaluate(async () => {
+      const done = FederwerkDialog.prompt('Name', 'alt'); await new Promise((r) => setTimeout(r, 150));
+      const field = document.getElementById('fwDlgInput'), ratio = document.getElementById('splitRatio'), before = ratio.value; field.value = 'getippt'; ratio.value = '71'; renderAll();
+      const now = [field.value, ratio.value === before]; document.getElementById('fwDlgOk').click(); return [...now, await done];
+    });
+    ok('Neuzeichnen laesst Getipptes stehen', JSON.stringify(typed) === '["getippt",true,"getippt"]', JSON.stringify(typed));
     await a.page.evaluate(() => navigator.serviceWorker.ready); await a.page.reload(); await a.page.evaluate(() => window.federwerkReady);
     await a.ctx.setOffline(true); await a.page.reload(); await a.page.evaluate(() => window.federwerkReady);
     ok('Startet ohne Netz mit den Notizen', await a.page.evaluate((id) => state.books.some((b) => b.id === id), id));

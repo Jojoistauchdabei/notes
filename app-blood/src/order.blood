@@ -81,3 +81,46 @@ priv fn holder(input: [u8], next: Vec<u64>, start: u64, page: u64) -> u64 {
     }
     start
 }
+
+/// Seite zwischen zwei Dokumenten umziehen, zurueck oder noch einmal. Eingabe: zurueck?, Stelle
+/// im Ursprung und im Ziel (-1 = nicht da), Seitenzahlen beider, nimmt das Ziel Seiten?, ist die
+/// zu entfernende Seite noch unveraendert? Ausgabe: 0 steht schon im Ursprung | 1 geht nicht mehr |
+/// 2 zurueckholen und im Ziel entfernen | 3 zurueckholen, Seite im Ziel behalten | 4 umziehen;
+/// dazu die Stelle, die danach im Ursprung offen ist.
+pub fn transfer(input: [u8], mut out: std.bytes.Bytes) {
+    let back = federapp.wire.flag(input, 0)
+    let here = federapp.wire.at(input, 1) >= 0.0
+    let there = federapp.wire.at(input, 2) >= 0.0
+    let takes = federapp.wire.flag(input, 5)
+    let untouched = federapp.wire.flag(input, 6)
+    // Nie eine inzwischen bearbeitete oder die letzte Seite loeschen.
+    let verdict: f64 = if back { if here { 0.0 } else if there && federapp.wire.at(input, 4) > 1.0 && untouched { 2.0 } else { 3.0 } }
+        else if !takes || there || !here || federapp.wire.at(input, 3) < 2.0 || !untouched { 1.0 }
+        else { 4.0 }
+    federapp.wire.put(mut out, verdict)
+    federapp.wire.put(mut out, federapp.wire.min(federapp.wire.at(input, 1), federapp.wire.at(input, 3) - 2.0))
+}
+
+/// Beim Ziehen am Rand weiterrollen: Oberkante, Unterkante der Liste, Fensterhoehe, Zeiger,
+/// unten gesperrt? -> Weg je Bild, 0 = stehen bleiben.
+pub fn roll(input: [u8]) -> f64 {
+    let edge: f64 = 56.0
+    let top = federapp.wire.max(0.0, federapp.wire.at(input, 0)) + edge
+    let bottom = federapp.wire.min(federapp.wire.at(input, 2), federapp.wire.at(input, 1))
+    let y = federapp.wire.at(input, 3)
+    if y < top { return 0.0 - federapp.wire.min(14.0, (top - y) / 4.0) }
+    if y > bottom - edge && !federapp.wire.flag(input, 4) { federapp.wire.min(14.0, (y - bottom + edge) / 4.0) } else { 0.0 }
+}
+
+priv fn verdict(xs: Vec<f64>) -> f64 {
+    let input = std.bytes.Bytes.new()
+    for x in xs { federapp.wire.put(mut input, x) }
+    let out = std.bytes.Bytes.new()
+    transfer(input.view_of(), mut out)
+    federapp.wire.at(out.view_of(), 0)
+}
+test "Umzug loescht nie Bearbeitetes oder die letzte Seite" {
+    assert verdict([1.0, -1.0, 0.0, 2.0, 2.0, 1.0, 1.0]) == 2.0
+    assert verdict([1.0, -1.0, 0.0, 2.0, 1.0, 1.0, 1.0]) == 3.0 && verdict([1.0, -1.0, 0.0, 2.0, 2.0, 1.0, 0.0]) == 3.0
+    assert verdict([0.0, 0.0, -1.0, 1.0, 1.0, 1.0, 1.0]) == 1.0 && verdict([0.0, 0.0, -1.0, 2.0, 1.0, 1.0, 1.0]) == 4.0
+}

@@ -8,7 +8,6 @@
   const FC = window.FederwerkFlashcards, FG = () => window.FederwerkFlashGames || null;
   const $ = (id) => document.getElementById(id);
   const collator = new Intl.Collator('de');
-  const LEVELS = ['mature', 'young', 'learning', 'new'];
 
   let session = new Map(), pending = { front: null, back: null };
   let game = null, turnAt = 0, clock = null, shownCard = null, returnFocus = null;
@@ -41,13 +40,12 @@
   }
 
   /* Auszuege */
+  // Rohe Karte: Text ohne Tags, Lernstand, Quote und Beherrschung bestimmt src/flash_ui.blood.
   function rowOf(c, now, leech, az) {
-    const m = FC.maturity(c);
     return {
-      id: String(c.id), front: FC.stripTags(c.front).slice(0, 90), back: FC.stripTags(c.back).slice(0, 90), text: FC.cardText(c).toLowerCase(),
-      dueText: c.suspended ? 'pausiert' : !c.lastReview ? 'neu' : FC.formatDue(c.due, now), maturity: m, label: FC.maturityLabel(m), accuracy: FC.accuracyOf(c), mastery: FC.masteryScore(c),
-      reps: c.reps || 0, ease: String(c.ease), lapses: c.lapses || 0, suspended: !!c.suspended, reviewed: !!c.lastReview, isDue: FC.isDue(c, now), leech,
-      due: Number(c.due) || 0, created: Number(c.createdAt) || 0, interval: Number(c.interval) || 0, az,
+      id: String(c.id), front: c.front, back: c.back, dueText: c.suspended || !c.lastReview ? '' : FC.formatDue(c.due, now),
+      reps: c.reps || 0, ease: String(c.ease), lapses: c.lapses || 0, suspended: !!c.suspended, reviewed: !!c.lastReview, leech,
+      due: Number(c.due) || 0, created: Number(c.createdAt) || 0, interval: Number(c.interval) || 0, total: c.totalReviews, correct: c.correctReviews, az,
     };
   }
   function rowsOf(b, now) {
@@ -91,11 +89,10 @@
     }
     if (mode === 'stats') {
       const days = FC.activityByDay(b, 14, now).map((r) => { const d = new Date(r.day); return { total: r.total, correct: r.correct, label: d.getDate() + '.' + (d.getMonth() + 1) + '.' }; });
-      return { ...out, days, leeches: FC.leeches(b).slice(0, 8).map((c) => ({ ...rowOf(c, now, true, 0), front: FC.stripTags(c.front).slice(0, 70) })),
-        levels: LEVELS.map((l) => ({ id: l, label: FC.maturityLabel(l) })), matureDays: FC.MATURE_DAYS, leechLapses: FC.LEECH_LAPSES };
+      return { ...out, days, leeches: FC.leeches(b).slice(0, 8).map((c) => rowOf(c, now, true, 0)) };
     }
     const opts = b.deckOptions || { newPerDay: 20, maxReviewsPerDay: 100 };
-    return { ...out, newPerDay: opts.newPerDay, maxPerDay: opts.maxReviewsPerDay, rows: rowsOf(b, now) };
+    return { ...out, newPerDay: opts.newPerDay, maxPerDay: opts.maxReviewsPerDay, now, rows: rowsOf(b, now) };
   }
 
   /* Aenderungen */

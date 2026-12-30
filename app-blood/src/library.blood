@@ -342,6 +342,19 @@ pub fn question(raw: str) -> str {
 
 // ---------- Raster ----------
 
+/// Was zeigt die Bibliothek? Eingabe: gesucht?, Konfliktfilter?, Dateiansicht?, Ordner (0 alle,
+/// 1 unsortiert, 2 ein Ordner). Ausgabe: durchsuchte Buecher (0 alle, 1 Ordner, 2 samt
+/// Unterordnern), Ordnerkarten?, Dokumente?
+pub fn shown(b: [u8], mut out: std.bytes.Bytes) {
+    let searched = federapp.wire.flag(b, 0)
+    let folder = federapp.wire.index(b, 3, 0)
+    let browsing = !searched && !federapp.wire.flag(b, 1) && !federapp.wire.flag(b, 2)
+    federapp.wire.put_index(mut out, if folder == 0 { 0 } else if searched { 2 } else { 1 })
+    federapp.wire.put_flag(mut out, browsing && folder != 1)
+    // Ganz oben stehen beim Blaettern nur Ordner.
+    federapp.wire.put_flag(mut out, !(browsing && folder == 0))
+}
+
 @derive(std.Json)
 pub struct Page {
     /// Startseite oder Arbeitsbereiche: nur Ordnerkarten, dazu IServ und "Neu".

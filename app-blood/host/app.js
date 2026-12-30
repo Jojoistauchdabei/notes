@@ -782,19 +782,17 @@ function renderLibrary() {
     FederwerkIserv.renderWorkspace(grid, $('folderTrail'), rawQ);
     return;
   }
-  // Ordner-Filter zuerst (dann Suche darüber) – inkl. Unterordner (OS-artig)
+  // Einfacher Suchtext laeuft ueber den Index; Operatoren (OR/-/""/file:/tag:/…) filtert und
+  // rankt js/search.js, Badge und Ausschnitt kommen auch dann aus dem Index.
+  const { searched, lang, text, needles, shown } = FederwerkAppCore.question(rawQ);
+  const what = FederwerkAppCore.libraryShown(searched, conflictsOnly, libraryMode === 'files', activeFolderId);
+  // Ordner-Filter zuerst (dann Suche darüber) – beim Suchen inkl. Unterordner (OS-artig)
   let scoped = state.books || [];
-  if (activeFolderId !== 'all') {
-    scoped = rawQ.trim() ? GrimoireFolders.filterBooksTree(scoped, activeFolderId, state.folders)
-      : GrimoireFolders.filterBooks(scoped, activeFolderId);
-  }
+  if (what.scope) scoped = what.scope === 2 ? GrimoireFolders.filterBooksTree(scoped, activeFolderId, state.folders) : GrimoireFolders.filterBooks(scoped, activeFolderId);
   if (conflictsOnly) {
     const ids = new Set(liveConflictCopies().map(b => b.id));
     scoped = scoped.filter(b => ids.has(b.id));
   }
-  // Einfacher Suchtext laeuft ueber den Index; Operatoren (OR/-/""/file:/tag:/…) filtert und
-  // rankt js/search.js, Badge und Ausschnitt kommen auch dann aus dem Index.
-  const { searched, lang, text, needles, shown } = FederwerkAppCore.question(rawQ);
   let matches;
   if (lang) {
     let ranked = [];
@@ -807,11 +805,8 @@ function renderLibrary() {
   } else matches = GrimoireInkIndex.searchBooks(scoped, rawQ);
   // SPEC-07 light: Treffer-Zähler bei aktiver Query (klein, im Grid-Header).
   const hint = searched ? matches.length + ' Treffer für „' + shown + '“' : '';
-  let childFolders = [];
-  if (!searched && !conflictsOnly && libraryMode !== 'files' && activeFolderId !== 'unsorted') {
-    childFolders = GrimoireFolders.childrenOf(state.folders, activeFolderId === 'all' ? null : activeFolderId);
-  }
-  if (!searched && !conflictsOnly && activeFolderId === 'all' && libraryMode !== 'files') matches = [];
+  const childFolders = what.folders ? GrimoireFolders.childrenOf(state.folders, activeFolderId === 'all' ? null : activeFolderId) : [];
+  if (!what.books) matches = [];
   // Filter nach Dokumentart und Sortierung (Leiste ueber dem Raster).
   if (!matches.some(m => bookKind(m.book) === libraryKind)) libraryKind = 'all';
   renderLibraryTools(matches, searched);

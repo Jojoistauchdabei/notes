@@ -79,12 +79,21 @@ priv fn percent(x: Option<f64>) -> str { match x { .Some(p) => "${show(p).replac
 /// `Math.round`.
 priv fn round(x: f64) -> f64 { std.f64.floor(x + 0.5) }
 
-priv fn read_row(v: std.json.Value) -> Row {
+/// Karte im Rohzustand; `units` begrenzt die gezeigte Vorderseite.
+priv fn read_row(v: std.json.Value, now: f64, units: u64) -> Row {
+    let front = federapp.csv.strip(txt(v, "front"))
+    let back = federapp.csv.strip(txt(v, "back"))
+    let suspended = federapp.value.on(v, "suspended")
+    let reviewed = federapp.value.on(v, "reviewed")
+    let stage = if suspended { "suspended" } else { federapp.cards.stage(reviewed, num(v, "reps"), num(v, "interval")) }
     Row {
-        id: txt(v, "id"), front: txt(v, "front"), back: txt(v, "back"), text: txt(v, "text"), due_text: txt(v, "dueText"),
-        maturity: txt(v, "maturity"), maturity_label: txt(v, "label"), accuracy: federapp.value.num(v, "accuracy"), mastery: num(v, "mastery"),
+        id: txt(v, "id"), front: federapp.text.slice16(front, 0, units), back: federapp.text.slice16(back, 0, 90),
+        text: federapp.text.lower_js(federapp.text.trim("$front\n$back")),
+        due_text: if suspended { "pausiert" } else if !reviewed { "neu" } else { txt(v, "dueText") },
+        maturity: stage.clone(), maturity_label: federapp.cards.stage_label(stage),
+        accuracy: federapp.cards.accuracy(num(v, "total"), num(v, "correct")), mastery: federapp.cards.mastery(reviewed, num(v, "interval")),
         reps: txt(v, "reps"), ease: txt(v, "ease"), lapses: txt(v, "lapses"),
-        suspended: federapp.value.on(v, "suspended"), reviewed: federapp.value.on(v, "reviewed"), is_due: federapp.value.on(v, "isDue"), leech: federapp.value.on(v, "leech"),
+        suspended, reviewed, is_due: num(v, "due") <= now, leech: federapp.value.on(v, "leech"),
         due: num(v, "due"), created: num(v, "created"), interval: num(v, "interval"), az: num(v, "az"),
     }
 }
@@ -280,7 +289,8 @@ impl federapp.ui.Component for State {
                 if !s.found { return }
                 s.title = e.text("title")
                 s.model = e.data.clone()
-                if e.data.get_view("rows") is .Some(rows) { s.rows = [read_row(r) for r in federapp.value.items(rows)] }
+                let now = num(e.data, "now")
+                if e.data.get_view("rows") is .Some(rows) { s.rows = [read_row(r, now, 90) for r in federapp.value.items(rows)] }
                 if e.data.get_view("game") is .Some(g) && !s.game.is_null() { s.game = g.to_owned(); s.clock = num(g, "left") }
                 if s.mode == "games" && txt(s.game, "id") == "cloze" && s.playing() && s.last.is_null() { s.focus("gameClozeInput", mut fx) }
             },
@@ -558,14 +568,14 @@ priv fn row(r: Row) -> federapp.dom.Node {
 }
 
 priv fn State.dashboard(s: State, mut foot: str) -> Vec<federapp.dom.Node> {
-    foot = "Reif = Intervall ≥ ${show(num(s.model, "matureDays"))} Tage · Schwierig = ≥ ${show(num(s.model, "leechLapses"))} Fehler oder Ease am Minimum"
+    foot = "Reif = Intervall ≥ ${show(federapp.cards.MATURE_DAYS)} Tage · Schwierig = ≥ ${show(federapp.cards.LEECH_LAPSES)} Fehler oder Ease am Minimum"
     let m = s.model.get("stats") ?? std.json.Value.Null
     let active: f64 = 0.0
     let levels: Vec<(str, str, f64)> = []
-    for l in list(s.model, "levels") {
-        let count = num(m, "maturity.${txt(l, "id")}")
+    for l in ["mature", "young", "learning", "new"] {
+        let count = num(m, "maturity.$l")
         active += count
-        levels.push((txt(l, "id"), txt(l, "label"), count))
+        levels.push((l.clone(), federapp.cards.stage_label(l), count))
     }
     active = std.f64.max(1.0, active)
     let bar: Vec<federapp.dom.Node> = []
@@ -590,7 +600,7 @@ priv fn State.dashboard(s: State, mut foot: str) -> Vec<federapp.dom.Node> {
     let leeches = list(s.model, "leeches")
     for v in leeches {
         if hard.len() == 8 { break }
-        let r = read_row(v)
+        let r = read_row(v, 0.0, 70)
         hard.push(rich("flash-leech-row", "edit:${r.id}", [
             t("span", "", if r.front.is_empty() { "–" } else { r.front }),
             t("span", "flash-row-meta", "Fehler ${if r.lapses.is_empty() { "0" } else { r.lapses }} · ease ${r.ease} · Quote ${percent(r.accuracy)}"),

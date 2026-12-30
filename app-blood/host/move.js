@@ -40,6 +40,9 @@ const FederwerkMove = (() => {
     if (!node || id === parentId || (node.parentId || null) === (parentId || null)) return false;
     return !parentId || (folders.some(f => f.id === parentId) && !F.isDescendant(folders, parentId, id));
   }
+  // Umzug einer Seite zurueck- oder nachspielen: [Urteil, danach offene Stelle], siehe src/order.blood.
+  const HOME = 0, STALE = 1, KEEP = 3, GO = 4;
+  const transferPlan = (back, src, dst, from, to, takes, untouched) => P.nums(901, [back ? 1 : 0, src, dst, from, to, takes ? 1 : 0, untouched ? 1 : 0]);
   const api = { reorder, beforeIdFor, applyOrder, takesPages, canDropFolder };
   if (typeof document === 'undefined') return api;
 
@@ -165,25 +168,21 @@ const FederwerkMove = (() => {
     if (locked(source)) return toast('Das ursprüngliche Dokument ist nicht verfügbar.');
     const src = source.pages.findIndex(p => p.id === page.id);
     const dst = takesPages(target) ? target.pages.findIndex(p => p.id === copy.id) : -1;
-    let kept = false;
-    if (reverse) {
-      if (src >= 0) return toast('Die Seite ist bereits im ursprünglichen Dokument.');
-      if (dst >= 0 && target.pages.length > 1 && JSON.stringify(target.pages[dst]) === JSON.stringify(copy)) {
-        target.pages.splice(dst, 1);
-      } else {
-        // Nie eine inzwischen bearbeitete oder die letzte Seite löschen.
-        kept = true;
-      }
-      source.pages.splice(at, 0, page);
-      if (openBook() === source && entry.pageId === page.id) setActivePageId(page.id);
-    } else {
-      if (!takesPages(target) || dst >= 0 || src < 0 || source.pages.length < 2 ||
-          JSON.stringify(source.pages[src]) !== JSON.stringify(page)) {
-        return toast('Die Seite oder das Ziel hat sich geändert. Verschieben nicht möglich.');
-      }
+    // Die Seite, die dabei verschwindet, muss noch aussehen wie beim Umzug.
+    const [going, was] = reverse ? [dst < 0 ? null : target.pages[dst], copy] : [src < 0 ? null : source.pages[src], page];
+    const [verdict, next] = transferPlan(reverse, src, dst, source.pages.length, dst < 0 ? 0 : target.pages.length, takesPages(target),
+      !!going && JSON.stringify(going) === JSON.stringify(was));
+    if (verdict === HOME) return toast('Die Seite ist bereits im ursprünglichen Dokument.');
+    if (verdict === STALE) return toast('Die Seite oder das Ziel hat sich geändert. Verschieben nicht möglich.');
+    const kept = verdict === KEEP;
+    if (verdict === GO) {
       target.pages.splice(slot, 0, copy);
       source.pages.splice(src, 1);
-      if (activePageId() === page.id) setActivePageId(source.pages[Math.min(src, source.pages.length - 1)].id);
+      if (activePageId() === page.id) setActivePageId(source.pages[next].id);
+    } else {
+      if (!kept) target.pages.splice(dst, 1);
+      source.pages.splice(at, 0, page);
+      if (openBook() === source && entry.pageId === page.id) setActivePageId(page.id);
     }
     dismissMoveToast(from[from.length - 1]);
     protectPageList(source, page.id, from);
@@ -231,57 +230,39 @@ const FederwerkMove = (() => {
     return true;
   }
 
-  /* ---------- Dialog ---------- */
-  function openDialog(title) {
-    document.getElementById('moveDialog')?.remove();
+  /* ---------- Dialog (Aufbau, Suche, Schnellwahl: src/move_ui.blood) ---------- */
+  let shown = null; // { dlg, view }
+  function dropDialog() {
+    const old = shown;
+    shown = null;
+    old?.view.close(true);
+    old?.dlg.remove();
+  }
+  // targets: {label, hint?, depth?, icon?, current?, run}; page: {at, total, go(platz)}
+  function showDialog(title, find, targets, page) {
+    dropDialog();
     const dlg = document.createElement('dialog');
     dlg.id = 'moveDialog';
     dlg.className = 'no-print';
     dlg.setAttribute('aria-labelledby', 'moveDialogTitle');
-    dlg.innerHTML = '<header><h3 id="moveDialogTitle"></h3><button type="button" class="move-close" aria-label="Schließen">×</button></header>';
-    dlg.querySelector('h3').textContent = title;
-    dlg.querySelector('.move-close').onclick = () => dlg.close();
     dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
     // Tastaturkürzel des Editors sollen hinter dem Dialog nicht mitlaufen.
     dlg.addEventListener('keydown', e => e.stopPropagation());
-    dlg.addEventListener('close', () => dlg.remove());
+    dlg.addEventListener('close', () => { if (shown?.dlg === dlg) dropDialog(); });
     document.body.append(dlg);
-    return dlg;
-  }
-  // items: {label, hint?, depth?, icon?, current?, run}
-  function addList(dlg, items, placeholder) {
-    const list = document.createElement('div');
-    list.className = 'move-list';
-    const rows = items.map(item => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.style.setProperty('--depth', item.depth || 0);
-      b.innerHTML = '<svg class="ico" aria-hidden="true"><use href="#' + (item.icon || 'i-folder') + '"/></svg>';
-      const label = document.createElement('span');
-      label.textContent = item.label;
-      b.append(label);
-      if (item.current || item.hint) {
-        const small = document.createElement('small');
-        small.textContent = item.current ? 'aktuell' : item.hint;
-        b.append(small);
-      }
-      b.disabled = !!item.current;
-      b.onclick = () => { dlg.close(); item.run(); };
-      list.append(b);
-      return b;
+    const view = FederDom.mount(dlg, 'move-dialog', {
+      title, find, at: page ? page.at : 0, total: page ? page.total : 0,
+      targets: targets.map(x => ({ label: x.label, icon: x.icon || 'i-folder', depth: x.depth || 0, current: !!x.current, hint: x.hint || '' })),
+    }, {
+      'move-close': () => dlg.close(),
+      'move-take': ({ n }) => { dlg.close(); targets[n].run(); },
+      'move-place': ({ n }) => { dlg.close(); page.go(n); },
+      'move-typed': () => { const n = Number(dlg.querySelector('input[type=number]').value); dlg.close(); page.go(n); },
     });
-    if (items.length > 8) {
-      const search = document.createElement('input');
-      search.type = 'search';
-      search.placeholder = placeholder;
-      search.setAttribute('aria-label', placeholder);
-      search.oninput = () => {
-        const q = search.value.trim().toLowerCase();
-        rows.forEach((row, i) => { row.hidden = !items[i].label.toLowerCase().includes(q); });
-      };
-      dlg.append(search);
-    }
-    dlg.append(list);
+    const place = dlg.querySelector('input[type=number]');
+    if (place) place.defaultValue = String(page.at + 1);
+    shown = { dlg, view };
+    dlg.showModal();
   }
   function folderItems(rootLabel, currentId, allowed, run) {
     const ordered = GrimoireFolders.sortTree(state.folders.slice());
@@ -294,17 +275,13 @@ const FederwerkMove = (() => {
     ev?.stopPropagation();
     const book = bookById(id); if (!book) return;
     closeNotebookMenus(true);
-    const dlg = openDialog(named(book) + ' verschieben');
-    addList(dlg, folderItems('Unsortiert', book.folderId || null, () => true, fid => moveBook(id, fid)), 'Ordner suchen');
-    dlg.showModal();
+    showDialog(named(book) + ' verschieben', 'Ordner suchen', folderItems('Unsortiert', book.folderId || null, () => true, fid => moveBook(id, fid)));
   }
   function pickForFolder(id, ev) {
     ev?.stopPropagation();
     const folder = folderById(id); if (!folder) return;
-    const dlg = openDialog(named(folder) + ' verschieben');
-    addList(dlg, folderItems('Oberste Ebene', folder.parentId || null,
-      f => canDropFolder(GrimoireFolders, state.folders, id, f.id), fid => moveFolder(id, fid)), 'Ordner suchen');
-    dlg.showModal();
+    showDialog(named(folder) + ' verschieben', 'Ordner suchen', folderItems('Oberste Ebene', folder.parentId || null,
+      f => canDropFolder(GrimoireFolders, state.folders, id, f.id), fid => moveFolder(id, fid)));
   }
   function pickForPage(pane, id, ev) {
     ev?.stopPropagation();
@@ -312,39 +289,11 @@ const FederwerkMove = (() => {
     if (!book || locked(book)) { toast('Seiten können hier nicht verschoben werden.'); return; }
     const at = book.pages.findIndex(p => p.id === id), total = book.pages.length;
     if (at < 0) return;
-    const dlg = openDialog('Seite ' + (at + 1) + ' verschieben');
-    if (total > 1) {
-      const go = pos => { dlg.close(); movePage(pane, id, beforeIdFor(book.pages, id, pos)); };
-      const quick = document.createElement('div');
-      quick.className = 'move-quick';
-      for (const [label, pos] of [['An den Anfang', 1], ['Eins nach oben', at], ['Eins nach unten', at + 2], ['Ans Ende', total]]) {
-        const b = document.createElement('button');
-        b.type = 'button'; b.textContent = label;
-        b.disabled = pos < 1 || pos > total || pos === at + 1;
-        b.onclick = () => go(pos);
-        quick.append(b);
-      }
-      const form = document.createElement('form');
-      form.className = 'move-position';
-      form.innerHTML = '<label>Auf Platz <input type="number" inputmode="numeric" required min="1" max="' + total + '" value="' + (at + 1) + '"> von ' + total + '</label><button>Verschieben</button>';
-      form.onsubmit = e => { e.preventDefault(); go(Number(form.querySelector('input').value)); };
-      dlg.append(quick, form);
-      const others = state.books.filter(b => b !== book && takesPages(b));
-      if (others.length) {
-        const h = document.createElement('h4');
-        h.textContent = 'In ein anderes Dokument';
-        dlg.append(h);
-        addList(dlg, others.map(b => ({
-          label: b.title || 'Ohne Titel', icon: 'i-pages', hint: b.folderId ? GrimoireFolders.folderName(state.folders, b.folderId) : '',
-          run: () => movePageToBook(pane, id, b.id, null)
-        })), 'Dokument suchen');
-      }
-    } else {
-      const p = document.createElement('p');
-      p.textContent = 'Das Dokument hat nur diese eine Seite. Füge zuerst eine weitere hinzu.';
-      dlg.append(p);
-    }
-    dlg.showModal();
+    const others = total > 1 ? state.books.filter(b => b !== book && takesPages(b)) : [];
+    showDialog('Seite ' + (at + 1) + ' verschieben', 'Dokument suchen', others.map(b => ({
+      label: b.title || 'Ohne Titel', icon: 'i-pages', hint: b.folderId ? GrimoireFolders.folderName(state.folders, b.folderId) : '',
+      run: () => movePageToBook(pane, id, b.id, null)
+    })), { at, total, go: pos => movePage(pane, id, beforeIdFor(book.pages, id, pos)) });
   }
 
   /* ---------- Ziehen ---------- */
@@ -451,9 +400,8 @@ const FederwerkMove = (() => {
     while (box && box !== document.documentElement && !(box.scrollHeight > box.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
     if (box) {
       const r = box === document.documentElement ? { top: 0, bottom: innerHeight } : box.getBoundingClientRect();
-      const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom), edge = 56;
-      if (drag.y < top + edge) box.scrollTop -= Math.min(14, (top + edge - drag.y) / 4);
-      else if (drag.y > bottom - edge && !drag.drop?.el.matches('#moveTray')) box.scrollTop += Math.min(14, (drag.y - bottom + edge) / 4);
+      const by = P.num(902, r.top, r.bottom, innerHeight, drag.y, drag.drop?.el.matches('#moveTray') ? 1 : 0);
+      if (by) box.scrollTop += by;
     }
     update();
     drag.raf = requestAnimationFrame(tick);

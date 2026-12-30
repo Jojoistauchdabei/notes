@@ -234,6 +234,12 @@
     return Array.from(P.nums(650, input));
   }
 
+  /** Was zeigt die Bibliothek? scope: 0 alle Buecher, 1 nur der Ordner, 2 samt Unterordnern. */
+  function libraryShown(searched, conflicts, files, folder) {
+    const [scope, folders, books] = P.nums(900, [flag(searched), flag(conflicts), flag(files), folder === 'all' ? 0 : folder === 'unsorted' ? 1 : 2]);
+    return { scope, folders: folders === 1, books: books === 1 };
+  }
+
   /* Bauteile haengen sich beim ersten Zeigen ein und geben ihren Platz mit close() frei. */
   function views(act) {
     const open = new Map(), Dom = () => (node ? require('./dom.js') : root.FederDom);
@@ -263,7 +269,7 @@
     /** 0 = noch Zittern der Finger. */
     pinchZoom: (start, now, zoom, moved) => P.num(644, start.distance, start.x, start.y, now.distance, now.x, now.y, zoom, flag(moved)),
     graphLayout, graphHit,
-    sortLibrary, views,
+    sortLibrary, libraryShown, views,
     /** [Seite, Ueberschrift, Navigationspunkt] */
     heading: (where) => JSON.parse(P.toText(651, P.well(JSON.stringify(where)))),
     ago: (ms) => P.text(652, ms),

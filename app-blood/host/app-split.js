@@ -10,8 +10,10 @@
   function layout(split, on, active) {
     frame ||= root.FederDom.attach(document, 'split-frame');
     void frame.send('show', { on, active, ratio: split && typeof split.ratio === 'number' ? split.ratio : 0.5 });
-    // Den Regler verstellt der Nutzer selbst; massgeblich ist der begrenzte Wert.
-    frame.restore();
+    // Den Regler verstellt der Nutzer selbst; massgeblich ist der begrenzte Wert. Nur ihn: zum
+    // Rahmen gehoert <body>, sonst verloeren alle offenen Dialoge gerade Getipptes.
+    const ratio = $('splitRatio');
+    if (ratio) frame.restore(ratio);
   }
 
   const ids = (i) => ['bookSelect', 'bookTitle', 'paperSelect', 'pageFormat'].map((n) => $(n + (i === 1 ? 'B' : '')));

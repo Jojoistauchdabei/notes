@@ -1,0 +1,97 @@
+/// Dialog "Verschieben" wie in `js/move.js`: Zielliste mit Suche, bei Seiten dazu
+/// Schnellwahl und Platznummer. Ziele kennt nur die Huelle, hier sind es Zeilennummern.
+namespace federapp.move_ui
+
+@derive(std.Json)
+pub struct Target { label: str, icon: str, depth: f64, current: bool, hint: str }
+@derive(std.Json)
+pub struct Ask {
+    title: str,
+    /// Beschriftung des Suchfelds.
+    find: str,
+    targets: Vec<Target>,
+    /// Platz der Seite (ab 0) und Seitenzahl; 0 Seiten = Buch oder Ordner.
+    at: f64,
+    total: f64,
+}
+pub struct State { ask: Option<Ask> = .None, query: str = "" }
+
+priv fn t(s: str) -> federapp.dom.Node { federapp.dom.text(s) }
+priv fn el(tag: str, move attrs: Vec<(str, str)>, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el(tag, attrs, kids) }
+priv fn tell(mut fx: Vec<federapp.ui.Fx>, run: str, n: str) {
+    federapp.ui.tell(mut fx, run, federapp.ui.obj([("n", federapp.ui.num_of((std.num.parse_u64(n) ?? 0).to_f64()))]))
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let i = e.msg.find(":") ?? e.msg.len()
+        let rest = if i < e.msg.len() { e.msg[i + 1..e.msg.len()].clone() } else { "" }
+        match e.msg[0..i].clone() {
+            "" => {
+                let ask = std.json.decode<Ask>(e.data.encode()) ?? return
+                s = State { ask: .Some(ask) }
+            },
+            "search" => s.query = federapp.text.lower_js(federapp.text.trim(e.text("value"))),
+            "close" => tell(mut fx, "move-close", ""),
+            "take" => tell(mut fx, "move-take", rest),
+            "place" => tell(mut fx, "move-place", rest),
+            "typed" => tell(mut fx, "move-typed", ""),
+            _ => {},
+        }
+    }
+    fn view(s: State) -> federapp.dom.Elem {
+        let kids: Vec<federapp.dom.Node> = []
+        if s.ask is .Some(a) { body(a, s.query, mut kids) }
+        federapp.dom.Elem { tag: "dialog", kids }
+    }
+}
+
+priv fn body(a: Ask, query: str, mut kids: Vec<federapp.dom.Node>) {
+    kids.push(el("header", [], [
+        el("h3", [("id", "moveDialogTitle")], [t(a.title)]),
+        el("button", [("type", "button"), ("class", "move-close"), ("aria-label", "Schließen")], [t("×")]).on("click", "close"),
+    ]))
+    if a.total == 1.0 {
+        kids.push(el("p", [], [t("Das Dokument hat nur diese eine Seite. Füge zuerst eine weitere hinzu.")]))
+        return
+    }
+    if a.total > 1.0 {
+        kids.push(quick(a))
+        let total = federapp.wire.text(a.total)
+        // Den Startwert setzt die Huelle: Was hier als `value` stuende, holte `restore()` zurueck.
+        let field = el("input", [("type", "number"), ("inputmode", "numeric"), ("min", "1"), ("max", total.clone())], []).flag("required", true)
+        kids.push(el("form", [("class", "move-position")], [
+            el("label", [], [t("Auf Platz "), field, t(" von $total")]),
+            el("button", [], [t("Verschieben")]),
+        ]).on("submit", "typed"))
+        if a.targets.is_empty() { return }
+        kids.push(el("h4", [], [t("In ein anderes Dokument")]))
+    }
+    if a.targets.len() > 8 {
+        kids.push(el("input", [("type", "search"), ("placeholder", a.find.clone()), ("aria-label", a.find.clone())], []).on("input", "search"))
+    }
+    let rows: Vec<federapp.dom.Node> = []
+    for i in 0..a.targets.len() { rows.push(row(a.targets[i], i, query)) }
+    kids.push(el("div", [("class", "move-list")], rows))
+}
+/// Anfang, eins hoch, eins runter, Ende; gesperrt, wo es nichts bewegt.
+priv fn quick(a: Ask) -> federapp.dom.Node {
+    let list: Vec<federapp.dom.Node> = []
+    for q in [("An den Anfang", 1.0f64), ("Eins nach oben", a.at), ("Eins nach unten", a.at + 2.0), ("Ans Ende", a.total)] {
+        let off = q.1 < 1.0 || q.1 > a.total || q.1 == a.at + 1.0
+        list.push(el("button", [("type", "button")], [t(q.0)]).flag("disabled", off).on("click", "place:${federapp.wire.text(q.1)}"))
+    }
+    el("div", [("class", "move-quick")], list)
+}
+priv fn row(r: Target, i: u64, query: str) -> federapp.dom.Node {
+    let kids: Vec<federapp.dom.Node> = [federapp.dom.icon(r.icon), el("span", [], [t(r.label)])]
+    let note = if r.current { "aktuell" } else { r.hint.clone() }
+    if !note.is_empty() { kids.push(el("small", [], [t(note)])) }
+    el("button", [("type", "button"), ("style", "--depth:${federapp.wire.text(r.depth)}")], kids)
+        .flag("disabled", r.current).flag("hidden", !federapp.text.lower_js(r.label).contains(query)).on("click", "take:$i")
+}
+
+test "Schnellwahl sperrt, was nichts bewegt" {
+    let html = federapp.dom_html.html([quick(Ask { title: "x", find: "", targets: [], at: 0.0, total: 3.0 })])
+    assert html.split("disabled").len() == 3 && html.find("disabled")? < html.find("Eins nach unten")?
+}

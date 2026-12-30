@@ -180,7 +180,8 @@
     void send('', init);
     return {
       send, root: el,
-      restore() { for (const n of slots || (el ? [el] : [])) restore(n); },
+      /** Nur `one` oder die ganze Ansicht. */
+      restore(one) { if (one) { restore(one); return; } for (const n of slots || (el ? [el] : [])) restore(n); },
       // keep: der Inhalt gehoert inzwischen jemand anderem und bleibt stehen.
       close(keep) {
         if (closed) return;

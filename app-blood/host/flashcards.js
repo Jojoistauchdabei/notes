@@ -280,44 +280,22 @@
 
   /* ---------- Auswertungen: Reife, Verlauf, Streak ---------- */
 
-  // Diese drei laufen je Karte und in Sortiervergleichen: ein Aufruf nach Blood kostet
-  // das Vielfache der Rechnung, darum bleiben sie hier (Messwerte im Portierungsbericht).
+  var STAGES = ['new', 'learning', 'young', 'mature', 'suspended'];
+  // [Lernstand, Beherrschung, Trefferquote] einer Karte. Die Kartenliste rechnet das ohne
+  // eigenen Aufruf in src/flash_ui.blood.
+  function figures(card) {
+    return P.nums(903, [card.suspended ? 1 : 0, card.lastReview ? 1 : 0, Number(card.reps), Number(card.interval), Number(card.totalReviews), Number(card.correctReviews)]);
+  }
   // Lernstand einer Karte (Anki-Logik): new = ungesehen, learning = erste
   // Wiederholungen, young = Intervall < 21 Tage, mature = gefestigt (>= 21).
-  function maturity(card) {
-    if (!card || card.suspended) return card && card.suspended ? 'suspended' : 'new';
-    if (!card.lastReview) return 'new';
-    var reps = Math.max(0, Math.round(num(card.reps, 0)));
-    var iv = Math.max(0, Math.round(num(card.interval, 0)));
-    if (reps <= 1 || iv < 1) return 'learning';
-    if (iv < MATURE_DAYS) return 'young';
-    return 'mature';
-  }
-
-  function maturityLabel(m) {
-    if (m === 'new') return 'Neu';
-    if (m === 'learning') return 'Lernend';
-    if (m === 'young') return 'Jung';
-    if (m === 'mature') return 'Reif';
-    if (m === 'suspended') return 'Pausiert';
-    return String(m || '');
-  }
-
-  // Beherrschung 0..100 (für Sortierung/Fortschrittsbalken): wächst mit dem
-  // Intervall (30+ Tage = 100). Neu = 0, gelernt mind. 5.
-  function masteryScore(card) {
-    if (!card || !card.lastReview) return 0;
-    var iv = Math.max(0, Math.round(num(card.interval, 0)));
-    return Math.min(100, Math.max(5, Math.round(iv / 30 * 100)));
-  }
-
+  function maturity(card) { return card ? STAGES[figures(card)[0]] : 'new'; }
+  function maturityLabel(m) { return typeof m === 'string' ? P.toText(904, m) : String(m || ''); }
+  // Beherrschung 0..100: wächst mit dem Intervall (30+ Tage = 100). Neu = 0, gelernt mind. 5.
+  function masteryScore(card) { return card ? figures(card)[1] : 0; }
   // Trefferquote einer Karte in % (1 Nachkomma) oder null ohne Daten.
   function accuracyOf(card) {
-    if (!card) return null;
-    var total = Math.max(0, Math.round(num(card.totalReviews, 0)));
-    if (total <= 0) return null;
-    var correct = Math.max(0, Math.round(num(card.correctReviews, 0)));
-    return Math.round((Math.min(correct, total) / total) * 1000) / 10;
+    var share = card ? figures(card)[2] : -1;
+    return share < 0 ? null : share;
   }
 
   // Schwierige Karten (Leeches): viele Nochmal-Fehler oder Ease am Minimum.
