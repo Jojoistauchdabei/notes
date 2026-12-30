@@ -299,6 +299,7 @@
 /* Zustimmung beim Erstellen eines Kontos (js/signup.js) */
 #fwConsent, .fw-consenting #fwSignIn, .fw-consenting #fwSignedIn, .fw-consenting details { display: none; }
 .fw-consenting #fwConsent { display: block; }
-#fwConsent a { color: inherit; }
+#fwConsent a, .fw-login-note a { color: inherit; }
+.fw-login-note { margin: 12px 0 0; font-size: 13px; line-height: 1.5; text-align: center; color: var(--fx-muted, inherit); }
 #consentHint { margin: 0 0 12px; font-size: 14px; text-align: center; }
 #consentHint:empty { display: none; }

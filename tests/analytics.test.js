@@ -58,6 +58,11 @@ test('Gast- und Infoseiten bleiben ohne Statistik', () => {
   for (const f of ['guest-web', 'shared-office', 'present', 'datenschutz', 'support', 'agent', 'code/index']) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', f + '.html'), 'utf8'), /analytics\.js|posthog\.init/);
 });
 
+test('Der Hinweis zu PostHog steht direkt beim Anmeldeknopf', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+  assert.match(html, /Mit WorkOS anmelden<\/a>\s*<p class="fw-login-note">Mit der Anmeldung stimmst du zu[^<]*PostHog[^<]*<a href="datenschutz\.html"/);
+});
+
 test('Neues Konto: erst Zustimmung, dann Anlegen', async () => {
   const run = async (hash, reply) => {
     const calls = [], on = {}, classes = new Set(), button = { disabled: false, focus() {}, addEventListener: (n, f) => { on.click = f; } }, hint = { textContent: '' };
