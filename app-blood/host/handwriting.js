@@ -112,11 +112,9 @@
 
   function recognize(line, onProgress) {
     const canvas = document.createElement('canvas');
-    const pad = Math.max(6,(line.b-line.t)*.18);
-    const w = Math.max(1,line.r-line.l+2*pad), h = Math.max(1,line.b-line.t+2*pad);
-    const scale = Math.min(4,1600/w,320/h);
-    canvas.width = Math.max(1,Math.ceil(w*scale));
-    canvas.height = Math.max(1,Math.ceil(h*scale));
+    const [pad,scale,width,height] = new Float64Array(globalThis.FederBlood.callBytes(958, new Uint8Array(Float64Array.of(line.l,line.r,line.t,line.b).buffer)).buffer);
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) return Promise.reject(new Error('Canvas nicht verfügbar.'));
     ctx.fillStyle = 'white';

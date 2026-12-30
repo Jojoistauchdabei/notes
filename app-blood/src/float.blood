@@ -88,6 +88,22 @@ pub fn rescue(b: [u8], mut out: std.bytes.Bytes) {
     put(mut out, [if dx.abs() > 0.1 { dx } else { 0.0 }, if dy.abs() > 0.1 { dy } else { 0.0 }])
 }
 
+/// Autokorrektur-Leiste ueber oder unter ihr Eingabefeld: `[sichtbarer Bereich links, oben, Breite,
+/// Hoehe, Feld links, oben, Breite, unten, Leiste Breite, Hoehe]` -> `[Platz?, hoechste Hoehe, left, darueber?]`.
+/// Den Abstand nach oben setzt die Huelle, weil die begrenzte Hoehe die Leiste noch aendert.
+pub fn assist(b: [u8], mut out: std.bytes.Bytes) {
+    let at: fn([u8], u64) -> f64 = { b, i => federapp.inkbuf.at(b, i) }
+    let margin: f64 = 8.0
+    let w = at(b, 8)
+    let h = at(b, 9)
+    let x = (at(b, 0) + margin).maximum((at(b, 4) + at(b, 6) / 2.0 - w / 2.0).minimum(at(b, 0) + at(b, 2) - w - margin))
+    let above = at(b, 5) - at(b, 1) - 2.0 * margin
+    let below = at(b, 1) + at(b, 3) - at(b, 7) - 2.0 * margin
+    let up = above >= h || above >= below
+    let room = if up { above } else { below }
+    put(mut out, [if room < 48.0 { 0.0 } else { 1.0 }, (at(b, 3) - 16.0).minimum(room), x, if up { 1.0 } else { 0.0 }])
+}
+
 test "Zurueck ins Bild und Achse" {
     let input = std.bytes.Bytes.new()
     put(mut input, [900.0, 700.0, 1000.0, 740.0, 0.0, 50.0, 800.0, 600.0])

@@ -325,11 +325,7 @@
     var box = el('mdStats');
     if (!box || !state.doc) return;
     var s = md().stats(state.doc.source);
-    var when = state.dirty ? 'ungesichert…' : (state.lastSavedAt ? 'gesichert ' + timeAgo(state.lastSavedAt) : 'gesichert');
-    box.innerHTML = '<span>' + s.words + ' Wörter</span>'
-      + '<span>' + s.chars + ' Zeichen</span>'
-      + '<span>' + s.minutes + ' Min. Lesezeit</span>'
-      + '<span class="' + (state.dirty ? 'md-dirty' : 'md-saved') + '">' + escapeHtml(when) + '</span>';
+    box.innerHTML = call('stats', { words: String(s.words), chars: String(s.chars), minutes: String(s.minutes), dirty: state.dirty, ago: state.dirty ? '' : timeAgo(state.lastSavedAt) });
   }
 
   function renderTitleBar() {

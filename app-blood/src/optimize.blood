@@ -104,3 +104,46 @@ test "Groessen" {
     assert bytes_text(1536.0) == "1,5 KB" && bytes_text(1023.0) == "1023 B" && bytes_text(5242880.0) == "5 MB"
     assert mime(" Image/JPG ; x") == "image/jpeg"
 }
+
+/// Naechster Schritt der Suche nach der Bildqualitaet: `[Bytes des Originals, Verkleinerung,
+/// Anfangsqualitaet, Zielgroesse, kleinste Qualitaet, Groesse je Versuch*]` -> `[Urteil, Qualitaet,
+/// Versuch]`. Urteil 0 = mit dieser Qualitaet kodieren, 1 = erster Versuch genuegt, 2 = genuegt, ist
+/// aber nicht kleiner, 3 = bester unter der Zielgroesse, 4 = kleinste Qualitaet, 5 = Original behalten.
+/// Ein gescheiterter Versuch hat die Groesse `NaN`.
+pub fn quality(b: [u8]) -> (f64, f64, f64) {
+    let at: fn([u8], u64) -> f64 = { b, i => federapp.inkbuf.at(b, i) }
+    let tries = federapp.inkbuf.count(b).saturating_sub(5)
+    let original = at(b, 0)
+    let start = at(b, 2)
+    let goal = at(b, 3)
+    let least = at(b, 4)
+    let keep = (5.0f64, 0.0f64, 0.0f64)
+    if tries == 0 { return (0.0, start, 0.0) }
+    let first = at(b, 5)
+    if !(first > 0.0) || (first >= original && at(b, 1) >= 1.0) { return keep }
+    if first <= goal { return (if first < original { 1.0 } else { 2.0 }, start, 0.0) }
+    let lo = least
+    let hi = start
+    let best: u64 = 0
+    let best_quality: f64 = 0.0
+    for i in 1..6 {
+        let mid = (lo + hi) / 2.0
+        if i >= tries { return (0.0, mid, 0.0) }
+        if at(b, 5 + i) <= goal { best = i; best_quality = mid; lo = mid } else { hi = mid }
+    }
+    if best > 0 && at(b, 5 + best) < original { return (3.0, best_quality, best.to_f64()) }
+    if tries == 6 { return (0.0, least, 0.0) }
+    if at(b, 11) < original { (4.0, least, 6.0) } else { keep }
+}
+
+test "Bildqualitaet" {
+    let ask: fn(Vec<f64>) -> (f64, f64, f64) = { v =>
+        let b = std.bytes.Bytes.new()
+        for x in v { federapp.inkbuf.put(mut b, x) }
+        quality(b.view_of())
+    }
+    assert ask([900.0, 1.0, 0.8, 100.0, 0.4]) == (0.0, 0.8, 0.0) && ask([900.0, 1.0, 0.8, 100.0, 0.4, 90.0]) == (1.0, 0.8, 0.0)
+    assert ask([900.0, 1.0, 0.8, 100.0, 0.4, 900.0]).0 == 5.0 && ask([50.0, 0.5, 0.8, 100.0, 0.4, 90.0]).0 == 2.0
+    assert ask([900.0, 1.0, 0.8, 100.0, 0.4, 500.0, 400.0, 300.0, 200.0, 150.0, 120.0]) == (0.0, 0.4, 0.0)
+    assert ask([900.0, 1.0, 0.8, 100.0, 0.4, 500.0, 400.0, 300.0, 200.0, 150.0, 120.0, 110.0]) == (4.0, 0.4, 6.0)
+}

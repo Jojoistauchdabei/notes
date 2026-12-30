@@ -1,0 +1,137 @@
+/// WordCraft-Dokument in Bloecke des Writers, wie `fromDocJson` in `js/office-bridge.js`.
+/// Tabellen werden flacher Text; die Laengen der `runs` zaehlen UTF-8-Bytes.
+namespace federapp.docx
+
+@derive(std.Json, Eq)
+pub struct Block { pub kind: str, pub html: str }
+@derive(std.Json)
+pub struct Doc { pub title: str, pub blocks: Vec<Block>, pub warnings: Vec<str> }
+priv fn Doc.add(mut d: Doc, kind: str, html: str) { d.blocks.push(Block { kind: kind.clone(), html: html.clone() }) }
+
+/// Nur Text zwischen Tags: Anfuehrungszeichen bleiben stehen.
+priv fn escape(s: str) -> str {
+    if !(s.contains("&") || s.contains("<") || s.contains(">")) { return s.clone() }
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+priv fn wrap(text: str, props: Option<view std.json.Value>) -> str {
+    let h = escape(text)
+    let .Some(p) = props else { return h }
+    if federapp.value.on(p, "strike") { h = "<s>$h</s>" }
+    if federapp.value.on(p, "italic") { h = "<em>$h</em>" }
+    if federapp.value.on(p, "bold") { h = "<strong>$h</strong>" }
+    h
+}
+priv fn html(text: str, block: std.json.Value) -> str {
+    let .Some(runs) = block.get_view("runs") else { return escape(text) }
+    if !runs.is_array() || runs.len() == 0 { return escape(text) }
+    let b: [u8] = text
+    let size = b.len()
+    // Fremde Laengen koennen Brueche sein: erst beim Schneiden abrunden, wie `subarray`.
+    let cut: fn(f64, u64) -> u64 = { x, max => if x >= max.to_f64() { max } else { x.to_u64() } }
+    let out: str = ""
+    let pos: f64 = 0.0
+    for i in 0..runs.len() {
+        let .Some(r) = runs.at_view(i) else { continue }
+        let .Some(raw) = r.get_view("len") else { continue }
+        let len = if raw.as_str() is .Some(s) { federapp.scan.number(s) } else { federapp.iserv.number(raw) }
+        if !(len > 0.0) { continue }
+        let from = cut(pos, size)
+        let to = cut(pos + len, size)
+        pos += len
+        if to > from { out.push(wrap(std.text.from_utf8_lossy(b[from..to]), r.get_view("props"))) }
+    }
+    let rest = cut(pos, size)
+    if rest < size { out.push(escape(std.text.from_utf8_lossy(b[rest..size]))) }
+    out
+}
+
+/// `Object.keys`: erst ganze Zahlen aufsteigend, dann der Rest wie geschrieben.
+priv fn key_order(keys: buf<str>) -> Vec<u64> {
+    let whole: Vec<(u64, u64)> = []
+    let rest: Vec<u64> = []
+    for i in 0..keys.len() {
+        let n = if keys[i].len() < 11 { (try std.num.parse_u64(keys[i])).ok() } else { Option<u64>.None }
+        if n is .Some(x) && x < 4294967295 && "$x" == keys[i] { whole.push((x, i)) } else { rest.push(i) }
+    }
+    if whole.is_empty() { return rest }
+    whole.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<u64> = []
+    for w in whole { out.push(w.1) }
+    for i in rest { out.push(i) }
+    out
+}
+/// Jeder Text unter `v`, in der Reihenfolge der Schluessel.
+priv fn collect(v: std.json.Value, mut out: Vec<str>) {
+    match v {
+        .Str(s) => out.push(s.clone()),
+        .List { .. } => for i in 0..v.len() { if v.at_view(i) is .Some(x) { collect(x, mut out) } },
+        .Object { keys, values } => {
+            if v.get_view("text") is .Some(t) && t.as_str() is .Some(s) { out.push(s) }
+            for i in key_order(keys) {
+                if keys[i] == "text" || keys[i] == "props" { continue }
+                if values[i].is_array() || values[i].is_object() { collect(values[i], mut out) }
+            }
+        },
+        _ => {},
+    }
+}
+/// `/[ \t]+/g` -> ein Leerzeichen.
+priv fn squeeze(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    let run: u64 = 0
+    let gap = false
+    for i in 0..s.len() {
+        let blank = s.byte(i) == ' ' || s.byte(i) == '\t'
+        if blank {
+            if !gap { out.push(s[run..i]); out.push(" ") }
+            run = i + 1
+        }
+        gap = blank
+    }
+    out.push(s[run..s.len()])
+    out
+}
+
+/// `.None` = kein Dokument.
+pub fn read(v: std.json.Value) -> Option<Doc> {
+    if !v.is_object() && !v.is_array() { return .None }
+    let doc = Doc { title: "", blocks: [], warnings: [] }
+    if v.get_view("core") is .Some(core) { doc.title = federapp.value.text(core, "title") }
+    let tables: u64 = 0
+    if v.get_view("body") is .Some(body) && body.is_array() {
+        for i in 0..body.len() {
+            let .Some(b) = body.at_view(i) else { continue }
+            let kind = if b.get_view("kind") is .Some(k) { k.as_str() ?? "" } else { "" }
+            if kind == "table" {
+                tables += 1
+                let parts: Vec<str> = []
+                collect(b, mut parts)
+                let text = federapp.text.trim(squeeze(std.text.join(parts, " ")))
+                if !text.is_empty() { doc.add("p", escape(text)) }
+                continue
+            }
+            if kind != "para" { continue }
+            let text = match b.get_view("text") { .Some(t) if !t.is_null() => federapp.value.string(t), _ => "" }
+            if federapp.text.trim(text) == "---" { doc.add("hr", ""); continue }
+            let style = if b.get_view("props") is .Some(p) { federapp.value.text(p, "style") } else { "" }
+            let shape: str = match style { "Heading1" => "h1", "Heading2" => "h2", "Heading3" => "h3", "ListParagraph" => "ul", _ => "p" }
+            doc.add(shape, html(text, b))
+        }
+    }
+    if doc.blocks.is_empty() { doc.add("p", "") }
+    if tables > 0 { doc.warnings.push("$tables Tabelle(n) als Text uebernommen - WordCraft liefert sie zurueck, der Writer zeigt sie flach.") }
+    .Some(doc)
+}
+/// JSON hinein, JSON heraus; `null` = kein Dokument, `false` = kein JSON.
+pub fn call(input: str, mut out: std.bytes.Bytes) -> bool {
+    let v = try { std.json.Value.parse(input)? } catch { std.json.Bad { .. } => return false }
+    out.push_str(match read(v) { .Some(d) => std.json.encode(d), .None => "null" })
+    true
+}
+
+test "WordCraft lesen" {
+    let v = std.json.Value.parse(r#"{"core":{"title":"T"},"body":[{"kind":"para","text":"aü<b","runs":[{"len":3,"props":{"bold":true}}],"props":{"style":"Heading1"}},{"kind":"para","text":" --- "},{"kind":"table","rows":[{"cells":[{"text":"x"},{"text":" y"}]}]}]}"#)?
+    let d = read(v) ?? Doc { title: "", blocks: [], warnings: [] }
+    assert d.title == "T" && d.warnings.len() == 1 && d.blocks.len() == 3
+    assert d.blocks[0] == Block { kind: "h1", html: "<strong>aü</strong>&lt;b" } && d.blocks[1].kind == "hr" && d.blocks[2] == Block { kind: "p", html: "x y" }
+}

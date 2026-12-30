@@ -1,6 +1,5 @@
 /* Huelle um Blood (src/optimize.blood). Schnittstelle wie js/optimize.js.
- * Hier bleiben Canvas, die Suche nach der Bildqualitaet (sie wartet auf den Encoder des
- * Browsers), Base64 und die Oberflaeche. */
+ * Hier bleiben Canvas und Encoder des Browsers, Base64 und die Oberflaeche. */
 (function () {
   'use strict';
   const P = typeof module !== 'undefined' && module.exports ? require('./import-pack.js') : globalThis.FederImport;
@@ -191,46 +190,23 @@
       } catch { opaque = !(mime === 'image/png' || mime === 'image/webp'); }
       // Transparente Bilder nie als JPEG: das würde sie schwarz hinterlegen.
       const tm = opaque ? 'image/jpeg' : 'image/webp';
-      const noGain = { bytes, mime, optimized: false, reason: 'no-gain', w: sc.w, h: sc.h };
-      const q0 = defaultQualityFor(tm);
-      const first = await encode(canvas, tm, q0);
-      if (!first || !first.bytes || !first.bytes.length) return noGain;
-      if (first.bytes.length >= bytes.length && sc.scale >= 1) return noGain;
-      if (first.bytes.length <= TARGET_BYTES) {
-        const smaller = first.bytes.length < bytes.length;
+      // Welche Qualitaet als Naechstes und welcher Versuch gilt, entscheidet Blood; das Kodieren braucht den Browser.
+      const tries = [], sizes = [];
+      for (;;) {
+        const [verdict, quality, at] = P.nums(953, [bytes.length, sc.scale, defaultQualityFor(tm), TARGET_BYTES, MIN_Q, ...sizes]);
+        if (verdict === 0) {
+          const out = await encode(canvas, tm, quality);
+          tries.push(out);
+          sizes.push(out && out.bytes ? out.bytes.length : NaN);
+          continue;
+        }
+        if (verdict === 5) return { bytes, mime, optimized: false, reason: 'no-gain', w: sc.w, h: sc.h };
         return {
-          bytes: first.bytes, mime: normalizeMime(first.mime || tm),
-          optimized: smaller,
-          reason: smaller ? (opaque ? 'jpeg' : 'alpha') : 'no-gain',
-          w: sc.w, h: sc.h, quality: q0,
+          bytes: tries[at].bytes, mime: normalizeMime(tries[at].mime || tm), optimized: verdict !== 2,
+          reason: verdict === 2 ? 'no-gain' : (opaque ? 'jpeg' : 'alpha') + ['', '', '', '-target', '-min'][verdict],
+          w: sc.w, h: sc.h, quality,
         };
       }
-      // Über Ziel: Binary Search nach unten.
-      let lo = MIN_Q, hi = q0;
-      let best = null;
-      for (let i = 0; i < 5; i++) {
-        const mid = (lo + hi) / 2;
-        const out = await encode(canvas, tm, mid);
-        if (out && out.bytes && out.bytes.length <= TARGET_BYTES) { best = { out, q: mid }; lo = mid; }
-        else hi = mid;
-      }
-      if (best && best.out.bytes.length < bytes.length) {
-        return {
-          bytes: best.out.bytes, mime: normalizeMime(best.out.mime || tm),
-          optimized: true, reason: opaque ? 'jpeg-target' : 'alpha-target',
-          w: sc.w, h: sc.h, quality: best.q,
-        };
-      }
-      // Auch Minimum zu groß: nimm kleinstes, wenn überhaupt kleiner.
-      const minOut = await encode(canvas, tm, MIN_Q);
-      if (minOut && minOut.bytes && minOut.bytes.length < bytes.length) {
-        return {
-          bytes: minOut.bytes, mime: normalizeMime(minOut.mime || tm),
-          optimized: true, reason: opaque ? 'jpeg-min' : 'alpha-min',
-          w: sc.w, h: sc.h, quality: MIN_Q,
-        };
-      }
-      return noGain;
     } finally {
       try { if (bmp && bmp.close) bmp.close(); } catch { /* ignore */ }
     }

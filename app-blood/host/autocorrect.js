@@ -134,21 +134,15 @@
     const chatForm = el.closest && el.closest('[data-chat-form]');
     const input = (chatForm || el).getBoundingClientRect();
     const panel = bar.getBoundingClientRect();
-    const margin = 8;
-    const x = Math.max(leftEdge + margin, Math.min(
-      input.left + input.width / 2 - panel.width / 2,
-      leftEdge + width - panel.width - margin
-    ));
-    const roomAbove = input.top - topEdge - 2 * margin;
-    const roomBelow = topEdge + height - input.bottom - 2 * margin;
-    const useAbove = roomAbove >= panel.height || roomAbove >= roomBelow;
-    const room = useAbove ? roomAbove : roomBelow;
-    if (room < 48) {
+    const [fits, maxHeight, x, above] = new Float64Array(B.callBytes(957, new Uint8Array(Float64Array.of(
+      leftEdge, topEdge, width, height, input.left, input.top, input.width, input.bottom, panel.width, panel.height).buffer)).buffer);
+    if (!fits) {
       bar.style.display = 'none';
       return;
     }
-    bar.style.maxHeight = Math.min(height - 16, room) + 'px';
-    const y = useAbove ? input.top - bar.getBoundingClientRect().height - margin : input.bottom + margin;
+    bar.style.maxHeight = `${maxHeight}px`;
+    // Erst jetzt steht die Hoehe der Leiste fest.
+    const y = above ? input.top - bar.getBoundingClientRect().height - 8 : input.bottom + 8;
 
     bar.style.left = `${x}px`;
     bar.style.top = `${y}px`;

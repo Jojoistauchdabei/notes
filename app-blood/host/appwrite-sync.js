@@ -1002,14 +1002,12 @@
         try {
           const r = await Sync.syncNow(s => UI._say('☁ ' + s));
           if (epoch !== UI.epoch) return;
-          let s = `☁ Notizen fertig: ⬆${r.pushed} ⬇${r.pulled + r.downloaded}`;
-          if (r.conflicts.length) s += ` | ⚠ Konflikt: ${r.conflicts.join(', ')} (als Kopie behalten – siehe Badge in der Bibliothek)`;
-          if (r.deleted) s += ` | 🗑 ${r.deleted} gelöscht`;
-          if (r.errors.length) s += ` | ⚠ ${r.errors.length} Fehler`;
-          if (r.missingImages.length) s += ` | ⚠ Bilder fehlen in ${r.missingImages.length} Datei(en)`;
-          for (const m of r.missingImages) UI._log(`„${m.title}“: ${m.count} Bild(er) fehlen auf diesem Gerät und in der Cloud.`);
-          for (const e of r.errors) UI._log(e);
-          UI._say(s);
+          const report = P.json(951, JSON.stringify({
+            pushed: r.pushed, loaded: r.pulled + r.downloaded, deleted: r.deleted, errors: r.errors.length,
+            conflicts: r.conflicts.map(t => P.well(String(t))), missing: r.missingImages.map(m => ({ title: P.well(String(m.title)), count: m.count })),
+          }));
+          for (const line of [...report.log, ...r.errors]) UI._log(line);
+          UI._say(report.text);
           emitStatus({ state: r.errors.length ? 'error' : 'success', error: r.errors[0], result: r, at: Date.now() });
           try { if (typeof window !== 'undefined' && typeof window.renderConflictBanner === 'function') window.renderConflictBanner(); } catch { /* Anzeige-Only */ }
           try { if (typeof window !== 'undefined' && typeof window.renderLibrary === 'function') window.renderLibrary(); } catch { /* Anzeige-Only */ }

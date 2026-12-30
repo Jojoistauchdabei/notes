@@ -12,6 +12,15 @@ priv fn order(a: f64, i: u64, b: f64, j: u64) -> Ordering {
 }
 priv fn mid(b: Box) -> f64 { (b.t + b.b) / 2.0 }
 
+/// Zeichenflaeche fuer eine Zeile `l, r, t, b`: Rand, Vergroesserung, Breite, Hoehe.
+pub fn raster(l: f64, r: f64, t: f64, b: f64) -> (f64, f64, f64, f64) {
+    let pad = (6.0f64).maximum((b - t) * 0.18)
+    let w = (1.0f64).maximum(r - l + 2.0 * pad)
+    let h = (1.0f64).maximum(b - t + 2.0 * pad)
+    let scale = (4.0f64).minimum((1600.0 / w).minimum(320.0 / h))
+    (pad, scale, (1.0f64).maximum((w * scale).ceil()), (1.0f64).maximum((h * scale).ceil()))
+}
+
 /// `(n, (x, y)*n)*` -> je Stueck `[neue Zeile?, l, r, t, b, k, Strich*k]`.
 /// Ein Strich mit fehlenden Koordinaten (`NaN`) bleibt aussen vor.
 pub fn group(input: [u8], mut out: std.bytes.Bytes) {

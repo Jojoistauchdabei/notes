@@ -439,3 +439,11 @@ pub fn image_dims(input: [u8]) -> (f64, f64) {
     }
     short
 }
+
+/// Eigene Seitenformate auf den A4-Exportraum bringen; Unbrauchbares und A4 bleiben bei 1.
+pub fn page_scale(w0: f64, h0: f64) -> (f64, f64) {
+    let w = federapp.pack.round(w0)
+    let h = federapp.pack.round(h0)
+    if !(w >= 200.0 && w <= 2400.0 && h >= 200.0 && h <= 2400.0) || (w == 1000.0 && h == 1414.0) { return (1.0, 1.0) }
+    (1000.0 / w, 1414.0 / h)
+}

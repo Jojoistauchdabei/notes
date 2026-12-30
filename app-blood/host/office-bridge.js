@@ -1,4 +1,4 @@
-/* Huelle um Blood (src/office.blood). Schnittstelle wie js/office-bridge.js; dort steht auch,
+/* Huelle um Blood (src/office.blood, src/docx.blood). Schnittstelle wie js/office-bridge.js; dort steht auch,
  * was die Vertraege von WordCraft, GridCraft und DeckCraft bewusst nicht abbilden. */
 (function () {
   'use strict';
@@ -13,95 +13,14 @@
 
   const toDocJson = (book) => P.query(383, { title: titleOf(book), blocks: (officeOf(book).blocks || []).map((b) => ({ kind: str(b && b.type), html: str(b.html) })) });
 
-  /* ---------- Einlesen bleibt in JS: ueber die Grenze doppelt so langsam (JSON zweimal). ---------- */
-  const STYLE_TYPE = { Heading1: 'h1', Heading2: 'h2', Heading3: 'h3', ListParagraph: 'ul' };
-  const utf8 = new TextEncoder();
-  const utf8Text = new TextDecoder('utf-8', { ignoreBOM: true });
-  function escapeHtml(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-  }
-
-  function runsToHtml(text, runs) {
-    if (!Array.isArray(runs) || !runs.length) return escapeHtml(text);
-    const bytes = utf8.encode(text);
-    let out = '';
-    let pos = 0;
-    for (const r of runs) {
-      const len = Math.max(0, Number(r && r.len) || 0);
-      if (!len) continue;
-      const stueck = utf8Text.decode(bytes.subarray(pos, pos + len));
-      pos += len;
-      if (stueck) out += verpacken(stueck, r.props);
-    }
-    if (pos < bytes.length) out += escapeHtml(utf8Text.decode(bytes.subarray(pos)));
-    return out;
-  }
-
-  function verpacken(text, props) {
-    let h = escapeHtml(text);
-    if (!props) return h;
-    if (props.strike) h = '<s>' + h + '</s>';
-    if (props.italic) h = '<em>' + h + '</em>';
-    if (props.bold) h = '<strong>' + h + '</strong>';
-    return h;
-  }
-
-  function textAusNode(node, acc) {
-    if (node == null) return acc;
-    if (typeof node === 'string') { acc.push(node); return acc; }
-    if (Array.isArray(node)) { for (const n of node) textAusNode(n, acc); return acc; }
-    if (typeof node !== 'object') return acc;
-    if (typeof node.text === 'string') acc.push(node.text);
-    for (const k of Object.keys(node)) {
-      if (k === 'text' || k === 'props') continue;
-      const v = node[k];
-      if (v && typeof v === 'object') textAusNode(v, acc);
-    }
-    return acc;
-  }
-
-  /* Document.body -> Federwerk-Bloecke */
-  function toBlocks(body) {
-    const blocks = [];
-    let tabellen = 0;
-    for (const b of body || []) {
-      if (!b || typeof b !== 'object') continue;
-      if (b.kind === 'table') {
-        tabellen += 1;
-        const text = textAusNode(b, []).join(' ').replace(/[ \t]+/g, ' ').trim();
-        if (text) blocks.push({ id: uid('b'), type: 'p', html: escapeHtml(text) });
-        continue;
-      }
-      if (b.kind !== 'para') continue;
-      const text = String(b.text == null ? '' : b.text);
-      if (text.trim() === HR_MARK) {
-        blocks.push({ id: uid('b'), type: 'hr', html: '' });
-        continue;
-      }
-      const style = b.props && b.props.style ? String(b.props.style) : '';
-      blocks.push({
-        id: uid('b'),
-        type: STYLE_TYPE[style] || 'p',
-        html: runsToHtml(text, Array.isArray(b.runs) ? b.runs : []),
-      });
-    }
-    if (!blocks.length) blocks.push({ id: uid('b'), type: 'p', html: '' });
-    const warnungen = [];
-    if (tabellen) {
-      warnungen.push(tabellen + ' Tabelle(n) als Text uebernommen - WordCraft liefert sie zurueck, der Writer zeigt sie flach.');
-    }
-    return { blocks, warnungen };
-  }
-
   function fromDocJson(json) {
-    const doc = typeof json === 'string' ? JSON.parse(json) : json;
-    if (!doc || typeof doc !== 'object') throw new Error('Kein WordCraft-Dokument.');
-    const ergebnis = toBlocks(Array.isArray(doc.body) ? doc.body : []);
-    const titel = doc.core && doc.core.title ? String(doc.core.title) : '';
-    return { title: titel, blocks: ergebnis.blocks, warnungen: ergebnis.warnungen };
+    const text = typeof json === 'string' ? json : P.json(json ?? null);
+    let answer;
+    try { answer = P.text(960, text); }
+    catch { answer = P.query(960, JSON.parse(text)); } // kaputtes JSON meldet der Browser, halbe Emoji werden ersetzt
+    const doc = JSON.parse(answer);
+    if (!doc) throw new Error('Kein WordCraft-Dokument.');
+    return { title: doc.title, blocks: doc.blocks.map(({ kind, html }) => ({ id: uid('b'), type: kind, html })), warnungen: doc.warnings };
   }
 
   const fileName = (book, ext) => P.text(385, String((book && book.title) || 'dokument')) + '.' + ext;

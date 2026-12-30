@@ -7,6 +7,15 @@ priv fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
     if v < lo { lo } else if v > hi { hi } else { v }
 }
 
+/// Pixel der Folie auf dem zweiten Schirm: hoechstens doppelte Dichte und 9 Megapixel, sonst
+/// weigert sich der Browser und das Blatt bleibt schwarz.
+pub fn screen(w: f64, h: f64, ratio: f64) -> (f64, f64) {
+    let dpr = (2.0f64).minimum(ratio)
+    let over = (w * dpr) * (h * dpr)
+    let scale = if over > 9000000.0 { dpr * (9000000.0 / over).sqrt() } else { dpr }
+    ((1.0f64).maximum(federapp.inkbuf.round(w * scale)), (1.0f64).maximum(federapp.inkbuf.round(h * scale)))
+}
+
 /// Eingabe `[Luecke, Hoehe*]`, Ausgabe `[Luecke, Gesamthoehe, Oberkante*, Hoehe*]`.
 pub fn layout(input: [u8], mut out: std.bytes.Bytes) {
     let n = federapp.inkbuf.count(input).saturating_sub(1)

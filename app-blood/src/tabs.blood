@@ -1,0 +1,46 @@
+/// Mehrere Tabs derselben Bibliothek zusammenfuehren, Verhalten wie `mergeSaved` in `js/store.js`.
+/// Uebernommen wird, was nur der andere Tab geaendert, angelegt oder geloescht hat; haben beide
+/// dasselbe Buch geaendert, bleiben beide Fassungen. Ein Fehler hier kostet Notizen.
+namespace federapp.tabs
+
+// Merkmale je Eintrag. "Gemeinsam" ist die Fassung, die beide Tabs zuletzt kannten.
+const HERE: u8 = 1
+const THERE: u8 = 2
+/// Dortige Fassung = gemeinsame.
+const THEIRS_KNOWN: u8 = 4
+/// Hiesige Fassung = gemeinsame.
+const MINE_KNOWN: u8 = 8
+/// Beide Fassungen gleich.
+const SAME: u8 = 16
+const FOLDER: u8 = 32
+/// Hiesiger Ordner ist mindestens so neu.
+const MINE_NEWER: u8 = 64
+
+@derive(Copy, Eq)
+pub enum Step { Keep, Add, Copy, Replace, Drop }
+
+pub fn Step.code(s: Step) -> u8 { match s { .Keep => 0, .Add => 1, .Copy => 2, .Replace => 3, .Drop => 4 } }
+
+pub fn decide(bits: u8) -> Step {
+    // Dort geloescht: nur mitgehen, wenn hier seither nichts geaendert wurde.
+    if bits & THERE == 0 { return if bits & HERE != 0 && bits & MINE_KNOWN != 0 { .Drop } else { .Keep } }
+    // Hier geloescht: nur zurueckholen, was dort geaendert oder neu ist.
+    if bits & HERE == 0 { return if bits & THEIRS_KNOWN != 0 { .Keep } else { .Add } }
+    if bits & (THEIRS_KNOWN | SAME) != 0 { return .Keep }
+    if bits & MINE_KNOWN != 0 { return .Replace }
+    // Beide geaendert: Buecher behalten beide Fassungen, bei Ordnern gewinnt die neuere.
+    if bits & FOLDER == 0 { .Copy } else if bits & MINE_NEWER != 0 { .Keep } else { .Replace }
+}
+
+/// Ein Byte Merkmale je Eintrag hinein, ein Byte Schritt heraus.
+pub fn plan(input: [u8], mut out: std.bytes.Bytes) {
+    for i in 0..input.len() { out.push_byte(decide(input[i]).code()) }
+}
+
+test "Tabs zusammenfuehren verliert nichts" {
+    assert decide(THERE) == .Add && decide(THERE | THEIRS_KNOWN) == .Keep
+    assert decide(HERE | MINE_KNOWN) == .Drop && decide(HERE) == .Keep
+    assert decide(HERE | THERE | MINE_KNOWN) == .Replace && decide(HERE | THERE | THEIRS_KNOWN) == .Keep
+    assert decide(HERE | THERE) == .Copy && decide(HERE | THERE | SAME) == .Keep
+    assert decide(HERE | THERE | FOLDER) == .Replace && decide(HERE | THERE | FOLDER | MINE_NEWER) == .Keep
+}

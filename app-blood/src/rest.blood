@@ -1,0 +1,35 @@
+/// Operationen 950-999: Entscheidungen, die zuletzt noch in den Huellen standen.
+namespace federapp.rest
+
+priv fn floats(mut out: std.bytes.Bytes, vs: [f64]) -> bool {
+    for v in vs { federapp.inkbuf.put(mut out, v) }
+    true
+}
+priv fn num(b: [u8], i: u64) -> f64 { federapp.inkbuf.at(b, i) }
+/// JSON hinein, Text heraus; Unlesbares meldet die Bruecke als fehlgeschlagene Operation.
+priv fn said<A: std.Json>(b: [u8], mut out: std.bytes.Bytes, f: A -> str) -> bool {
+    let q = std.json.decode<A>(std.text.from_utf8_lossy(b)) catch { std.json.Bad { .. } => return false }
+    out.push_str(f(q))
+    true
+}
+
+pub fn run(op: u32, b: [u8], mut out: std.bytes.Bytes) -> bool {
+    match op {
+        950 => { federapp.tabs.plan(b, mut out); true },
+        951 => said<federapp.sync_report.Result>(b, mut out, { q => std.json.encode(federapp.sync_report.write(q)) }),
+        952 => { let r = federapp.gnexport.page_scale(num(b, 0), num(b, 1)); floats(mut out, [r.0, r.1]) },
+        953 => { let r = federapp.optimize.quality(b); floats(mut out, [r.0, r.1, r.2]) },
+        954 => {
+            let r = federapp.document.format(if b.len() < 16 { .None } else { .Some((num(b, 0), num(b, 1))) })
+            out.push_str("${r.0}\n${r.1}")
+            true
+        },
+        955 => said<federapp.document.Offline>(b, mut out, { q => federapp.document.offline(q) }),
+        956 => said<Vec<federapp.chat_attachments.Part>>(b, mut out, { q => std.json.encode(federapp.chat_attachments.legend(q)) }),
+        957 => { federapp.float.assist(b, mut out); true },
+        958 => { let r = federapp.handlines.raster(num(b, 0), num(b, 1), num(b, 2), num(b, 3)); floats(mut out, [r.0, r.1, r.2, r.3]) },
+        959 => { let r = federapp.flow.screen(num(b, 0), num(b, 1), num(b, 2)); floats(mut out, [r.0, r.1]) },
+        960 => federapp.docx.call(std.text.from_utf8_lossy(b), mut out),
+        _ => false,
+    }
+}

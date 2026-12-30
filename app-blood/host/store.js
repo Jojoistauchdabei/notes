@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  // Rechnen und Entscheiden: Blood, siehe src/transport.blood.
+  // Rechnen und Entscheiden: Blood, siehe src/transport.blood und src/tabs.blood.
   const P = typeof module !== 'undefined' && module.exports ? require('./pack.js') : globalThis.FederPack;
 
   const DB_NAME = 'grimoire-db', DB_VER = 1, KV = 'kv', BLOBS = 'blobs';
@@ -347,21 +347,26 @@
       const version = versions[kind];
       const own = new Map(listOf(state, kind).map(x => [x.id, x]));
       const theirs = new Map(listOf(other, kind).map(x => [x.id, x]));
-      const copies = [], added = [];
-      for (const [id, x] of theirs) {
-        const mine = own.get(id), base = known[kind].get(id), v = version(x);
-        if (!mine) {
-          if (base === v) continue; // hier gelöscht, dort unverändert
-          added.push(x); changed.add(id);
-        } else if (v !== base && v !== version(mine)) {
-          if (version(mine) !== base) {
-            if (kind === 'folders') { if ((mine.updatedAt || 0) >= (x.updatedAt || 0)) continue; }
-            else { copies.push(conflictCopy(x)); continue; }
-          }
-          replaceInPlace(mine, x); changed.add(id);
-        }
-      }
-      const gone = new Set([...own].filter(([id, x]) => !theirs.has(id) && known[kind].get(id) === version(x)).map(([id]) => id));
+      const copies = [], added = [], gone = new Set();
+      // Merkmale je Eintrag; was daraus folgt, entscheidet src/tabs.blood.
+      const ids = [...theirs.keys(), ...[...own.keys()].filter(id => !theirs.has(id))];
+      const bits = ids.map((id) => {
+        const x = theirs.get(id), mine = own.get(id), base = known[kind].get(id);
+        const v = x && version(x), m = mine && version(mine);
+        return (mine ? 1 : 0) | (x ? 2 : 0) | (x && v === base ? 4 : 0) | (mine && m === base ? 8 : 0) | (x && mine && v === m ? 16 : 0)
+          | (kind === 'folders' ? 32 : 0) | (x && mine && (mine.updatedAt || 0) >= (x.updatedAt || 0) ? 64 : 0);
+      });
+      let steps;
+      try { steps = P.bytes(950, bits); }
+      // Ohne Blood muss Speichern weiter gehen: nichts loeschen oder ersetzen, im Zweifel beide Fassungen.
+      catch { steps = bits.map((b) => (!(b & 1) ? 1 : (b & 2) && !(b & (4 | 16 | 32)) ? 2 : 0)); }
+      ids.forEach((id, i) => {
+        const x = theirs.get(id);
+        if (steps[i] === 1) { added.push(x); changed.add(id); }
+        else if (steps[i] === 2) copies.push(conflictCopy(x));
+        else if (steps[i] === 3) { replaceInPlace(own.get(id), x); changed.add(id); }
+        else if (steps[i] === 4) gone.add(id);
+      });
       for (const copy of copies) changed.add(copy.id);
       for (const id of gone) changed.add(id);
       if (added.length || copies.length || gone.size) {

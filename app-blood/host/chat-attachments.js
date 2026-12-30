@@ -164,6 +164,7 @@
   async function render(selection, question) {
     const count = selection.reduce((n, s) => n + s.to - s.from + 1, 0);
     if (count > PER_SHEET * MAX_SHEETS) throw new Error('Höchstens ' + PER_SHEET * MAX_SHEETS + ' Seiten pro Nachricht – bitte Seitenbereich eingrenzen.');
+    const { marks, note } = B.callJson(956, selection.map((s) => ({ name: String(s.source.name).toWellFormed(), from: String(s.from), to: String(s.to), total: String(s.source.total) })));
     const opened = [], pages = [];
     try {
       for (let i = 0; i < selection.length; i++) {
@@ -172,7 +173,7 @@
         opened.push(doc);
         for (let n = s.from; n <= s.to; n++) {
           const page = await doc.page(n);
-          pages.push({ ...page, source: i, name: s.source.name, number: n, label: (selection.length > 1 ? String.fromCharCode(65 + i % 26) + (i >= 26 ? Math.floor(i / 26) : '') + ' · ' : '') + 'S. ' + n });
+          pages.push({ ...page, source: i, name: s.source.name, number: n, label: (marks[i] && marks[i] + ' · ') + 'S. ' + n });
         }
       }
       const images = [], small = [];
@@ -186,11 +187,9 @@
       }
       const withText = [];
       for (const p of small) withText.push({ source: p.source, name: p.name, number: p.number, text: await p.text() });
-      const legend = selection.map((s, i) => (selection.length > 1 ? String.fromCharCode(65 + i % 26) + (i >= 26 ? Math.floor(i / 26) : '') + ' = ' : '') + '„' + s.source.name + '“, Seite ' + s.from + '–' + s.to + ' von ' + s.source.total).join('; ');
       return {
         images, tokens, pageCount: count,
-        note: 'Angehängt: ' + legend + '. Je bis zu 40 Seiten liegen als Raster in einem Bild, die Seitenzahl steht über jeder Seite. ' +
-          'Ist etwas zu klein zum Lesen, rate nicht, sondern bitte um einen kleineren Seitenbereich.',
+        note,
         excerpts: q => textContext(q === undefined ? question : q, withText, window.FederwerkRag),
       };
     } finally {

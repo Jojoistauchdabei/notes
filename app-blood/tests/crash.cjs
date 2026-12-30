@@ -35,6 +35,13 @@ const srv = http.createServer((q, s) => { const u = q.url.split('?')[0], f = pat
   await p.locator('[data-block-id=b]').evaluate((n) => { n.innerHTML = 'neu<div>zweite</div>'; }); await crash();
   await reopen(); const blocks = await p.evaluate((id) => state.books.find((x) => x.id === id).office.blocks.map((b) => b.type + ':' + b.html), oid);
   ok('offenes Office-Dokument ist gesichert', JSON.stringify(blocks) === JSON.stringify(['h1:bleibt <b>fett</b>', 'p:neu<br>zweite']), JSON.stringify(blocks));
+  // Zweiter Tab hat dasselbe Buch geaendert, waehrend hier Blood ausfaellt: beide Fassungen bleiben.
+  await reopen(); const other = await ctx.newPage(); await other.goto(U); await other.evaluate(() => window.federwerkReady);
+  await p.evaluate((id) => { const k = state.books.find((x) => x.id === id); k.title = 'im ersten Tab'; k.updatedAt = Date.now() + 1; drawing = {}; }, id); // mitten im Strich uebernimmt der Tab noch nichts
+  await other.evaluate(async (id) => { const k = state.books.find((x) => x.id === id); k.title = 'im zweiten Tab'; k.updatedAt = Date.now(); await persistNow(); await flushLibraryBeforeSwitch(); state.books.push(newBook('nur dort')); await persistNow(); await flushLibraryBeforeSwitch(); }, id);
+  await p.waitForTimeout(500); shown = await crash(); await other.close(); await reopen(); const titles = await p.evaluate(() => state.books.map((b) => b.title));
+  ok('zwei Tabs: Speichern klappt ohne Blood', /sind gespeichert/.test(shown), shown);
+  ok('zwei Tabs: keine Fassung verloren', ['im ersten Tab', 'im zweiten Tab', 'nur dort'].every((t) => titles.some((x) => x.startsWith(t))), JSON.stringify(titles));
   await reopen('md.html'); await p.waitForSelector('#mdLive *'); await p.waitForTimeout(300);
   await p.locator('#mdLive').evaluate((n) => { const d = document.createElement('p'); d.textContent = 'noch nicht gelesen'; n.append(d); n.dispatchEvent(new Event('input', { bubbles: true })); });
   shown = await crash(); ok('Markdown-Seite meldet den Ausfall', /sind gespeichert/.test(shown), shown);

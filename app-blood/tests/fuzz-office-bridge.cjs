@@ -7,6 +7,8 @@ const cells = () => { const c = {}; for (let i = r(7); i > 0; i--) c[key()] = pi
 const props = () => pick([undefined, null, {}, { bold: true }, { italic: true, strike: true }, { bold: 0, italic: 'x' }]);
 const node = (d) => pick([() => 'str', () => ({ text: txt() }), () => null, () => 7, () => (d ? some(r(3), () => node(d - 1)) : []), () => (d ? { props: { text: 'nein' }, rows: node(d - 1), b: 'kein Objekt', cells: node(d - 1) } : {})])();
 const para = () => { const text = pick([txt(), '---', ' --- ', null, 5, undefined]); return { kind: 'para', text, props: pick([undefined, { style: pick(['Heading1', 'Heading3', 'ListParagraph', 'Normal', null]) }]), runs: pick([undefined, some(r(4), () => ({ len: pick([1, 2, 3, 5, 0, -1, '2', null, 1.5, 99]), props: props() }))]) }; };
+// Ganze Zahlen als Schluessel: JavaScript zieht sie nach vorn, im Text stehen sie irgendwo.
+const mixed = () => { const ks = some(1 + r(5), () => pick(['b', '10', '2', '01', '0', '4294967294', '4294967295', '-1', '1.5', 'a'])); return '{"body":[{"kind":"table",' + [...new Set(ks)].map((k) => JSON.stringify(k) + ':{"text":' + JSON.stringify('<' + k + '>') + '}').join() + '}]}'; };
 const J = (g) => () => JSON.parse(g());
 for (let i = 0; i < N; i++) {
   const b = { title: title(), office: { blocks: pick([undefined, some(r(5), () => ({ type: pick(['p', 'h1', 'h2', 'h3', 'ul', 'ol', 'hr', 'code', undefined]), html: pick([txt(), txt(), null]) }))]) } };
@@ -14,6 +16,7 @@ for (let i = 0; i < N; i++) {
   const d = { core: pick([undefined, null, { title: title() }]), body: pick([undefined, some(r(5), () => pick([para, para, () => ({ kind: 'table', rows: node(3), grid: node(1) }), () => null, () => ({ kind: 'x' }), () => 5])())]) };
   cmp('fromDocJson', () => noIds(A.fromDocJson(JSON.stringify(d))), () => noIds(B.fromDocJson(JSON.stringify(d))), d);
   if (!(i % 9)) { const s = JSON.stringify(d), t = pick([s.slice(0, r(s.length)), 'null', '5', '[]', '""', d]); cmp('fromDocJson kaputt', () => noIds(A.fromDocJson(t)), () => noIds(B.fromDocJson(t)), t); }
+  if (!(i % 5)) { const m = mixed(); cmp('Schluesselfolge', () => noIds(A.fromDocJson(m)), () => noIds(B.fromDocJson(m)), m); }
   const c = cells(); cmp('toCellStore', () => JSON.parse(JSON.stringify(A.toCellStore(c))), () => B.toCellStore(c), c);
   const w = { title: title(), office: { sheets: pick([undefined, some(r(3), () => pick([{ name: title(), cells: cells() }, null]))]) } }; cmp('toSheetJson', J(() => A.toSheetJson(w)), J(() => B.toSheetJson(w)), w);
   const p = { title: title(), office: { slides: pick([undefined, some(r(3), () => pick([null, { name: title(), items: pick([undefined, some(r(3), () => pick([null, { text: pick([txt(), null, '\n\na\n', 7]), x: val(), y: f(0, 100), w: val(), h: val() }]))]) }]))]) } };

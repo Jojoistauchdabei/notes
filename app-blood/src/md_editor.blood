@@ -173,6 +173,12 @@ pub fn call(input: str, mut out: std.bytes.Bytes) -> bool {
         "ago" => out.push_str(ago((e.num("sec") ?? 0.0).to_u64())),
         "export" => out.push_str(export_name(e.text("s"))),
         "import" => out.push_str(import_name(e.text("s"))),
+        "stats" => {
+            let dirty = e.flag("dirty")
+            out.push_str("<span>${e.text("words")} Wörter</span><span>${e.text("chars")} Zeichen</span><span>${e.text("minutes")} Min. Lesezeit</span>")
+            let when = if dirty { "ungesichert…" } else if e.text("ago").is_empty() { "gesichert" } else { "gesichert ${e.text("ago")}" }
+            out.push_str("<span class=\"${if dirty { "md-dirty" } else { "md-saved" }}\">${federapp.richtext.escape(when)}</span>")
+        },
         _ => return false,
     }
     true

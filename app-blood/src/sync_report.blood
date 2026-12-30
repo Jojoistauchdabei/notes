@@ -1,0 +1,26 @@
+/// Meldungen nach dem Abgleich der Notizen, wie `UI.syncNow` in `js/appwrite-sync.js`.
+namespace federapp.sync_report
+
+@derive(std.Json)
+pub struct Missing { pub title: str, pub count: u64 }
+@derive(std.Json)
+pub struct Result { pub pushed: u64, pub loaded: u64, pub conflicts: Vec<str>, pub deleted: u64, pub errors: u64, pub missing: Vec<Missing> }
+@derive(std.Json)
+pub struct Report { pub text: str, pub log: Vec<str> }
+
+pub fn write(r: Result) -> Report {
+    let text = "☁ Notizen fertig: ⬆${r.pushed} ⬇${r.loaded}"
+    if !r.conflicts.is_empty() { text.push(" | ⚠ Konflikt: ${std.text.join(r.conflicts, ", ")} (als Kopie behalten – siehe Badge in der Bibliothek)") }
+    if r.deleted > 0 { text.push(" | 🗑 ${r.deleted} gelöscht") }
+    if r.errors > 0 { text.push(" | ⚠ ${r.errors} Fehler") }
+    if !r.missing.is_empty() { text.push(" | ⚠ Bilder fehlen in ${r.missing.len()} Datei(en)") }
+    let log: Vec<str> = []
+    for m in r.missing { log.push("„${m.title}“: ${m.count} Bild(er) fehlen auf diesem Gerät und in der Cloud.") }
+    Report { text, log }
+}
+
+test "Bericht" {
+    let r = write(Result { pushed: 1, loaded: 2, conflicts: ["A", "B"], deleted: 1, errors: 0, missing: [Missing { title: "T", count: 3 }] })
+    assert r.text == "☁ Notizen fertig: ⬆1 ⬇2 | ⚠ Konflikt: A, B (als Kopie behalten – siehe Badge in der Bibliothek) | 🗑 1 gelöscht | ⚠ Bilder fehlen in 1 Datei(en)"
+    assert r.log.len() == 1 && r.log[0] == "„T“: 3 Bild(er) fehlen auf diesem Gerät und in der Cloud."
+}

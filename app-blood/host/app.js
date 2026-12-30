@@ -334,7 +334,7 @@ function persistNow(origin) {
     libraryWriteFailed = true;
     setSaveStatus('⚠ Speicher voll (Bilder verkleinern)');
   }
-  if (foreign?.size) showOtherTabChanges(foreign);
+  if (foreign?.size) besideSaving(() => showOtherTabChanges(foreign));
 }
 /* Blood ist abgestuerzt: offene Eingaben uebernehmen, sichern und erst danach neu laden lassen. */
 if (typeof FederBlood !== 'undefined') FederBlood.rescue?.(async () => {

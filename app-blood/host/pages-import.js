@@ -5,7 +5,6 @@
   'use strict';
   const P = typeof module !== 'undefined' && module.exports ? require('./import-pack.js') : globalThis.FederImport;
   const MAX_IMAGE_LONG_EDGE = 1600;
-  const OFFLINE_PHRASE = 'PDF-Hintergrund offline nicht ladbar';
 
   const DOCUMENT_LIMIT = 32 * 1024 * 1024, MAX_DOCUMENT_CHARS = 1000000;
 
@@ -31,26 +30,11 @@
   }
   const pageDims = (page) => sanitizePageSize(page && page.size) || { w: PAGE_DEFAULT_W, h: PAGE_DEFAULT_H };
 
-  /* Preset-Key für ein size-Objekt ('a4p'|'a4l'|'square'|null=custom/default). */
-  function matchPageFormat(size) {
-    if (size == null) return 'a4p';
-    const s = sanitizePageSize(size);
-    // null nach sanitize == Default == a4p
-    if (!s) return 'a4p';
-    for (const k of Object.keys(PAGE_FORMATS)) {
-      if (PAGE_FORMATS[k].w === s.w && PAGE_FORMATS[k].h === s.h) return k;
-    }
-    return null;
-  }
-
-  function formatLabel(size) {
-    const m = matchPageFormat(size);
-    if (m === 'a4p') return 'A4 Hoch';
-    if (m === 'a4l') return 'A4 Quer';
-    if (m === 'square') return 'Quadrat';
-    const d = pageDims({ size });
-    return 'Bildformat ' + d.w + '×' + d.h;
-  }
+  // Kennung und Beschriftung in einer Antwort.
+  const formatOf = (size) => { const s = sanitizePageSize(size); return P.text(954, s ? new Uint8Array(Float64Array.of(s.w, s.h).buffer) : P.NONE).split('\n'); };
+  /* Preset-Key für ein size-Objekt ('a4p'|'a4l'|'square'|null=custom). */
+  const matchPageFormat = (size) => formatOf(size)[0] || null;
+  const formatLabel = (size) => formatOf(size)[1];
 
   const sizeForImage = (natW, natH) => sized(P.nums(361, [Number(natW), Number(natH)]));
 
@@ -116,17 +100,8 @@
     m.set(s, 8);
     return JSON.parse(P.text(363, m));
   }
-  const escapeText = (s) => P.text(372, String(s));
-
-  /* Hinweis-HTML für Offline-Fallback (enthält OFFLINE_PHRASE). */
-  function offlinePdfFallbackHtml(fileName, pageNo) {
-    const bits = [];
-    if (fileName) bits.push(String(fileName));
-    if (pageNo != null) bits.push('Seite ' + pageNo);
-    const suffix = bits.length ? ' (' + bits.join(', ') + ')' : '';
-    const e = escapeText(suffix);
-    return '<p><i>' + OFFLINE_PHRASE + e + ' – pdf.js konnte nicht geladen werden.</i></p>';
-  }
+  /* Hinweis-HTML für Offline-Fallback. */
+  const offlinePdfFallbackHtml = (fileName, pageNo) => P.query(955, { name: fileName ? String(fileName) : null, page: pageNo == null ? null : String(pageNo) });
 
   /* Statuszeilen-Text für sequentiellen PDF-Import. */
   function pdfImportStatus(done, total, fileName) {

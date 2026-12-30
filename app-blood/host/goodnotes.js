@@ -3,7 +3,7 @@
  * Kaih1825/parser-for-goodnotes, Copyright (c) 2025 Document Parser for GoodNotes contributors.
  *
  * Hier bleiben: Objekte bauen, Zufall und Uhr, Base64 (nativ), Anhaenge (nie im WASM-Speicher)
- * und mapPage: gemessen gleich schnell, ueber die Grenze nur mehr Speicher. */
+ * und mapPage: ueber die Grenze gemessen 1,1- bis 2,5-mal so langsam. */
 var GoodNotes = (function () {
   'use strict';
   const P = typeof module !== 'undefined' && module.exports ? require('./import-pack.js') : globalThis.FederImport;
@@ -148,10 +148,8 @@ var GoodNotes = (function () {
   /* Eigene Seitenformate auf den A4-Exportraum bringen; ohne size aendert sich nichts. */
   function pageExportScale(page) {
     const s = page && page.size;
-    const w = Math.round(Number(s && s.w)), h = Math.round(Number(s && s.h));
-    if (!isFinite(w) || !isFinite(h) || w < 200 || w > 2400 || h < 200 || h > 2400) return { sx: 1, sy: 1 };
-    if (w === CW && h === CH) return { sx: 1, sy: 1 };
-    return { sx: CW / w, sy: CH / h };
+    const [sx, sy] = P.nums(952, [Number(s && s.w), Number(s && s.h)]);
+    return { sx, sy };
   }
 
   function imageFileDims(bytes) {

@@ -10,12 +10,6 @@
   var Laser = GrimoireLaser;
   var Ink = FederwerkInk;
 
-  /* Höchstzahl Pixel im Canvas-Backing. Ohne Deckel würde eine 2400px-Seite auf
-   * einem 4K-Schirm ein 2400×3400-Backing verlangen – der Browser weigert sich
-   * dann, das Blatt bleibt schwarz. Dieselbe Größenordnung wie in der App. */
-  var MAX_PIXELS = 9e6;
-  var DPR_CAP = 2;
-
   /* Leiste nach 3 s ohne Eingabe aus – bei einer Show stört eine dauerhaft
    * sichtbare Bedienleiste mehr als eine verschwundene. */
   var BAR_HIDE_MS = 3000;
@@ -172,15 +166,8 @@
 
   function sizeCanvas(cv, d) {
     if (!cv) return null;
-    var dpr = Math.min(DPR_CAP, window.devicePixelRatio || 1);
-    var scale = dpr;
-    // Backing nie größer als sinnvoll: sonst verlangt eine 2400px-Seite auf
-    // einem 4K-Schirm ein 2400×3400-Backing, und der Browser weigert sich –
-    // die Seite bleibt dann schwarz.
-    var over = (d.w * dpr) * (d.h * dpr);
-    if (over > MAX_PIXELS) scale = dpr * Math.sqrt(MAX_PIXELS / over);
-    var backW = Math.max(1, Math.round(d.w * scale));
-    var backH = Math.max(1, Math.round(d.h * scale));
+    var back = new Float64Array(globalThis.FederBlood.callBytes(959, new Uint8Array(Float64Array.of(d.w, d.h, window.devicePixelRatio || 1).buffer)).buffer);
+    var backW = back[0], backH = back[1];
     if (cv.width !== backW) cv.width = backW;
     if (cv.height !== backH) cv.height = backH;
     var ctx = cv.getContext('2d');

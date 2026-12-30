@@ -309,6 +309,24 @@ pub fn image_size(w: f64, h: f64) -> Option<(f64, f64)> {
     if !federapp.pack.finite(w) || !federapp.pack.finite(h) || w <= 0.0 || h <= 0.0 { return .None }
     page_size(1000.0, federapp.pack.round(1000.0 * h / w))
 }
+/// Kennung (leer = eigenes Format) und Beschriftung einer Seitengroesse; `.None` = A4 hoch.
+pub fn format(size: Option<(f64, f64)>) -> (str, str) {
+    let .Some(s) = size else { return ("a4p", "A4 Hoch") }
+    if s.0 == 1414.0 && s.1 == 1000.0 { return ("a4l", "A4 Quer") }
+    if s.0 == 1000.0 && s.1 == 1000.0 { return ("square", "Quadrat") }
+    ("", "Bildformat ${federapp.pack.text_of(s.0)}×${federapp.pack.text_of(s.1)}")
+}
+@derive(std.Json)
+pub struct Offline { pub name: Option<str>, pub page: Option<str> }
+/// Hinweis auf der Seite, wenn pdf.js nicht geladen werden konnte.
+pub fn offline(q: Offline) -> str {
+    let bits: Vec<str> = []
+    if q.name is .Some(n) { bits.push(n.clone()) }
+    if q.page is .Some(p) { bits.push("Seite $p") }
+    let where = if bits.is_empty() { "" } else { " (${std.text.join(bits, ", ")})" }
+    "<p><i>PDF-Hintergrund offline nicht ladbar${federapp.richtext.escape(where)} – pdf.js konnte nicht geladen werden.</i></p>"
+}
+
 /// Pixel der Zeichenflaeche: hoechstens etwa 9 Megapixel.
 pub fn backing(w0: f64, h0: f64, dpr0: f64) -> (f64, f64, f64) {
     let ok = federapp.pack.finite(w0) && federapp.pack.finite(h0) && w0 > 0.0 && h0 > 0.0
