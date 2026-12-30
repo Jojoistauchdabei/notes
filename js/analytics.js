@@ -110,6 +110,8 @@
   function sync() {
     const box = document.getElementById('analyticsChoice');
     if (box) box.checked = choice() === 'yes';
+    const required = document.getElementById('consentRequired');
+    if (required) required.checked = choice() === 'yes';
   }
 
   /* Einmalige Frage, nur in der App und nur angemeldet. Ablehnen ist so leicht wie Zustimmen. */
@@ -137,7 +139,22 @@
     document.body.append(card);
   }
 
+  /* Vor der Anmeldung ist die Zustimmung Pflicht. Widerrufen geht danach in den Einstellungen. */
+  function requireConsent() {
+    const required = document.getElementById('consentRequired'), hint = document.getElementById('consentHint');
+    if (!required) return;
+    required.addEventListener('change', () => { hint.hidden = true; set(required.checked); });
+    document.querySelector('.aw-workos-login')?.addEventListener('click', e => {
+      if (required.checked) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      hint.hidden = false;
+      required.focus();
+    }, true);
+  }
+
   window.FederwerkAnalytics = { set };
+  requireConsent();
   addEventListener('storage', e => { if (e.key === CHOICE) { sync(); if (choice() === 'yes') start(); else stop(); } });
   sync();
   if (choice() === 'yes') start(); else ask();

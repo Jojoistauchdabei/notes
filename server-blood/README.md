@@ -45,6 +45,8 @@ kurz Bun über die bestehende Variable `FW_NODE`. Node wird auf dem LXC nicht be
 Die alten Node-Deployskripte sind für diese Installation ungeeignet.
 
 Auf dem Build-Rechner mit OpenSSL 3, glibc bis 2.39 und Blood 0.0.26 ein Paket vorbereiten.
+Unter CachyOS mit LLD linken (`BLOOD_CC` auf ein Skript mit `clang -fuse-ld=lld` setzen), sonst verlangt
+das Programm wegen der Startdateien der Distribution x86-64-v4 und startet auf dem LXC nicht.
 Bei mehreren OpenSSL-Versionen die direkte Abhängigkeit mit `readelf -d fwserver` prüfen.
 Das Paket enthält die vier Programme oben, das Web-Verzeichnis `dist` aus `npm run build`,
 Bun 1.5.0 als `bun`, `helpers/page-render-cli.js`, die Dateien `server/{db,files,page-render,user-store}.js`,

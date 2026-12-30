@@ -16,17 +16,17 @@ function page(stored, id = 'u_1') {
   const store = new Map(Object.entries(stored)), log = [], scripts = [], body = [];
   const element = () => ({ append() {}, setAttribute() {}, addEventListener() {}, remove() {} });
   const localStorage = new Proxy({ getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }, { ownKeys: () => [...store.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) });
-  const box = { checked: false };
+  const box = { checked: false }, on = {}, hint = { hidden: true }, required = { checked: false, focus() {}, addEventListener: (n, f) => { on.change = f; } }, link = { addEventListener: (n, f, first) => { assert.ok(first); on.click = f; } };
   const window = { FederwerkScope: { id } };
   const context = { window, localStorage, sessionStorage: {}, addEventListener() {}, console,
-    document: { getElementById: n => (n === 'analyticsChoice' ? box : null), createElement: element, head: { append() {}, appendChild: s => scripts.push(s) }, body: { append: c => body.push(c) } } };
+    document: { querySelector: () => link, getElementById: n => ({ analyticsChoice: box, consentRequired: required, consentHint: hint }[n] || null), createElement: element, head: { append() {}, appendChild: s => scripts.push(s) }, body: { append: c => body.push(c) } } };
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), context);
   const load = known => {
     window.posthog = Object.fromEntries(['init', 'identify', 'reset', 'register', 'capture', 'opt_out_capturing', 'opt_in_capturing'].map(n => [n, (...a) => log.push([n, ...a])]));
     window.posthog.get_property = () => known;
     scripts[0].onload();
   };
-  return { window, store, log, scripts, body, box, load };
+  return { window, store, log, scripts, body, box, load, on, hint, required };
 }
 
 test('ohne Zustimmung wird nichts geladen, nur gefragt', () => {
@@ -56,4 +56,12 @@ test('Widerruf stoppt sofort und raeumt auf', () => {
 
 test('Gast- und Infoseiten bleiben ohne Statistik', () => {
   for (const f of ['guest-web', 'shared-office', 'present', 'datenschutz', 'support', 'agent', 'code/index']) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', f + '.html'), 'utf8'), /analytics\.js|posthog\.init/);
+});
+
+test('Anmeldung nur mit Zustimmung', () => {
+  const p = page({}, ''); let blocked = 0; const e = { preventDefault: () => blocked++, stopImmediatePropagation() {} };
+  p.on.click(e); assert.equal(blocked, 1); assert.equal(p.hint.hidden, false); assert.equal(p.scripts.length, 0);
+  p.required.checked = true; p.on.change(); p.on.click(e);
+  assert.equal(blocked, 1); assert.equal(p.hint.hidden, true); assert.equal(p.store.get('fw-analytics'), 'yes');
+  assert.equal(page({ 'fw-analytics': 'yes' }, '').required.checked, true);
 });
