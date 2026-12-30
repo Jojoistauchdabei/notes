@@ -74,7 +74,7 @@ void fw_owner_set(const uint8_t *p, size_t n) {
  * davon `own` je Konto; weitere stehen an, und das Konto mit den wenigsten laufenden kommt zuerst.
  * Wer wartet, belegt einen Worker. Deshalb sind auch die Plaetze samt Schlange begrenzt: so
  * bleiben immer Worker fuer andere Anfragen und andere Konten frei. */
-static const struct { int run, own, room, own_room; } OUTSIDE[2] = {{48, 24, 160, 112}, {2, 2, 12, 6}};
+static const struct { int run, own, room, own_room; } OUTSIDE[2] = {{48, 24, 256, 200}, {2, 2, 12, 6}};
 typedef struct waiter { struct waiter *next; uint64_t owner; int running; pthread_cond_t go; } waiter_t;
 static pthread_mutex_t g_outside_lock = PTHREAD_MUTEX_INITIALIZER;
 static waiter_t *g_outside[2]; /* aelteste zuerst */

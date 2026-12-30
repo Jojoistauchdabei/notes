@@ -1,9 +1,9 @@
 namespace federwerk
 
-/// Ausgehende Aufrufe (Schulserver) blockieren ihren Worker, hoechstens 160 und 12 zugleich
+/// Ausgehende Aufrufe (Schulserver) blockieren ihren Worker, hoechstens 256 und 12 zugleich
 /// (`OUTSIDE` in `native/fw_native.c`); der Rest bleibt fuer alles andere. Ein wartender Thread
 /// kostet kaum Speicher.
-const WORKERS: u64 = 192
+const WORKERS: u64 = 304
 
 /// Stumme Verbindungen kosten kaum Speicher; zu wenige Plaetze sperren alle aus.
 const MAX_CONNS: u64 = 4096
