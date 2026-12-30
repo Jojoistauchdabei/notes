@@ -34,6 +34,8 @@ pub shareable service Live {
     fn disconnect(user: str)
     /// Meldet `share_events` an alle, die `share` offen haben, ausser `sender`.
     fn notify_share(share: str, sender: str)
+    /// Verbindungen, die gerade `share` beobachten.
+    fn watching(share: str) -> u64
     /// (Verbindungen, beobachtete Freigaben)
     fn stats() -> (u64, u64)
 }
@@ -54,6 +56,13 @@ pub layer Live.Memory: Live needs { http.SseHub, std.sys.Clock } {
         clients.with { mut v =>
             let n: u64 = 0
             for c in v { if c.user == user { n += 1 } }
+            n
+        }
+    }
+    fn watching(share: str) -> u64 {
+        clients.with { mut v =>
+            let n: u64 = 0
+            for c in v { if c.share == share { n += 1 } }
             n
         }
     }

@@ -551,6 +551,7 @@
             <a href="datenschutz.html">Datenschutzerklärung</a>
             <a href="support.html">Hilfe und Support</a>
           </nav>
+          <label class="settings-status"><input type="checkbox" id="analyticsChoice" onchange="FederwerkAnalytics.set(this.checked)"> Nutzungsstatistik und Fehlerberichte senden (ohne Notizen, Titel und Namen)</label>
         </section>
 
         <section class="settings-section" aria-labelledby="setDesign">
@@ -1101,6 +1102,8 @@
   <script src="js/present.js"></script>
   <script src="js/sha256.js"></script>
   <script src="js/api.js"></script>
+  <script src="js/ping.js"></script>
+  <script src="js/analytics.js"></script>
   <script src="js/md-store.js"></script>
   <script src="js/legacy-import.js"></script>
   <script src="js/timetable.js"></script>

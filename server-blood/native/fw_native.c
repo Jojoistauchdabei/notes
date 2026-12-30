@@ -69,6 +69,18 @@ void fw_owner_set(const uint8_t *p, size_t n) {
   if (n) { h = 1469598103934665603ull; for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull; h |= 1; }
   t_owner = h;
 }
+/* Wem die Bytes dieser Anfrage zugerechnet werden: 0 = Konto, 1 = Freigabe. */
+static _Thread_local struct { size_t n; uint8_t id[128]; } t_tag[2];
+void fw_tag_set(int32_t kind, const uint8_t *p, size_t n) {
+  if (kind < 0 || kind > 1) return;
+  t_tag[kind].n = n <= sizeof t_tag[kind].id ? n : 0;
+  if (t_tag[kind].n) memcpy(t_tag[kind].id, p, n);
+}
+int64_t fw_tag_get(int32_t kind, uint8_t *out, size_t cap) {
+  if (kind < 0 || kind > 1 || t_tag[kind].n > cap) return 0;
+  if (t_tag[kind].n) memcpy(out, t_tag[kind].id, t_tag[kind].n);
+  return (int64_t)t_tag[kind].n;
+}
 
 /* Aufrufe, die auf Fremdes warten: 0 = Netz, 1 = Render-Prozess. Nur `run` laufen gleichzeitig,
  * davon `own` je Konto; weitere stehen an, und das Konto mit den wenigsten laufenden kommt zuerst.
@@ -874,6 +886,7 @@ typedef struct stream {
   size_t headn, tagn;
   uint8_t *buf; /* ungelesen: buf[off .. off+len] */
   size_t off, len, cap, limit;
+  int64_t total; /* insgesamt empfangen */
   int collect; /* Antwort sammeln statt durchreichen */
   int claimed, dropped, start, running, ended, fetched, settled, paused, resume;
   int ready; /* 0 wartet, 1 Durchleitung offen, 2 fertige Antwort */
@@ -915,6 +928,7 @@ static size_t st_on_body(char *d, size_t a, size_t b, void *u) {
   if (!grow(&s->buf, &s->cap, s->len + n)) { pthread_mutex_unlock(&st_lock); return 0; }
   memcpy(s->buf + s->len, d, n);
   s->len += n;
+  s->total += (int64_t)n;
   if (s->ready == 1) st_signal();
   pthread_mutex_unlock(&st_lock);
   return n;
@@ -1157,6 +1171,21 @@ int32_t fw_stream_rc(uint64_t id) {
   pthread_mutex_lock(&st_lock);
   stream_t *s = st_find(id);
   int v = s ? (s->dropped ? -CURLE_ABORTED_BY_CALLBACK : s->truncated ? -1000 : s->rc) : -1;
+  pthread_mutex_unlock(&st_lock);
+  return v;
+}
+int64_t fw_stream_total(uint64_t id) {
+  pthread_mutex_lock(&st_lock);
+  stream_t *s = st_find(id);
+  int64_t v = s ? s->total : 0;
+  pthread_mutex_unlock(&st_lock);
+  return v;
+}
+/* 1, wenn die Antwort vollstaendig ankam, auch wenn der Client danach schon abgeraeumt hat. */
+int32_t fw_stream_whole(uint64_t id) {
+  pthread_mutex_lock(&st_lock);
+  stream_t *s = st_find(id);
+  int32_t v = s && s->ended && !s->truncated && s->rc == 0;
   pthread_mutex_unlock(&st_lock);
   return v;
 }

@@ -1069,6 +1069,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
         S.share = row;
         S.isOwner = true;
         S.joined = true;
+        globalThis.posthog?.capture('share_link_created', { share_type: 'live_notebook', mode, allows_guests: anonymous });
         S.peers = {};
         S.chunkStore = {};
         S.lastEventAt = null;
@@ -1147,6 +1148,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
           } catch { /* Wunschzustand, kein Muss */ }
         }
         startRealtime(); startLoops();
+        globalThis.posthog?.capture('share_joined', { mode: normalizeMode(share.mode), via_guest_invitation: !!invitation, is_owner: S.isOwner });
         say(S.isOwner ? 'Eigene Freigabe geöffnet.' : 'Beigetreten – Live-Seite ist da. ' + (normalizeMode(share.mode) === 'edit' ? 'Du darfst mitschreiben.' : 'Lesemodus: zuschauen.'));
         closeDialogSoon();
         renderLiveBar();

@@ -295,3 +295,8 @@
 }
 #libraryGrid .iserv-copy-action .ico {width:17px;height:17px}
 #libraryGrid .iserv-copy-action:is(:hover,:focus-visible) {outline:2px solid currentColor}
+
+/* Einmalige Frage nach der Nutzungsstatistik (js/analytics.js) */
+.analytics-ask { position: fixed; z-index: 70; left: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: min(400px, calc(100vw - 32px)); padding: 16px; border: 1px solid #ecddca; border-radius: 14px; background: #fffaf3; color: #4c3922; box-shadow: 0 8px 24px #4c392233; font-size: 14px; line-height: 1.5; }
+.analytics-ask p { margin: 0 0 4px; }
+.analytics-ask a { color: inherit; }

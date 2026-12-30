@@ -97,6 +97,8 @@ pub fn read(id: str, snapshot: bool = true) -> Share
     let s = from_row(mut row)
     if s.revoked { fail federwerk.web.err(403, "Diese Freigabe wurde widerrufen.") }
     if s.expires is .Some(t) && t != 0 && t <= federwerk.web.now_ms() { fail federwerk.web.err(403, "Diese Freigabe ist abgelaufen.") }
+    // Der Verbrauch dieser Anfrage zaehlt auch auf die Freigabe.
+    federwerk.native.Sys.tag_set(1, s.id)
     s
 }
 

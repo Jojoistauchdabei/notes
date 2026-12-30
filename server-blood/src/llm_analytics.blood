@@ -1,0 +1,155 @@
+/// PostHog: Messwerte zu KI-Aufrufen, MCP-Werkzeugen und Serverfehlern.
+///
+/// Ohne `FW_POSTHOG_PROJECT_TOKEN` und `FW_POSTHOG_HOST` passiert nichts. Prompts, Antworten,
+/// Fehlertexte, Pfade und Konten bleiben hier: sie koennen Notizen enthalten, und der Server
+/// kennt die Zustimmung aus dem Browser nicht. Gesendet wird ueber die Uebertragungen aus
+/// `federwerk.aichat`, ohne auf die Antwort zu warten.
+namespace federwerk.llm_analytics
+
+/// So viele laufende Uebertragungen (von 256) sind genug: Statistik darf dem KI-Chat nie
+/// die Plaetze nehmen.
+const MAX_BUSY: i64 = 64
+
+pub struct Generation {
+    pub span: str,
+    pub base_url: str,
+    pub model: str,
+    pub started_ms: i64,
+    pub session: str = "",
+    pub stream: bool = false,
+    pub status: i32 = 0,
+    pub error: str = "",
+    pub input_tokens: Option<i64> = .None,
+    pub output_tokens: Option<i64> = .None,
+    pub cached_tokens: Option<i64> = .None,
+}
+
+/// Angaben, die eine laufende Uebertragung in ihrem Tag bis zum Ende mitfuehrt
+/// (ohne Tab, weil JSON ihn maskiert). `user` dient nur der eigenen Verbrauchszaehlung.
+pub fn meta(user: str, model: str, started_ms: i64, session: str) -> str {
+    federwerk.web.obj([
+        ("u", federwerk.web.s(user)), ("m", federwerk.web.s(federwerk.web.slice16(model, 100))),
+        ("t", federwerk.web.n(started_ms)), ("s", federwerk.web.s(safe_id(session))),
+    ]).encode()
+}
+
+/// Gegenstueck zu `meta`: (Konto, Messung).
+pub fn streamed(span: str, base_url: str, raw: str) -> (str, Generation) {
+    let v = std.json.Value.parse(raw) catch { _ => federwerk.web.null() }
+    (federwerk.web.text(v, "u"), Generation {
+        span: span.clone(), base_url: base_url.clone(), model: federwerk.web.text(v, "m"),
+        started_ms: federwerk.web.int_or(v, "t", 0), session: federwerk.web.text(v, "s"), stream: true,
+    })
+}
+
+/// Zahl `usage[key]`, falls vorhanden.
+pub fn tokens(usage: std.json.Value, key: str) -> Option<i64> {
+    match federwerk.web.number(usage, key) { .Some(x) => .Some(x.to_i64()), .None => .None }
+}
+
+/// Nur harmlose Kennungen uebernehmen, sonst leer.
+pub fn safe_id(v: str) -> str {
+    if v.len() > 100 { return "" }
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' { return "" }
+    }
+    v.clone()
+}
+
+priv fn provider_of(base: str) -> str {
+    for name in ["openrouter", "deepseek", "openai"] { if base.contains(name) { return name.clone() } }
+    let parts = base.split("/")
+    if parts.len() > 2 { parts[2].clone() } else { "unknown" }
+}
+
+/// `api_key`, Ereignis und Eigenschaften als Anfragekoerper; nie mit Personenprofil.
+priv fn event(token: str, name: str, move props: Vec<(str, std.json.Value)>) -> str {
+    props.push(("$$process_person_profile", federwerk.web.b(false)))
+    props.push(("$$geoip_disable", federwerk.web.b(true)))
+    federwerk.web.obj([
+        ("api_key", federwerk.web.s(token)), ("event", federwerk.web.s(name)),
+        ("distinct_id", federwerk.web.s("server")), ("properties", federwerk.web.obj(props)),
+    ]).encode()
+}
+
+/// Sendet ein Ereignis nebenher. `props` nur aus festen Texten und Zahlen bilden.
+pub fn send(name: str, move props: Vec<(str, std.json.Value)>) needs { federwerk.native.Sys, federwerk.web.Vars } {
+    let token = federwerk.web.env("FW_POSTHOG_PROJECT_TOKEN")
+    let host = federwerk.web.env("FW_POSTHOG_HOST")
+    while host.ends_with("/") { host = host[0..host.len() - 1].clone() }
+    if token.is_empty() || host.is_empty() || federwerk.native.Sys.stream_count() >= MAX_BUSY { return }
+    let body = std.bytes.Bytes.new()
+    body.push_str(event(token, name, move props))
+    let id = federwerk.native.Sys.stream_new()
+    if id == 0 { return }
+    // Art "ph": `aichat.finish` raeumt den Stream nur noch ab.
+    let up = federwerk.aichat.Upload {
+        url: "$host/i/v0/e/", headers: [("Content-Type", "application/json")],
+        body: move body, timeout_ms: 5_000, collect: 4_096, tag: "ph\t\t\t",
+    }
+    if !federwerk.aichat.start(id, up) { federwerk.native.Sys.stream_drop(id) }
+}
+
+priv fn properties(g: Generation, now: i64, trace: str) -> Vec<(str, std.json.Value)> {
+    let props: Vec<(str, std.json.Value)> = [
+        ("$$ai_trace_id", federwerk.web.s(trace)),
+        ("$$ai_span_name", federwerk.web.s(g.span)),
+        ("$$ai_provider", federwerk.web.s(provider_of(g.base_url))),
+        ("$$ai_model", federwerk.web.s(g.model)),
+        ("$$ai_base_url", federwerk.web.s(g.base_url)),
+        ("$$ai_latency", std.json.Value.from_f64((now - g.started_ms).to_f64() / 1000.0)),
+        ("$$ai_stream", federwerk.web.b(g.stream)),
+        ("$$ai_is_error", federwerk.web.b(!g.error.is_empty())),
+    ]
+    if !g.session.is_empty() { props.push(("$$ai_session_id", federwerk.web.s(g.session))) }
+    if g.status != 0 { props.push(("$$ai_http_status", federwerk.web.n(g.status.to_i64()))) }
+    if !g.error.is_empty() { props.push(("$$ai_error", federwerk.web.s(g.error))) }
+    if g.input_tokens is .Some(x) { props.push(("$$ai_input_tokens", federwerk.web.n(x))) }
+    if g.output_tokens is .Some(x) { props.push(("$$ai_output_tokens", federwerk.web.n(x))) }
+    if g.cached_tokens is .Some(x) { props.push(("$$ai_cache_read_input_tokens", federwerk.web.n(x))) }
+    props
+}
+
+pub fn capture(g: Generation) needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock } {
+    send("$$ai_generation", properties(g, federwerk.web.now_ms(), federwerk.upstream.uuid()))
+}
+
+/// Verbrauch und Modell aus dem SSE-Text der Responses-API in `g` eintragen.
+pub fn read_responses_usage(mut g: Generation, stream: str) {
+    for line in stream.split_views("\n") {
+        if !line.starts_with("data:") { continue }
+        let parsed = try std.json.Value.parse(line[5..line.len()].trim())
+        if parsed is .Ok(event) && federwerk.web.text(event, "type") == "response.completed" {
+            if event.get_view("response") is .Some(r) {
+                let model = federwerk.web.text(r, "model")
+                if !model.is_empty() { g.model = model }
+                if r.get_view("usage") is .Some(u) {
+                    g.input_tokens = tokens(u, "input_tokens")
+                    g.output_tokens = tokens(u, "output_tokens")
+                    if u.get_view("input_tokens_details") is .Some(d) { g.cached_tokens = tokens(d, "cached_tokens") }
+                }
+            }
+        }
+    }
+}
+
+test "Kennungen und Anbieter" {
+    assert safe_id("abc-1_2") == "abc-1_2" && safe_id("a b") == ""
+    assert provider_of("https://openrouter.ai/api/v1") == "openrouter"
+    assert provider_of("http://llm.local:8080/v1") == "llm.local:8080"
+}
+
+test "Ereignis: richtige Namen, Messwerte, kein Konto" {
+    let (user, g) = streamed("chatgpt_plan_chat", "https://api.openai.com/v1", meta("u_geheim", "gpt", 1000, "c1"))
+    assert user == "u_geheim" && g.model == "gpt" && g.started_ms == 1000
+    read_responses_usage(mut g, "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-x\",\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}}\n")
+    let text = event("phc", "$$ai_generation", properties(g, 3500, "t"))
+    let v = std.json.Value.parse(text)?
+    let name = std.bytes.Bytes.new()
+    name.push_byte(36)
+    name.push_str("ai_generation")
+    assert federwerk.web.text(v, "event") == name.to_str()?
+    assert text.contains("ai_latency\":2.5") && text.contains("ai_input_tokens\":7") && text.contains("gpt-x")
+    assert !text.contains("u_geheim") && !text.contains("ai_input\"") && !text.contains("ai_output_choices")
+}

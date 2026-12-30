@@ -75,8 +75,16 @@ priv fn handle(user: federwerk.auth.User, body: [u8]) -> std.bytes.Bytes
                 m.push_bytes(federwerk.mcp_js.text(params.get("name")))
                 return rpc_error(id, "-32000", m)
             }
-            let r = try { call(user, params.get("name"), params.get("arguments"))? } catch {
-                e => {
+            let started = federwerk.web.now_ms()
+            let done = try call(user, params.get("name"), params.get("arguments"))
+            // Der Name steht in der Werkzeugliste, ist also kein freier Text.
+            federwerk.llm_analytics.send("$$mcp_tool_call", [
+                ("$$mcp_tool_name", federwerk.web.s(federwerk.mcp_js.to_str(federwerk.mcp_js.text(params.get("name"))))), ("$$mcp_is_error", federwerk.web.b(done is .Err(_))),
+                ("$$mcp_duration_ms", federwerk.web.n(federwerk.web.now_ms() - started)),
+            ])
+            let r = match move done {
+                .Ok(v) => v,
+                .Err(e) => {
                     let m = if e.message.is_empty() { "MCP request failed" } else { e.message.clone() }
                     return rpc_error(id, "-32000", m)
                 },
@@ -582,7 +590,7 @@ priv fn ask_tutor(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
     let mode = id_of(input, "mode")
     if mode != "socratic" && mode != "solve" && mode != "quiz" { mode = "explain" }
     let context = federwerk.mcp_llm.context(user, deck)?
-    let a = federwerk.mcp_llm.ask(federwerk.mcp_llm.tutor_system(mode), federwerk.mcp_llm.tutor_prompt(mode, federwerk.mcp_js.text(input.get("prompt")), context))?
+    let a = federwerk.mcp_llm.ask("ask_tutor", federwerk.mcp_llm.tutor_system(mode), federwerk.mcp_llm.tutor_prompt(mode, federwerk.mcp_js.text(input.get("prompt")), context))?
     let o = federwerk.mcp_js.Obj {}
     o.set_text("answer", a.content)
     o.set_text("deckId", deck)
@@ -600,7 +608,7 @@ priv fn generate_cards(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Byte
     if std.f64.is_nan(count) || count == 0.0 { count = 10.0 }
     count = std.f64.max(1.0, std.f64.min(100.0, count))
     let context = federwerk.mcp_llm.context(user, id_of(input, "sourceDeckId"))?
-    let a = federwerk.mcp_llm.ask(federwerk.mcp_llm.CARDS_SYSTEM, federwerk.mcp_llm.cards_prompt(prompt, count, context))?
+    let a = federwerk.mcp_llm.ask("generate_cards", federwerk.mcp_llm.CARDS_SYSTEM, federwerk.mcp_llm.cards_prompt(prompt, count, context))?
     let cards = federwerk.mcp_llm.parse_cards(a.content, count.to_u64())
     if cards.is_empty() { fail bad("LLM hat keine Karten zurueckgegeben") }
     let deck = id_of(input, "deckId")

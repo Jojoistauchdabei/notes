@@ -21,8 +21,20 @@ node tests/limits.mjs ./fwserver              # ein Client darf den Dienst nicht
 node tests/compare-docs.mjs ./fwserver        # ebenso -shares, -webuntis, hang, bomb, echo
 node tests/iserv/compare.mjs ./fwserver routes  # und data; tests/iserv/smtp.sh, tests/ai/run.sh
 node tests/mcp/compare.mjs ./fwserver
+node tests/admin.mjs ./fwserver               # Verwaltungsansicht und Verbrauchszählung, ohne Node-Vorlage
 sh tests/drift.sh                             # hat sich der Node-Server seitdem geändert?
 ```
+
+## Verwaltung
+
+`/admin` zeigt Konten, Speicher, Bandbreite, Antwortzeit und geteilte Dokumente. Zugang haben nur
+Konten aus `FW_ADMIN_EMAILS` (mit Komma getrennt), deren Adresse WorkOS bestätigt hat. Ohne die
+Variable ist die Seite für alle gesperrt. Alle anderen Konten sehen eine normale 404.
+
+Gezählt werden Anfrage- und Antwortkörper, ohne HTTP-Kopfzeilen, Live-Meldungen und App-Dateien.
+Die Tageswerte liegen 90 Tage lang in `social.db` (`usage_daily`). Der
+Node-Server kennt die Tabelle nicht und lässt sie unberührt. Den Ping misst der Client an kleinen
+Anfragen und schickt ihn mit der nächsten als `X-Federwerk-Ping`.
 
 ## Betrieb auf dem Services-LXC
 

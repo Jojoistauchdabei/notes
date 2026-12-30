@@ -1,4 +1,5 @@
-/// Schemata, unveraendert aus `server/db.js` und `server/schema.sql`.
+/// Schemata, unveraendert aus `server/db.js` und `server/schema.sql`. Zusaetzlich nur hier:
+/// `usage_daily`; der Node-Server ignoriert die Tabelle.
 namespace federwerk.db
 
 pub const DOCS_SCHEMA: str = """
@@ -124,5 +125,19 @@ CREATE TABLE IF NOT EXISTS share_events (
   created_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_share_events_share ON share_events (share_id, seq);
+CREATE TABLE IF NOT EXISTS usage_daily (
+  day        INTEGER NOT NULL,
+  user_id    TEXT NOT NULL,
+  share_id   TEXT NOT NULL,
+  bytes_in   INTEGER NOT NULL,
+  bytes_out  INTEGER NOT NULL,
+  requests   INTEGER NOT NULL,
+  ping_sum   INTEGER NOT NULL,
+  ping_count INTEGER NOT NULL,
+  ping_last  INTEGER NOT NULL,
+  ping_at    INTEGER NOT NULL,
+  seen_at    INTEGER NOT NULL,
+  PRIMARY KEY (day, user_id, share_id)
+) STRICT, WITHOUT ROWID;
 """
 

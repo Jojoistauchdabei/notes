@@ -123,6 +123,7 @@
         const expiresAt = Date.now()+Number(duration.value)*3600000;
         const result = await FederwerkApi.guestWebCreate({ bookId:book.id,title:book.title,
           revision:book.office.revision||1,source,expiresAt });
+        globalThis.posthog?.capture('share_link_created', { share_type: 'web_page', mode: 'read' });
         if (!still(s)) return;
         linkInput.value=location.origin+'/guest-web.html#guest='+result.invitationToken;
         linkInput.hidden=false;

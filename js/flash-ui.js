@@ -297,6 +297,7 @@
     sessCorrect = 0;
     sessGraded = 0;
     mode = 'learn';
+    if (session.length) globalThis.posthog?.capture('flashcard_study_started', { card_count: session.length });
     renderDeck();
   }
   function currentCard() {
@@ -316,6 +317,7 @@
     if (g !== 'again') sessCorrect++;
     sessIdx++;
     flipped = false;
+    if (sessIdx === session.length) globalThis.posthog?.capture('flashcard_study_completed', { card_count: sessGraded, correct_count: sessCorrect });
     touch();
     renderDeck();
   }
@@ -367,6 +369,7 @@
       return;
     }
     game = res.game;
+    globalThis.posthog?.capture('flashcard_game_started', { game_id: game.id });
     gameLast = null;
     gameStartedAt = Date.now();
     mode = 'games';

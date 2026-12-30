@@ -1,0 +1,189 @@
+/// Verbrauch je Konto und Freigabe: uebertragene Bytes, Anfragen und Antwortzeit.
+///
+/// Gezaehlt werden Anfrage- und Antwortkoerper, ohne HTTP-Kopfzeilen, Live-Meldungen
+/// und statische App-Dateien. Die Zaehler sammeln sich im Speicher und landen alle paar
+/// Sekunden als Tageswerte in `social.db`. Gespeichert werden nur Summen, keine Inhalte,
+/// Pfade oder Adressen.
+namespace federwerk.usage
+
+const FLUSH_MS: i64 = 15_000
+const DAY_MS: i64 = 86_400_000
+/// So viele Tage bleiben Tageswerte erhalten.
+const KEEP_DAYS: i64 = 90
+const MAX_PING: i64 = 60_000
+
+@derive(Copy)
+pub struct Count {
+    pub inn: i64 = 0,
+    pub out: i64 = 0,
+    pub requests: i64 = 0,
+    pub ping_sum: i64 = 0,
+    pub ping_count: i64 = 0,
+    pub ping_last: i64 = 0,
+    pub ping_at: i64 = 0,
+    pub seen_at: i64 = 0,
+}
+
+pub struct Entry { pub day: i64, pub user: str, pub share: str, pub count: Count }
+
+priv fn merge(a: Count, b: Count) -> Count {
+    let newer = b.ping_at >= a.ping_at && b.ping_count > 0
+    Count {
+        inn: a.inn + b.inn, out: a.out + b.out, requests: a.requests + b.requests,
+        ping_sum: a.ping_sum + b.ping_sum, ping_count: a.ping_count + b.ping_count,
+        ping_last: if newer { b.ping_last } else { a.ping_last },
+        ping_at: if newer { b.ping_at } else { a.ping_at },
+        seen_at: std.num.max(a.seen_at, b.seen_at),
+    }
+}
+
+pub fn day_of(ms: i64) -> i64 { ms / DAY_MS }
+
+pub shareable service Meter {
+    /// Zaehlt auf Konto und/oder Freigabe; ohne beides passiert nichts.
+    fn add(user: str, share: str, c: Count)
+    /// Gibt die gesammelten Werte heraus, wenn es Zeit ist oder `force` gilt.
+    fn take(now: i64, force: bool) -> Vec<Entry>
+}
+
+struct State { entries: Vec<Entry> = [], due: i64 = 0 }
+priv fn state_new() -> std.sync.Mutex<State> { std.sync.Mutex.new<State>(State {}) }
+priv fn state_drop(move m: std.sync.Mutex<State>) { let _ = std.sync.Mutex.into_inner(move m) }
+
+pub layer Meter.Memory: Meter {
+    let state: std.sync.Mutex<State> = state_new()
+    defer state_drop(move state)
+
+    fn add(user: str, share: str, c: Count) {
+        if user.is_empty() && share.is_empty() { return }
+        let day = day_of(c.seen_at)
+        state.with { mut st =>
+            // Wenige Eintraege: `take` leert die Liste alle paar Sekunden.
+            match (st.entries.find_index { e => e.day == day && e.user == user && e.share == share }) {
+                .Some(i) => { st.entries[i].count = merge(st.entries[i].count, c) },
+                .None => st.entries.push(Entry { day, user: user.clone(), share: share.clone(), count: c }),
+            }
+        }
+    }
+
+    fn take(now: i64, force: bool) -> Vec<Entry> {
+        state.with { mut st =>
+            if !force && now < st.due { return [] }
+            st.due = now + FLUSH_MS
+            std.mem.take(mut st.entries)
+        }
+    }
+}
+
+const UPSERT: str = """
+INSERT INTO usage_daily (day, user_id, share_id, bytes_in, bytes_out, requests, ping_sum, ping_count, ping_last, ping_at, seen_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(day, user_id, share_id) DO UPDATE SET
+  bytes_in = bytes_in + excluded.bytes_in, bytes_out = bytes_out + excluded.bytes_out,
+  requests = requests + excluded.requests, ping_sum = ping_sum + excluded.ping_sum,
+  ping_count = ping_count + excluded.ping_count,
+  ping_last = CASE WHEN excluded.ping_count > 0 THEN excluded.ping_last ELSE ping_last END,
+  ping_at = max(ping_at, excluded.ping_at), seen_at = max(seen_at, excluded.seen_at)
+"""
+
+priv fn save(entries: Vec<Entry>, now: i64) needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.db.SqlError } {
+    let h = federwerk.db.Db.social()?
+    federwerk.db.atomic() {
+        h.tx() {
+            for e in entries {
+                let c = e.count
+                let _ = h.exec(UPSERT, [.Int(e.day), .Text(e.user.clone()), .Text(e.share.clone()), .Int(c.inn), .Int(c.out), .Int(c.requests),
+                    .Int(c.ping_sum), .Int(c.ping_count), .Int(c.ping_last), .Int(c.ping_at), .Int(c.seen_at)])?
+            }
+            let _ = h.exec("DELETE FROM usage_daily WHERE day < ?", [.Int(day_of(now) - KEEP_DAYS)])?
+        }?
+    }?
+}
+
+/// Schreibt faellige Werte. Ein Fehler kostet nur Statistik, nie die Anfrage.
+pub fn flush(force: bool) needs { Meter, federwerk.native.Sys, federwerk.db.Db, std.sys.Clock, std.sys.Stdio } {
+    let now = federwerk.web.now_ms()
+    let entries = Meter.take(now, force)
+    if entries.is_empty() { return }
+    if (try save(entries, now)) is .Err(e) { std.sys.Stdio.eprintln("[federwerk] Verbrauch nicht gespeichert: ${e.message}") }
+}
+
+// Je Anfrage
+
+/// Vergisst, wem die vorige Anfrage dieses Threads gehoerte.
+pub fn begin() needs { federwerk.native.Sys } {
+    federwerk.native.Sys.tag_set(0, "")
+    federwerk.native.Sys.tag_set(1, "")
+}
+
+priv fn tag(kind: i32) -> str needs { federwerk.native.Sys } {
+    let buf = Vec.filled<u8>(128, 0)
+    let n = federwerk.native.Sys.tag_get(kind, mut buf.items.slice_mut(0, 128))
+    std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()])
+}
+
+/// Vom Client gemessene Antwortzeit in ms, 0 = keine oder unglaubwuerdig.
+pub fn ping_of(req: http.Request) -> i64 { parse_ping(req.header("X-Federwerk-Ping") ?? "") }
+
+priv fn parse_ping(t: str) -> i64 {
+    let ms = std.num.parse_i64(t) ?? 0
+    if ms > 0 && ms <= MAX_PING { ms } else { 0 }
+}
+
+/// Rechnet die gerade beantwortete Anfrage ihrem Konto und ihrer Freigabe zu.
+pub fn record(received: u64, sent: u64, ping: i64) needs { Meter, federwerk.native.Sys, federwerk.db.Db, std.sys.Clock, std.sys.Stdio } {
+    let (user, share) = (tag(0), tag(1))
+    if !user.is_empty() || !share.is_empty() {
+        let now = federwerk.web.now_ms()
+        Meter.add(user, share, Count {
+            inn: received.to_i64(), out: sent.to_i64(), requests: 1, seen_at: now,
+            ping_sum: ping, ping_count: if ping > 0 { 1 } else { 0 }, ping_last: ping, ping_at: if ping > 0 { now } else { 0 },
+        })
+    }
+    flush(false)
+}
+
+test "Antwortzeit: nur glaubwuerdige Werte" {
+    assert parse_ping("42") == 42 && parse_ping("60000") == 60_000
+    for t in ["", "0", "-5", "60001", "1e3", "x", "99999999999999999999"] { assert parse_ping(t) == 0 }
+}
+
+test "sammelt, schreibt Tageswerte und raeumt alte weg" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwusage")?
+        defer tmp.close_quiet()
+        provide { federwerk.db.Db.Live(tmp.path()), Meter.Memory } {
+            let now = federwerk.web.now_ms()
+            let h = federwerk.db.Db.social()?
+            Meter.add("", "", Count { inn: 9, seen_at: now })
+            assert Meter.take(now, true).is_empty()
+            save([Entry { day: day_of(now) - KEEP_DAYS - 1, user: "u", share: "", count: Count { inn: 1 } }], now)?
+            assert h.one("SELECT 1 FROM usage_daily", [])? is .None
+
+            Meter.add("u", "s", Count { inn: 5, out: 7, requests: 1, ping_sum: 30, ping_count: 1, ping_last: 30, ping_at: now, seen_at: now })
+            Meter.add("u", "s", Count { inn: 5, out: 7, requests: 1, seen_at: now })
+            // Innerhalb der Frist bleibt alles im Speicher.
+            flush(false)
+            assert h.one("SELECT 1 FROM usage_daily", [])? is .None
+            flush(true)
+            Meter.add("u", "s", Count { inn: 1, requests: 1, seen_at: now })
+            flush(true)
+            let r = h.one("SELECT bytes_in, bytes_out, requests, ping_sum, ping_count, ping_last FROM usage_daily WHERE user_id = 'u' AND share_id = 's'", [])? ?? federwerk.db.Row { cols: [] }
+            assert r.int(0) == 11 && r.int(1) == 14 && r.int(2) == 3 && r.int(3) == 30 && r.int(4) == 1 && r.int(5) == 30
+            federwerk.db.Db.close_all()
+        }
+    }
+}
+
+test "Zurechnung gilt nur fuer eine Anfrage" {
+    provide { federwerk.native.Sys } {
+        begin()
+        federwerk.native.Sys.tag_set(0, "u_1")
+        federwerk.native.Sys.tag_set(1, "s1")
+        assert tag(0) == "u_1" && tag(1) == "s1"
+        federwerk.native.Sys.tag_set(0, std.text.repeat("x", 129))
+        assert tag(0) == ""
+        begin()
+        assert tag(1) == ""
+    }
+}

@@ -1298,6 +1298,7 @@ function newBook(title, kind) {
 function createFlashDeck() {
   const b = newBook('Neues Deck ' + (state.books.filter(x => x && x.kind === 'flashcards').length + 1), 'flashcards');
   state.books.unshift(b);
+  globalThis.posthog?.capture('document_created', { kind: 'flashcards' });
   persistNow(); renderLibrary();
   openBookView(b.id);
 }
@@ -1329,6 +1330,7 @@ function createOfficeDoc(kind) {
   const b = FederwerkOfficeDoc.create(k, label + ' ' + nextOfficeNumber(k, label));
   b.folderId = currentFolderId();
   state.books.unshift(b);
+  globalThis.posthog?.capture('document_created', { kind: k });
   persistNow(); renderLibrary();
   openBookView(b.id);
 }
@@ -1481,6 +1483,7 @@ async function showDrawing(book, file) {
       if (first && !state.books.includes(book)) {
         state.books.unshift(book);
         rememberOpen(book);
+        globalThis.posthog?.capture('document_created', { kind: 'drawing', from_file: Boolean(file) });
       }
       loaded = book.drawing = scene;
       book.updatedAt = Date.now();
@@ -1495,6 +1498,7 @@ function createDrawing(file) {
 function createNotebook() {
   const b = newBook('Neues Buch ' + (state.books.length + 1));
   state.books.unshift(b);
+  globalThis.posthog?.capture('document_created', { kind: 'notebook' });
   persistNow(); renderLibrary();
   openBookView(b.id);
 }
@@ -1504,6 +1508,7 @@ async function deleteBook(id, ev) {
   const ok = await FederwerkDialog.confirm('„' + (b.title || 'Unbenannt') + '“ wirklich löschen?', { title: 'Buch löschen', danger: true }).catch(() => false);
   if (!ok) return;
   removeLibraryBook(b);
+  globalThis.posthog?.capture('document_deleted', { kind: b.office?.kind || (b.drawing ? 'drawing' : b.kind || 'notebook') });
 }
 function removeLibraryBook(b) {
   const id = b.id;
@@ -3955,6 +3960,7 @@ async function importPdfWorkspace(ev) {
     state.books.unshift(book);
     persistNow(); renderLibrary(); openBookView(book.id);
     setSaveStatus('💾 PDF-Notizbuch gespeichert');
+    globalThis.posthog?.capture('document_imported', { format: 'pdf', page_count: pages.length });
   } catch(e) { alert('PDF-Notizbuch konnte nicht importiert werden: '+e.message); }
   finally { pdfWorkspaceImportRunning = false; }
 }
@@ -4022,6 +4028,7 @@ async function exportPdfWorkspace() {
     const bytes=FederwerkPdfWorkspace.buildPdf(pages);
     download((snapshot.title || 'Notizbuch').replace(/[\\/:*?"<>|]/g,'_')+'.pdf', bytes, 'application/pdf');
     setSaveStatus('✅ PDF mit Anmerkungen exportiert');
+    globalThis.posthog?.capture('document_exported', { format: 'pdf', page_count: pages.length });
   } catch(e) { alert('PDF-Export fehlgeschlagen: '+e.message); }
   finally { pdfWorkspaceExportRunning=false; }
 }
@@ -4035,6 +4042,7 @@ async function importPdfAsPages(ev) {
   if (range === null) return;
   try {
     for (const f of files) await importPdfAsNewPages(f, range);
+    globalThis.posthog?.capture('document_imported', { format: 'pdf', file_count: files.length });
   } catch (e) {
     setSaveStatus('💾 gespeichert');
     alert('PDF-Import fehlgeschlagen: ' + e.message);
@@ -4281,6 +4289,7 @@ function exportAllJSON() {
     const selected = owned.some(b => b.id === state.openBookId);
     ensureFoldersLocal();
     download('grimoire-export.json', JSON.stringify(withFormatMeta({ books, folders: state.folders || [], openBookId: selected ? state.openBookId : null, openPageId: selected ? state.openPageId : null }), null, 2));
+    globalThis.posthog?.capture('document_exported', { format: 'json', scope: 'library', document_count: books.length });
   })().catch(e => alert('Export fehlgeschlagen: ' + e.message));
 }
 function exportBookJSON(id, ev) {
@@ -4289,6 +4298,7 @@ function exportBookJSON(id, ev) {
   (async () => {
     const out = await GrimoireStore.inlineBook(b);
     download('grimoire-' + (b.title || 'buch').replace(/[^\wäöüÄÖÜß-]+/gi, '_') + '.json', JSON.stringify(withFormatMeta(out), null, 2));
+    globalThis.posthog?.capture('document_exported', { format: 'json', scope: 'document' });
   })().catch(e => alert('Export fehlgeschlagen: ' + e.message));
 }
 function exportGoodNotes(id, ev) {
@@ -4299,6 +4309,7 @@ function exportGoodNotes(id, ev) {
       const out = await GrimoireStore.inlineBook(b);
       download((b.title || 'grimoire').replace(/[^\wäöüÄÖÜß-]+/gi, '_') + '.goodnotes', GoodNotes.exportGoodNotes(out), 'application/zip');
       setSaveStatus('✅ .goodnotes exportiert');
+      globalThis.posthog?.capture('document_exported', { format: 'goodnotes' });
     } catch (e) {
       alert('GoodNotes-Export fehlgeschlagen: ' + e.message);
     }
@@ -4378,6 +4389,7 @@ function importAllJSON(ev) {
         if (skipped.length) importReject(skipped.join('\n'), 'json');
         if (!added.length) { if (!skipped.length) alert('Keine gültige Federwerk-JSON-Datei dabei.'); return; }
         persistNow(); renderLibrary(); showLibrary();
+        globalThis.posthog?.capture('document_imported', { format: 'json', document_count: added.length });
         alert(added.length + ' Dokument(e) importiert:\n• ' + added.join('\n• '));
       }
     };
@@ -4744,6 +4756,7 @@ async function importGoodNotes(ev) {
     }
   }
   renderLibrary(); showLibrary();
+  if (ok.length) globalThis.posthog?.capture('document_imported', { format: 'goodnotes', file_count: ok.length });
   let msg = ok.length ? ok.length + ' Dokument(e) importiert:\n' + ok.join('\n') : 'Nichts importiert.';
   if (fail.length) msg += '\nFehlgeschlagen:\n' + fail.join('\n');
   alert(msg);
@@ -4842,6 +4855,7 @@ async function importDocumentsAsPages(ev) {
     if (openBook() === book && imported.length) { setActivePageId(imported[0]); renderAll(); }
     persistSoon();
     setSaveStatus('💾 ' + imported.length + ' Seite(n) importiert');
+    if (imported.length) globalThis.posthog?.capture('document_imported', { format: 'pages', file_count: files.length, page_count: imported.length });
     if (failed.length || textOnly || craftNotes.length) alert((imported.length + ' Seite(n) importiert.') +
       (craftNotes.length ? '\nGrafik/IDML:\n• ' + craftNotes.join('\n• ') : '') +
       (textOnly ? '\nOffice/HTML/Text: Text übernommen, Original-Layout, Formeln und eingebettete Bilder nicht. Für Layouttreue als PDF importieren.' : '') +
@@ -4877,6 +4891,7 @@ function exportPagePNG() {
     a.href = c.toDataURL('image/png');
     a.download = 'seite.png';
     a.click();
+    globalThis.posthog?.capture('document_exported', { format: 'png' });
   })().catch(e => alert('PNG-Export fehlgeschlagen: ' + e.message));
 }
 

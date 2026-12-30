@@ -13,6 +13,7 @@ try {
     ({ createLlm, parseCards } = require('@federwerk/mcpserver/llm'));
   }
 }
+const llmAnalytics = require('./llm-analytics');
 
 try {
   ({ createMcpHandler, PROTOCOL_VERSION } = require('../mcpserver'));
@@ -942,6 +943,7 @@ function createAppwriteHandler(config) {
         baseUrl: process.env.DEEPSEEK_BASE_URL,
         apiKey: process.env.DEEPSEEK_API_KEY,
         model: process.env.DEEPSEEK_MODEL,
+        fetchImpl: llmAnalytics.tracedFetch({ spanName: 'ask_tutor' }),
       });
       const ctx = await tutorContext(config, deckId);
       const systemPrompt = buildTutorSystemPrompt(mode);
@@ -961,6 +963,7 @@ function createAppwriteHandler(config) {
         baseUrl: process.env.DEEPSEEK_BASE_URL,
         apiKey: process.env.DEEPSEEK_API_KEY,
         model: process.env.DEEPSEEK_MODEL,
+        fetchImpl: llmAnalytics.tracedFetch({ spanName: 'generate_cards' }),
       });
       const ctx = await tutorContext(config, sourceDeckId);
       const systemPrompt = [

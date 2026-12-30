@@ -8,6 +8,9 @@
   // the service origin in this WebView. Never forward a shell URL or ?api.
   const native = !!window.__TAURI_INTERNALS__ || location.protocol === 'tauri:' ||
     location.hostname === 'tauri.localhost';
+  globalThis.document?.querySelector?.('.aw-workos-login')?.addEventListener?.('click', () => {
+    window.posthog?.capture('sso_login_started', { method: 'workos' });
+  });
   if (native) {
     const link = document.querySelector('.aw-workos-login');
     if (link) {

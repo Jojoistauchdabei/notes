@@ -30,6 +30,14 @@
     <p>Ein Sitzungscookie hält dich angemeldet. Der Server speichert dazu eine Sitzungskennung in gehashter Form, eine Geräte- beziehungsweise Browserbeschreibung und Zeitangaben. Die Sitzung gilt standardmäßig bis zu 90 Tage. Durch Abmelden beendest du die aktuelle Sitzung.</p>
     <p>Bei der Synchronisierung überträgt Federwerk Dokumente, Ordner, Anhänge und Änderungen an den eingerichteten Server. Wenn die automatische Synchronisierung aktiv ist, geschieht das auch ohne erneutes Antippen. Das Abschalten löscht bereits übertragene Daten nicht.</p>
 
+    <h2>Verbrauch und Antwortzeit</h2>
+    <p>Damit der Dienst zuverlässig läuft, zählt der Server je Konto und je Freigabe übertragene Datenmengen, Anfragen und die gemessene Antwortzeit. Gespeichert werden nur Tagessummen, höchstens 90 Tage lang. Die Verwaltung sieht diese Werte zusammen mit E-Mail-Adresse, Name, belegtem Speicher, Anmeldezeiten, Gerätebeschreibung und den Titeln freigegebener Dokumente. Dokumentinhalte zeigt sie nicht an.</p>
+
+    <h2 id="statistik">Nutzungsstatistik und Fehlerberichte</h2>
+    <p>Nur wenn du zustimmst, sendet die App Nutzungsereignisse und Fehlerberichte an PostHog auf Servern in der EU. Dazu gehören zum Beispiel „Notizbuch erstellt“ oder „PDF importiert“, Angaben zu Gerät und Browser, Ladezeiten, die Art eines Fehlers und deine interne Konto-ID. Notizen, Titel, Namen, E-Mail-Adressen, Freigabecodes und KI-Gespräche sind darin nicht enthalten. Es gibt keine Bildschirmaufzeichnung. Beim Senden wird technisch bedingt deine IP-Adresse übertragen. Du kannst deine Entscheidung jederzeit in den Einstellungen unter „Konto“ ändern.</p>
+    <p>Unabhängig davon kann der Server Messwerte ohne Bezug zu deinem Konto an PostHog senden: Modell, Dauer und Textmenge von KI-Anfragen, aufgerufene MCP-Werkzeuge und die Zahl der Serverfehler.</p>
+    <p>Zur Auswertung der Anmeldungen gleicht Federwerk außerdem die Kontodaten aus WorkOS mit PostHog ab, darunter E-Mail-Adresse, Name, Konto- und Organisationszuordnung. Das geschieht unabhängig von deiner Zustimmung zur Nutzungsstatistik.</p>
+
     <h2>Freigaben und verbundene Dienste</h2>
     <ul>
       <li><strong>Teilen.</strong> Eingeladene Personen oder Personen mit einem gültigen Freigabelink können je nach Berechtigung Inhalte sehen oder bearbeiten. Bereits erstellte Kopien bleiben nach einem Widerruf möglicherweise erhalten.</li>

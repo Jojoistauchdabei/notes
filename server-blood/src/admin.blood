@@ -1,0 +1,529 @@
+/// Verwaltungsansicht unter `/admin`: Konten, Speicher, Bandbreite, Antwortzeit und
+/// geteilte Dokumente. Nur lesend und ohne JavaScript.
+///
+/// Zugang haben nur Konten aus `FW_ADMIN_EMAILS` (mit Komma getrennt), deren Adresse der
+/// SSO-Anbieter bestaetigt hat: die Registrierung mit Passwort prueft sie nicht. Alle
+/// anderen sehen dieselbe 404 wie bei einer unbekannten Route.
+///
+/// Die Seite zeigt nie Dokumentinhalte, und von Freigabe-Codes nur das Ende: der ganze
+/// Code berechtigt zum Lesen.
+namespace federwerk.admin
+
+/// Unter `/api/`, weil der Service Worker dort nichts zwischenspeichert.
+pub const HOME: str = "/api/admin"
+const USER: str = "/api/admin/user"
+/// Zeitraum aller Verbrauchswerte.
+const DAYS: i64 = 30
+const MAX_SHARES: i64 = 500
+
+const POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+// Zugang
+
+/// Steht `email` in der Liste? Leere Liste = niemand.
+priv fn listed(all: str, email: str) -> bool {
+    let want = std.text.ascii_lower_str(email.trim())
+    if want.is_empty() { return false }
+    for x in all.split(",") { if std.text.ascii_lower_str(x.trim()) == want { return true } }
+    false
+}
+
+pub fn is_admin(user: federwerk.auth.User) -> bool
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars } fails { federwerk.web.HttpError }
+{
+    if !listed(federwerk.web.env("FW_ADMIN_EMAILS"), user.email) { return false }
+    let row = try {
+        federwerk.db.Db.auth()?.one("SELECT 1 FROM users WHERE id = ? AND email_verified_at > 0", [.Text(user.id.clone())])?
+    } catch { e => fail federwerk.web.sql(e) }
+    row is .Some(_)
+}
+
+// Daten
+
+@derive(Copy)
+struct Traffic { inn: i64 = 0, out: i64 = 0, requests: i64 = 0, ping_avg: i64 = 0, ping_last: i64 = 0, seen_at: i64 = 0 }
+
+@derive(Copy)
+struct Store { docs_bytes: i64 = 0, files_bytes: i64 = 0, school_bytes: i64 = 0, docs: i64 = 0, trash: i64 = 0, folders: i64 = 0, files: i64 = 0 }
+
+priv fn Store.total(s: Store) -> i64 { s.docs_bytes + s.files_bytes + s.school_bytes }
+
+struct Account {
+    user: federwerk.auth.User,
+    created: i64,
+    verified: i64,
+    sessions: i64,
+    last_login: i64,
+    deletion: i64,
+    live: i64 = 0,
+    shares: i64 = 0,
+    store: Store = Store {},
+    traffic: Traffic = Traffic {},
+}
+
+struct Shared {
+    id: str, title: str, owner: str, edit: bool, expires: i64, revoked: bool, created: i64, kind: i64,
+    bytes: i64, guests: i64,
+    watching: i64 = 0,
+    traffic: Traffic = Traffic {},
+}
+
+priv fn Shared.state(s: Shared, now: i64) -> str {
+    if s.revoked { "Widerrufen" } else if s.expires != 0 && s.expires <= now { "Abgelaufen" } else { "Aktiv" }
+}
+
+priv fn rows(h: federwerk.db.Handle, sql: str, params: Vec<federwerk.db.Val>) -> Vec<federwerk.db.Row>
+    needs { federwerk.native.Sys } fails { federwerk.web.HttpError }
+{
+    h.all(sql, params) catch { e => fail federwerk.web.sql(e) }
+}
+priv fn social() -> federwerk.db.Handle needs { federwerk.db.Db } fails { federwerk.web.HttpError } {
+    federwerk.db.Db.social() catch { e => fail federwerk.web.sql(e) }
+}
+
+priv fn since(now: i64) -> i64 { federwerk.usage.day_of(now) - DAYS + 1 }
+
+/// Summen der letzten 30 Tage je `column` (`user_id` oder `share_id`).
+priv fn traffic(column: str, now: i64) -> Map<str, Traffic>
+    needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError }
+{
+    let h = social()?
+    let out = Map.new<str, Traffic>()
+    for r in rows(h, "SELECT $column, SUM(bytes_in), SUM(bytes_out), SUM(requests), SUM(ping_sum), SUM(ping_count), MAX(seen_at) FROM usage_daily WHERE day >= ? AND $column <> '' GROUP BY $column", [.Int(since(now))])? {
+        let n = r.int(5)
+        out.insert(r.text(0), Traffic { inn: r.int(1), out: r.int(2), requests: r.int(3), ping_avg: if n > 0 { r.int(4) / n } else { 0 }, seen_at: r.int(6) })
+    }
+    // SQLite nimmt `ping_last` aus der Zeile mit dem groessten `ping_at`.
+    for r in rows(h, "SELECT $column, ping_last, MAX(ping_at) FROM usage_daily WHERE day >= ? AND ping_at > 0 AND $column <> '' GROUP BY $column", [.Int(since(now))])? {
+        let t = out.get_cloned(r.text(0)) ?? continue
+        t.ping_last = r.int(1)
+        out.insert(r.text(0), t)
+    }
+    out
+}
+
+/// Belegter Platz eines Ordners samt Unterordnern.
+priv fn tree_bytes(dir: str, depth: u64) -> i64 needs { federwerk.native.Sys, std.sys.Fs } {
+    let sum: i64 = 0
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let path = std.path.join(dir, e.name)
+        if e.kind is .Dir {
+            if depth > 0 { sum += tree_bytes(path, depth - 1) }
+        } else if e.kind is .File { sum += std.num.max(federwerk.native.Sys.fs_info(0, path), 0) }
+    }
+    sum
+}
+
+/// Speicher eines Kontos. Oeffnet dessen Datenbank nur zum Lesen und am Pool vorbei,
+/// damit die Uebersicht nicht alle Datenbanken offen haelt oder anlegt.
+priv fn storage(user: str) -> Store needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Fs } {
+    let out = Store {}
+    if !federwerk.db.valid_user(user) { return out }
+    let dir = "${federwerk.db.Db.data_dir()}/users/$user"
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let path = std.path.join(dir, e.name)
+        if e.kind is .Dir { out.school_bytes += tree_bytes(path, 16) } else if e.kind is .File { out.docs_bytes += std.num.max(federwerk.native.Sys.fs_info(0, path), 0) }
+    }
+    let h = federwerk.db.open_file("$dir/docs.db", true) catch { _ => return out }
+    defer h.close()
+    if (h.one("SELECT (SELECT COUNT(*) FROM docs WHERE deleted_at IS NULL), (SELECT COUNT(*) FROM docs WHERE deleted_at IS NOT NULL), (SELECT COUNT(*) FROM folders WHERE deleted_at IS NULL), COUNT(*), COALESCE(SUM(size),0) FROM files", []) ?? .None) is .Some(r) {
+        out.docs = r.int(0)
+        out.trash = r.int(1)
+        out.folders = r.int(2)
+        out.files = r.int(3)
+        out.files_bytes = r.int(4)
+    }
+    out
+}
+
+/// Konten; `only` leer = alle.
+priv fn accounts(only: str, now: i64) -> Vec<Account>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, std.sys.Fs } fails { federwerk.web.HttpError }
+{
+    let auth = federwerk.db.Db.auth() catch { e => fail federwerk.web.sql(e) }
+    let list = rows(auth, """
+SELECT u.id, u.email, u.name, u.created_at, COALESCE(u.email_verified_at, 0),
+  (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?),
+  COALESCE((SELECT MAX(created_at) FROM sessions s WHERE s.user_id = u.id), 0),
+  COALESCE((SELECT requested_at FROM account_deletion_requests d WHERE d.user_id = u.id), 0)
+FROM users u WHERE ? = '' OR u.id = ? ORDER BY u.created_at DESC
+""", [.Int(now), .Text(only.clone()), .Text(only.clone())])?
+    let used = traffic("user_id", now)?
+    let shares = Map.new<str, i64>()
+    for r in rows(social()?, "SELECT owner_id, COUNT(*) FROM shares WHERE revoked = 0 AND (expires_at IS NULL OR expires_at = 0 OR expires_at > ?) GROUP BY owner_id", [.Int(now)])? { shares.insert(r.text(0), r.int(1)) }
+    let out: Vec<Account> = []
+    for r in list {
+        let id = r.text(0)
+        out.push(Account {
+            created: r.int(3), verified: r.int(4), sessions: r.int(5), last_login: r.int(6), deletion: r.int(7),
+            live: federwerk.events.Live.count(id).to_i64(), shares: shares.get_cloned(id) ?? 0,
+            store: storage(id), traffic: used.get_cloned(id) ?? Traffic {},
+            user: federwerk.auth.User { id, email: r.text(1), name: r.text(2) },
+        })
+    }
+    out
+}
+
+/// `octet_length` liest grosse Texte nicht; vor SQLite 3.43 bleibt nur der Umweg.
+priv fn octets(h: federwerk.db.Handle, column: str) -> str needs { federwerk.native.Sys } {
+    if (try h.one("SELECT octet_length('x')", [])) is .Ok(_) { "octet_length($column)" } else { "length(CAST($column AS BLOB))" }
+}
+
+/// Neueste Freigaben; `owner` leer = von allen.
+priv fn shared(owner: str, now: i64) -> Vec<Shared>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live } fails { federwerk.web.HttpError }
+{
+    let h = social()?
+    let used = traffic("share_id", now)?
+    let out: Vec<Shared> = []
+    let list = rows(h, """
+SELECT s.share_id, s.title, s.owner_id, s.mode, COALESCE(s.expires_at, 0), s.revoked, s.created_at, ${federwerk.guests.KIND_SQL},
+  COALESCE(${octets(h, "s.snapshot")}, 0)
+  + COALESCE((SELECT SUM(${octets(h, "e.payload")}) FROM share_events e WHERE e.share_id = s.share_id), 0)
+  + COALESCE((SELECT ${octets(h, "w.source")} FROM guest_web_snapshots w WHERE w.share_id = s.share_id), 0)
+  + COALESCE((SELECT ${octets(h, "d.text_content")} FROM shared_office_links k JOIN shared_office_documents d ON d.copy_id = k.copy_id WHERE k.share_id = s.share_id), 0),
+  (SELECT COUNT(*) FROM guest_invites i JOIN guest_sessions g ON g.invite_hash = i.token_hash WHERE i.share_id = s.share_id AND g.expires_at > ?)
+FROM shares s WHERE ? = '' OR s.owner_id = ? ORDER BY s.created_at DESC LIMIT ?
+""", [.Int(now), .Text(owner.clone()), .Text(owner.clone()), .Int(MAX_SHARES)])?
+    for r in list {
+        let id = r.text(0)
+        out.push(Shared {
+            title: r.text(1), owner: r.text(2), edit: r.text(3) == "edit", expires: r.int(4), revoked: r.int(5) != 0, created: r.int(6),
+            kind: r.int(7), bytes: r.int(8), guests: r.int(9),
+            watching: federwerk.events.Live.watching(id).to_i64(), traffic: used.get_cloned(id) ?? Traffic {}, id,
+        })
+    }
+    out
+}
+
+// Darstellung
+
+/// Eine Nachkommastelle mit Komma, ab 1024 die naechste Einheit.
+priv fn size(n: i64) -> str {
+    if n < 1024 { return "${std.num.max(n, 0)} B" }
+    let units = ["KB", "MB", "GB", "TB"]
+    let unit: i64 = 1024
+    let i: u64 = 0
+    while i < 3 && n / unit >= 1024 {
+        unit *= 1024
+        i += 1
+    }
+    let tenths = n / unit * 10 + n % unit * 10 / unit
+    "${tenths / 10},${tenths % 10} ${units[i]}"
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn date(day: i64) -> str {
+    let d = std.time.civil_from_days(std.num.clamp(day, 0, 2_000_000))
+    "${two(d.day.to_i64())}.${two(d.month.to_i64())}.${d.year}"
+}
+
+/// Zeitpunkt in UTC; 0 = nie.
+priv fn moment(ms: i64) -> str {
+    if ms <= 0 { return "–" }
+    let min = ms / 60_000
+    "${date(min / 1440)} ${two(min / 60 % 24)}:${two(min % 60)}"
+}
+
+priv fn ago(ms: i64, now: i64) -> str {
+    if ms <= 0 { return "–" }
+    let min = std.num.max(now - ms, 0) / 60_000
+    if min < 1 { "gerade eben" } else if min < 60 { "vor $min min" } else if min < 1440 { "vor ${min / 60} h" } else { "vor ${min / 1440} d" }
+}
+
+priv fn ms(n: i64) -> str { if n > 0 { "$n ms" } else { "–" } }
+
+const CSS: str = """
+:root{color-scheme:light;--page:#f6f6f4;--card:#fff;--ink:#191919;--soft:#666;--line:#e2e2de;--in:#257de0;--out:#f47230}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--page:#111;--card:#191919;--ink:#efefef;--soft:#9c9c9c;--line:#333;--in:#338ced;--out:#e76624}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1500px;margin:auto;padding:24px 16px 64px}
+header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline}
+h1{font-size:24px;margin:0}h2{font-size:18px;margin:32px 0 10px}
+a{color:inherit;text-underline-offset:3px}
+.soft{color:var(--soft)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:20px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.tile b{display:block;font-size:24px;font-weight:600}
+.scroll{overflow-x:auto;padding:0}
+table{border-collapse:collapse;width:100%}
+th,td{padding:9px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line);white-space:nowrap}
+tr:last-child td{border-bottom:0}
+th{font-weight:600;font-size:13px;color:var(--soft)}
+.n{text-align:right;font-variant-numeric:tabular-nums}
+.wrap{white-space:normal;min-width:180px;overflow-wrap:anywhere}
+small{display:block;color:var(--soft)}
+.plot{display:flex;align-items:flex-end;gap:2px;height:160px;border-bottom:1px solid var(--line)}
+.day{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:2px}
+.day:hover{background:var(--line)}
+.day i{display:block;width:100%;max-width:24px}
+.day i:first-child{border-radius:4px 4px 0 0}
+.in{background:var(--in)}.out{background:var(--out)}
+.axis,.legend{display:flex;justify-content:space-between;color:var(--soft);font-size:13px;margin-top:6px}
+.legend{justify-content:flex-start;gap:18px;margin:0 0 12px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+input,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 11px}
+form{display:flex;gap:8px;margin:0 0 12px}
+details{margin-top:12px}
+"""
+
+priv fn page(title: str, body: html.Html) -> str {
+    let css = html.Css.raw_trusted(CSS.clone())
+    let doc = html"""
+<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>$title · Federwerk</title><style>$css</style></head><body><main>$body</main></body></html>
+"""
+    doc.into_str()
+}
+
+priv fn reply(status: u16, title: str, body: html.Html) -> Option<federwerk.router.Answer> {
+    let r = federwerk.web.Reply { status, content_type: "text/html; charset=utf-8", body: std.text.into_bytes(page(title, body)) }
+    .Some(.Reply(r.with("Content-Security-Policy", POLICY).with("Cache-Control", "no-store").with("Referrer-Policy", "no-referrer").with("X-Frame-Options", "DENY")))
+}
+
+priv fn tile(label: str, value: str, note: str) -> html.Html {
+    html"""
+<div class="card tile"><span class="soft">$label</span><b>$value</b><span class="soft">$note</span></div>
+"""
+}
+
+priv fn share_of(part: i64, whole: i64) -> html.Style {
+    let p = if whole > 0 { part.to_f64() * 100.0 / whole.to_f64() } else { 0.0 }
+    html.Style.new().set("height", html.Css.Value.percent(p.to_f32()))
+}
+
+/// Bandbreite je Tag als gestapelte Saeulen, dieselben Zahlen darunter als Tabelle.
+priv fn chart(user: str, now: i64) -> html.Html needs { federwerk.native.Sys, federwerk.db.Db } fails { federwerk.web.HttpError } {
+    let first = since(now)
+    let days = Vec.filled<(i64, i64)>(DAYS.to_u64(), (0, 0))
+    for r in rows(social()?, "SELECT day, SUM(bytes_in), SUM(bytes_out) FROM usage_daily WHERE day >= ? AND (? = '' OR user_id = ?) GROUP BY day", [.Int(first), .Text(user.clone()), .Text(user.clone())])? {
+        let i = r.int(0) - first
+        if i >= 0 && i < DAYS { days[i.to_u64()] = (r.int(1), r.int(2)) }
+    }
+    let top: i64 = 0
+    for d in days { top = std.num.max(top, d.0 + d.1) }
+    let bars: Vec<html.Html> = []
+    let lines: Vec<html.Html> = []
+    for i in 0..days.len() {
+        let (inn, out) = days[i]
+        let name = date(first + i.to_i64())
+        let tip = "$name: ${size(inn)} empfangen, ${size(out)} gesendet"
+        let (a, b) = (html.Attrs.new().style(share_of(out, top)), html.Attrs.new().style(share_of(inn, top)))
+        bars.push(html"""
+<div class="day" title="$tip"><i class="out" $a></i><i class="in" $b></i></div>
+""")
+        if inn + out > 0 { lines.push(html"""
+<tr><td>$name</td><td class="n">${size(inn)}</td><td class="n">${size(out)}</td></tr>
+""") }
+    }
+    html"""
+<div class="card"><div class="legend"><span><i class="in"></i>Empfangen</span><span><i class="out"></i>Gesendet</span><span>Höchster Tag: ${size(top)}</span></div><div class="plot">$bars</div><div class="axis"><span>${date(first)}</span><span>${date(first + DAYS - 1)}</span></div><details><summary>Als Tabelle</summary><table><tr><th>Tag (UTC)</th><th class="n">Empfangen</th><th class="n">Gesendet</th></tr>$lines</table></details></div>
+"""
+}
+
+priv fn user_link(id: str) -> html.Url { (html.Url.parse_local(USER) ?? html.Url.invalid()).with_query([("id", id.clone())]) }
+
+priv fn traffic_cells(t: Traffic) -> html.Html {
+    html"""
+<td class="n">${size(t.inn)}</td><td class="n">${size(t.out)}</td><td class="n">${ms(t.ping_last)}<small>Ø ${ms(t.ping_avg)}</small></td>
+"""
+}
+
+priv fn account_row(a: Account, now: i64) -> html.Html {
+    let s = a.store
+    let name = if a.user.name.is_empty() { a.user.email.clone() } else { a.user.name.clone() }
+    let flags: Vec<str> = []
+    if a.verified == 0 { flags.push("E-Mail unbestätigt") }
+    if a.deletion != 0 { flags.push("Löschung beantragt") }
+    html"""
+<tr><td class="wrap"><a href="${user_link(a.user.id)}">$name</a><small>${a.user.email}</small><small>${std.text.join(flags, " · ")}</small></td><td>${moment(a.created)}</td><td>${ago(std.num.max(a.traffic.seen_at, a.last_login), now)}<small>${a.live} live · ${a.sessions} Sitzungen</small></td><td class="n">${s.docs}<small>${s.files} Dateien</small></td><td class="n">${size(s.total())}<small>${size(s.docs_bytes)} Dok. · ${size(s.files_bytes)} Dateien</small></td>${traffic_cells(a.traffic)}<td class="n">${a.shares}</td></tr>
+"""
+}
+
+priv fn share_table(list: Vec<Shared>, names: Map<str, str>, now: i64) -> html.Html {
+    if list.is_empty() { return html"""
+<p class="card soft">Noch keine geteilten Dokumente.</p>
+""" }
+    let out: Vec<html.Html> = []
+    for s in list {
+        let title = if s.title.is_empty() { "Ohne Titel" } else { s.title.clone() }
+        let kind = if s.kind == 2 { "Office" } else if s.kind == 1 { "Webseite" } else { "Notizbuch" }
+        let ends = if s.expires == 0 { "ohne Ablauf" } else { "bis ${moment(s.expires)}" }
+        let tail = s.id[s.id.floor_char_boundary(s.id.len() - std.num.min(4, s.id.len()))..s.id.len()].clone()
+        let owner = names.get_cloned(s.owner) ?? s.owner.clone()
+        out.push(html"""
+<tr><td class="wrap">$title<small>$kind · …$tail</small></td><td class="wrap"><a href="${user_link(s.owner)}">$owner</a></td><td>${s.state(now)}<small>$ends</small></td><td>${if s.edit { "Bearbeiten" } else { "Lesen" }}</td><td>${s.watching} live · ${s.guests} Gäste<small>${ago(s.traffic.seen_at, now)}</small></td><td class="n">${size(s.bytes)}</td>${traffic_cells(s.traffic)}</tr>
+""")
+    }
+    html"""
+<div class="card scroll"><table><tr><th>Dokument</th><th>Von</th><th>Status</th><th>Recht</th><th>Teilnehmer</th><th class="n">Speicher</th><th class="n">Empfangen</th><th class="n">Gesendet</th><th class="n">Ping</th></tr>$out</table></div>
+"""
+}
+
+/// Absteigend nach der gewaehlten Spalte; unbekannt = nach Speicher.
+priv fn rank(a: Account, by: str) -> i64 {
+    match by {
+        "neu" => a.created,
+        "aktiv" => std.num.max(a.traffic.seen_at, a.last_login),
+        "daten" => a.traffic.inn + a.traffic.out,
+        "ping" => a.traffic.ping_avg,
+        "frei" => a.shares,
+        _ => a.store.total(),
+    }
+}
+
+priv fn head(label: str, by: str, find: str, right: bool) -> html.Html {
+    let url = (html.Url.parse_local(HOME) ?? html.Url.invalid()).with_query([("sort", by.clone()), ("q", find.clone())])
+    html"""
+<th class="${if right { "n" } else { "" }}"><a href="$url">$label</a></th>
+"""
+}
+
+const NOTE: str = "Zeiten in UTC. Bandbreite und Ping: letzte 30 Tage, ohne HTTP-Kopfzeilen, Live-Meldungen und App-Dateien. Dateien, die mehrere Konten nutzen, liegen nur einmal auf der Platte, zählen hier aber bei jedem Konto."
+
+priv fn overview(req: http.Request, started_ms: i64, now: i64) -> html.Html
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, federwerk.web.Vars, std.sys.Fs } fails { federwerk.web.HttpError }
+{
+    let by = federwerk.web.query(req, "sort") ?? ""
+    let find = federwerk.web.query(req, "q") ?? ""
+    let all = accounts("", now)?
+    let list = shared("", now)?
+    let names = Map.new<str, str>()
+    let (docs, files, school): (i64, i64, i64) = (0, 0, 0)
+    for a in all {
+        names.insert(a.user.id.clone(), a.user.email.clone())
+        docs += a.store.docs_bytes
+        files += a.store.files_bytes
+        school += a.store.school_bytes
+    }
+    all.sort_by { a, b => rank(b, by).cmp(rank(a, by)) }
+    let need = std.text.ascii_lower_str(find.trim())
+    let table: Vec<html.Html> = []
+    for a in all {
+        if std.text.ascii_lower_str("${a.user.email} ${a.user.name} ${a.user.id}").contains(need) { table.push(account_row(a, now)) }
+    }
+    // Einmal ueber alles statt ueber die Konten: Gaeste haben keines.
+    let whole = Traffic {}
+    if rows(social()?, "SELECT COALESCE(SUM(bytes_in),0), COALESCE(SUM(bytes_out),0), COALESCE(SUM(requests),0), COALESCE(SUM(ping_sum) / NULLIF(SUM(ping_count),0),0) FROM usage_daily WHERE day >= ?", [.Int(since(now))])?.get_view(0) is .Some(r) {
+        whole = Traffic { inn: r.int(0), out: r.int(1), requests: r.int(2), ping_avg: r.int(3) }
+    }
+    let disk = federwerk.web.env_or("FW_FILES_DIR", federwerk.db.Db.data_dir())
+    let free = federwerk.native.Sys.disk_free(disk)
+    let (live, watched) = federwerk.events.Live.stats()
+    let active: u64 = 0
+    for s in list { if s.state(now) == "Aktiv" { active += 1 } }
+    let tiles: Vec<html.Html> = [
+        tile("Konten", "${all.len()}", "$live Live-Verbindungen"),
+        tile("Speicher", size(docs + files + school), "${size(docs)} Dokumente, ${size(files)} Dateien, ${size(school)} IServ-Kopien"),
+        tile("Frei auf der Ablage", if free >= 0 { size(free) } else { "–" }, "Laufzeit ${(now - started_ms) / 3_600_000} h"),
+        tile("Empfangen", size(whole.inn), "30 Tage"),
+        tile("Gesendet", size(whole.out), "${whole.requests} Anfragen in 30 Tagen"),
+        tile("Ping", ms(whole.ping_avg), "Durchschnitt, 30 Tage"),
+        tile("Aktive Freigaben", "$active", "$watched gerade geöffnet"),
+    ]
+    let limit = if list.len().to_i64() >= MAX_SHARES { "Nur die neuesten $MAX_SHARES." } else { "" }
+    html"""
+<header><h1>Verwaltung</h1><span class="soft">${federwerk.web.env_or("FW_VERSION", "dev")}</span><a href="$HOME">Aktualisieren</a><a href="/">Zur App</a></header><div class="tiles">$tiles</div><h2>Bandbreite pro Tag</h2>${chart("", now)?}<h2>Konten</h2><form action="$HOME"><input name="q" value="$find" placeholder="Name, E-Mail oder ID" aria-label="Konten suchen"><input type="hidden" name="sort" value="$by"><button>Suchen</button></form><div class="card scroll"><table><tr><th>Konto</th>${head("Registriert", "neu", find, false)}${head("Zuletzt aktiv", "aktiv", find, false)}<th class="n">Dokumente</th>${head("Speicher", "speicher", find, true)}${head("Empfangen", "daten", find, true)}<th class="n">Gesendet</th>${head("Ping", "ping", find, true)}${head("Freigaben", "frei", find, true)}</tr>$table</table></div><h2>Geteilte Dokumente</h2>${share_table(list, names, now)}<p class="soft">$limit $NOTE</p>
+"""
+}
+
+priv fn detail(id: str, now: i64) -> Option<html.Html>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, std.sys.Fs } fails { federwerk.web.HttpError }
+{
+    if id.is_empty() { return .None }
+    let found = accounts(id, now)?
+    let a = found.get_view(0) ?? return .None
+    let s = a.store
+    let names = Map.new<str, str>()
+    names.insert(a.user.id.clone(), a.user.email.clone())
+    let auth = federwerk.db.Db.auth() catch { e => fail federwerk.web.sql(e) }
+    let sessions: Vec<html.Html> = []
+    for r in rows(auth, "SELECT created_at, expires_at, user_agent FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 200", [.Text(id.clone()), .Int(now)])? {
+        sessions.push(html"""
+<tr><td>${moment(r.int(0))}</td><td>${moment(r.int(1))}</td><td class="wrap">${r.text(2)}</td></tr>
+""")
+    }
+    let facts: Vec<html.Html> = []
+    for f in [("Name", a.user.name.clone()), ("E-Mail", a.user.email.clone()), ("ID", a.user.id.clone()), ("Registriert", moment(a.created)),
+        ("E-Mail bestätigt", moment(a.verified)), ("Letzte Anmeldung", moment(a.last_login)), ("Zuletzt aktiv", moment(a.traffic.seen_at)),
+        ("Löschung beantragt", moment(a.deletion)), ("Dokumente", "${s.docs}, dazu ${s.trash} im Papierkorb"), ("Ordner", "${s.folders}"), ("Dateien", "${s.files}")] {
+        facts.push(html"""
+<tr><th>${f.0}</th><td class="wrap">${f.1}</td></tr>
+""")
+    }
+    let tiles: Vec<html.Html> = [
+        tile("Speicher", size(s.total()), "${size(s.docs_bytes)} Dokumente, ${size(s.files_bytes)} Dateien, ${size(s.school_bytes)} IServ-Kopien"),
+        tile("Empfangen", size(a.traffic.inn), "30 Tage"),
+        tile("Gesendet", size(a.traffic.out), "${a.traffic.requests} Anfragen in 30 Tagen"),
+        tile("Ping", ms(a.traffic.ping_last), "Durchschnitt ${ms(a.traffic.ping_avg)}"),
+        tile("Live-Verbindungen", "${a.live}", "${a.sessions} gültige Sitzungen"),
+    ]
+    .Some(html"""
+<header><h1>${a.user.email}</h1><a href="$HOME">Alle Konten</a></header><div class="tiles">$tiles</div><h2>Bandbreite pro Tag</h2>${chart(id, now)?}<h2>Konto</h2><div class="card scroll"><table>$facts</table></div><h2>Sitzungen</h2><div class="card scroll"><table><tr><th>Seit</th><th>Gültig bis</th><th>Gerät</th></tr>$sessions</table></div><h2>Geteilte Dokumente</h2>${share_table(shared(id, now)?, names, now)}<p class="soft">$NOTE</p>
+""")
+}
+
+/// `GET /api/admin` und `/api/admin/user?id=`
+pub fn route(req: http.Request, path: str, method: str, started_ms: i64) -> Option<federwerk.router.Answer>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.events.Live, federwerk.usage.Meter, federwerk.web.Vars, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { federwerk.web.HttpError }
+{
+    if method != "GET" || (path != HOME && path != USER) { return .None }
+    let user = match (try federwerk.auth.require_user(req)) {
+        .Ok(u) => u.clone(),
+        .Err(e) => {
+            if e.status != 401 { fail e }
+            return reply(401, "Anmelden", html"""
+<h1>Nicht angemeldet</h1><p>Melde dich in der <a href="/">App</a> an und öffne danach <a href="/admin">/admin</a>.</p>
+""")
+        },
+    }
+    if !is_admin(user)? { return .None }
+    // Damit die Seite den aktuellen Stand zeigt.
+    federwerk.usage.flush(true)
+    let now = federwerk.web.now_ms()
+    if path == HOME { return reply(200, "Verwaltung", overview(req, started_ms, now)?) }
+    match detail(federwerk.web.query(req, "id") ?? "", now)? {
+        .Some(body) => reply(200, "Konto", body),
+        .None => reply(404, "Konto", html"""
+<h1>Konto nicht gefunden</h1><p><a href="$HOME">Alle Konten</a></p>
+"""),
+    }
+}
+
+test "Zugang nur ueber die Liste" {
+    assert listed("a@b.de, C@d.de", "c@D.de") && listed("a@b.de", "a@b.de")
+    assert !listed("", "") && !listed(",", "") && !listed("", "a@b.de") && !listed("xa@b.de", "a@b.de")
+}
+
+test "Groessen und Zeiten" {
+    assert size(0) == "0 B" && size(1023) == "1023 B" && size(1536) == "1,5 KB" && size(1_048_576) == "1,0 MB"
+    assert size(std.i64.MAX).ends_with(" TB")
+    assert moment(0) == "–" && moment(1_767_225_600_000) == "01.01.2026 00:00"
+    assert ago(1000, 61_000) == "vor 1 min" && ago(0, 5) == "–"
+}
+
+test "nur bestaetigte Adressen, fremder Text bleibt Text" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwadmin")?
+        defer tmp.close_quiet()
+        let vars = Map.new<str, str>()
+        vars.insert("FW_ADMIN_EMAILS", "chef@b.de")
+        provide { federwerk.db.Db.Live(tmp.path()), federwerk.web.Vars.Fixed(vars), http.SseHub.None, federwerk.events.Live.Memory, federwerk.mobile.Codes.Memory } {
+            let boss = federwerk.auth.create_user("chef@b.de", "passwort1", "<script>x</script>")?
+            assert !is_admin(boss)?
+            let _ = federwerk.auth.create_federated("chef@b.de", "")?
+            assert is_admin(boss)?
+            assert !is_admin(federwerk.auth.create_federated("b@b.de", "")?)?
+            let now = federwerk.web.now_ms()
+            let share = federwerk.shares.create(boss.id, federwerk.shares.NewShare { book: "b", title: "<img src=x>", snapshot: "äö" })?
+            let list = shared("", now)?
+            assert list.len() == 1 && list[0].bytes == 4
+            let text = (detail(boss.id, now)? ?? html.Html.empty()).into_str()
+            assert text.contains("&lt;script&gt;") && text.contains("&lt;img") && !text.contains("<script") && !text.contains("<img")
+            assert !text.contains(share.id)
+            assert detail("u_x", now)? is .None
+            federwerk.db.Db.close_all()
+        }
+    }
+}

@@ -12,6 +12,9 @@ pub shareable extern service Sys {
     fn leave() = "fw_leave"
     /// Konto, fuer das dieser Thread ab jetzt arbeitet; leer = keines.
     fn owner_set(id: [u8]) = "fw_owner_set"
+    /// Zurechnung des Verbrauchs: 0 = Konto, 1 = Freigabe.
+    fn tag_set(kind: i32, id: [u8]) = "fw_tag_set"
+    fn tag_get(kind: i32, mut out: [u8]) -> i64 = "fw_tag_get"
     fn raise_files(want: i64) = "fw_raise_files"
     fn try_alone() -> i32 = "fw_try_alone"
 
@@ -73,6 +76,8 @@ pub shareable extern service Sys {
     fn stream_state(id: u64) -> i32 = "fw_stream_state"
     fn stream_status(id: u64) -> i32 = "fw_stream_status"
     fn stream_rc(id: u64) -> i32 = "fw_stream_rc"
+    fn stream_total(id: u64) -> i64 = "fw_stream_total"
+    fn stream_whole(id: u64) -> i32 = "fw_stream_whole"
     fn stream_avail(id: u64) -> i64 = "fw_stream_avail"
     fn stream_read(id: u64, mut out: [u8]) -> i64 = "fw_stream_read"
     fn stream_head(id: u64, mut out: [u8]) -> i64 = "fw_stream_head"

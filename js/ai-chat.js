@@ -16,6 +16,9 @@
 
   /** Verlauf als [{role, content}] – nur im Speicher, kein Server-State. */
   const history = [];
+  /** Gruppiert die Turns eines Verlaufs in PostHog AI Observability. */
+  const newChatId = () => globalThis.crypto?.randomUUID?.() || String(Date.now());
+  let chatId = newChatId();
   let busy = false;
   let attachments = null;
 
@@ -40,6 +43,7 @@
 
   function clear() {
     history.length = 0;
+    chatId = newChatId();
     if (attachments) attachments.clear();
     const box = $('aiChatMessages');
     if (box) box.innerHTML = '<div class="ai-chat-empty" id="aiChatEmpty">Frag etwas zu deinen Notizen – oder einfach drauflos.</div>';
@@ -189,6 +193,7 @@
           messages: window.FederwerkAttachments
             ? window.FederwerkAttachments.toRequest(history.slice(-16), m => m.content) : history.slice(-16),
           context: retrieved.context,
+          chatId,
         }),
       });
       if (!res.ok || !res.body) {
@@ -235,6 +240,7 @@
         bubble.textContent = '(keine Antwort)';
       }
       history.push({ role: 'assistant', content: acc || reasoning });
+      globalThis.posthog?.capture('ai_chat_message_sent', { surface: 'notes', has_attachment: !!payload });
     } catch (e) {
       bubble.classList.remove('is-thinking');
       bubble.classList.add('is-error');

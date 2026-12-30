@@ -38,6 +38,19 @@
   function checkScope() {
     if (scope && !scope.active()) throw new Error('Konto gewechselt.');
   }
+  /* Antwortzeit kleiner, regelmaessiger Anfragen. Sie reist mit der naechsten davon
+   * zum Server und erscheint dort in der Verwaltungsansicht. */
+  const PINGED = /^\/api\/(ping$|guest\/events\?|guest-web\/status$|shares\/[^/]+\/events\?)/;
+  let lastPing = 0;
+  async function timed(path, headers, run) {
+    if (!PINGED.test(path)) return run();
+    if (lastPing) headers['X-Federwerk-Ping'] = String(lastPing);
+    lastPing = 0;
+    const started = performance.now();
+    const r = await run();
+    lastPing = Math.max(1, Math.round(performance.now() - started));
+    return r;
+  }
   async function accountFetch(url, options) {
     checkScope();
     if (!scope) return fetch(url, options);
@@ -62,7 +75,7 @@
       headers['Content-Type'] = 'application/json';
     }
 
-    const r = await accountFetch(base + path, { method, headers, body: payload, credentials: 'same-origin' });
+    const r = await timed(path, headers, () => accountFetch(base + path, { method, headers, body: payload, credentials: 'same-origin' }));
     if (r.status === 204 || r.status === 205) return null;
 
     const ct = r.headers.get('content-type') || '';
@@ -114,6 +127,8 @@
   }
   async function authenticate(action, data) {
     const result = await call('POST', '/api/auth/' + action, data);
+    // Before scope.change: it reloads the page.
+    globalThis.posthog?.capture(action === 'register' ? 'user_signed_up' : 'user_logged_in', { method: 'password' });
     if (scope && result.user?.id !== scope.id) scope.change(false, result.user.id);
     return result;
   }
@@ -205,8 +220,8 @@
     const headers = {};
     if (token) headers.Authorization = 'Bearer ' + token;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-      credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store' });
+    const r = await timed(path, headers, () => fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store' }));
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error(data.error || 'Gastfreigabe fehlgeschlagen'), { status: r.status });
     return data;
@@ -303,6 +318,8 @@
   }
 
   const health = () => call('GET', '/api/health');
+  // Zweimal: die erste Anfrage misst, die zweite liefert den Wert ab.
+  const ping = () => call('GET', '/api/ping').then(() => call('GET', '/api/ping'));
 
   const api = {
     cfg, call, session, login, register, logout,
@@ -322,7 +339,7 @@
     shareCreate, shareGet, sharePatch, shareRevoke, shareEvents, shareAppend,
     sharedOfficeList, sharedOfficeCreate, sharedOfficeGet, sharedOfficeSave, sharedOfficeInvite, sharedOfficeLinks, guestOfficeGet, guestOfficeSave,
     guestShareCreate, guestShareList, guestWebCreate, guestWebContent, guestWebStatus, guestJoin, guestEvents, guestAppend,
-    subscribe, health,
+    subscribe, health, ping,
     saveLearnProgress,
     timetableConfig, saveTimetableConfig, testTimetableConfig,
     deleteTimetableConfig, saveTimetablePreferences, timetableCurrent,

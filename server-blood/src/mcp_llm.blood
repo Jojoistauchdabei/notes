@@ -5,8 +5,8 @@ namespace federwerk.mcp_llm
 pub struct Answer { pub content: std.bytes.Bytes, pub model: str }
 
 /// Fragt das Modell. Blockiert den Worker, also nie innerhalb von `federwerk.db.atomic`.
-pub fn ask(system: [u8], prompt: [u8]) -> Answer
-    needs { federwerk.native.Sys, federwerk.web.Vars } fails { federwerk.web.HttpError }
+pub fn ask(span: str, system: [u8], prompt: [u8]) -> Answer
+    needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock } fails { federwerk.web.HttpError }
 {
     let base = federwerk.web.env_or("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
     let end = base.len()
@@ -23,14 +23,33 @@ pub fn ask(system: [u8], prompt: [u8]) -> Answer
     body.push_str("}],\"temperature\":0.2,\"max_tokens\":3000}")
     let headers: Vec<(str, str)> = [("Content-Type", "application/json")]
     if !key.is_empty() { headers.push(("Authorization", "Bearer $key")) }
+    let generation = federwerk.llm_analytics.Generation {
+        span: span.clone(), base_url: base[0..end].clone(), model: model.clone(), started_ms: federwerk.web.now_ms(),
+    }
     let r = federwerk.net.send(federwerk.net.Request {
         method: "POST", url: "${base[0..end]}/chat/completions", headers,
         body: std.bytes.Bytes.into_vec(move body), timeout_ms: 300_000,
-    }) catch { _ => fail federwerk.web.err(502, "fetch failed") }
+    }) catch {
+        _ => {
+            generation.error = "KI-Backend nicht erreichbar"
+            federwerk.llm_analytics.capture(generation)
+            fail federwerk.web.err(502, "fetch failed")
+        }
+    }
+    generation.status = r.status.to_i32()
+    let parsed = r.json() ?? federwerk.web.null()
+    let answered = federwerk.web.text(parsed, "model")
+    if !answered.is_empty() { generation.model = answered }
+    if parsed.get_view("usage") is .Some(u) {
+        generation.input_tokens = federwerk.llm_analytics.tokens(u, "prompt_tokens")
+        generation.output_tokens = federwerk.llm_analytics.tokens(u, "completion_tokens")
+    }
     let text: [u8] = r.body
     if federwerk.mcp_js.starts(text, "\u{feff}") { text = r.body.view_of()[3..r.body.len()] }
     let data = federwerk.mcp_js.Obj.parse(federwerk.mcp_js.canonical(text) ?? std.bytes.Bytes.new())
     if !r.ok() {
+        generation.error = "HTTP ${r.status}"
+        federwerk.llm_analytics.capture(generation)
         let reason = federwerk.mcp_js.of(data.get("error"))
         let detail = federwerk.mcp_js.of(federwerk.mcp_js.Obj.parse(reason).get("message"))
         if federwerk.mcp_js.truthy(detail) { reason = move detail }
@@ -42,6 +61,9 @@ pub fn ask(system: [u8], prompt: [u8]) -> Answer
     if !choices.is_empty() {
         let message = federwerk.mcp_js.Obj.parse(federwerk.mcp_js.Obj.parse(choices[0]).get("message"))
         content = federwerk.mcp_js.text_or_empty(message.get("content"))
+    }
+    if r.ok() {
+        federwerk.llm_analytics.capture(generation)
     }
     Answer { content, model }
 }

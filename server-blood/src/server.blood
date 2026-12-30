@@ -170,12 +170,60 @@ priv fn admit(req: http.Request) -> Option<federwerk.web.HttpError> needs { fede
     }
 }
 
+/// Beantwortet eine Anfrage; `sent` ist danach die Laenge des Antwortkoerpers.
+priv fn answer(mut req: http.Request, static_root: str, started_ms: i64, mut sent: u64) -> http.Outcome
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, federwerk.events.Live, federwerk.mobile.Codes, federwerk.p2p.Tickets, federwerk.guests.Budget, federwerk.webuntis.Upstream, federwerk.chatgpt.Flow, federwerk.workos.Logins, std.sys.Clock, federwerk.web.Vars, std.sys.Fs, std.sys.Stdio, federwerk.iserv.State, federwerk.iserv.Docs, std.sys.Process, federwerk.assets.Assets, federwerk.usage.Meter }
+{
+    let origin = try { check_origin(req)? } catch { e => return .Reply(to_response(federwerk.web.error_reply(e))) }
+    if req.method() is .Options { return .Reply(cors(http.Response.empty(204), origin)) }
+    if federwerk.web.path(req) == "/admin" {
+        // Der Service Worker speichert Seiten, aber nichts unter /api/.
+        return .Reply(http.Response.empty(302).with_header("Location", federwerk.admin.HOME).with_header("Cache-Control", "no-store"))
+    }
+    if !federwerk.web.path(req).starts_with("/api/") { return static_reply(req, static_root, origin) }
+    match move (try federwerk.router.api(mut req, started_ms)) {
+        .Ok(.Reply(r)) => {
+            sent = r.body.len()
+            .Reply(cors(to_response(move r), origin))
+        },
+        .Ok(.Events { client }) => {
+            let head = try {
+                http.ResponseHead.sse()
+                    .with_header("Cache-Control", "no-store, no-transform")?
+                    .with_header(SUBSCRIBE, "${client.user}\t${client.share}\t${std.text.join(client.channels, ",")}\t${client.page}\t${client.session}")?
+            } catch { _ => return .Reply(http.Response.status(400)) }
+            .Sse { head, config: http.SseConfig { heartbeat_ms: 25_000 } }
+        },
+        .Ok(.Stream { id }) => federwerk.aichat.outcome(id),
+        .Err(e) => {
+            if federwerk.native.Sys.outside_refused() == 1 {
+                let busy = to_response(federwerk.web.error_reply(federwerk.web.err(503, "Gerade laufen zu viele Abrufe. Bitte gleich noch einmal versuchen.")))
+                return .Reply(cors(busy.with_header("Retry-After", "5"), origin))
+            }
+            if !e.upstream.is_empty() {
+                std.sys.Stdio.eprintln("[federwerk] AUSFALL ${e.status} ${std.Name.name(req.method())} ${federwerk.web.path(req)} ${e.message} [${e.upstream}]")
+            } else if e.status >= 500 { std.sys.Stdio.eprintln("[federwerk] FEHLER ${federwerk.web.path(req)}: ${e.message}") }
+            if e.status >= 500 {
+                // Ohne Pfad und Fehlertext: beide koennen Freigabe-Codes oder Nutzerdaten tragen.
+                let area = federwerk.web.path(req).split("/")
+                federwerk.llm_analytics.send("api_request_failed", [
+                    ("http_status", federwerk.web.n(e.status.to_i64())), ("method", federwerk.web.s(std.Name.name(req.method()))),
+                    ("api_area", federwerk.web.s(if area.len() > 2 { federwerk.web.slice16(federwerk.llm_analytics.safe_id(area[2]), 30) } else { "" })),
+                    ("expected_outage", federwerk.web.b(!e.upstream.is_empty())),
+                ])
+            }
+            .Reply(cors(to_response(federwerk.web.error_reply(e)), origin))
+        },
+    }
+}
+
 pub layer Worker(static_root: str, started_ms: i64): http.WorkerHandler
-    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, federwerk.events.Live, federwerk.mobile.Codes, federwerk.p2p.Tickets, federwerk.guests.Budget, federwerk.webuntis.Upstream, federwerk.chatgpt.Flow, federwerk.workos.Logins, std.sys.Clock, federwerk.web.Vars, std.sys.Fs, std.sys.Stdio, federwerk.iserv.State, federwerk.iserv.Docs, std.sys.Process, federwerk.assets.Assets }
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.auth.Guard, federwerk.events.Live, federwerk.mobile.Codes, federwerk.p2p.Tickets, federwerk.guests.Budget, federwerk.webuntis.Upstream, federwerk.chatgpt.Flow, federwerk.workos.Logins, std.sys.Clock, federwerk.web.Vars, std.sys.Fs, std.sys.Stdio, federwerk.iserv.State, federwerk.iserv.Docs, std.sys.Process, federwerk.assets.Assets, federwerk.usage.Meter }
 {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         federwerk.native.Sys.enter()
         federwerk.native.Sys.owner_set("")
+        federwerk.usage.begin()
         defer {
             federwerk.native.Sys.leave()
             if federwerk.native.Sys.try_alone() == 1 {
@@ -183,31 +231,13 @@ pub layer Worker(static_root: str, started_ms: i64): http.WorkerHandler
                 federwerk.native.Sys.leave()
             }
         }
-        let origin = try { check_origin(req)? } catch { e => return .Reply(to_response(federwerk.web.error_reply(e))) }
-        if req.method() is .Options { return .Reply(cors(http.Response.empty(204), origin)) }
-        if !federwerk.web.path(req).starts_with("/api/") { return static_reply(req, static_root, origin) }
-        match move (try federwerk.router.api(mut req, started_ms)) {
-            .Ok(.Reply(r)) => .Reply(cors(to_response(move r), origin)),
-            .Ok(.Events { client }) => {
-                let head = try {
-                    http.ResponseHead.sse()
-                        .with_header("Cache-Control", "no-store, no-transform")?
-                        .with_header(SUBSCRIBE, "${client.user}\t${client.share}\t${std.text.join(client.channels, ",")}\t${client.page}\t${client.session}")?
-                } catch { _ => return .Reply(http.Response.status(400)) }
-                .Sse { head, config: http.SseConfig { heartbeat_ms: 25_000 } }
-            },
-            .Ok(.Stream { id }) => federwerk.aichat.outcome(id),
-            .Err(e) => {
-                if federwerk.native.Sys.outside_refused() == 1 {
-                    let busy = to_response(federwerk.web.error_reply(federwerk.web.err(503, "Gerade laufen zu viele Abrufe. Bitte gleich noch einmal versuchen.")))
-                    return .Reply(cors(busy.with_header("Retry-After", "5"), origin))
-                }
-                if !e.upstream.is_empty() {
-                    std.sys.Stdio.eprintln("[federwerk] AUSFALL ${e.status} ${std.Name.name(req.method())} ${federwerk.web.path(req)} ${e.message} [${e.upstream}]")
-                } else if e.status >= 500 { std.sys.Stdio.eprintln("[federwerk] FEHLER ${federwerk.web.path(req)}: ${e.message}") }
-                .Reply(cors(to_response(federwerk.web.error_reply(e)), origin))
-            },
-        }
+        // Vorher lesen: grosse Koerper wandern beim Speichern aus der Anfrage heraus.
+        let received = req.body_bytes().len()
+        let ping = federwerk.usage.ping_of(req)
+        let sent: u64 = 0
+        let out = answer(mut req, static_root, started_ms, mut sent)
+        federwerk.usage.record(received, sent, ping)
+        out
     }
 }
 

@@ -232,9 +232,10 @@ priv fn fault(e: federwerk.web.HttpError, path: str) -> federwerk.web.Reply need
 }
 
 priv fn ask(id: u64, req: http.Request, origin: Option<str>)
-    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock } fails { federwerk.web.HttpError }
+    needs { federwerk.usage.Meter, federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock } fails { federwerk.web.HttpError }
 {
-    let _ = federwerk.auth.require_user(req)?
+    let user = federwerk.auth.require_user(req)?
+    federwerk.usage.Meter.add(user.id, "", federwerk.usage.Count { inn: req.body_bytes().len().to_i64(), requests: 1, seen_at: federwerk.web.now_ms() })
     if federwerk.native.Sys.stream_own(id, MAX_PER_USER) != 0 { fail federwerk.web.err(429, "Zu viele KI-Anfragen gleichzeitig. Bitte warte, bis eine fertig ist.") }
     let body = federwerk.web.body_json(req)?
     let base = federwerk.web.env("FW_AI_URL")
@@ -248,11 +249,13 @@ priv fn ask(id: u64, req: http.Request, origin: Option<str>)
     let lines: Vec<(str, str)> = [("Content-Type", "text/event-stream; charset=utf-8"), ("Cache-Control", "no-store"), ("X-Accel-Buffering", "no")]
     for h in federwerk.server.cors_headers(origin) { lines.push((h.0.clone(), h.1.clone())) }
     set_head(id, lines)
+    let model = federwerk.web.env_or("FW_AI_MODEL", "local")
+    let meta = federwerk.llm_analytics.meta(user.id, model, federwerk.web.now_ms(), federwerk.web.text(body, "chatId"))
     let up = Upload {
         url: "$base/v1/chat/completions",
         headers,
-        body: payload(body, list, federwerk.web.env_or("FW_AI_MODEL", "local"), federwerk.web.env("FW_AI_TEMPERATURE")),
-        tag: "chat\t\t${origin ?? ""}",
+        body: payload(body, list, model, federwerk.web.env("FW_AI_TEMPERATURE")),
+        tag: "chat\t${user.id}\t$meta\t${origin ?? ""}",
     }
     // Ist der Client schon weg, geht diese Antwort ins Leere.
     if !start(id, up) { fail unreachable() }
@@ -279,27 +282,53 @@ priv fn drain(id: u64) -> Vec<u8> needs { federwerk.native.Sys } {
     out
 }
 
-priv fn finish(id: u64) needs { federwerk.native.Sys, federwerk.web.Vars, federwerk.chatgpt.Flow, std.sys.Stdio } {
+priv fn finish(id: u64) needs { federwerk.usage.Meter, std.sys.Clock, federwerk.native.Sys, federwerk.web.Vars, federwerk.chatgpt.Flow, std.sys.Stdio } {
     defer federwerk.native.Sys.stream_settle(id)
     let buf = Vec.filled<u8>(MAX_HEAD, 0)
     let n = federwerk.native.Sys.stream_tag(id, mut buf.items.slice_mut(0, MAX_HEAD))
-    // Art, Nutzer-Hash (nur ChatGPT), Herkunft
-    let tag = std.text.splitn(std.text.from_utf8_lossy(buf.view_of()[0..(if n > 0 { n.to_u64() } else { 0 })]), "\t", 3)
-    if tag.len() != 3 { return }
-    let origin: Option<str> = if tag[2].is_empty() { .None } else { .Some(tag[2].clone()) }
+    // Art, Nutzer (bei ChatGPT als Hash), Angaben fuer PostHog, Herkunft
+    let tag = std.text.splitn(std.text.from_utf8_lossy(buf.view_of()[0..(if n > 0 { n.to_u64() } else { 0 })]), "\t", 4)
+    // "ph" ist das gesendete PostHog-Ereignis selbst.
+    if tag.len() != 4 || tag[0] == "ph" { return }
+    let origin: Option<str> = if tag[3].is_empty() { .None } else { .Some(tag[3].clone()) }
     let rc = federwerk.native.Sys.stream_rc(id)
     let status = federwerk.native.Sys.stream_status(id)
     if tag[0] == "gpt" {
         // Erst freigeben, dann antworten: die naechste Frage kann sofort kommen.
         federwerk.chatgpt.Flow.leave(tag[1])
+        let raw = drain(id)
+        let (user, generation) = federwerk.llm_analytics.streamed("chatgpt_plan_chat", "https://api.openai.com/v1", tag[2])
+        federwerk.usage.Meter.add(user, "", federwerk.usage.Count { out: federwerk.native.Sys.stream_total(id), seen_at: federwerk.web.now_ms() })
         if rc == -42 { return }
-        let answer = try federwerk.chatgpt.finish_send(status, rc, drain(id))
+        generation.status = status
+        federwerk.llm_analytics.read_responses_usage(mut generation, std.text.from_utf8_lossy(raw.view_of()))
+        let answer = try federwerk.chatgpt.finish_send(status, rc, raw)
         reply(id, match answer {
-            .Ok(v) => federwerk.web.json(200, v),
-            .Err(e) => fault(e, "/api/ai/chatgpt/send"),
+            .Ok(v) => {
+                federwerk.llm_analytics.capture(generation)
+                federwerk.web.json(200, v)
+            },
+            .Err(e) => {
+                generation.error = "HTTP ${e.status}"
+                federwerk.llm_analytics.capture(generation)
+                fault(e, "/api/ai/chatgpt/send")
+            },
         }, origin)
         return
     }
+    federwerk.usage.Meter.add(tag[1], "", federwerk.usage.Count { out: federwerk.native.Sys.stream_total(id), seen_at: federwerk.web.now_ms() })
+    let base = federwerk.web.env("FW_AI_URL")
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let (_, generation) = federwerk.llm_analytics.streamed("notes_chat", "$base/v1", tag[2])
+    generation.status = status
+    if status == 0 {
+        generation.error = "KI-Backend nicht erreichbar"
+    } else if status < 200 || status >= 300 {
+        generation.error = "HTTP $status"
+    } else if federwerk.native.Sys.stream_whole(id) != 1 {
+        generation.error = "Stream abgebrochen"
+    }
+    federwerk.llm_analytics.capture(generation)
     // Durchgereicht oder Client weg: nichts mehr zu sagen.
     if rc == -42 || federwerk.native.Sys.stream_state(id) & 3 != 0 { return }
     let e = if status == 0 { unreachable() } else {
@@ -311,7 +340,7 @@ priv fn finish(id: u64) needs { federwerk.native.Sys, federwerk.web.Vars, federw
 }
 
 /// Helfer-Schleife; endet nach `Jobs.close`.
-pub fn run() needs { Jobs, federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, federwerk.chatgpt.Flow, std.sys.Clock, std.sys.Stdio } {
+pub fn run() needs { Jobs, federwerk.usage.Meter, federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, federwerk.chatgpt.Flow, std.sys.Clock, std.sys.Stdio } {
     while Jobs.next() is .Some(job) {
         match job {
             .Finish { id } => finish(id),

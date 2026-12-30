@@ -524,9 +524,10 @@ priv fn steps(c: Call, m: Mode, mut saved: str) -> Done
         federwerk.native.Sys.stream_drop(id)
         fail no("ChatGPT ist noch beschäftigt.", 503)
     }
+    let meta = federwerk.llm_analytics.meta(c.id, federwerk.web.text(c.body, "model"), federwerk.web.now_ms(), federwerk.web.text(c.body, "chatId"))
     let up = federwerk.aichat.Upload {
         url: "${resource_url()}/responses", headers: [bearer, ("Content-Type", "application/json")],
-        body: question(c.body, list), timeout_ms: TIMEOUT_MS, collect: MAX_ANSWER, tag: "gpt\t${c.user}\t${c.origin}",
+        body: question(c.body, list), timeout_ms: TIMEOUT_MS, collect: MAX_ANSWER, tag: "gpt\t${c.user}\t$meta\t${c.origin}",
     }
     if !federwerk.aichat.start(id, up) {
         federwerk.native.Sys.stream_drop(id)

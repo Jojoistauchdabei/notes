@@ -79,19 +79,46 @@
     };
     dlg.showModal();
   }
-  async function routerReply(messages) {
+  // PostHog AI Observability: der Aufruf geht direkt vom Browser an OpenRouter.
+  // Bewusst ohne Inhalte: $ai_input und $ai_output_choices bleiben weg.
+  function captureGeneration(chatId, startedAt, status, data, error) {
+    try {
+      globalThis.posthog?.capture('$ai_generation', {
+        $ai_trace_id: crypto.randomUUID(),
+        $ai_session_id: chatId,
+        $ai_span_name: 'home_chat',
+        $ai_provider: 'openrouter',
+        $ai_model: data?.model || 'openrouter/free',
+        $ai_base_url: 'https://openrouter.ai/api/v1',
+        $ai_input_tokens: data?.usage?.prompt_tokens,
+        $ai_output_tokens: data?.usage?.completion_tokens,
+        $ai_latency: (Date.now() - startedAt) / 1000,
+        $ai_http_status: status,
+        $ai_is_error: !!error,
+        $ai_error: error
+      });
+    } catch (_) { /* Analytics darf den Chat nie stoeren. */ }
+  }
+  async function routerReply(messages, chatId) {
+    const startedAt = Date.now();
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST', credentials: 'omit', redirect: 'error',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + routerKey },
       body: JSON.stringify({ model: 'openrouter/free', messages }),
       signal: AbortSignal.timeout(90000)
+    }).catch(error => {
+      captureGeneration(chatId, startedAt, undefined, null, 'OpenRouter nicht erreichbar');
+      throw error;
     });
+    if (!response.ok) captureGeneration(chatId, startedAt, response.status, null, 'HTTP ' + response.status);
     if (response.status === 401) {
       routerKey = '';
       throw new Error('Bitte OpenRouter-Schlüssel prüfen.');
     }
     if (!response.ok) throw new Error(response.status === 429 ? 'OpenRouter-Limit erreicht. Bitte später erneut versuchen.' : 'OpenRouter ist nicht verfügbar.');
-    const text = (await response.json()).choices?.[0]?.message?.content;
+    const data = await response.json();
+    captureGeneration(chatId, startedAt, response.status, data);
+    const text = data.choices?.[0]?.message?.content;
     if (typeof text !== 'string' || !text.trim()) throw new Error('Leere Antwort von OpenRouter.');
     return { text };
   }
@@ -312,9 +339,10 @@
       const recent = chat.messages.filter(m => m.connection === connection).slice(-24);
       const messages = !routerKey && window.FederwerkAttachments ? window.FederwerkAttachments.toRequest(recent, m => m.text)
         : recent.map(m => ({ role: m.role, content: m.text }));
-      const reply = routerKey ? await routerReply(messages) : await api('send', { model: selected, messages, connection });
+      const reply = routerKey ? await routerReply(messages, chat.id) : await api('send', { model: selected, messages, connection, chatId: chat.id });
       if (version !== accountVersion) return;
       chat.messages.push({ role: 'assistant', text: reply.text, at: Date.now(), connection });
+      globalThis.posthog?.capture('ai_chat_message_sent', { surface: 'home', provider: routerKey ? 'openrouter' : 'chatgpt', has_attachment: !!payload });
       if (!save()) hint = 'Antwort konnte nicht lokal gespeichert werden.';
     } catch (error) { hint = 'Keine Antwort. ' + error.message; }
     finally { waiting = false; render();

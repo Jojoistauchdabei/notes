@@ -22,6 +22,9 @@ const guestShares = require('./guest-shares.js');
 const sharedOffice = require('./shared-office.js');
 const events = require('./events.js');
 const createMcpDeps = require('./mcp.js');
+const mcpAnalytics = require('./mcp-analytics.js');
+const llmAnalytics = require('./llm-analytics.js');
+const { posthogLog } = require('./posthog-logs.js');
 
 const PORT = Number(process.env.FW_PORT || 8080);
 // 0.0.0.0 statt 127.0.0.1: Der Cloudflare-Tunnel laeuft in einem ANDEREN
@@ -77,6 +80,15 @@ function fail(req, res, e) {
   // Ausfall des Schulservers (Markierung aus iserv.js): eine Zeile ohne Query.
   if (e && e.expected === true) log('AUSFALL', status, req.method, req.url.split('?')[0], e.message, `[${e.upstream}]`);
   else if (status >= 500) log('FEHLER', e && e.stack ? e.stack : String(e));
+  // Ohne Pfad und Fehlertext: beide koennen Freigabecodes oder Nutzerdaten tragen.
+  if (status >= 500) {
+    posthogLog('error', 'api request failed', {
+      http_status: status,
+      http_method: req.method,
+      api_area: (/^\/api\/([a-z-]{1,30})(?=[/?]|$)/.exec(req.url) || [])[1],
+      expected_outage: Boolean(e && e.expected === true),
+    });
+  }
   return sendJson(res, status, { error: (e && e.message) || 'Server-Fehler' });
 }
 
@@ -733,7 +745,9 @@ async function handleApi(req, res, u) {
       email: user.email,
     });
     const handle = createMcpHandler(deps);
-    const result = await handle(body);
+    const result = await mcpAnalytics.handleMcpRequest(handle, body, {
+      headers: req.headers,
+    });
     return sendJson(res, 200, result);
   }
 
@@ -763,6 +777,12 @@ async function handleApi(req, res, u) {
     // Nur abbrechen, wenn der Client wirklich weg ist - res 'close' kommt
     // auch nach einer fertigen Antwort.
     res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+    const model = process.env.FW_AI_MODEL || 'local';
+    const generation = {
+      spanName: 'notes_chat', sessionId: body.chatId,
+      provider: llmAnalytics.providerOf(base), baseUrl: base + '/v1', model,
+      startedAt: Date.now(),
+    };
     let upstream;
     try {
       upstream = await fetch(base + '/v1/chat/completions', {
@@ -772,7 +792,7 @@ async function handleApi(req, res, u) {
           process.env.FW_AI_KEY ? { Authorization: 'Bearer ' + process.env.FW_AI_KEY } : {},
         ),
         body: JSON.stringify({
-          model: process.env.FW_AI_MODEL || 'local',
+          model,
           messages: messages.map(({ images, ...m }) => images ? { ...m, content: [
             { type: 'text', text: m.content || 'Siehe Bild.' },
             ...images.map((url) => ({ type: 'image_url', image_url: { url, detail: 'high' } })),
@@ -784,11 +804,14 @@ async function handleApi(req, res, u) {
         signal: controller.signal,
       });
     } catch (e) {
+      llmAnalytics.captureGeneration({ ...generation, stream: true, error: 'KI-Backend nicht erreichbar' });
       throw Object.assign(new Error('KI-Backend nicht erreichbar: ' + ((e && e.message) || e)), { status: 502 });
     }
     if (!upstream.ok) {
       let detail = '';
       try { detail = (await upstream.text()).slice(0, 300); } catch { /* ignore */ }
+      llmAnalytics.captureGeneration({ ...generation, stream: true, httpStatus: upstream.status, error: 'HTTP ' + upstream.status });
+      posthogLog('warn', 'ai backend rejected chat request', { upstream_status: upstream.status, model });
       throw Object.assign(
         new Error('KI-Backend antwortet mit HTTP ' + upstream.status + (detail ? ': ' + detail : '')),
         { status: 502 },
@@ -806,6 +829,7 @@ async function handleApi(req, res, u) {
     upstreamStream.on('error', () => { try { res.end(); } catch { /* ignore */ } });
     res.on('error', () => upstreamStream.destroy());
     upstreamStream.pipe(res);
+    llmAnalytics.observeChatStream(upstreamStream, { ...generation, httpStatus: upstream.status });
     return undefined;
   }
 
@@ -881,6 +905,7 @@ function start() {
     if (!process.env.FW_FILES_DIR) log('WARNUNG: FW_FILES_DIR nicht gesetzt - Datei-Uploads schlagen fehl.');
     log(`Hash-Pruefung beim Lesen: ${filesApi.VERIFY_READ ? 'an' : 'aus'}`);
     if (!SESSION_SECRET) log('WARNUNG: FW_SESSION_SECRET nicht gesetzt (in /etc/federwerk/env)');
+    posthogLog('info', 'server started', { app_version: process.env.FW_VERSION || 'dev' });
     resolve(server);
   }));
 }
@@ -892,7 +917,9 @@ if (require.main === module) {
       log(`${sig} - fahre herunter`);
       events.shutdown();
       db.closeAll();
-      server.close(() => process.exit(0));
+      posthogLog('info', 'server shutting down', { signal: sig });
+      const flushed = mcpAnalytics.shutdownAnalytics(2000);
+      server.close(() => flushed.then(() => process.exit(0)));
       setTimeout(() => process.exit(0), 3000).unref();
     });
   }

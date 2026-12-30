@@ -37,6 +37,7 @@ const db = require('./db.js');
 const docsApi = require('./docs.js');
 const { renderSheet } = require('./page-render.js');
 const { createLlm, parseCards } = require('../mcpserver/llm.js');
+const llmAnalytics = require('./llm-analytics.js');
 
 // Wie viele Dokumente ein Schreibvorgang bei einem Ordnerloeschen maximal
 // umhaengt. Unbounded waere hier eine Denial-of-Service-Klammer: ein Ordner
@@ -597,7 +598,7 @@ function createMcpDeps(opts = {}) {
       const prompt = String((input && input.prompt) || '');
       const modeRaw = String((input && input.mode) || 'explain');
       const mode = ['explain', 'socratic', 'solve', 'quiz'].indexOf(modeRaw) >= 0 ? modeRaw : 'explain';
-      const llm = createLlm();
+      const llm = createLlm({ fetchImpl: llmAnalytics.tracedFetch({ spanName: 'ask_tutor' }) });
       const ctx = await tutorContext(userId, deckId);
       const systemPrompt = buildTutorSystemPrompt(mode);
       const userPrompt = buildTutorUserPrompt(mode, prompt, ctx);
@@ -613,7 +614,7 @@ function createMcpDeps(opts = {}) {
       const prompt = String((input && input.prompt) || '');
       const sourceDeckId = String((input && input.sourceDeckId) || '');
       const count = Math.max(1, Math.min(100, Math.round(Number((input && input.count) || 10)) || 10));
-      const llm = createLlm();
+      const llm = createLlm({ fetchImpl: llmAnalytics.tracedFetch({ spanName: 'generate_cards' }) });
       const ctx = await tutorContext(userId, sourceDeckId);
       const systemPrompt = [
         'Du erstellst Karteikarten fuer einen Lern-Deck.',

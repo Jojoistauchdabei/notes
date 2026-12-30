@@ -67,7 +67,7 @@ pub enum Kind { Notebook, Web, Office }
 
 priv fn Kind.name(k: Kind) -> str { match k { .Notebook => "notebook", .Web => "web", .Office => "office" } }
 
-const KIND_SQL: str = "CASE WHEN EXISTS (SELECT 1 FROM shared_office_links l WHERE l.share_id=s.share_id) THEN 2 WHEN EXISTS (SELECT 1 FROM guest_web_snapshots w WHERE w.share_id=s.share_id) THEN 1 ELSE 0 END"
+pub const KIND_SQL: str = "CASE WHEN EXISTS (SELECT 1 FROM shared_office_links l WHERE l.share_id=s.share_id) THEN 2 WHEN EXISTS (SELECT 1 FROM guest_web_snapshots w WHERE w.share_id=s.share_id) THEN 1 ELSE 0 END"
 
 priv fn kind_from(n: i64) -> Kind { if n == 2 { .Office } else if n == 1 { .Web } else { .Notebook } }
 

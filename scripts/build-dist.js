@@ -242,6 +242,17 @@ for (const rel of ['js/gnpdf-worker.js', 'js/vendor/handwriting-worker.js', 'js/
   }
 }
 
+// PostHog kommt vom eigenen Server und wird erst nach Zustimmung geladen (js/analytics.js).
+{
+  const src = path.join(root, 'node_modules/posthog-js/dist/array.full.no-external.js');
+  if (fs.existsSync(src)) {
+    fs.mkdirSync(path.join(dist, 'js/vendor'), { recursive: true });
+    fs.writeFileSync(path.join(dist, 'js/vendor/posthog.js'), fs.readFileSync(src, 'utf8').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n'));
+  } else {
+    console.warn('build: posthog-js fehlt – Nutzungsstatistik bleibt aus.');
+  }
+}
+
 // 5b) Theme-Stylesheets mitnehmen (js/themes.js lädt sie zur Laufzeit nach).
 //     Ungehasht und unminifiziert: sie sind additiv gegenüber styles.css
 //     (_shared.css + <thema>.css) und werden nach dem Start nur geladen,

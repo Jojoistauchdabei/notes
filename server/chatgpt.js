@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const llmAnalytics = require('./llm-analytics');
 const dir = require('./db').DATA_DIR + '/chatgpt';
 const issuer = 'https://auth.openai.com';
 const resource = 'https://api.openai.com/v1';
@@ -200,13 +201,26 @@ module.exports = async function chatgpt(action, id, cookie, body, context = {}) 
       return { connected: true, connection, mode: config.mode, models: models.filter(m => m.visibility === 'list')
         .map(({ slug, display_name }) => ({ slug, display_name })) };
     }
+    const generation = { spanName: 'chatgpt_plan_chat', sessionId: body.chatId, provider: 'openai',
+      baseUrl: resource, model: body.model, stream: true, startedAt: Date.now() };
+    try {
     const response = await request(resource + '/responses', { method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: body.model, store: false, stream: true, input: body.messages.map(({ images, ...m }) => ({ ...m, role: m.role === 'system' ? 'developer' : m.role,
         // "high" deckelt ein Bild auf 2500 Patches - "auto" kann ein Vielfaches kosten.
         ...(images ? { content: [{ type: 'input_text', text: m.content || 'Siehe Bild.' },
           ...images.map(image_url => ({ type: 'input_image', image_url, detail: 'high' }))] } : {}) })) }) });
-    return readAnswer(await response.text());
+    const raw = await response.text();
+    const answer = readAnswer(raw);
+    const usage = llmAnalytics.responsesResult(raw);
+    llmAnalytics.captureGeneration({ ...generation, ...usage, model: usage.model || body.model,
+      httpStatus: response.status });
+    return answer;
+    } catch (error) {
+      llmAnalytics.captureGeneration({ ...generation, httpStatus: error.status,
+        error: error.status ? error.message : 'ChatGPT-Verbindung fehlgeschlagen.' });
+      throw error;
+    }
   } catch (error) {
     // Keep disconnect accessible even if refresh or model discovery fails.
     if (action === 'status' && savedConnection) {

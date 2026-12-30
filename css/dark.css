@@ -136,6 +136,7 @@
   :root[data-scheme="dark"] :is(.fw-home-chat__new,.fw-home-chat__input-wrap>button) { color:var(--on-accent) }
   :root[data-scheme="dark"] .editor-modal { background:var(--sidebar-bg);color:var(--ink) }
   :root[data-scheme="dark"] .editor-overlay { background:#090807a8 }
+  :root[data-scheme="dark"] .analytics-ask { background:var(--lift); border-color:var(--border); color:var(--ink) }
   :root[data-scheme="dark"] .aw-auth-tab.active { color:var(--on-accent) }
   :root[data-scheme="dark"] .fw-home-chat .fw-home-chat__scrim { background:#09080780 }
   :root[data-scheme="dark"] .fw-home-chat__icon-btn:hover { background:var(--lift);color:var(--ink) }

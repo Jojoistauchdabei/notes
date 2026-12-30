@@ -19,7 +19,7 @@ priv fn parse_addr(host: str) -> u32 fails { Stop } {
 priv fn log(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[federwerk] $line") }
 
 priv fn serve(move srv: http.BoundServer, pool: http.WorkerPool, signals: std.sys.SignalWatcher)
-    needs { http.WorkerHandler, http.Exchange, http.SseHub, federwerk.aichat.Jobs, federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, federwerk.chatgpt.Flow, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, federwerk.iserv.Scope, std.sys.Random }
+    needs { http.WorkerHandler, http.Exchange, federwerk.usage.Meter, http.SseHub, federwerk.aichat.Jobs, federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, federwerk.chatgpt.Flow, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, federwerk.iserv.Scope, std.sys.Random }
     fails { Stop }
 {
     let fault: str = scope {
@@ -99,6 +99,7 @@ priv fn run() needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, s
         federwerk.aichat.Jobs.Queue,
         federwerk.chatgpt.Flow.Memory,
         federwerk.workos.Logins.Memory,
+        federwerk.usage.Meter.Memory,
         federwerk.iserv.State.Memory,
         federwerk.iserv.Docs.Memory,
         federwerk.assets.Assets.Memory,
@@ -109,7 +110,10 @@ priv fn run() needs { federwerk.native.Sys, federwerk.web.Vars, std.sys.Clock, s
         let (srv, handle) = http.BoundServer.bind(config)?
         defer handle.release()
         log("lauscht auf Port ${handle.port()}")
-        serve(move srv, pool, signals)?
+        let served = try serve(move srv, pool, signals)
+        // Auch nach einem Fehler: der gemerkte Verbrauch soll einen Neustart ueberleben.
+        federwerk.usage.flush(true)
+        served?
         federwerk.db.Db.close_all()
     }
 }
