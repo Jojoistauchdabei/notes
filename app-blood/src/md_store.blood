@@ -1,0 +1,60 @@
+/// Markdown-Dokumente: welche von mehreren Fassungen gilt und der Text des ersten Blatts, wie
+/// `js/md-store.js`. Lesen, Schreiben und Sortieren (localeCompare) bleiben im Browser.
+namespace federapp.md_store
+
+/// Paare aus Dokumentnummer und Zeitstempel (f64, little-endian). Ergebnis: Index der gueltigen
+/// Fassung je Dokument in der Reihenfolge des ersten Auftretens; bei gleicher Zeit gilt die fruehere.
+pub fn newest(input: [u8], mut out: std.bytes.Bytes) -> bool {
+    let n = input.len() / 16
+    let best: Vec<(u64, f64)> = []
+    for i in 0..n {
+        let doc = federapp.wire.at(input, i * 2)
+        let at = federapp.wire.at(input, i * 2 + 1)
+        // Nummern vergibt die Huelle fortlaufend.
+        if !(doc >= 0.0 && doc <= best.len().to_f64()) { return false }
+        let k = doc.to_u64()
+        if k == best.len() { best.push((i, at)) } else if at > best[k].1 { best[k] = (i, at) }
+    }
+    for b in best { federapp.wire.put_index(mut out, b.0) }
+    true
+}
+
+pub const WELCOME_TITLE: str = "Willkommen im Markdown-Editor"
+pub fn welcome() -> str {
+    std.text.join([
+        "# Willkommen im Markdown-Editor",
+        "",
+        "Hier wird **Markdown** direkt getippt - die Vorschau ist das Dokument selbst.",
+        "Die Zeichen `**`, `##` und `[[ ]]` verstecken sich, sobald der Cursor woanders ist.",
+        "",
+        "## Was geht",
+        "",
+        "- [ ] Checkliste: Kästchen anklicken (offen -> erledigt -> halb)",
+        "- [x] Aufgaben, **fett**, *kursiv*, ~~durchgestrichen~~, `Code`",
+        "- [ ] Tabellen, Zitate und verschachtelte Listen",
+        "",
+        "| Taste | Wirkung |",
+        "| --- | --- |",
+        "| Strg+E | zwischen Live-Ansicht und Quelltext |",
+        "| Strg+S | speichern (passiert auch automatisch) |",
+        "",
+        "> [!note] Callout",
+        "> So sehen Hinweise aus. Quelle: `> [!note] Titel`.",
+        "",
+        "[[Wikilink]] zeigt auf ein anderes Dokument, ![[bild.png|300]] bindet ein Bild ein.",
+        "",
+        "```js",
+        "// Codeblock mit Syntaxhervorhebung beim Lesen",
+        "const grimoire = \"Federwerk\";",
+        "```",
+        "",
+    ], "\n")
+}
+
+test "neueste Fassung je Dokument" {
+    let input = std.bytes.Bytes.new()
+    for x in [0.0f64, 5.0, 1.0, 1.0, 0.0, 5.0, 1.0, 2.0] { federapp.wire.put(mut input, x) }
+    let out = std.bytes.Bytes.new()
+    assert newest(input, mut out)
+    assert federapp.wire.at(out, 0) == 0.0 && federapp.wire.at(out, 1) == 3.0 && out.len() == 16
+}

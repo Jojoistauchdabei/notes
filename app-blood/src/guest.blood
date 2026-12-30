@@ -1,0 +1,309 @@
+/// Gastseiten ohne Konto: geteilte Webseite (`js/guest-web.js`) und gemeinsame Textkopie
+/// (`js/shared-office.js`). Einladung und Sitzung bleiben in der Huelle; hier steht nur, ob es
+/// sie gibt. Auch die Texte bleiben im Browser: Blood kennt Revision, Rolle und "geaendert".
+namespace federapp.guest
+
+priv fn go(mut fx: Vec<federapp.ui.Fx>, run: str, reply: str) { fx.push(federapp.ui.fx(run, .Null, reply)) }
+priv fn failed(e: federapp.ui.Event) -> bool { e.data.get_view("error") is .Some(_) }
+priv fn hidden(yes: bool) -> (str, str) { ("hidden", if yes { "true" } else { "false" }) }
+priv fn disabled(yes: bool) -> (str, str) { ("disabled", if yes { "true" } else { "false" }) }
+/// Platz fuer ein vorhandenes Element der Seite.
+priv fn at(selector: str, move attrs: Vec<(str, str)>, move kids: Vec<federapp.dom.Node>) -> federapp.dom.Node { federapp.dom.el(selector, attrs, kids) }
+
+// ---------- Geteilte Webseite ----------
+
+pub struct Web {
+    session: bool = false,
+    loaded: bool = false,
+    in_flight: bool = false,
+    title: str = "",
+    status: str = "",
+    join_off: bool = false,
+    join_hidden: bool = false,
+    run_hidden: bool = true,
+}
+
+priv fn stop(mut w: Web, message: str, mut fx: Vec<federapp.ui.Fx>) {
+    go(mut fx, "guest-forget", "")
+    w.session = false
+    w.loaded = false
+    w.run_hidden = true
+    w.join_off = true
+    w.status = message.clone()
+}
+
+impl federapp.ui.Component for Web {
+    fn update(mut w: Web, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "" => {
+                w.title = e.text("title")
+                w.status = e.text("status")
+                if !e.flag("invited") { stop(mut w, "Kein gültiger Gastlink. Bitte den vollständigen Link öffnen.", mut fx) }
+            },
+            "join" => { w.join_off = true; go(mut fx, "guest-join", "joined") },
+            "joined" => {
+                if failed(e) || e.text("kind") != "web" { stop(mut w, "Gastfreigabe ungültig, abgelaufen oder nicht erreichbar.", mut fx); return }
+                w.session = true
+                go(mut fx, "guest-content", "content")
+            },
+            "content" => {
+                if failed(e) { stop(mut w, "Gastfreigabe ungültig, abgelaufen oder nicht erreichbar.", mut fx); return }
+                w.loaded = e.flag("loaded")
+                w.title = if e.text("title").is_empty() { "Geteiltes HTML-Dokument" } else { e.text("title") }
+                w.status = "Geteilte Revision ${e.text("revision")} · nur Lesen · externe Ressourcen blockiert. Vorschau bewusst starten."
+                w.join_hidden = true
+                w.run_hidden = false
+                go(mut fx, "guest-watch", "")
+            },
+            "check" => if w.session && !w.in_flight { w.in_flight = true; go(mut fx, "guest-status", "checked") },
+            "checked" => {
+                w.in_flight = false
+                if failed(e) { stop(mut w, "Gastfreigabe beendet, abgelaufen oder nicht erreichbar. Bitte den ursprünglichen Link erneut öffnen.", mut fx) }
+            },
+            // Vor jedem Start fragen, ob die Freigabe noch gilt.
+            "run" => if w.session && w.loaded { go(mut fx, "guest-status", "allowed") },
+            "allowed" => if failed(e) { stop(mut w, "Gastfreigabe beendet oder abgelaufen.", mut fx) } else if w.session && w.loaded { go(mut fx, "guest-preview", "previewed") },
+            "previewed" => if failed(e) { stop(mut w, "Gastfreigabe beendet oder abgelaufen.", mut fx) },
+            _ => {},
+        }
+    }
+    fn view(w: Web) -> federapp.dom.Elem {
+        federapp.dom.Elem { tag: "", kids: [
+            at("#guestWebTitle", [], [federapp.dom.text(w.title)]),
+            at("#guestWebStatus", [], [federapp.dom.text(w.status)]),
+            at("#guestWebJoin", [hidden(w.join_hidden), disabled(w.join_off)], []).on("click", "join"),
+            at("#guestWebRun", [hidden(w.run_hidden)], []).on("click", "run"),
+        ] }
+    }
+}
+
+// ---------- Gemeinsame Textkopie ----------
+
+struct Link { id: str, line: str }
+pub struct Office {
+    owner: bool = false,
+    /// Rolle und Revision der eigenen Fassung; `.None`, solange keine geladen ist.
+    copy: Option<Copy> = .None,
+    /// Neuere Fassung vom Server, die den Entwurf nicht ueberschreiben darf.
+    latest: Option<Copy> = .None,
+    dirty: bool = false,
+    busy: bool = false,
+    ended: bool = false,
+    /// Meldung dieses Ereignisses.
+    said: Option<str> = .None,
+    // Knoepfe wechseln wie im Original nur an festen Stellen, nicht bei jeder Abfrage.
+    can_edit: bool = true,
+    can_save: bool = true,
+    editor: bool = false,
+    manage: bool = false,
+    join: bool = false,
+    join_off: bool = false,
+    conflict: bool = false,
+    old: bool = false,
+    links: Vec<Link> = [],
+    invitation: str = "",
+    inviting: bool = false,
+}
+struct Copy { revision: std.json.Value, mode: str, title: str }
+
+priv fn copy_of(e: federapp.ui.Event) -> Copy {
+    Copy { revision: federapp.value.at(e.data, "revision") ?? .Null, mode: e.text("mode"), title: e.text("title") }
+}
+priv fn Copy.number(c: Copy) -> str { federapp.value.string(c.revision) }
+
+priv fn Office.editable(o: Office) -> bool { match o.copy { .Some(c) => c.mode == "edit", .None => false } }
+priv fn Office.role(o: Office) -> str { if o.editable() { "Bearbeiten" } else { "Nur lesen" } }
+priv fn Office.savable(o: Office) -> bool { o.editable() && o.dirty && !o.busy && o.latest is .None }
+priv fn Office.buttons(mut o: Office) { o.can_edit = o.editable(); o.can_save = o.savable() }
+priv fn Office.done(mut o: Office) { o.busy = false; o.buttons() }
+priv fn Office.set_mode(mut o: Office, mode: str) {
+    if o.copy is .Some(c) { o.copy = .Some(Copy { revision: c.revision.clone(), mode: mode.clone(), title: c.title.clone() }) }
+}
+
+priv fn Office.finish(mut o: Office, message: str, mut fx: Vec<federapp.ui.Fx>) {
+    o.ended = true
+    go(mut fx, "copy-forget", "")
+    o.copy = .None
+    o.latest = .None
+    o.dirty = false
+    o.editor = false
+    o.manage = false
+    o.join = false
+    o.said = .Some(message.clone())
+}
+/// `stored` nennt der Huelle, welchen Text sie uebernimmt: `next` oder `latest`.
+priv fn Office.accept(mut o: Office, move c: Copy, stored: str, mut fx: Vec<federapp.ui.Fx>) {
+    federapp.ui.tell(mut fx, "copy-accept", federapp.ui.string(stored))
+    federapp.ui.tell(mut fx, "copy-title", federapp.ui.string("${c.title} – Geteilte Textkopie (WordCraft)"))
+    let number = c.number()
+    o.copy = .Some(c)
+    o.latest = .None
+    o.dirty = false
+    o.conflict = false
+    o.editor = true
+    o.buttons()
+    o.said = .Some("Revision $number · ${o.role()}")
+}
+priv fn Office.collide(mut o: Office, move c: Copy, mut fx: Vec<federapp.ui.Fx>) {
+    go(mut fx, "copy-conflict", "")
+    o.set_mode(c.mode)
+    o.said = .Some("Versionskonflikt: Entwurf erhalten, aktuelle Revision ${c.number()}.")
+    o.latest = .Some(c)
+    o.conflict = true
+    o.buttons()
+}
+/// `true`, wenn die Antwort ein Fehler war. Ohne Zugriff ist die Seite zu Ende, sonst bleibt der Entwurf.
+priv fn Office.broken(mut o: Office, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) -> bool {
+    if !failed(e) { return false }
+    let code = e.num("status") ?? 0.0
+    if code == 401.0 || code == 403.0 || code == 404.0 { o.finish("Freigabe beendet, abgelaufen oder kein Zugriff.", mut fx) }
+        else { o.said = .Some("Verbindung fehlgeschlagen: Text nicht gespeichert.") }
+    true
+}
+priv fn Office.refresh(o: Office, mut fx: Vec<federapp.ui.Fx>) { if o.owner && !o.ended { go(mut fx, "copy-links", "links") } }
+
+impl federapp.ui.Component for Office {
+    /// Die Meldung setzt die Huelle als `textContent`, auch eine gleichlautende: der Browser trennt
+    /// daran wie beim Original die Schritte von Strg+Z. Mit nur geaendertem Textknoten naehme es
+    /// mehr auf einmal zurueck.
+    fn update(mut o: Office, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        o.said = .None
+        o.react(e, mut fx)
+        if o.said is .Some(text) { federapp.ui.tell(mut fx, "copy-say", federapp.ui.string(text)) }
+    }
+
+    fn view(o: Office) -> federapp.dom.Elem {
+        let links: Vec<federapp.dom.Node> = []
+        for l in o.links { links.push(federapp.dom.el("p", [], [federapp.dom.text(l.line), federapp.dom.button("", "Einladung widerrufen", "revoke:${l.id}")]).key(l.id)) }
+        let edit: Vec<(str, str)> = if o.can_edit { [] } else { [("readonly", "")] }
+        federapp.dom.Elem { tag: "", kids: [
+            at("#sharedJoin", [hidden(!o.join), disabled(o.join_off)], []).on("click", "join"),
+            at("#sharedEditor", [hidden(!o.editor)], []),
+            at("#sharedText", edit, []),
+            at("#sharedSave", [disabled(!o.can_save)], []).on("click", "save"),
+            at("#sharedExport", [], []).on("click", "export"),
+            at("#sharedConflict", [hidden(!o.conflict)], []),
+            at("#sharedReload", [], []).on("click", "reload"),
+            at("#sharedDraft", [hidden(!o.old)], []),
+            at("#sharedManage", [hidden(!o.manage)], []),
+            at("#sharedInvite", [disabled(o.inviting)], []).on("click", "invite"),
+            at("#sharedLink", [hidden(o.invitation.is_empty()), ("value", o.invitation.clone())], []),
+            at("#sharedCopy", [hidden(o.invitation.is_empty())], []).on("click", "copy"),
+            at("#sharedLinks", [], links),
+        ] }
+    }
+}
+
+priv fn Office.react(mut o: Office, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    match e.msg {
+        "" => {
+            o.owner = e.flag("owner")
+            if o.owner { o.busy = true; go(mut fx, "copy-get", "opened") }
+                else if e.flag("invited") { o.join = true }
+                else { o.finish("Kein gültiger Textkopie-Link.", mut fx) }
+        },
+        "join" => { o.join_off = true; o.busy = true; go(mut fx, "copy-join", "joined") },
+        "joined" => {
+            if o.broken(e, mut fx) { o.done(); return }
+            if e.text("kind") != "office" { o.finish("Keine WordCraft-Textkopie.", mut fx); o.done(); return }
+            go(mut fx, "copy-get", "opened")
+        },
+        "opened" => {
+            if !o.broken(e, mut fx) {
+                o.accept(copy_of(e), "next", mut fx)
+                o.join = false
+                if o.owner { o.manage = true; o.refresh(mut fx) }
+                go(mut fx, "copy-watch", "")
+            }
+            o.done()
+        },
+        "poll" => if !o.ended && !o.busy && o.copy is .Some(_) { o.busy = true; go(mut fx, "copy-get", "polled") },
+        "polled" => {
+            if !o.broken(e, mut fx) && !o.ended { o.polled(copy_of(e), mut fx) }
+            o.done()
+        },
+        "typed" => {
+            o.dirty = e.flag("dirty")
+            o.buttons()
+            if o.dirty && o.latest is .None { o.said = .Some("Entwurf lokal · noch nicht geteilt") }
+        },
+        "save" => if o.savable() { o.busy = true; o.buttons(); go(mut fx, "copy-put", "saved") },
+        "saved" => {
+            if failed(e) && e.num("status") == .Some(409.0) { go(mut fx, "copy-get", "collided"); return }
+            if !o.broken(e, mut fx) {
+                if e.flag("same") { o.accept(copy_of(e), "next", mut fx) } else {
+                    // Waehrend des Speicherns weitergetippt: neue Grundlage, Entwurf bleibt stehen.
+                    go(mut fx, "copy-rebase", "")
+                    o.copy = .Some(copy_of(e))
+                    o.dirty = true
+                    o.said = .Some("Gespeichert; neuer Entwurf bleibt lokal.")
+                }
+            }
+            o.done()
+        },
+        "collided" => { if !o.broken(e, mut fx) { o.collide(copy_of(e), mut fx) }; o.done() },
+        "reload" => {
+            let taken = std.mem.replace<Option<Copy>>(mut o.latest, .None)
+            let .Some(c) = move taken else { return }
+            go(mut fx, "copy-keep", "")
+            o.old = true
+            o.accept(c, "latest", mut fx)
+        },
+        "export" => if o.copy is .Some(_) { go(mut fx, "copy-download", "") },
+        _ => o.manage(e, mut fx),
+    }
+}
+
+priv fn Office.polled(mut o: Office, move next: Copy, mut fx: Vec<federapp.ui.Fx>) {
+    let same = match o.copy { .Some(c) => (std.json.encode(c.revision) == std.json.encode(next.revision), c.mode == next.mode), .None => return }
+    if !same.0 {
+        if o.dirty { o.collide(next, mut fx) } else { o.accept(next, "next", mut fx) }
+    } else if !same.1 {
+        o.set_mode(next.mode)
+        o.said = .Some("Rolle geändert. ${o.role()}")
+    }
+}
+
+/// Einladungen des Eigentuemers.
+priv fn Office.manage(mut o: Office, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+    match e.msg {
+        "links" => {
+            if failed(e) { o.said = .Some("Einladungen nicht abrufbar."); return }
+            o.links = []
+            for r in e.rows("rows") {
+                o.links.push(Link { id: r.text("id"), line: "${if r.text("mode") == "edit" { "Bearbeiten" } else { "Lesen" }} · ${r.text("when")} " })
+            }
+        },
+        "invite" => if o.owner && !o.ended { o.inviting = true; go(mut fx, "copy-invite", "invited") },
+        "invited" => {
+            o.inviting = false
+            if failed(e) { o.said = .Some(e.text("error")); return }
+            o.invitation = "${e.text("origin")}/shared-office.html#guest=${e.text("token")}"
+            o.refresh(mut fx)
+        },
+        "revoked" => {
+            if failed(e) { o.said = .Some(e.text("error")); return }
+            o.invitation = ""
+            o.refresh(mut fx)
+        },
+        "copy" => go(mut fx, "copy-clipboard", "copied"),
+        "copied" => if e.flag("ok") { o.said = .Some("Link kopiert.") },
+        m if m.starts_with("revoke:") => { let id: str = m[7..].clone(); fx.push(federapp.ui.fx("copy-revoke", federapp.ui.string(id), "revoked")) },
+        _ => {},
+    }
+}
+
+priv fn reply(json: str) -> federapp.ui.Event fails { std.json.Bad } { federapp.ui.Event { msg: "", data: std.json.Value.parse(json)? } }
+
+test "Konflikt: der Entwurf bleibt, bis er bewusst ersetzt wird" {
+    let fx: Vec<federapp.ui.Fx> = []
+    let o = Office { owner: true }
+    o.accept(copy_of(reply(r#"{"revision":1,"mode":"edit","title":"T"}"#)?), "next", mut fx)
+    o.dirty = true
+    assert o.savable()
+    fx = []
+    o.polled(copy_of(reply(r#"{"revision":2,"mode":"edit","title":"T"}"#)?), mut fx)
+    assert fx.len() == 1 && fx[0].run == "copy-conflict" && o.conflict && o.dirty && !o.savable()
+    let gone = reply(r#"{"error":"x","status":403}"#)?
+    assert o.broken(gone, mut fx) && o.ended && o.copy is .None
+}

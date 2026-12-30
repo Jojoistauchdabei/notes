@@ -1,0 +1,61 @@
+/// Texteditor fuer Textboxen: Ansichtswechsel, Tasten und Formatwahl wie `js/editor.js`.
+/// Inhalt, Cursor und execCommand gehoeren dem Browser.
+namespace federapp.text_editor
+
+@derive(Copy)
+pub struct State { source: bool = false }
+
+priv fn go(mut fx: Vec<federapp.ui.Fx>, run: str) { federapp.ui.tell(mut fx, run, .Null) }
+priv fn paint(s: State, mut fx: Vec<federapp.ui.Fx>) {
+    federapp.ui.tell(mut fx, "paint", federapp.ui.obj([
+        ("source", federapp.ui.bool_of(s.source)),
+        ("text", federapp.ui.string(if s.source { "⌨ MD" } else { "📝 Rich" })),
+        ("title", federapp.ui.string(if s.source { "Markdown-Quelle aktiv – klicken für Rich-Text (Strg+E)" } else { "Rich-Text aktiv – klicken für Markdown-Quelle (Strg+E)" })),
+    ]))
+}
+priv fn change(s: State, source: bool, mut fx: Vec<federapp.ui.Fx>) {
+    if source == s.source { paint(s, mut fx); return }
+    // Erst umwandeln, dann umschalten: scheitert es, bleibt die alte Ansicht mit ihrem Text.
+    fx.push(federapp.ui.fx("convert", federapp.ui.bool_of(source), "converted"))
+}
+
+impl federapp.ui.Component for State {
+    fn update(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "reset" => { s.source = false; go(mut fx, "show-rich"); paint(s, mut fx) },
+            "set" => change(s, e.text("mode") == "source", mut fx),
+            "toggle" => change(s, !s.source, mut fx),
+            "converted" => {
+                // Felder fehlen: es gibt nur die Rich-Ansicht.
+                s.source = e.flag("source") && !e.flag("missing")
+                paint(s, mut fx)
+                if !e.flag("missing") { federapp.ui.tell(mut fx, "focus", federapp.ui.bool_of(s.source)) }
+            },
+            "key" => {
+                let k = e.text("key")
+                if k == "Escape" { go(mut fx, "close"); return }
+                if !e.flag("mod") { return }
+                if k == "e" || k == "E" { go(mut fx, "prevent"); change(s, !s.source, mut fx) }
+                    else if k == "Enter" { go(mut fx, "prevent"); go(mut fx, "save") }
+            },
+            "format" => {
+                let v = e.text("value")
+                if v == "p" || v == "h1" || v == "h2" || v == "h3" { exec("formatBlock", "<$v>", mut fx) }
+                    else if v.starts_with("font-") { exec("fontSize", v[5..], mut fx) }
+            },
+            "before-save" => if s.source { go(mut fx, "sync") },
+            _ => {},
+        }
+    }
+    fn view(s: State) -> federapp.dom.Elem { federapp.dom.Elem { tag: "" } }
+}
+priv fn exec(cmd: str, value: str, mut fx: Vec<federapp.ui.Fx>) {
+    federapp.ui.tell(mut fx, "exec", federapp.ui.obj([("cmd", federapp.ui.string(cmd)), ("value", federapp.ui.string(value))]))
+}
+
+test "Formatwahl" {
+    let fx: Vec<federapp.ui.Fx> = []
+    let s = State {}
+    federapp.ui.Component.update(mut s, federapp.ui.Event { msg: "format", data: std.json.Value.parse(r#"{"value":"font-5"}"#)? }, mut fx)
+    assert fx.len() == 1 && std.json.encode(fx[0].args) == r#"{"cmd":"fontSize","value":"5"}"#
+}

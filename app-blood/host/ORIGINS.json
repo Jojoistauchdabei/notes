@@ -10,6 +10,7 @@
   "contact-sheet.js": "e6d235ed31",
   "craft-notebook-import.js": "62a1daafe0",
   "dialog.js": "b1a7c72993",
+  "editor.js": "0206b451e4",
   "erase.js": "c6399d9283",
   "flash-games.js": "5ad96adeb3",
   "flash-ui.js": "aeebe9ce33",
@@ -21,6 +22,7 @@
   "gnzip.js": "4d3834c108",
   "goodnotes.js": "034497c7c6",
   "graph.js": "a1079c867f",
+  "guest-web.js": "e1a61e51dd",
   "handwriting.js": "775fef1b12",
   "home-chat.js": "2f1d3779c4",
   "ink-editor.js": "5a952c8645",
@@ -34,9 +36,11 @@
   "mcp.js": "a6517ba5a6",
   "md-editor.js": "2596f2beb5",
   "md-render.js": "af43df0a31",
+  "md-store.js": "68ff5d4297",
   "move.js": "3d818e233c",
   "office-bridge.js": "a3b481f4c4",
   "office-doc.js": "ecaf7b5c76",
+  "office-writer.js": "d305781417",
   "optimize.js": "4bf3f00e99",
   "p2p-sync.js": "1502bc1445",
   "pageflow.js": "e1aa81cde9",
@@ -51,6 +55,7 @@
   "sanitize.js": "15134a74a6",
   "search.js": "12162c1e51",
   "sha256.js": "6ad3379c3b",
+  "shared-office.js": "596cee9084",
   "smart-ink-core.js": "1feb531fef",
   "smart-ink.js": "411dbf8747",
   "split.js": "6134e8f15b",
@@ -62,5 +67,6 @@
   "voice-rec.js": "2d6c392466",
   "voice-view.js": "7f1aadcb5e",
   "voice.js": "2579f4d512",
-  "web-document.js": "5169ff1e4b"
+  "web-document.js": "5169ff1e4b",
+  "web-editor.js": "ea7ffd9032"
 }

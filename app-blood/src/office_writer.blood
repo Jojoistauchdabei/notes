@@ -1,0 +1,303 @@
+/// Office-Writer: Werkzeugleiste, Tasten, Absatzaufteilung, Beschriftungen, Pruefung der
+/// IServ-Links und die geteilte Textkopie wie `js/office-writer.js`. Auswahl, execCommand und
+/// die Absaetze selbst gehoeren dem Browser.
+namespace federapp.office_writer
+
+priv fn s(v: str) -> std.json.Value { federapp.ui.string(v) }
+
+@derive(std.Json)
+struct Kind { type: str, label: str }
+@derive(std.Json)
+struct Inline { cmd: str, label: str, key: Option<str> }
+@derive(std.Json)
+struct Tables { blocks: Vec<Kind>, inline: Vec<Inline> }
+
+priv fn kinds() -> Vec<Kind> {
+    [
+        Kind { type: "p", label: "Absatz" },
+        Kind { type: "h1", label: "Überschrift 1" },
+        Kind { type: "h2", label: "Überschrift 2" },
+        Kind { type: "h3", label: "Überschrift 3" },
+        Kind { type: "quote", label: "Zitat" },
+        Kind { type: "code", label: "Code" },
+        Kind { type: "hr", label: "Trennlinie" },
+    ]
+}
+priv fn inline() -> Vec<Inline> {
+    [
+        Inline { cmd: "bold", label: "Fett", key: .Some("Mod+B") },
+        Inline { cmd: "italic", label: "Kursiv", key: .Some("Mod+I") },
+        Inline { cmd: "underline", label: "Unterstrichen", key: .Some("Mod+U") },
+        Inline { cmd: "strikeThrough", label: "Durchgestrichen", key: .None },
+        Inline { cmd: "insertUnorderedList", label: "Aufzählung", key: .None },
+        Inline { cmd: "insertOrderedList", label: "Nummerierung", key: .None },
+        Inline { cmd: "createLink", label: "Link", key: .None },
+        Inline { cmd: "removeFormat", label: "Format zurücksetzen", key: .None },
+    ]
+}
+
+// ---------- Werkzeugleiste ----------
+
+pub struct Toolbar {
+    /// Befehle, deren Format an der Schreibmarke gilt.
+    active: Vec<str> = [],
+    /// Absatztyp im Auswahlfeld; Typen ohne Eintrag waehlen nichts aus.
+    kind: str = "p",
+}
+
+priv fn tool(t: Toolbar, i: Inline) -> federapp.dom.Node {
+    let title: str = match i.key { .Some(k) => "$k – ${i.label}", .None => i.label.clone() }
+    federapp.dom.say("button", if t.active.contains(i.cmd) { "fw-office-btn is-active" } else { "fw-office-btn" }, i.label)
+        .attr("type", "button").attr("data-fw-office-cmd", i.cmd).attr("title", title)
+        // Schon beim Druecken verhindern, sonst ist die Textauswahl weg, bevor der Befehl laeuft.
+        .on("mousedown", "hold").on("click", "cmd:${i.cmd}")
+}
+
+impl federapp.ui.Component for Toolbar {
+    fn update(mut t: Toolbar, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        match e.msg {
+            "states" => { t.active = []; for r in federapp.value.items(federapp.value.at(e.data, "active") ?? .Null) { t.active.push(federapp.value.string(r)) } },
+            "block" => t.kind = e.text("kind"),
+            "hold" => federapp.ui.tell(mut fx, "prevent", .Null),
+            "remember" => federapp.ui.tell(mut fx, "writer-remember", .Null),
+            "kind" => { t.kind = e.text("value"); federapp.ui.tell(mut fx, "writer-kind", s(t.kind)) },
+            m if m.starts_with("cmd:") => {
+                let cmd: str = m[4..].clone()
+                federapp.ui.tell(mut fx, "prevent", .Null)
+                federapp.ui.tell(mut fx, "writer-exec", s(cmd))
+            },
+            _ => {},
+        }
+    }
+    /// Die wichtigsten Formate direkt, der Rest im Mehr-Menue statt am Rand abgeschnitten.
+    fn view(t: Toolbar) -> federapp.dom.Elem {
+        let direct: Vec<federapp.dom.Node> = []
+        let more: Vec<federapp.dom.Node> = []
+        for i in inline() {
+            if i.cmd == "bold" || i.cmd == "italic" || i.cmd == "underline" || i.cmd == "insertUnorderedList" { direct.push(tool(t, i)) } else { more.push(tool(t, i)) }
+        }
+        let options: Vec<federapp.dom.Node> = []
+        for k in kinds() { options.push(federapp.dom.say("option", "", k.label).attr("value", k.type)) }
+        more.push(federapp.dom.el("select", [("class", "fw-office-type"), ("id", "officeType"), ("value", t.kind.clone())], options)
+            .on("mousedown", "remember").on("focus", "remember").on("change", "kind"))
+        direct.push(federapp.dom.el("details", [("class", "fw-office-overflow")], [
+            federapp.dom.say("summary", "", "•••").attr("aria-label", "Weitere Formatwerkzeuge"),
+            federapp.dom.el("div", [("class", "fw-office-overflow-menu")], more),
+        ]))
+        federapp.dom.Elem { tag: "div", kids: direct }
+    }
+}
+
+// ---------- Geteilte Textkopie ----------
+
+struct Copy { id: str, line: str }
+pub struct Share {
+    busy: bool = false,
+    invitation: str = "",
+    /// Noch nicht geladen = nichts zeigen.
+    copies: Option<Vec<Copy>> = .None,
+}
+priv fn say(mut fx: Vec<federapp.ui.Fx>, text: str) { federapp.ui.tell(mut fx, "share-say", s(text)) }
+priv fn load(after: str, mut fx: Vec<federapp.ui.Fx>) { fx.push(federapp.ui.fx("share-list", s(after), "listed")) }
+
+/// `encodeURIComponent`
+pub fn encode_component(t: str) -> str {
+    let hex: str = "0123456789ABCDEF"
+    let out: str = ""
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')'
+        if plain { out.push(t[i..i + 1]); continue }
+        let hi = (c / 16).to_u64()
+        let lo = (c % 16).to_u64()
+        out.push("%")
+        out.push(hex[hi..hi + 1])
+        out.push(hex[lo..lo + 1])
+    }
+    out
+}
+
+impl federapp.ui.Component for Share {
+    fn update(mut w: Share, e: federapp.ui.Event, mut fx: Vec<federapp.ui.Fx>) {
+        let gone = e.flag("gone")
+        let error = e.data.get_view("error") is .Some(_)
+        match e.msg {
+            "load" => load("", mut fx),
+            "listed" => {
+                if e.text("after") == "create" { w.busy = false }
+                if gone { return }
+                if error { say(mut fx, "Konto-Anmeldung erforderlich."); return }
+                let copies: Vec<Copy> = []
+                for r in e.rows("items") { copies.push(Copy { id: r.text("id"), line: "${r.text("title")} · Revision ${r.text("revision")}" }) }
+                w.copies = .Some(copies)
+            },
+            "create" => { w.busy = true; fx.push(federapp.ui.fx("share-create", .Null, "created")) },
+            "created" => {
+                if gone || error {
+                    w.busy = false
+                    if !gone { say(mut fx, e.text("error")) }
+                    return
+                }
+                w.invitation = "${e.text("origin")}/shared-office.html#guest=${e.text("token")}"
+                say(mut fx, "Geteilte Textkopie erstellt; das Original wurde nicht geändert.")
+                load("create", mut fx)
+            },
+            "copy" => if !w.invitation.is_empty() { fx.push(federapp.ui.fx("share-copy", s(w.invitation), "copied")) },
+            "copied" => if e.flag("ok") { say(mut fx, "Link kopiert.") },
+            "close" => federapp.ui.tell(mut fx, "share-close", .Null),
+            _ => {},
+        }
+    }
+    /// Die Vorschau hat keinen `value`: ihr Text gehoert dem Browser.
+    fn view(w: Share) -> federapp.dom.Elem {
+        let list: Vec<federapp.dom.Node> = []
+        if w.copies is .Some(copies) {
+            list.push(federapp.dom.say("h3", "", "Vorhandene gemeinsame Kopien"))
+            for c in copies {
+                list.push(federapp.dom.el("p", [], [federapp.dom.say("a", "", c.line)
+                    .attr("href", "/shared-office.html#owner=${encode_component(c.id)}").attr("target", "_blank").attr("rel", "noopener")]).key(c.id))
+            }
+        }
+        let none = w.invitation.is_empty()
+        federapp.dom.Elem {
+            tag: "dialog",
+            attrs: [("aria-label", "Geteilte Textkopie (WordCraft)"), ("style", "max-width: min(92vw, 42rem); width: 100%;")],
+            kids: [
+                federapp.dom.say("h2", "", "Geteilte Textkopie (WordCraft)"),
+                federapp.dom.say("p", "", "Nur der unten sichtbare Klartext wird in eine neue gemeinsame Kopie übertragen. Das Original mit Formatierung, Bildern und übrigen Inhalten bleibt unverändert. Änderungen werden per Revision gemeinsam gespeichert. Jeder mit dem Gastlink erhält die ausgewählten Rechte bis Ablauf/Widerruf."),
+                federapp.dom.el("textarea", [("aria-label", "Vorschau der freizugebenden Textkopie"), ("style", "display: block; width: 100%; min-height: 10rem; box-sizing: border-box;")], []),
+                federapp.dom.say("span", "", " Gastrolle "),
+                federapp.dom.el("select", [("aria-label", "Gastrolle")], [
+                    federapp.dom.say("option", "", "Nur lesen").attr("value", "read"),
+                    federapp.dom.say("option", "", "Bearbeiten").attr("value", "edit"),
+                ]),
+                federapp.dom.say("span", "", " Ablauf "),
+                federapp.dom.el("select", [("aria-label", "Gültigkeit")], [
+                    federapp.dom.say("option", "", "1 Stunde").attr("value", "1"),
+                    federapp.dom.say("option", "", "24 Stunden").attr("value", "24"),
+                    federapp.dom.say("option", "", "7 Tage").attr("value", "168"),
+                ]),
+                federapp.dom.button("", "Textkopie und Gastlink erstellen", "create").flag("disabled", w.busy),
+                federapp.dom.el("input", [("type", "text"), ("readonly", ""), ("aria-label", "Textkopie-Gastlink"), ("style", "width: 100%;"), ("value", w.invitation.clone())], []).flag("hidden", none),
+                federapp.dom.button("", "Gastlink kopieren", "copy").flag("hidden", none),
+                federapp.dom.el("p", [("role", "status")], []),
+                federapp.dom.el("div", [], list),
+                federapp.dom.button("", "Schließen", "close"),
+            ],
+        }
+    }
+}
+
+// ---------- Entscheidungen ohne Ansicht ----------
+
+/// Beschriftung der Leiste ueber dem Dokument.
+@derive(std.Json)
+struct Labels { accept: str, email: str, import_text: str, import_title: str, import_label: str, export_text: str, export_title: str, export_label: str }
+
+priv fn accept(kind: str) -> str {
+    if kind == "web" { ".html,text/html" } else { ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" }
+}
+priv fn labels(kind: str) -> Labels {
+    let l: str = match kind { "doc" => "DOCX", "sheet" => "XLSX", "web" => "HTML", _ => "PPTX" }
+    Labels {
+        accept: accept(kind),
+        email: if kind == "doc" { "Text in eine E-Mail übernehmen" } else { "Datei herunterladen und E-Mail vorbereiten" },
+        import_text: "📥 $l importieren",
+        import_title: "$l importieren und den Inhalt dieses Dokuments ersetzen",
+        import_label: "$l importieren",
+        export_text: "📤 $l exportieren",
+        export_title: "Als $l speichern",
+        export_label: "$l exportieren",
+    }
+}
+
+/// `save`, `enter`, ein Formatbefehl oder leer. `block` ist der Absatztyp an der Schreibmarke.
+priv fn key(e: federapp.ui.Event) -> str {
+    let k = federapp.text.lower(e.text("key"))
+    let mod = e.flag("mod")
+    if mod && k == "s" { return "save" }
+    let block = e.text("block")
+    if e.text("key") == "Enter" && !block.is_empty() && block != "hr" { return "enter" }
+    if !mod || e.flag("shift") || e.flag("alt") { return "" }
+    match k { "b" => "bold", "i" => "italic", "u" => "underline", _ => "" }
+}
+
+/// Absaetze aus den Kindern des Editors: Zeilen, die der Browser bei Enter als `<div>`
+/// anlegt, werden eigene Absaetze. Ergebnis je Absatz `[id, typ, knoten, zeile]`, zeile -1 = ganzer Knoten.
+priv fn split(nodes: Vec<federapp.ui.Event>) -> str {
+    let out: str = "["
+    let n: u64 = 0
+    for i in 0..nodes.len() {
+        let id = nodes[i].text("id")
+        let kind = nodes[i].text("type")
+        let rows = if kind == "hr" { 0u64 } else { (nodes[i].num("rows") ?? 0.0).to_u64() }
+        if rows == 0 {
+            if n > 0 { out.push(",") }
+            out.push("[${std.json.encode(id)},${std.json.encode(kind)},$i,-1]")
+            n += 1
+            continue
+        }
+        // Eine Ueberschrift ueber mehrere Zeilen soll nicht mehrere Ueberschriften ergeben.
+        let part: str = if kind == "h1" || kind == "h2" || kind == "h3" { "p" } else { kind.clone() }
+        for r in 0..rows {
+            if n > 0 { out.push(",") }
+            out.push("[${std.json.encode("$id:$n")},${std.json.encode(part)},$i,$r]")
+            n += 1
+        }
+    }
+    out.push("]")
+    out
+}
+
+/// Link auf eine IServ-Datei; leer, wenn die Adresse nicht auf den eigenen Dateiabruf zeigt.
+priv fn iserv_link(name: str, url: str) -> str {
+    if !url.starts_with("/api/iserv/content?path=") { return "" }
+    let label = federapp.text.head16((if name.is_empty() { "IServ-Datei" } else { name }).replace("<", "").replace(">", ""), 200)
+    "<a href=\"${url.replace("&", "&amp;").replace("\"", "&quot;")}\">$label</a>"
+}
+
+priv fn mail(rows: Vec<federapp.ui.Event>) -> str {
+    let parts: Vec<str> = []
+    for r in rows {
+        let t: str = if r.text("type") == "hr" { "────────" } else { federapp.text.trim(r.text("text")) }
+        if !t.is_empty() { parts.push(t) }
+    }
+    if parts.is_empty() { "(Leeres Dokument)" } else { std.text.join(parts, "\n\n") }
+}
+
+pub fn call(input: str, mut out: std.bytes.Bytes) -> bool {
+    let v = try { std.json.Value.parse(input)? } catch { std.json.Bad { .. } => return false }
+    let e = federapp.ui.Event { msg: "", data: v }
+    match e.text("f") {
+        "tables" => out.push_str(std.json.encode(Tables { blocks: kinds(), inline: inline() })),
+        "labels" => out.push_str(std.json.encode(labels(e.text("kind")))),
+        "accept" => out.push_str(accept(e.text("kind"))),
+        "key" => out.push_str(key(e)),
+        "split" => out.push_str(split(e.rows("nodes"))),
+        "stats" => out.push_str("${e.text("words")} Wörter · ${e.text("chars")} Zeichen · ${e.text("unit")}"),
+        "iserv-link" => out.push_str(iserv_link(e.text("name"), e.text("url"))),
+        "mail" => out.push_str(mail(e.rows("blocks"))),
+        // Neuer Name oder leer, wenn alles bleibt.
+        "rename" => { let t = federapp.text.trim(e.text("title")); if t != e.text("current") { out.push_str(t) } },
+        "sniff" => if e.text("found") != "docx" {
+            let found: str = if e.text("found").is_empty() { "kein unterstütztes Office-Format" } else { e.text("found") }
+            out.push_str("Diese Datei ist $found. Geöffnet ist ein DOCX-Dokument.")
+        },
+        "imported" => {
+            out.push_str("Importiert: ${e.text("count")} Blöcke aus ${e.text("name")}")
+            if e.data.get_view("warning") is .Some(w) { out.push_str(" – ${w.as_str() ?? ""}") }
+        },
+        _ => return false,
+    }
+    true
+}
+
+test "Absaetze aus Enter-Zeilen" {
+    let e = federapp.ui.Event { msg: "", data: std.json.Value.parse(r#"{"nodes":[{"id":"a","type":"h1","rows":2},{"id":"b","type":"hr","rows":3},{"id":"c","type":"quote"}]}"#)? }
+    assert split(e.rows("nodes")) == r#"[["a:0","p",0,0],["a:1","p",0,1],["b","hr",1,-1],["c","quote",2,-1]]"#
+}
+test "nur Links auf den eigenen Dateiabruf" {
+    assert iserv_link("<b>", "/api/iserv/content?path=a&b\"") == "<a href=\"/api/iserv/content?path=a&amp;b&quot;\">b</a>"
+    assert iserv_link("x", "https://x/api/iserv/content?path=").is_empty() && iserv_link("x", " /api/iserv/content?path=").is_empty()
+    assert encode_component("a/ä b") == "a%2F%C3%A4%20b"
+}

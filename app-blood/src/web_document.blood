@@ -1,0 +1,59 @@
+/// Abgeschirmte HTML-Vorschau: Richtlinie, Rahmen und Maskierung wie `js/web-document.js`.
+/// Fremdes HTML landet nie im DOM von Federwerk, nur maskiert in `srcdoc`.
+namespace federapp.web_document
+
+const MAX_BYTES: f64 = 2097152.0
+const POLICY: str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'"
+
+/// Alles, was die Huelle ausser dem HTML selbst braucht.
+@derive(std.Json)
+struct Shell { limit: f64, prefix: str, attrs: Vec<Vec<str>>, title: str, before: str, after: str }
+
+/// Die Richtlinie steht vor jedem fremden Markup: eine zweite kann sie nur verschaerfen.
+priv fn prefix() -> str {
+    "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"$POLICY\"><meta name=\"referrer\" content=\"no-referrer\">"
+}
+
+pub fn shell() -> str {
+    std.json.encode(Shell {
+        limit: MAX_BYTES,
+        prefix: prefix(),
+        // Undurchsichtige Herkunft auch fuer eigenes JS. Nie allow-same-origin, allow-popups,
+        // allow-forms, allow-downloads oder allow-top-navigation ergaenzen.
+        attrs: [
+            ["sandbox", "allow-scripts"],
+            ["referrerpolicy", "no-referrer"],
+            ["allow", "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'"],
+        ],
+        title: "HTML-Dokument (isolierte Vorschau)",
+        // Das aeussere srcdoc setzt frame-src 'none' fuer jede Navigation des inneren Rahmens durch.
+        before: "${prefix()}<style>html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{display:block;width:100%;height:100%;border:0}</style><iframe sandbox=\"allow-scripts\" title=\"HTML-Dokument\" referrerpolicy=\"no-referrer\" srcdoc=\"",
+        after: "\"></iframe>",
+    })
+}
+
+/// Fehlermeldung oder leer. `bytes` ist die Laenge in UTF-8, negativ fuer alles, was kein Text ist.
+pub fn refuse(bytes: f64) -> str {
+    if bytes >= 0.0 && bytes <= MAX_BYTES { "" } else { "HTML-Dokument zu groß oder ungültig (maximal 2 MB)." }
+}
+
+/// `&`, `"`, `<` und `>` fuer den Attributwert.
+pub fn escape(s: str, mut out: std.bytes.Bytes) {
+    let b: [u8] = s
+    let run: u64 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        if c != '&' && c != '"' && c != '<' && c != '>' { continue }
+        out.push_bytes(b[run..i])
+        out.push_str(if c == '&' { "&amp;" } else if c == '"' { "&quot;" } else if c == '<' { "&lt;" } else { "&gt;" })
+        run = i + 1
+    }
+    out.push_bytes(b[run..b.len()])
+}
+
+test "Maskierung und Grenze" {
+    let out = std.bytes.Bytes.new()
+    escape("<a b=\"ä&amp;\">", mut out)
+    assert out.to_str()? == "&lt;a b=&quot;ä&amp;amp;&quot;&gt;"
+    assert refuse(2097152.0).is_empty() && !refuse(2097153.0).is_empty() && !refuse(0.0 - 1.0).is_empty()
+}

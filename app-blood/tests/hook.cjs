@@ -56,4 +56,22 @@ if (process.env.FW_ORIGINAL !== '1') {
     if (/dialog\.js$/.test(request) && globalThis.document) enrich(globalThis.document);
     return resolve.call(this, request, ...rest);
   };
+  // web-editor.test.js und shared-office brauchen echte Kindknoten; ihre Elemente kennen nur append().
+  const Dom = require('../host/dom.js'), plain = Dom.mount;
+  Dom.mount = (el, ...a) => {
+    if (el && !el.ownerDocument && !el.insertBefore && globalThis.document) {
+      const doc = globalThis.document, make = doc.createElement, grow = (e) => {
+        e.ownerDocument = doc;
+        Object.defineProperty(e, 'childNodes', { get: () => e.children });
+        e.appendChild = (c) => { e.children.push(c); return c; };
+        e.insertBefore = (c, ref) => { e.children.splice(ref ? e.children.indexOf(ref) : e.children.length, 0, c); return c; };
+        e.removeChild = (c) => { e.children.splice(e.children.indexOf(c), 1); return c; };
+        e.removeAttribute = () => {};
+        return e;
+      };
+      if (!doc.createTextNode) { doc.createTextNode = (s) => ({ nodeValue: s }); doc.createElement = (t) => grow(make(t)); }
+      grow(el);
+    }
+    return plain(el, ...a);
+  };
 }

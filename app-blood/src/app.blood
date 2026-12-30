@@ -7,6 +7,7 @@ pub fn dispatch(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
     if op >= 300 && op < 400 { return federapp.importer.dispatch(op, input, mut out) }
     if op >= 700 && op < 800 { return federapp.media.run(op, input, mut out) }
     if op >= 600 && op < 700 { return federapp.app_ops.run(op, input, mut out) }
+    if op == 806 { return federapp.md_store.newest(input, mut out) }
     let text = std.text.from_utf8_lossy(input)
     match op {
         1 => { out.push_str(federapp.html.strip(text)); true },
@@ -148,6 +149,14 @@ pub fn dispatch(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
         571 => federapp.liveshare.merge(input, mut out),
         572 => federapp.p2p.call(text, mut out),
         573 => federapp.md_editor.call(text, mut out),
+        800 => { out.push_str(federapp.web_document.shell()); true },
+        801 => { out.push_str(federapp.web_document.refuse(std.num.parse_f64(text) ?? -1.0)); true },
+        802 => { federapp.web_document.escape(text, mut out); true },
+        803 => federapp.web_editor.call(text, mut out),
+        804 => federapp.office_writer.call(text, mut out),
+        // 806 steht oben: Rohdaten.
+        807 => { out.push_str(federapp.md_store.WELCOME_TITLE); true },
+        808 => { out.push_str(federapp.md_store.welcome()); true },
         _ => false,
     }
 }
