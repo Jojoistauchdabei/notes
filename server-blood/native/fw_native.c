@@ -406,6 +406,18 @@ int32_t fw_fs_exists(const uint8_t *path, size_t n) {
   free(p);
   return yes;
 }
+/* PID eines anderen Prozesses, der die SQLite-Datei offen haelt, sonst 0. Fragt nur die Sperren
+ * ab, die SQLite selbst setzt (im WAL-Betrieb dauerhaft); an der Datei aendert sich nichts. */
+int64_t fw_db_holder(const uint8_t *path, size_t n) {
+  char *p = n ? cpath(path, n) : NULL;
+  int fd = p ? open(p, O_RDWR | O_CLOEXEC) : -1;
+  free(p);
+  if (fd < 0) return 0;
+  struct flock l = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0x40000000, .l_len = 512};
+  int64_t pid = fcntl(fd, F_GETLK, &l) == 0 && l.l_type != F_UNLCK ? (l.l_pid > 0 ? l.l_pid : -1) : 0;
+  close(fd);
+  return pid;
+}
 /* op: 0 unlink, 1 rmdir, 2 mkdir, 3 fsync */
 int64_t fw_fs_op(int32_t op, const uint8_t *path, size_t n) {
   char *p = cpath(path, n);

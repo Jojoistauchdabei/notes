@@ -29,11 +29,12 @@ if (process.env.FW_ORIGINAL !== '1') {
   for (const f of fs.readdirSync(host)) if (!whitebox.has(f) && fs.existsSync(js + f)) ported.set(read(js + f, 'utf8'), path.join(host, f));
   const swap = (code) => (ported.has(code) ? read(ported.get(code), 'utf8') : code);
   // review-findings prueft das innerHTML der Konfliktleiste, die Huelle vergleicht tests/browser/steps-parts.js.
+  // save-failure schneidet Stellen aus js/app.js, die es hier nicht gibt: tests/save-failure.test.cjs.
   // app.js wird in Ausschnitten ausgefuehrt: dort gleich beim Lesen die Huelle liefern und
   // ihre Hilfe in jeden Kontext legen (auch global, fuer new Function).
   if (fs.existsSync(path.join(host, 'app.js'))) {
     const app = require('./app-source.cjs');
-    fs.readFileSync = function (file, ...rest) { return typeof file === 'string' && path.resolve(file) === js + 'app.js' && !/review-findings\.test\.js$/.test(process.argv[1] || '') ? app.read(read) : read.call(this, file, ...rest); };
+    fs.readFileSync = function (file, ...rest) { return typeof file === 'string' && path.resolve(file) === js + 'app.js' && !/(review-findings|save-failure)\.test\.js$/.test(process.argv[1] || '') ? app.read(read) : read.call(this, file, ...rest); };
     globalThis.FederwerkAppCore = require('../host/app-core.js');
     // Bauteile der App haengen sich ueber dom.js selbst ein: Attrappen ohne Baum bekommen Ersatz.
     const Dom = require('../host/dom.js'), { mount, attach } = Dom;

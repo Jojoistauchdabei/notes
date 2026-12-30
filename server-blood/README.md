@@ -9,6 +9,7 @@ Braucht Blood 0.0.26, Clang 16+, `libsqlite3`, `libcrypto` (OpenSSL 3+) und `lib
 blood check && blood test
 blood build -o fwserver                       # Server
 blood build federwerk.gc.main -o fw-gc        # ebenso federwerk.backup.main, federwerk.restore.main
+node tests/tools/live.cjs <ordner mit fw-*> fwserver   # Werkzeuge neben dem laufenden Dienst
 ```
 
 Die Vergleichstests unter `tests/` schicken dieselben Anfragen an beide Server. Sie erwarten die

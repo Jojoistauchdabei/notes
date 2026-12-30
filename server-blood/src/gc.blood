@@ -329,27 +329,79 @@ priv fn shared_with_others(data: str, current: str, all: Vec<Found>) -> Set<str>
     shared
 }
 
-priv fn delete_orphans(db: federwerk.db.Handle, data: str, current: str, tiers: Tiers, all: Vec<Found>, mut r: Report)
+/// Loescht eine Datei, falls sie immer noch verwaist ist; sonst `false`.
+/// Der Server laeuft weiter: geprueft wird unter der Schreibsperre der Nutzer-DB. Die Datei
+/// wird erst beiseitegelegt und nach dem Commit erneut geprueft - hat sie inzwischen jemand
+/// eingetragen, kommt sie zurueck. Wer sich spaeter eintraegt, merkt selbst, dass sie fehlt
+/// (`federwerk.files.put`).
+priv fn delete_one(db: federwerk.db.Handle, data: str, current: str, tiers: Tiers, f: Found, cutoff: f64, mut freed: f64, mut failures: Vec<Failure>) -> bool
     needs { federwerk.native.Sys } fails { federwerk.tools.Fault }
 {
-    let shared = shared_with_others(data, current, all)?
+    let aside: Vec<str> = []
+    exec(db, "BEGIN IMMEDIATE", [])?
+    errdefer {
+        exec(db, "ROLLBACK", []) ?? ()
+        put_back(aside)
+    }
+    let still = rows(db, "SELECT 1 FROM files f WHERE f.sha256 = ? AND f.last_used_at < ? AND NOT EXISTS (SELECT 1 FROM file_refs r WHERE r.sha256 = f.sha256)",
+        [.Text(f.sha.clone()), .Real(cutoff)])?
+    if still.len() == 0 {
+        exec(db, "ROLLBACK", [])?
+        return false
+    }
+    // Andere Nutzer brauchen dieselben Bytes noch: nur den eigenen Eintrag loesen.
+    let one: Vec<Found> = [Found { sha: f.sha.clone(), size: f.size, mime: f.mime.clone() }]
+    let keep = shared_with_others(data, current, one)?.contains(f.sha)
+    if !keep {
+        for tier in ["hot", "cold"] {
+            let p = file_path(tiers.get(tier), f.sha, f.mime)
+            if !federwerk.tools.exists(p) { continue }
+            match (try federwerk.tools.rename(p, "$p$ASIDE")) {
+                .Ok(_) => aside.push(p.clone()),
+                .Err(_) => federwerk.tools.unlink(p) catch { e => failures.push(Failure { sha: f.sha.clone(), why: "unlink: ${e.message}" }) },
+            }
+        }
+    }
+    exec(db, "DELETE FROM file_refs WHERE sha256 = ?", [.Text(f.sha.clone())])?
+    exec(db, "DELETE FROM files WHERE sha256 = ?", [.Text(f.sha.clone())])?
+    exec(db, "COMMIT", [])?
+    let wanted = false
+    if aside.len() > 0 {
+        // Im Zweifel behalten: ohne Antwort der anderen Indexe kommt die Datei zurueck.
+        wanted = match (try rows(db, "SELECT 1 FROM files WHERE sha256 = ?", [.Text(f.sha.clone())])) { .Ok(r) => r.len() > 0, .Err(_) => true }
+        if !wanted { wanted = match (try shared_with_others(data, current, one)) { .Ok(s) => s.contains(f.sha), .Err(_) => true } }
+    }
+    if wanted { put_back(aside) } else {
+        for p in aside {
+            federwerk.tools.unlink("$p$ASIDE") catch { e => failures.push(Failure { sha: f.sha.clone(), why: "unlink: ${e.message}" }) }
+        }
+    }
+    if !keep && !wanted { freed += f.size }
+    true
+}
+const ASIDE: str = ".geloescht"
+priv fn put_back(aside: Vec<str>) needs { federwerk.native.Sys } {
+    for p in aside { federwerk.tools.rename("$p$ASIDE", p) ?? () }
+}
+
+priv fn delete_orphans(db: federwerk.db.Handle, data: str, current: str, tiers: Tiers, all: Vec<Found>, cutoff: f64, mut r: Report)
+    needs { federwerk.native.Sys } fails { federwerk.tools.Fault }
+{
+    // Laesst sich ein anderer Index nicht lesen, wird gar nicht erst begonnen.
+    let _ = shared_with_others(data, current, all)?
+    let deleted: f64 = 0.0
     let freed: f64 = 0.0
     let failures: Vec<Failure> = []
     for f in all {
-        // Andere Nutzer brauchen dieselben Bytes noch: nur den eigenen Eintrag loesen.
-        let keep = shared.contains(f.sha)
-        if !keep {
-            for tier in ["hot", "cold"] {
-                let p = file_path(tiers.get(tier), f.sha, f.mime)
-                if !federwerk.tools.exists(p) { continue }
-                federwerk.tools.unlink(p) catch { e => failures.push(Failure { sha: f.sha.clone(), why: "unlink: ${e.message}" }) }
-            }
+        let gone = delete_one(db, data, current, tiers, f, cutoff, mut freed, mut failures) catch {
+            e => {
+                failures.push(Failure { sha: f.sha.clone(), why: e.message.clone() })
+                false
+            },
         }
-        exec(db, "DELETE FROM file_refs WHERE sha256 = ?", [.Text(f.sha.clone())])?
-        exec(db, "DELETE FROM files WHERE sha256 = ?", [.Text(f.sha.clone())])?
-        if !keep { freed += f.size }
+        if gone { deleted += 1.0 }
     }
-    r.done.push(("deleted", all.len().to_f64()))
+    r.done.push(("deleted", deleted))
     r.done.push(("freed", freed))
     r.failures = .Some(failures)
 }
@@ -395,7 +447,7 @@ priv fn run_user(o: Options, now: f64, user: str, path: str, db: federwerk.db.Ha
         sum.blocked.push((user.clone(), index_warning(user, st)))
         r.done.push(("deleteBlocked", orphans.len().to_f64()))
     } else if o.delete && orphans.len() > 0 {
-        delete_orphans(db, o.data, path, tiers, orphans, mut r)?
+        delete_orphans(db, o.data, path, tiers, orphans, now - o.orphan_days * DAY, mut r)?
     } else if o.cold && cold.len() > 0 {
         move_cold(db, tiers, cold, mut r)
     }

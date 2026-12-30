@@ -419,6 +419,18 @@ function rememberSelection() {
     updateStatusBar();
   }
 
+  /* Nach einem Ausfall von Blood: geaenderte Absaetze als reinen Text uebernehmen. */
+  function rescue() {
+    const book = currentView(), host = el('officeBlocks');
+    if (book?.office?.kind !== 'doc' || !host?.querySelector('[data-block-id]')) return;
+    const old = new Map(book.office.blocks.map((b) => [b.id, b]));
+    book.office.blocks = Array.from(host.children).filter((c) => c.dataset?.blockId).map((c) => {
+      const id = c.dataset.blockId, type = c.dataset.blockType || 'p', html = old.get(id)?.html || '';
+      return { ...old.get(id), id, type, html: type === 'hr' ? '' : B.rescueHtml(c, html) };
+    });
+    book.updatedAt = Date.now();
+  }
+
   /* -- DOCX rein und raus (office-bridge.js + office-engine.js) ----------- */
 
   const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -655,7 +667,7 @@ function rememberSelection() {
   }
 
 if (typeof window !== 'undefined') window.FederwerkOfficeWriter = {
-      openBook, closeOffice, flushSave, readBack, sanitize, updateToolbar,
+      openBook, closeOffice, flushSave, rescue, readBack, sanitize, updateToolbar,
       importDocx, exportDocx, insertIservLink, insertIservHtml, previewDocxBytes, DOCX_MIME,
       BLOCK_TYPES, INLINE,
     };

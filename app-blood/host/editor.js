@@ -77,6 +77,18 @@ function saveTextEditor() {
   closeTextEditor();
 }
 
+/* Nach einem Ausfall von Blood: den offenen Text in seine Box uebernehmen. */
+function rescueTextEditor() {
+  const rich = document.getElementById('editorContent'), src = document.getElementById('editorSource');
+  const box = currentEditorBoxId && rich && panePage(editorPaneIdx)?.texts.find(t => t.id === currentEditorBoxId);
+  if (!box) return;
+  const html = src && src.style.display !== 'none' && src.value ? FederBlood.rescueText(src.value) : FederBlood.rescueHtml(rich, box.html || '');
+  if (html === (box.html || '')) return;
+  box.html = html;
+  box.updatedAt = Date.now();
+  touchPaneBook(editorPaneIdx);
+}
+
 /* Textfeld-Upgrade: aktuellen Editor-Stil auslesen (computed des contenteditable)
    bzw. als Default-Stil (grimoireTextDefault, localStorage) speichern. */
 function collectEditorStyle() {

@@ -109,6 +109,15 @@ pub fn put(user: str, sha: str, mime: str, data: [u8]) -> Stored
         let now = federwerk.web.now_ms()
         let _ = h.exec("INSERT INTO files (sha256, size, mime, tier, created_at, last_used_at) VALUES (?,?,?,?,?,?) ON CONFLICT(sha256) DO UPDATE SET last_used_at = excluded.last_used_at",
             [.Text(sha.clone()), .Int(data.len().to_i64()), .Text(mime.clone()), .Text(tier.clone()), .Int(now), .Int(now)]) catch { e => fail federwerk.web.sql(e) }
+        // Ein GC-Lauf kann die gefundene Datei vor dem Eintrag oben weggeraeumt haben. Ab jetzt
+        // sieht er den Eintrag; fehlt sie, wird sie neu geschrieben.
+        if hit is .Some(_) && on_disk(t, sha, mime) is .None {
+            write_part(part, data) catch { e => fail storage("Datei nicht ablegbar", e) }
+            written = true
+            std.sys.Fs.rename(part, dest) catch { e => fail storage("Datei nicht ablegbar", e) }
+            let _ = h.exec("UPDATE files SET tier = 'hot' WHERE sha256 = ?", [.Text(sha.clone())]) catch { e => fail federwerk.web.sql(e) }
+            tier = "hot"
+        }
         Stored { deduplicated: hit is .Some(_), tier }
     }?
 }

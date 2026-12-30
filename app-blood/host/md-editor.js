@@ -81,7 +81,8 @@
     if (!box) return;
     var next;
     try { next = md().serialize(box.innerHTML); }
-    catch (e) { return; }
+    catch (e) { state.unread = true; return; }
+    state.unread = false;
     if (next === state.doc.source) return;
     state.doc.source = next;
     markDirty();
@@ -89,7 +90,24 @@
     scheduleSave();
   }
 
+  /* Nach einem Ausfall von Blood: sichern, was die Quelle kennt. Zuletzt Getipptes, das noch nicht
+   * aus der Live-Ansicht gelesen ist, kommt als reiner Text in ein eigenes Dokument. */
+  async function rescue() {
+    var doc = state.doc;
+    if (!doc) return true;
+    clearTimeout(state.saveTimer); clearTimeout(state.captureTimer);
+    if (state.mode === 'source' && sourceBox()) doc.source = sourceBox().value;
+    doc.updatedAt = Date.now();
+    await store().put(doc);
+    if (state.mode === 'live' && state.unread && editable()) {
+      await store().put({ id: doc.id + '-rettung', title: (doc.title + ' (gerettet)').slice(0, 200), source: editable().innerText });
+    }
+    state.dirty = state.unread = false;
+    return true;
+  }
+
   function captureSoon() {
+    state.unread = true;
     clearTimeout(state.captureTimer);
     state.captureTimer = setTimeout(capture, 350);
   }
@@ -571,6 +589,8 @@
     });
 
     document.addEventListener('keydown', onKeyDown);
+
+    if (typeof FederBlood !== 'undefined') FederBlood.rescue?.(rescue);
 
     window.addEventListener('beforeunload', function (e) {
       if (!state.dirty) return;

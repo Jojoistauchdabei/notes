@@ -6,7 +6,7 @@
 /// gelesen. Jede Datei wird neben dem Ziel vorbereitet und geprueft und ersetzt es
 /// erst dann. Ein liegengebliebenes -wal, -shm oder -journal am Ziel wird in
 /// `<name>.vor-restore` umbenannt, sonst spielte SQLite den alten Stand ein.
-/// Vorher den Dienst anhalten.
+/// Vorher den Dienst anhalten; haelt er eine Datenbank noch offen, bricht das Programm ab.
 namespace federwerk.restore
 
 /// Abbruch mit einer Meldung fuer den Menschen.
@@ -202,6 +202,15 @@ priv fn run(argv: Vec<str>) -> u8 needs { federwerk.native.Sys, federwerk.web.Va
     if dbs.len() == 0 && skipped == 0 {
         log("Keine *.db unter $from - nichts zu restaurieren.")
         return 0
+    }
+    // Ein laufender Server schriebe in die ersetzte Datei weiter; nach seinem Neustart waere alles
+    // davon weg. auth.db haelt er immer offen, die Nutzer-DBs nur bei Bedarf.
+    let targets: Vec<str> = ["auth.db"]
+    for db in dbs { targets.push(db.rel.clone()) }
+    for rel in targets {
+        if federwerk.native.Sys.db_holder(federwerk.tools.join([data.clone(), rel.clone()])) != 0 {
+            fail Quit { message: "$rel unter $data ist noch geoeffnet. Erst den Dienst anhalten. Es wurde nichts veraendert." }
+        }
     }
     log(if set.is_empty() { "Satz: alte undatierte Ablage" } else { "Satz: $set" })
     let restored: u64 = 0

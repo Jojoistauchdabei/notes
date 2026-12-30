@@ -100,5 +100,6 @@ pub shareable extern service Sys {
     fn db_open_file(path: [u8], mode: i32) -> u64 = "fw_db_open_file"
     fn db_errcode(h: u64) -> i32 = "fw_db_errcode"
     fn db_backup(h: u64, dest: [u8], mut err: [u8]) -> i64 = "fw_db_backup"
+    fn db_holder(path: [u8]) -> i64 = "fw_db_holder"
     fn wal_committed(path: [u8]) -> i64 = "fw_wal_committed"
 }

@@ -185,10 +185,12 @@ let undoStack = [], redoStack = [];
 let drawing = null, selectedBox = null, selectedImg = null;
 let selectedStrokeIds = [], selectedStrokePageId = null;
 let saveTimer = null, lastLibraryWrite;
+// Der letzte Schreibversuch ist gescheitert: was im Speicher steht, ist noch nicht gesichert.
+let libraryWriteFailed = false;
 async function flushLibraryBeforeSwitch() {
   await window.federwerkReady;
   // A passive tab must not overwrite edits saved by the active tab on logout.
-  if (librarySaver.pending(!!saveTimer, contentRevision())) persistNow('sync');
+  if (librarySaver.pending(!!saveTimer || libraryWriteFailed, contentRevision())) persistNow('sync');
   await lastLibraryWrite;
 }
 // SPEC-25: Scribble-Trail (Radierer) für Scribble-Erase
@@ -305,6 +307,11 @@ function guestExportDenied(book) {
   setSaveStatus('Gastansicht: Export oder Kopie nicht verfügbar');
   return true;
 }
+/* Ordnerpflege und Fensterstand laufen ueber Blood. Faellt es aus, darf das nie das Speichern
+ * verhindern: dann bleibt dieser Teil beim letzten Stand, die Notizen werden gesichert. */
+function besideSaving(step) {
+  try { step(); } catch (e) { console.error('[federwerk] Nebenschritt beim Speichern ausgelassen', e); }
+}
 function persistNow(origin) {
   clearTimeout(saveTimer);
   saveTimer = null;
@@ -316,15 +323,27 @@ function persistNow(origin) {
       window.dispatchEvent?.(new CustomEvent('federwerk:local-change'));
     }
     librarySaver.commit(next);
-    syncSplitToState();
-    ensureFoldersLocal();
+    besideSaving(syncSplitToState);
+    besideSaving(ensureFoldersLocal);
     pushFoldersToMirror();
-    lastLibraryWrite = GrimoireStore.saveNow(state).then(() => setSaveStatus(GrimoireStore.backupOnly() ? '⚠ Nur als Zweitkopie gespeichert – bitte neu laden' : 'Lokal gespeichert'), () => setSaveStatus('⚠ Speichern fehlgeschlagen'));
+    const write = GrimoireStore.saveNow(state).then(
+      () => { if (lastLibraryWrite === write) libraryWriteFailed = false; setSaveStatus(GrimoireStore.backupOnly() ? '⚠ Nur als Zweitkopie gespeichert – bitte neu laden' : 'Lokal gespeichert'); },
+      () => { if (lastLibraryWrite === write) libraryWriteFailed = true; setSaveStatus('⚠ Speichern fehlgeschlagen'); });
+    lastLibraryWrite = write;
   } catch {
+    libraryWriteFailed = true;
     setSaveStatus('⚠ Speicher voll (Bilder verkleinern)');
   }
   if (foreign?.size) showOtherTabChanges(foreign);
 }
+/* Blood ist abgestuerzt: offene Eingaben uebernehmen, sichern und erst danach neu laden lassen. */
+if (typeof FederBlood !== 'undefined') FederBlood.rescue?.(async () => {
+  besideSaving(() => rescueTextEditor());
+  besideSaving(() => window.FederwerkOfficeWriter?.rescue());
+  persistNow();
+  await lastLibraryWrite;
+  return !libraryWriteFailed;
+});
 /* Ein anderer Tab hat gespeichert: seine Änderungen übernehmen, damit dieser
  * Tab sie weder verdeckt noch beim nächsten Speichern zurücknimmt. */
 async function adoptOtherTab() {
