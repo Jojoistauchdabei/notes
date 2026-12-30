@@ -462,3 +462,22 @@ test('Expo serializes late pairing, logout and the next pairing without restorin
   assert.equal((await app.backend.currentAccount()).user.id,'B');
   assert.equal(app.sqlite.session().owner,'B');
 });
+
+test('Expo misst die Antwortzeit und liefert sie nur mit der naechsten Messung ab', async t => {
+  const seen = [];
+  const {store,sqlite,backend} = expo(async (url,opts) => {
+    seen.push([new URL(url).pathname,opts.headers['X-Federwerk-Ping'],opts.headers['X-Federwerk-Account']]);
+    await new Promise(done => setTimeout(done,15));
+    return new Response('{"ok":true,"items":[]}');
+  });
+  t.after(() => store.close());
+  await assert.rejects(backend.ping());
+  sqlite.activate('A');
+  await backend.ping();
+  await backend.listNotes();
+  assert.deepEqual(seen.map(s => s[0]),['/api/ping','/api/ping','/api/mobile/notes']);
+  assert.equal(seen[0][1],undefined);
+  assert.ok(Number(seen[1][1]) >= 10 && Number(seen[1][1]) < 5000);
+  assert.equal(seen[2][1],undefined);
+  assert.equal(seen[1][2],'A');
+});

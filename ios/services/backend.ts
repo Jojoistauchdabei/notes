@@ -4,6 +4,9 @@ import { activate, check, confirmLogout, lock, pendingLogout, session } from './
 
 export const API_URL: string = Constants.expoConfig?.extra?.API_URL ?? 'https://federwerk.ponnet.org';
 
+// Antwortzeit der letzten Messung; sie reist mit der naechsten nach /admin.
+let lastPing = 0;
+
 async function request<T>(method:string,path:string,body?:unknown,owner = session().owner):Promise<T> {
   const expected = session();
   const headers: Record<string,string> = {'Content-Type':'application/json'};
@@ -12,10 +15,14 @@ async function request<T>(method:string,path:string,body?:unknown,owner = sessio
     if (!owner) throw new Error('Bitte zuerst das iPad koppeln.');
     headers['X-Federwerk-Account'] = owner;
   }
+  const measured = path === 'ping';
+  if (measured && lastPing) headers['X-Federwerk-Ping'] = String(lastPing);
+  const started = Date.now();
   const res=await fetch(API_URL+'/api/'+path,{
     method,credentials:'include',headers,cache:'no-store',
     body:body===undefined?undefined:JSON.stringify(body)
   });
+  if (measured) lastPing = Math.max(1, Date.now() - started);
   const result=await res.json().catch(()=>null);
   check(expected);
   if (!res.ok||!result) throw new Error(result?.error||'Federwerk nicht erreichbar.');
@@ -79,6 +86,12 @@ export const saveLearningProgress=(body:Record<string,unknown>)=>request('PUT','
 export async function loadLearningProgress(){
   const {progress}=await request<{progress:Record<string,unknown>|null}>('GET','learn/progress');
   return progress;
+}
+
+// Zweimal: die erste Anfrage misst, die zweite liefert den Wert ab.
+export async function ping() {
+  await request('GET','ping');
+  await request('GET','ping');
 }
 
 export const currentAccount = () => request<{user:{id:string,email:string}}>('GET','auth/me');

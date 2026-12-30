@@ -1,6 +1,6 @@
 /** Offline-Sync: SQLite <-> shared Backend (Federwerk), op-basierte Sync-Queue. */
 
-import { createCraftImport, createNote, listNotes } from './backend';
+import { createCraftImport, createNote, listNotes, ping } from './backend';
 import { check, query, run, session } from './sqlite';
 import type { CraftImport, PkNoteDraft, SyncResult } from './types';
 
@@ -58,6 +58,8 @@ export async function syncNow(): Promise<SyncResult> {
       await run('DELETE FROM sync_queue WHERE id = ?', [op.id], expected);
     }
     await pullNotes(expected);
+    // Nur Statistik: darf den Abgleich weder aufhalten noch scheitern lassen.
+    void ping().catch(() => undefined);
   } catch (error) {
     result.ok = false;
     result.error = error instanceof Error ? error.message : String(error);
