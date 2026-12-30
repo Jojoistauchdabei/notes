@@ -1,7 +1,7 @@
 # Federwerk-Server in Blood
 
-Nativer Port von `../server` (Node). **Vollständig portiert, aber noch nicht produktiv eingesetzt.** Ausgeliefert wird
-weiter der Node-Server. Beide benutzen dieselben Datenbanken und Dateien, aber nie gleichzeitig.
+Nativer Port von `../server` (Node). Produktiv auf dem Services-LXC mit dem separaten Web-Build. Als Referenz dient
+der Node-Server. Beide benutzen dieselben Datenbanken und Dateien, aber nie gleichzeitig.
 
 Braucht Blood 0.0.26, Clang 16+, `libsqlite3`, `libcrypto` (OpenSSL 3+) und `libcurl`.
 
@@ -23,3 +23,23 @@ node tests/iserv/compare.mjs ./fwserver routes  # und data; tests/iserv/smtp.sh,
 node tests/mcp/compare.mjs ./fwserver
 sh tests/drift.sh                             # hat sich der Node-Server seitdem geändert?
 ```
+
+## Betrieb auf dem Services-LXC
+
+Die aktive Version steht in `/srv/federwerk/deployed.json`. Die Systemd-Ergänzungen in
+`deploy/lxc/blood/` starten Server und Sicherung aus `/opt/federwerk/current`. Die Web-App
+liegt separat in `/srv/federwerk/app/dist`. Der native Server startet nur für die MCP-Seitenansicht
+kurz Bun über die bestehende Variable `FW_NODE`. Node wird auf dem LXC nicht benötigt.
+Die alten Node-Deployskripte sind für diese Installation ungeeignet.
+
+Auf dem Build-Rechner mit OpenSSL 3, glibc bis 2.39 und Blood 0.0.26 ein Paket vorbereiten.
+Bei mehreren OpenSSL-Versionen die direkte Abhängigkeit mit `readelf -d fwserver` prüfen.
+Das Paket enthält die vier Programme oben, das Web-Verzeichnis `dist` aus `npm run build`,
+Bun 1.5.0 als `bun`, `helpers/page-render-cli.js`, die Dateien `server/{db,files,page-render,user-store}.js`,
+`server/schema.sql`, `js/{pencil,inkdraw,paper-templates,contact-sheet}.js` und unter
+`node_modules/@napi-rs/` die Pakete canvas und canvas-linux-x64-gnu aus dem Lockfile.
+Auf dem LXC als root mit `bash deploy/lxc/blood/activate.sh /absoluter/paketpfad GitSHA` aktivieren.
+Die Aktivierung verbraucht das enthaltene dist-Verzeichnis. Sie sichert SQLite, prüft die
+Versionskennung und vergleicht die ausgelieferte Startseite. Bei Fehlern während der Umschaltung
+startet der vorherige Stand. Für eine spätere Rückkehr zum alten Node-Stand zuerst dessen
+Laufzeit wieder installieren. Die beiden Server dürfen nie gleichzeitig dieselben Daten öffnen.
