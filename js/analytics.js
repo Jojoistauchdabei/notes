@@ -103,7 +103,6 @@
 
   function set(allowed) {
     try { localStorage.setItem(CHOICE, allowed ? 'yes' : 'no'); } catch { return; }
-    document.getElementById('analyticsAsk')?.remove();
     sync();
     if (allowed) start(); else stop();
   }
@@ -114,32 +113,7 @@
     if (required) required.checked = choice() === 'yes';
   }
 
-  /* Einmalige Frage, nur in der App und nur angemeldet. Ablehnen ist so leicht wie Zustimmen. */
-  function ask() {
-    if (choice() || !scope?.id || !document.getElementById('analyticsChoice')) return;
-    const card = document.createElement('section');
-    card.id = 'analyticsAsk';
-    card.className = 'analytics-ask';
-    card.setAttribute('aria-label', 'Nutzungsstatistik');
-    const text = document.createElement('p');
-    text.append('Darf Federwerk Nutzungsstatistiken und Fehlerberichte an PostHog (EU) senden? Notizen, Titel und Namen sind nie dabei. ');
-    const more = document.createElement('a');
-    more.href = 'datenschutz.html#statistik';
-    more.textContent = 'Mehr dazu';
-    text.append(more);
-    card.append(text);
-    for (const [label, allowed] of [['Ablehnen', false], ['Erlauben', true]]) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'mini-button';
-      button.textContent = label;
-      button.addEventListener('click', () => set(allowed));
-      card.append(button);
-    }
-    document.body.append(card);
-  }
-
-  /* Nur ein neues Konto braucht die Zustimmung, Anmelden geht ohne. Der Server legt ueber
+  /* Gefragt wird nur beim Erstellen eines Kontos, Anmelden geht ohne. Der Server legt ueber
    * die normale Anmeldung kein Konto an und schickt dann mit #konto-fehlt hierher. */
   function requireConsent() {
     const required = document.getElementById('consentRequired'), hint = document.getElementById('consentHint');
@@ -163,5 +137,5 @@
   requireConsent();
   addEventListener('storage', e => { if (e.key === CHOICE) { sync(); if (choice() === 'yes') start(); else stop(); } });
   sync();
-  if (choice() === 'yes') start(); else ask();
+  if (choice() === 'yes') start();
 })();

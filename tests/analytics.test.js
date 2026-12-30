@@ -29,11 +29,11 @@ function page(stored, id = 'u_1', hash = '') {
   return { window, store, log, scripts, body, box, load, on, hint, required };
 }
 
-test('ohne Zustimmung wird nichts geladen, nur gefragt', () => {
-  const p = page({});
-  assert.equal(p.scripts.length, 0); assert.equal(p.body.length, 1); assert.equal(p.window.posthog, undefined);
-  assert.equal(page({}, '').body.length, 0);
-  const no = page({ 'fw-analytics': 'no' }); assert.equal(no.scripts.length + no.body.length, 0);
+test('ohne Zustimmung wird weder geladen noch nachgefragt', () => {
+  for (const [stored, id] of [[{}, 'u_1'], [{}, ''], [{ 'fw-analytics': 'no' }, 'u_1']]) {
+    const p = page(stored, id);
+    assert.equal(p.scripts.length + p.body.length, 0); assert.equal(p.window.posthog, undefined); assert.equal(p.box.checked, false);
+  }
 });
 
 test('Zustimmung laedt ohne Aufzeichnung, nur mit Konto-ID', () => {
