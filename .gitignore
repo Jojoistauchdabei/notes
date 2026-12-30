@@ -18,3 +18,6 @@ node_modules/
 # Python-Cache
 __pycache__/
 *.pyc
+
+# PostHog-Wizard-Cache (lokal)
+.posthog-wizard-cache/
