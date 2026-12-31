@@ -79,7 +79,8 @@
         advanced_disable_flags: true, disable_external_dependency_loading: true,
         capture_exceptions: { capture_unhandled_errors: true, capture_unhandled_rejections: true, capture_console_errors: false },
         capture_performance: { web_vitals: true, network_timing: false },
-        before_send: sanitize,
+        // Letzte Sperre: die Bibliothek misst nach einem Widerruf bis zum Neuladen weiter (z. B. $web_vitals).
+        before_send: event => choice() === 'yes' ? sanitize(event) : null,
       });
       if (choice() !== 'yes') { stop(); return; }
       // Kein Ort aus der IP-Adresse ableiten; vor dem ersten Ereignis setzen.
@@ -99,7 +100,7 @@
     client.reset();
     client.opt_out_capturing();
     window.posthog = undefined;
-    // Die Widerspruchsmarke braucht es nicht: ohne Zustimmung wird PostHog nie geladen.
+    // Die Widerspruchsmarke braucht es nicht: ohne Zustimmung wird PostHog nie geladen, und before_send sperrt.
     try {
       for (const key of Object.keys(localStorage)) if (key.startsWith('ph_') || key.startsWith('__ph_opt')) localStorage.removeItem(key);
       for (const key of Object.keys(sessionStorage)) if (key.startsWith('ph_')) sessionStorage.removeItem(key);
@@ -116,12 +117,19 @@
     if (box) box.checked = choice() === 'yes';
   }
 
-  /* Zustimmung beim Erstellen eines Kontos (js/signup.js). Danach laedt die Seite neu. */
-  function accept() {
-    try { localStorage.setItem(CHOICE, 'yes'); sessionStorage.setItem(NEW, '1'); } catch { /* Speicher gesperrt */ }
+  /* Wahl beim Erstellen eines Kontos (js/signup.js). Danach laedt die Seite neu.
+   * Ein Nein gilt auch, wenn auf diesem Geraet frueher jemand zugestimmt hat. */
+  function decide(allowed) {
+    if (allowed === true) {
+      try { localStorage.setItem(CHOICE, 'yes'); sessionStorage.setItem(NEW, '1'); } catch { /* Speicher gesperrt */ }
+      return;
+    }
+    // Loeschen gelingt auch bei vollem Speicher; ohne Eintrag bleibt die Statistik aus.
+    try { localStorage.removeItem(CHOICE); sessionStorage.removeItem(NEW); } catch { /* Speicher gesperrt */ }
+    set(false);
   }
 
-  window.FederwerkAnalytics = { set, accept };
+  window.FederwerkAnalytics = { set, decide };
   addEventListener('storage', e => { if (e.key === CHOICE) { sync(); if (choice() === 'yes') start(); else stop(); } });
   sync();
   if (choice() === 'yes') start();

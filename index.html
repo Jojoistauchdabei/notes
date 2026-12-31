@@ -693,8 +693,10 @@
         <button type="button" class="inactive" onclick="FederwerkFilesUI.requestAccountDeletion(this)">Kontolöschung beantragen</button>
       </div>
       <div id="fwConsent">
-        <p class="fw-login-copy">Fast fertig. Für dein neues Konto brauchen wir deine Zustimmung: Federwerk sendet deine Kontodaten (E-Mail, Name) und Nutzungsstatistiken an PostHog (EU). Notizen sind nie dabei. Die Statistik kannst du später in den Einstellungen abschalten. <a href="datenschutz.html" target="_blank" rel="noopener">Datenschutzerklärung</a></p>
-        <button type="button" id="consentAccept">Zustimmen und Konto erstellen</button>
+        <p class="fw-login-copy">Fast fertig. Mit „Konto erstellen“ stimmst du zu, dass Federwerk deine Kontodaten (E-Mail, Name) speichert und an PostHog (EU) sendet. <a href="datenschutz.html" target="_blank" rel="noopener">Datenschutzerklärung</a></p>
+        <label class="fw-choice"><input type="checkbox" id="consentAnalytics" autocomplete="off" aria-describedby="consentAnalyticsNote"> Freiwillig: Nutzungsstatistik und Fehlerberichte senden</label>
+        <p id="consentAnalyticsNote" class="fw-choice-note">Geht an PostHog (EU), ohne Notizen, Titel und Namen. Dein Konto funktioniert auch ohne. Du kannst das jederzeit in den Einstellungen ändern.</p>
+        <button type="button" id="consentAccept">Konto erstellen</button>
       </div>
       <p id="consentHint" role="alert"></p>
       <div id="fwSignIn">

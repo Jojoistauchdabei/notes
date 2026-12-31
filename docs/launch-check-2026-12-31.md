@@ -9,8 +9,8 @@ Lokaler Stand 12b4147, 31.12.2026. Die Nummern folgen den Untertiteln des [erste
 | 3 | Vertragsbedingungen | Keine separaten Bedingungen gefunden. Für Konten, Synchronisation und Freigaben klären, welche Vereinbarungen gelten. |
 | 4 | Widerruf und Erstattung | Kein Kaufablauf in der Webstichprobe gefunden. Bei Store-Verkauf separat prüfen. |
 | 5 | Preise und Abos | Kein Abo-Angebot in index.html oder support.html gefunden. Store-Angebote offen. |
-| 6 | Tracking | Priorität hoch. js/signup.js aktiviert bei erfolgreicher Kontoerstellung die Analyse. Eine unabhängige Wahl anbieten und Ablehnung testen. |
-| 7 | Formulare | index.html ab Zeile 696 bündelt Kontodaten und Nutzungsstatistik. Den Zweck jeweils einzeln erklären. |
+| 6 | Tracking | Behoben, siehe [Nachtrag](#nachtrag-freiwillige-statistik). Die Kontoerstellung aktiviert die Analyse nicht mehr von selbst. |
+| 7 | Formulare | Behoben. Kontodaten und Nutzungsstatistik stehen im Dialog getrennt. Offen bleibt, ob der Kontenabgleich mit PostHog Bedingung für ein Konto sein darf. |
 | 8 | Datensparsamkeit | Laut datenschutz.html Zeile 39 umfasst der Abgleich auch Name, E-Mail und Organisationszuordnung. Prüfen, ob für Anmeldezahlen aggregierte Werte reichen. |
 | 9 | Externe Dienste | WorkOS, PostHog und konfigurierbaren KI-Anbieter getrennt dokumentieren. Der Analyseschalter allein belegt keinen Stopp von Kontenabgleich oder Servermetriken. |
 | 10 | Schlüssel und Nutzerdaten | Im KI-Handler in server/index.js kommt der Anbieterschlüssel aus der Serverumgebung. Tests zur Kontentrennung bestanden. Kein umfassender Sicherheitsnachweis. |
@@ -19,7 +19,7 @@ Lokaler Stand 12b4147, 31.12.2026. Die Nummern folgen den Untertiteln des [erste
 | 13 | Newsletter | Kein Newsletter im geprüften Webangebot gefunden. |
 | 14 | Bewertungen | Keine Kundenbewertungen auf Start- und Supportseite gefunden. |
 | 15 | Werbeversprechen | Keine Superlative in der Stichprobe aufgefallen. Die Aussage „Notizen sind nie dabei“ vor Veröffentlichung für alle Analysewege belegen. |
-| 16 | Buttons | Löschanfrage klar benannt. Bei der Registrierung fehlt eine gleichwertige Option zum Erstellen ohne Statistik. |
+| 16 | Buttons | Löschanfrage klar benannt. Die Registrierung ohne Statistik nutzt denselben Knopf wie die mit Statistik. |
 | 17 | Bildbeschreibungen | Alle drei statischen img-Elemente in index.html, datenschutz.html, guest-web.html, present.html und agent.html besitzen alt. Leerer Alternativtext beim Logo neben dem Namen ist plausibel. Dynamische Bilder offen. |
 | 18 | Kontraste | In css/info.css erreicht gedämpfter Text auf dem Seitenhintergrund hell 5,99 zu 1 und dunkel 10,50 zu 1. Editor und Zustände separat testen. |
 | 19 | Tastatur | Fokusstile auf Infoseiten und Fokus beim Registrieren vorhanden. Beide Editorbereiche in index.html Zeilen 315 und 367 reagieren auf Klick. Paneelwechsel, Dialoge und Fokus-Rückkehr per Tastatur praktisch testen. |
@@ -31,4 +31,17 @@ Vom [zweiten Video](https://vm.tiktok.com/YG7hAss4d/) war nur das Titelbild zum 
 
 ## Lokale Tests
 
-Alle 25 Tests mit `node --test tests/analytics.test.js tests/account-scope.test.js tests/native-account.test.js` bestanden. Sie prüfen ausgewählte technische Abläufe. Die unabhängige Wahl bei Registrierung und die vollständige Löschung bleiben offen.
+Alle 25 Tests mit `node --test tests/analytics.test.js tests/account-scope.test.js tests/native-account.test.js` bestanden. Sie prüfen ausgewählte technische Abläufe. Die vollständige Löschung bleibt offen.
+
+## Nachtrag: freiwillige Statistik
+
+Die Auswahl „Freiwillig: Nutzungsstatistik und Fehlerberichte senden“ ist bei jeder Kontoerstellung aus. Ohne Haken lädt die App PostHog nicht. Das gilt auch, wenn auf demselben Gerät früher jemand zugestimmt hat. Bei einem Fehler wird nichts gesendet und keine Zustimmung gespeichert.
+
+Die Auswahl steuert nur den ersten der folgenden Wege:
+
+| Weg | Inhalt | Durch die Auswahl abschaltbar |
+|---|---|---|
+| App im Browser an PostHog (js/analytics.js) | Nutzungsereignisse, Fehlerarten, Ladezeiten, Konto-ID | Ja |
+| WorkOS an PostHog (Datenquelle im PostHog-Projekt, nicht in diesem Repository) | Kontodaten wie E-Mail und Name, Organisationen, Anmeldeereignisse | Nein. Am 31.12.2026 aktiv. Nur in PostHog abschaltbar. |
+| Server an PostHog (FW_POSTHOG_PROJECT_TOKEN und FW_POSTHOG_HOST) | Messwerte zu KI-Anfragen, MCP-Werkzeugen und Serverfehlern ohne Konto | Nein. Aus, solange die Variablen fehlen. Der Stand auf dem Produktionsserver ist nicht geprüft. |
+| Anmeldung und Konto | E-Mail, Name, Sitzung | Nein, für das Konto technisch nötig |
