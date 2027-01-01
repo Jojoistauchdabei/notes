@@ -109,8 +109,9 @@ test('eine womöglich abgeschnittene Dokumentliste wird nie als vollständig beh
   await assert.rejects(Api.listDocs(0, 1000, true), /Unvollständige/);
 });
 
-test('Ein Dienst-401 löst nur bei bestätigtem Sitzungsverlust oder Kontowechsel einen Reload aus', async () => {
-  const source = require('node:fs').readFileSync(require.resolve('../js/api.js'), 'utf8');
+for (const client of ['../js/api.js', '../app-blood/host/api.js']) {
+test(client + ' lädt nur bei bestätigtem Sitzungsverlust oder Kontowechsel neu', async () => {
+  const source = require('node:fs').readFileSync(require.resolve(client), 'utf8');
   for (const [status, id, expected] of [[200, 'A', 0], [503, null, 0], [401, null, 1], [200, 'B', 1]]) {
     let checks = 0, reloads = 0;
     const window = {};
@@ -132,3 +133,4 @@ test('Ein Dienst-401 löst nur bei bestätigtem Sitzungsverlust oder Kontowechse
     assert.equal(reloads, expected);
   }
 });
+}

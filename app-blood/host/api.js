@@ -41,6 +41,7 @@
   function checkScope() {
     if (scope && !scope.active()) throw new Error('Konto gewechselt.');
   }
+  let sessionVerification;
   async function accountFetch(url, options) {
     checkScope();
     if (!scope) return fetch(url, options);
@@ -50,7 +51,12 @@
     if (!auth || (scope.id && url.endsWith('/auth/logout'))) options.headers['X-Federwerk-Account'] = scope.id;
     const r = await fetch(url, {...options, signal:scope.signal});
     checkScope();
-    if (!auth && r.status === 401) void scope.leave();
+    // IServ and other integrations can reject their own credentials while
+    // Federwerk is still signed in. Only session() can confirm a scope change.
+    if (!auth && r.status === 401) {
+      sessionVerification ??= session().finally(() => { sessionVerification = null; });
+      try { await sessionVerification; } catch { /* preserve the original service error */ }
+    }
     return r;
   }
 
