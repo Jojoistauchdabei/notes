@@ -255,7 +255,7 @@
             <div class="fw-home-chat__provider" aria-live="polite" data-provider></div>
             <div class="fw-home-chat__conversation" data-chat-conversation></div>
             <form class="fw-home-chat__composer" data-chat-form>
-              <label class="fw-home-chat__input-wrap"><span class="fw-home-chat__sr-only">Nachricht schreiben</span><textarea rows="1" maxlength="4000" placeholder="Frag etwas oder notiere einen Gedanken …" data-chat-input></textarea><button type="submit" aria-label="Nachricht senden" title="Nachricht senden">${icon('send')}</button></label>
+              <label class="fw-home-chat__input-wrap"><span class="fw-home-chat__sr-only">Nachricht schreiben</span><textarea rows="1" maxlength="4000" placeholder="Frag etwas oder nutze /shell für die Browser-Shell …" data-chat-input></textarea><button type="submit" aria-label="Nachricht senden" title="Nachricht senden">${icon('send')}</button></label>
               <div class="fw-home-chat__composer-foot"><button type="button" data-router>OpenRouter verbinden</button><span class="fw-home-chat__draft-state" data-chat-state>Entwurf lokal</span></div>
             </form>
           </main>
@@ -263,6 +263,8 @@
       </aside>`;
     document.body.appendChild(root);
     root.addEventListener('click', onClick);
+    if (window.smartInkChatButton) root.querySelector('.fw-home-chat__header').insertBefore(
+      window.smartInkChatButton(), root.querySelector('.fw-home-chat__header [data-chat-close]'));
     if (window.FederwerkAttachments) attachments = window.FederwerkAttachments.mount(
       root.querySelector('[data-chat-form]'), message => { hint = message; providerBar(); });
     root.querySelector('[data-chat-form]').addEventListener('submit', onSubmit);
@@ -339,7 +341,11 @@
       const recent = chat.messages.filter(m => m.connection === connection).slice(-24);
       const messages = !routerKey && window.FederwerkAttachments ? window.FederwerkAttachments.toRequest(recent, m => m.text)
         : recent.map(m => ({ role: m.role, content: m.text }));
-      const reply = routerKey ? await routerReply(messages, chat.id) : await api('send', { model: selected, messages, connection, chatId: chat.id });
+      const model = selected, viaRouter = !!routerKey;
+      const reply = await window.FederShell.run(JSON.stringify([chat.id, connection]), messages, turns => {
+        if (version !== accountVersion || (viaRouter && routerSession !== connection)) throw new Error('Verbindung gewechselt.');
+        return viaRouter ? routerReply(turns, chat.id) : api('send', { model, messages: turns, connection, chatId: chat.id });
+      });
       if (version !== accountVersion) return;
       chat.messages.push({ role: 'assistant', text: reply.text, at: Date.now(), connection });
       globalThis.posthog?.capture('ai_chat_message_sent', { surface: 'home', provider: routerKey ? 'openrouter' : 'chatgpt', has_attachment: !!payload });
@@ -372,6 +378,10 @@
       }));
     } else {
       conversation.innerHTML = `<div class="fw-home-chat__message-list">${chat.messages.map(message => `<article class="fw-home-chat__message fw-home-chat__message--${message.role}"><div class="fw-home-chat__message-avatar">${message.role === 'user' ? 'Du' : icon('spark')}</div><div class="fw-home-chat__message-body"><span class="fw-home-chat__message-author">${message.role === 'user' ? 'Du' : 'Federwerk KI'}</span><p>${esc(message.text).replace(/\n/g, '<br>')}</p>${message.files ? `<p class="fw-attach__sent">${esc('Anhang: ' + message.files.join(', '))}</p>` : ''}</div></article>`).join('')}</div>`;
+      if (window.smartInkChatButton) conversation.querySelectorAll('.fw-home-chat__message-body').forEach((body, index) => {
+        const message = chat.messages[index];
+        if (message.role === 'assistant' && message.text) body.appendChild(window.smartInkChatButton(message.text));
+      });
     }
   }
 
@@ -387,7 +397,7 @@
   window.toggleHomeChat = function () {
     if (!root || !root.classList.contains('is-open')) open(); else close();
   };
-  window.addEventListener('keydown', event => { if (event.key === 'Escape' && !document.querySelector('.fw-router-setup[open]')) close(); });
+  window.addEventListener('keydown', event => { if (event.key === 'Escape' && !document.querySelector('.fw-router-setup[open], #smartInkDialog[open]')) close(); });
   load();
   window.addEventListener('federwerk:account-change', () => {
     accountVersion++;

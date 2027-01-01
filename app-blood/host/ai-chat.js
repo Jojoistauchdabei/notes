@@ -31,7 +31,7 @@
       window.FederwerkAttachments.attach(list.at(-1), taken);
       taken = null;
     }
-    const res = await fetch('/api/ai/chat', {
+    const res = await window.FederShell.notes('notes', '/api/ai/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
       body: JSON.stringify({ messages: window.FederwerkAttachments ? window.FederwerkAttachments.toRequest(list, (m) => m.content) : list.map(({ role, content }) => ({ role, content })), context }),
     });
@@ -56,7 +56,7 @@
     'ai-gather': gather,
     'ai-send': ask,
     'ai-latest'(text) { latest = text; },
-    'ai-cleared'() { latest = ''; sent.clear(); attachments?.clear(); },
+    'ai-cleared'() { window.FederShell.reset('notes'); latest = ''; sent.clear(); attachments?.clear(); },
     'ai-end'() { const box = root.querySelector('#aiChatMessages'); box.scrollTop = box.scrollHeight; },
     'ai-input'(how) {
       const field = input();

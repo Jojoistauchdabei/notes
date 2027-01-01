@@ -207,7 +207,7 @@ impl federapp.ui.Component for State {
         for i in 0..s.bubbles.len() { messages.push(bubble(s.bubbles[i], i)) }
         if messages.is_empty() { messages.push(federapp.dom.say("div", "ai-chat-empty", "Frag etwas zu deinen Notizen – oder einfach drauflos.").attr("id", "aiChatEmpty").key("leer")) }
         let input = federapp.dom.el("textarea", [
-            ("id", "aiChatInput"), ("rows", "1"), ("placeholder", "Frage zu deinen Notizen … (Enter sendet, Shift+Enter = Zeile)"), ("aria-label", "Nachricht"), ("value", s.draft.clone()),
+            ("id", "aiChatInput"), ("rows", "1"), ("placeholder", "Frage zu deinen Notizen oder /shell für die Browser-Shell …"), ("aria-label", "Nachricht"), ("value", s.draft.clone()),
         ], []).on("input", "input").on("keydown", "key")
         let context = federapp.dom.el("input", [("type", "checkbox"), ("id", "aiChatContext")], []).flag("checked", s.context).on("change", "context")
         federapp.dom.Elem { tag: "div", attrs: [("id", "aiChatOverlay"), ("class", if s.is_open { "editor-overlay active" } else { "editor-overlay" })], on: [("click", "backdrop")], kids: [

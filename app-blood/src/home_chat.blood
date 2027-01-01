@@ -491,7 +491,7 @@ priv fn composer(s: State) -> federapp.dom.Node {
         federapp.dom.el("div", [("data-chat-attach", ""), ("style", if s.provider.connected { "display:contents" } else { "display:none" })], []),
         federapp.dom.el("label", [("class", "fw-home-chat__input-wrap")], [
             federapp.dom.say("span", "fw-home-chat__sr-only", "Nachricht schreiben"),
-            federapp.dom.el("textarea", [("rows", "1"), ("maxlength", "4000"), ("placeholder", "Frag etwas oder notiere einen Gedanken …"), ("data-chat-input", ""), ("value", s.draft.clone())], []).on("input", "input").on("keydown", "key"),
+            federapp.dom.el("textarea", [("rows", "1"), ("maxlength", "4000"), ("placeholder", "Frag etwas oder nutze /shell für die Browser-Shell …"), ("data-chat-input", ""), ("value", s.draft.clone())], []).on("input", "input").on("keydown", "key"),
             federapp.dom.el("button", [("type", "submit"), ("aria-label", "Nachricht senden"), ("title", "Nachricht senden")], [icon("send")]).flag("disabled", off),
         ]),
         federapp.dom.el("div", [("class", "fw-home-chat__composer-foot")], [

@@ -65,7 +65,9 @@
         taken = null;
       }
       const body = window.FederwerkAttachments ? window.FederwerkAttachments.toRequest(list, (m) => m.text) : list.map((m) => ({ role: m.role, content: m.text }));
-      const reply = await api('send', { model, messages: body, connection: connection ?? undefined });
+      const chatId = messages.at(-1).ref.replace(/:\d+$/, '');
+      const reply = await window.FederShell.run(JSON.stringify([chatId, connection]), body,
+        turns => api('send', { model, messages: turns, connection: connection ?? undefined }));
       return { text: String(reply.text), now: Date.now() };
     },
     'chat-end'() { const area = root.querySelector('[data-chat-conversation]'); area.scrollTop = area.scrollHeight; },

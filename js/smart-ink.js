@@ -372,16 +372,21 @@
     dialog.showModal();
     if (!profiles.length) $('[data-profile-name]').focus();
   }
-  function openInsert() {
+  function openInsert(answer) {
     if (restricted()) return;
+    invalidatePreview();
     lastTrigger = document.activeElement;
     guideTarget = ''; load(); updateProfileLists();
+    if (typeof answer === 'string') $('[data-insert-text]').value = answer;
     try {
       const context = getHost();
       $('[data-x]').value = Math.round(context.dimensions.width * 0.08);
       $('[data-y]').value = Math.round(context.dimensions.height * 0.22);
       if (context.color) $('[data-color]').value = context.color;
-      $('[data-insert-status]').textContent = '';
+      $('[data-insert-status]').textContent = typeof answer !== 'string' ? ''
+        : answer.length > Core.MAX_TEXT ? 'Kürze die Antwort auf höchstens ' + Core.MAX_TEXT + ' Zeichen.'
+        : !profiles.length ? 'Lerne zuerst deine Handschrift an. Die Antwort bleibt hier erhalten.'
+        : 'Prüfe den Text und erstelle die Vorschau.';
     } catch (error) {
       $('[data-insert-status]').textContent = error.message;
     }
@@ -502,6 +507,26 @@
   $('[data-go-training]').onclick = () => { switchTab('profiles'); $('[data-profile-name]').focus(); };
   dialog.addEventListener('close', () => { invalidatePreview(); resetCapture(); $('[data-consent]').checked = false; if (lastTrigger?.isConnected) lastTrigger.focus(); lastTrigger = null; });
 
+  window.smartInkChatButton = function (answer) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'mini-button smart-ink-chat';
+    button.textContent = answer ? 'In meiner Handschrift einfügen' : 'Handschrift anlernen';
+    button.onclick = async () => {
+      if (restricted()) {
+        window.alert('Smart Ink ist in Gast- oder Lesesitzungen nicht verfügbar.');
+        return;
+      }
+      if (!answer) return openTraining();
+      const draft = $('[data-insert-text]').value;
+      if (draft && draft !== answer && !await window.FederwerkDialog.confirm(
+        'Bisherigen Handschriftentwurf durch diese Antwort ersetzen?', { okLabel: 'Ersetzen' })) return;
+      openInsert(answer);
+    };
+    return button;
+  };
+  const chatTitle = document.querySelector('#aiChatOverlay .editor-header-title');
+  if (chatTitle) chatTitle.after(window.smartInkChatButton());
   window.openSmartInkSettings = openTraining;
   window.openSmartInkInsert = openInsert;
   window.addEventListener('storage', event => {

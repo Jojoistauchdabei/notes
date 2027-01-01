@@ -43,6 +43,7 @@
 
   function clear() {
     history.length = 0;
+    window.FederShell.reset('notes');
     chatId = newChatId();
     if (attachments) attachments.clear();
     const box = $('aiChatMessages');
@@ -185,7 +186,7 @@
     };
 
     try {
-      const res = await fetch('/api/ai/chat', {
+      const res = await window.FederShell.notes('notes', '/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
@@ -239,6 +240,7 @@
         bubble.classList.remove('is-thinking');
         bubble.textContent = '(keine Antwort)';
       }
+      if (acc && window.smartInkChatButton) bubble.appendChild(window.smartInkChatButton(acc));
       history.push({ role: 'assistant', content: acc || reasoning });
       globalThis.posthog?.capture('ai_chat_message_sent', { surface: 'notes', has_attachment: !!payload });
     } catch (e) {

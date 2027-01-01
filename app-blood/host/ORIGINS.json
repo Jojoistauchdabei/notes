@@ -1,5 +1,5 @@
 {
-  "ai-chat.js": "3d48090796",
+  "ai-chat.js": "bdd30e0b64",
   "api.js": "d2fabbf0a4",
   "app.js": "3b4e84de67",
   "appwrite-files.js": "0318d1915a",
@@ -24,7 +24,7 @@
   "graph.js": "a1079c867f",
   "guest-web.js": "e1a61e51dd",
   "handwriting.js": "775fef1b12",
-  "home-chat.js": "2f1d3779c4",
+  "home-chat.js": "431d13eadd",
   "ink-editor.js": "5a952c8645",
   "ink-index.js": "d7ef1147f0",
   "inkdraw.js": "74735c82bb",
