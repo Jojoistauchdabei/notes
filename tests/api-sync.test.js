@@ -108,3 +108,27 @@ test('eine womöglich abgeschnittene Dokumentliste wird nie als vollständig beh
   pagedServer({ '': { items: page(0, 1), next: 'x' }, x: { items: page(1, 1), next: 'x' } });
   await assert.rejects(Api.listDocs(0, 1000, true), /Unvollständige/);
 });
+
+test('Ein Dienst-401 löst nur bei bestätigtem Sitzungsverlust oder Kontowechsel einen Reload aus', async () => {
+  const source = require('node:fs').readFileSync(require.resolve('../js/api.js'), 'utf8');
+  for (const [status, id, expected] of [[200, 'A', 0], [503, null, 0], [401, null, 1], [200, 'B', 1]]) {
+    let checks = 0, reloads = 0;
+    const window = {};
+    require('node:vm').runInNewContext(source, {
+      window, FormData, performance, crypto: require("node:crypto").webcrypto,
+      FederwerkScope: { base: '', id: 'A', active: () => true, leave: () => reloads++ },
+      fetch: async url => {
+        if (url === '/api/auth/me') {
+          checks++;
+          return Response.json({ user: { id } }, { status });
+        }
+        return Response.json({ error: 'IServ abgelaufen' }, { status: 401 });
+      }
+    });
+    const request = () => assert.rejects(window.FederwerkApi.call('GET', '/api/iserv/files'),
+      { status: 401, message: 'IServ abgelaufen' });
+    await Promise.all([request(), request()]);
+    assert.equal(checks, 1);
+    assert.equal(reloads, expected);
+  }
+});
