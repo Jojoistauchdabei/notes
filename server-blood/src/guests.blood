@@ -392,7 +392,7 @@ pub fn public_route(req: http.Request, path: str, method: str) -> Option<federwe
         let done = append(g, body)?
         (g.share.id.clone(), g.id.clone(), done)
     }?
-    federwerk.events.Live.notify_share(share, guest)
+    federwerk.events.Live.notify_share(share, guest, federwerk.auth.sender(req), done)
     federwerk.shares.reply(201, done)
 }
 

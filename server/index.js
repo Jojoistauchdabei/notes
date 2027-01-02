@@ -500,7 +500,7 @@ async function handleApi(req, res, u) {
       // A slow request body must not survive expiry/revocation during upload.
       const current = guestFrom(req);
       const r = guestShares.append(current, body);
-      events.notifyShare(r.shareId, current.id);
+      events.notifyShare(r.shareId, current.id, r, req.headers['x-federwerk-client'], sessionOf(req));
       return sendJson(res, 201, r);
     }
     throw Object.assign(new Error('Ungültiger Gastpfad.'), { status: 404 });
@@ -754,10 +754,10 @@ async function handleApi(req, res, u) {
     });
   }
   if (shareEvents && m === 'POST') {
-    const r = shares.appendEvent(user.id, shareEvents[1], await readJson(req));
-    // Alle anderen Nutzer mit offener Freigabe benachrichtigen. Der Sender
-    // selbst bekommt bewusst kein Echo.
-    events.notifyShare(r.shareId, user.id);
+    const r = shares.appendEvent(user.id, shareEvents[1], await readJson(req), req.headers['x-federwerk-client']);
+    // Alle anderen verbundenen Geräte mit offener Freigabe benachrichtigen.
+    // Das eigene Gerät bekommt kein Echo; weitere Geräte desselben Kontos schon.
+    events.notifyShare(r.shareId, user.id, r, req.headers['x-federwerk-client'], sessionOf(req));
     return sendJson(res, 201, r);
   }
 

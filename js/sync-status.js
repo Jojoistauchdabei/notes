@@ -73,7 +73,6 @@
     } else if (d.state === 'realtime') {
       state.realtimeEnabled = !!d.enabled;
       state.realtimeConnected = !!d.connected;
-      if (!d.connected) { state.last = null; state.pending = false; }
     }
     render();
   });

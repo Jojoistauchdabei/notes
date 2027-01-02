@@ -231,6 +231,7 @@
   async function beginSession(session) {
     if (activeSession && activeSession !== session) activeSession.finished = true;
     activeSession = session;
+    if (typeof root.flushLibraryBeforeSwitch === 'function') await root.flushLibraryBeforeSwitch();
     const s = state();
     if (!s) { setStatus('Lokale Bibliothek ist noch nicht geladen.'); return; }
     try {
@@ -245,6 +246,7 @@
   }
 
   async function sendBook(session, book) {
+    if (typeof root.flushLibraryBeforeSwitch === 'function') await root.flushLibraryBeforeSwitch();
     let source = book;
     if (root.GrimoireStore && typeof root.GrimoireStore.inlineBook === 'function') {
       source = await root.GrimoireStore.inlineBook(book);
@@ -277,7 +279,14 @@
     }
     if (res.action === 'added') session.stats.added++;
     else session.stats.updated++;
-    if (typeof root.persistNow === 'function') { try { root.persistNow(); } catch { /* ignore */ } }
+    if (typeof root.persistNow === 'function') {
+      try {
+        root.persistNow();
+        if (typeof root.flushLibraryBeforeSwitch === 'function') await root.flushLibraryBeforeSwitch();
+      } catch (e) {
+        throw new Error('Buch übernommen, aber lokal nicht sicher gespeichert: ' + (e.message || e));
+      }
+    }
     if (typeof root.renderLibrary === 'function') { try { root.renderLibrary(); } catch { /* ignore */ } }
     if (typeof root.renderAll === 'function') { try { root.renderAll(); } catch { /* ignore */ } }
   }
@@ -304,7 +313,10 @@
           const merged = ensureRemoteFolders(s.folders, remoteFolders, foldersApi);
           session.folderMap = merged.map;
           session.stats.folders = merged.created;
-          if (merged.created && typeof root.persistNow === 'function') { try { root.persistNow(); } catch { /* ignore */ } }
+          if (merged.created && typeof root.persistNow === 'function') {
+            root.persistNow();
+            if (typeof root.flushLibraryBeforeSwitch === 'function') await root.flushLibraryBeforeSwitch();
+          }
         } catch (e) { session.stats.errors++; }
       }
       session.requests = planRequests(manifestOf(s.books), msg.manifest);

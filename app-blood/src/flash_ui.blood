@@ -197,6 +197,7 @@ priv fn State.grade(mut s: State, grade: str, mut fx: Vec<federapp.ui.Fx>) {
     if grade != "again" { s.correct += 1 }
     s.at += 1
     s.flipped = false
+    if s.at == s.session.len() { fx.push(job("flash-study-completed", [("count", federapp.ui.num_of(s.graded.to_f64())), ("correct", federapp.ui.num_of(s.correct.to_f64()))], "")) }
     s.refresh(mut fx)
 }
 priv fn State.close(mut s: State, mut fx: Vec<federapp.ui.Fx>) {

@@ -178,7 +178,7 @@ function listOwned(userId) {
  * Erst danach wird geschrieben. Ein Gast ohne gueltige Freigabe erreicht
  * den INSERT nicht.
  */
-function appendEvent(userId, shareId, input) {
+function appendEvent(userId, shareId, input, senderClient) {
   const share = readShare(userId, shareId);
   const kind = String((input && input.kind) || '');
   if (!KINDS.has(kind)) throw bad(`Unbekannte Ereignisart: ${kind}`);
@@ -194,12 +194,12 @@ function appendEvent(userId, shareId, input) {
 
   const d = db.social();
   const now = Date.now();
-  d.prepare(
-    'INSERT INTO share_events (share_id, user_id, user_name, user_color, kind, payload, created_at) VALUES (?,?,?,?,?,?,?)'
+  const inserted = d.prepare(
+    'INSERT INTO share_events (share_id, user_id, user_name, user_color, kind, payload, created_at, sender_client) VALUES (?,?,?,?,?,?,?,?)'
   ).run(share.shareId, userId,
         String((input && input.userName) || '').slice(0, 64),
         String((input && input.userColor) || '').slice(0, 16),
-        kind, payload, now);
+        kind, payload, now, String(senderClient || '').slice(0, 64));
 
   // Ringpuffer nachziehen. Ohne das waechst die Tabelle unbegrenzt; die
   // Freigabe-Option expires_at begrenzt nur die Sichtbarkeit, nicht den Speicher.
@@ -207,7 +207,13 @@ function appendEvent(userId, shareId, input) {
   if (r && r.m > MAX_EVENTS) {
     d.prepare('DELETE FROM share_events WHERE share_id = ? AND seq <= ?').run(share.shareId, r.m - MAX_EVENTS);
   }
-  return { shareId: share.shareId, kind, createdAt: now };
+  return {
+    seq: Number(inserted.lastInsertRowid), shareId: share.shareId,
+    userId, userName: String((input && input.userName) || '').slice(0, 64),
+    userColor: String((input && input.userColor) || '').slice(0, 16),
+    senderClient: String(senderClient || '').slice(0, 64),
+    kind, payload, createdAt: now,
+  };
 }
 
 /* Events seit einem Cursor. Der Cursor ist die seq, nicht die Zeit - bei
@@ -217,7 +223,7 @@ function events(userId, shareId, afterSeq, limit) {
   const share = readShare(userId, shareId);
   const lim = Math.min(Math.max(Number(limit) || 200, 1), 1000);
   const rows = db.social().prepare(
-    'SELECT seq, share_id, user_id, user_name, user_color, kind, payload, created_at FROM share_events WHERE share_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?'
+    'SELECT seq, share_id, user_id, user_name, user_color, kind, payload, created_at, sender_client FROM share_events WHERE share_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?'
   ).all(share.shareId, Number(afterSeq) || 0, lim);
   return rows.map((r) => ({
     seq: r.seq,
@@ -225,6 +231,7 @@ function events(userId, shareId, afterSeq, limit) {
     userId: r.user_id,
     userName: r.user_name,
     userColor: r.user_color,
+    senderClient: r.sender_client || '',
     kind: r.kind,
     payload: r.payload,
     createdAt: r.created_at,

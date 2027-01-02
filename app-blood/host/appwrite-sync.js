@@ -398,18 +398,17 @@
     const pending = typeof saveTimer !== 'undefined' && saveTimer;
     window.persistNow('sync');
     if (pending) window.dispatchEvent(new CustomEvent('federwerk:local-change'));
+    return typeof window.flushLibraryBeforeSwitch === 'function' ? window.flushLibraryBeforeSwitch() : Promise.resolve();
   }
-  function afterChange(changed) {
+  async function afterChange(changed) {
+    if (typeof window === 'undefined' || changed === false) return null;
+    try { if (typeof window.persistNow === 'function') await persistSync(); }
+    catch (e) { return e; }
     try {
-      if (typeof window === 'undefined') return;
-      // Ohne erkennbare Aenderung ist der Vollneubau reine Arbeit: persistNow()
-      // serialisiert das ganze Dokument und renderAll() baut Rail, Layers und
-      // Thumbnails neu auf. Das passierte bei jedem 5-Sekunden-Poll.
-      if (changed === false) return;
-      if (typeof window.persistNow === 'function') persistSync();
       if (typeof window.renderAll === 'function') window.renderAll();
       else if (typeof window.renderLibrary === 'function') window.renderLibrary();
     } catch { /* ignore */ }
+    return null;
   }
   // Sammelt {ref -> hash} für alle auflösbaren Bild-Refs eines Buchs.
   async function hashRefs(book, store, F) {
@@ -559,6 +558,7 @@
     },
     async syncNow(progress) {
       if (typeof window !== 'undefined') await window.federwerkReady;
+      if (typeof window.flushLibraryBeforeSwitch === 'function') await window.flushLibraryBeforeSwitch();
       const F = filesApi();
       const cfg = F.loadConfig();
       const say = typeof progress === 'function' ? progress : () => {};
@@ -844,7 +844,8 @@
         && plan.adopt.length === 0 && plan.conflict.length === 0
         && plan.pushDelete.length === 0 && plan.localDelete.length === 0
         && plan.download.length === 0 && summary.downloaded === 0;
-      afterChange(!idle);
+      const localSaveError = await afterChange(!idle);
+      if (localSaveError) summary.errors.push('lokal speichern: ' + localSaveError.message);
       const active = window.state?.openOfficeId;
       if (active && officeOpen(active) && !books.some(b => b.id === active)) window.FederwerkOfficeWriter.closeOffice();
       return summary;
@@ -933,7 +934,7 @@
         const next = F.fromMirror(mirror);
         if (JSON.stringify(next) === JSON.stringify(window.state.folders)) return;
         window.state.folders = next;
-        persistSync();
+        await persistSync();
       }
     },
 

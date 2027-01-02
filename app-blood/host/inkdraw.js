@@ -103,7 +103,7 @@
     if (live && live.handle && live.len === pts.length) { paintLive(c, live, s.size); return true; }
     const smooth = !s.presmoothed && typeof GrimoirePencil !== 'undefined' && GrimoirePencil.chaikinSmooth;
     const pressure = pack(pts, 0, 2);
-    buf[0] = (smooth ? 1 : 0) + (pressure ? 2 : 0); buf[1] = s.size;
+    buf[0] = (smooth ? 1 : 0) + (pressure ? 2 : 0) + (s.tool === 'marker' ? 4 : 0); buf[1] = s.size;
     return B.callFloats(200, new Uint8Array(buf.buffer, 0, (2 + pts.length * 3) * 8), (d) => replay(c, s, d));
   }
   function replay(c, s, d) {
@@ -149,7 +149,7 @@
     c.strokeStyle = s.color;
     c.lineWidth = s.size;
     c.lineCap = 'round'; c.lineJoin = 'round';
-    if (s.tool === 'marker') { c.globalAlpha = 0.35; c.globalCompositeOperation = 'multiply'; }
+    if (s.tool === 'marker') { c.globalAlpha = 0.24; c.globalCompositeOperation = 'multiply'; }
     if (s.alpha != null && s.alpha < 1) c.globalAlpha *= s.alpha;
     const dash = !!(s.dash && s.dash.length);
     if (dash) { try { c.setLineDash(s.dash); } catch { /* ignore */ } }

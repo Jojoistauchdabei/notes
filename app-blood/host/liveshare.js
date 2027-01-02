@@ -410,6 +410,7 @@
       // Poll-Cursor: die seq des Ereignisstroms. Sie ist streng monoton, ein
       // Zeitstempel waere bei gleicher Millisekunde nicht eindeutig.
       lastEventAt: null,
+      seenEventSeqs: new Set(),
       chunkStore: {},
       statusEl: null,
     };
@@ -503,6 +504,7 @@
         seq: e.seq,
         shareId: e.shareId,
         userId: e.userId,
+        senderClient: e.senderClient || '',
         userName: e.userName,
         userColor: e.userColor,
         kind: e.kind,
@@ -581,19 +583,27 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
     /* ----- Event-Verarbeitung ----- */
 
     function myId() { return S.me && S.me.userId; }
-    function handleRemoteRow(row) {
+    function handleRemoteRow(row, fromPoll = false) {
       try {
         const ev = {
           shareId: row.shareId, userId: row.userId, userName: row.userName,
-          userColor: row.userColor, kind: row.kind, payload: row.payload,
+          userColor: row.userColor, senderClient: row.senderClient || '', kind: row.kind, payload: row.payload,
           createdAt: row.createdAt || row.$createdAt || null,
         };
         if (ev.shareId !== (S.share && (S.share.shareId || S.share.$id))) return;
         // Der Cursor rueckt auch bei eigenen und ungueltigen Events vor. Sonst
         // liefert jeder Poll dieselben 200 Zeilen und Spaeteres kommt nie an.
         const seq = Number(row.seq || 0);
-        if (seq && (!S.lastEventAt || seq > S.lastEventAt)) S.lastEventAt = seq;
-        if (!validateEvent(ev) || ev.userId === myId()) return;
+        if (seq) {
+          // A live row can overtake an earlier event missed during reconnect.
+          // Only the ordered delta pull may advance its cursor.
+          if (fromPoll && (!S.lastEventAt || seq > S.lastEventAt)) S.lastEventAt = seq;
+          if (S.seenEventSeqs.has(seq)) return;
+          S.seenEventSeqs.add(seq);
+          if (S.seenEventSeqs.size > 2048) S.seenEventSeqs.delete(S.seenEventSeqs.values().next().value);
+        }
+        const clientId = api().clientId;
+        if (!validateEvent(ev) || (ev.userId === myId() && (!row.senderClient || row.senderClient === clientId))) return;
         routeEvent(ev);
       } catch { /* ignoriere defekte Rows */ }
     }
@@ -696,19 +706,18 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
 
     /* ----- Realtime + Polling ----- */
     //
-    // Der Kanal sagt nur "es gibt Neuigkeiten" - die Ereignisse selbst kommen
-    // ueber listEvents(). So kann ein falsch zugeordnetes Ereignis keine
-    // fremden Daten ausspucken.
-    //
-    // Der Poll laeuft weiter parallel: er ist der Rueckfallweg, wenn der Kanal
-    // nicht steht (Proxy, Mobile, Server ohne SSE-Client).
+    // Autorisierte Share-Events kommen direkt ueber SSE. Polling bleibt als
+    // Rueckfall fuer verpasste Zeilen nach Verbindungsabbruechen aktiv.
     function startRealtime() {
       stopRealtime();
       try {
         if (S.guestToken) return; // authenticated polling only, no guest SSE
         const code = S.share && (S.share.shareId || S.share.$id);
         if (!code) return; // noch keine Freigabe - nichts zu abonnieren
-        const handle = api().subscribe(['share_events', 'shares'], code, () => { pollOnce(); });
+        const handle = api().subscribe(['share_events', 'shares'], code, (change) => {
+          if (change && change.shareEvent) handleRemoteRow(change.shareEvent);
+          else pollOnce();
+        });
         S.es = handle.es;
         S.wsOk = handle.es.readyState === 1;
         const pollStatus = setInterval(() => {
@@ -731,7 +740,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       if (!S.share || !S.joined) return;
       try {
         const rows = await listEvents(S.share.shareId || S.share.$id, S.lastEventAt);
-        for (const r of rows) handleRemoteRow(r);
+        for (const r of rows) handleRemoteRow(r, true);
       } catch (e) {
         if (S.guestToken && (e.status === 403 || e.status === 401 || e.status === 404)) {
           // No reconnect or stale writes after expiry/revocation. Previously
@@ -762,6 +771,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       clearInterval(S.hbTimer);
       S.pollTimer = 0; S.hbTimer = 0;
       if (resetLast !== false) S.lastEventAt = null;
+      if (resetLast !== false) S.seenEventSeqs.clear();
     }
 
     /* ----- Live-Buch (Gast) ----- */
@@ -1177,6 +1187,7 @@ renderAll: (typeof g.renderAll === 'function') ? g.renderAll : null,
       isReadonlyGuest, activeShare,
       _state: S,
       _pollOnce: pollOnce,
+      _handleRemoteRow: handleRemoteRow,
     };
     window.FederwerkLive = UI;
     document.addEventListener('DOMContentLoaded', () => {

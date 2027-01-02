@@ -146,8 +146,26 @@
     },
   };
 
+  function parseSchoolLink(value) {
+    const raw = String(value || '').trim();
+    try {
+      const url = new URL(raw.includes('://') ? raw : 'https://' + raw);
+      if (url.protocol !== 'https:' || url.username || url.password || !url.hostname.endsWith('.webuntis.com')) return null;
+      const hash = new URLSearchParams(url.hash.slice(1).split('?').pop());
+      return { server: url.origin, school: url.searchParams.get('school') || hash.get('school') || '' };
+    } catch { return null; }
+  }
   function init() {
     ui = Dom.attach(document, 'timetable', null, jobs);
+    const server = $('timetableServer');
+    const fillSchool = () => {
+      const info = parseSchoolLink(server.value);
+      if (!info) return;
+      server.value = info.server;
+      if (info.school) $('timetableSchool').value = info.school;
+    };
+    server?.addEventListener?.('change', fillSchool);
+    server?.addEventListener?.('input', (event) => { if (event.inputType === 'insertFromPaste') fillSchool(); });
     document.addEventListener('keydown', (event) => {
       const ov = $('timetableOverlay');
       if (event.key !== 'Escape' || event.defaultPrevented || !ov || !ov.classList.contains('active')) return;
@@ -175,6 +193,7 @@
     saveCredentials: () => login('save'),
     testCredentials: () => login('test'),
     disconnect: () => act('disconnect'),
+    parseSchoolLink,
     setEnabled: (on) => act('set-enabled', { on: !!on }),
     setLessonTimer: (on) => act('set-timer', { on: !!on }),
     setGongEnabled: (on) => act('set-gong', { on: !!on }),

@@ -107,6 +107,106 @@ const act = async ({ next, fn, args }) => {
     }
   }
   await Promise.all([1, 2, 3, 4, 5].map(worker));
+  async function importScenario(which, changeScope) {
+    const context = await browser.newContext({ timezoneId: 'Europe/Berlin' }), page = await context.newPage();
+    await page.route('**/*', (route) => route.request().url() === 'http://fw.test/' ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>' + body }) : route.abort());
+    await page.goto('http://fw.test/'); await page.evaluate(setup, tint);
+    await page.addScriptTag({ content: T.read(T.repo, 'js/sanitize.js') });
+    await page.evaluate(() => Object.defineProperty(document, 'readyState', { get: () => 'loading' }));
+    if (which === 'original') await page.addScriptTag({ content: T.read(T.repo, 'js/iserv.js') }); else await T.blood(page, 'iserv.js');
+    await page.evaluate(({ nestedId, subId }) => {
+      let generated = 0;
+      window.uid = () => 'new' + generated++;
+      window.PagesImport = {
+        DOCUMENT_LIMIT: 1024,
+        documentKind(name) { return /\.txt$/i.test(name) ? 'text' : null; },
+        documentTextPages(sections) { return sections.map((s, i) => ({ id: 'page' + i, text: s.text })); },
+      };
+      const b64 = (s) => btoa(s);
+      const roots = [{ name: 'Nested', id: nestedId, type: { id: 'Folder' }, path: 'Files' }];
+      const children = [
+        { name: 'Sub', id: subId, type: { id: 'Folder' }, path: 'Files/Nested' },
+        { name: 'alpha.txt', id: b64('Files/Nested/alpha.txt'), type: { id: 'File' }, path: 'Files/Nested' },
+        { name: 'skip.mp3', id: b64('Files/Nested/skip.mp3'), type: { id: 'File' }, path: 'Files/Nested' },
+      ];
+      const leaves = [{ name: 'beta.txt', id: b64('Files/Nested/Sub/beta.txt'), type: { id: 'File' }, path: 'Files/Nested/Sub' }];
+      window.importCalls = []; window.importListCalls = []; window.importPending = []; window.holdNested = false; window.releaseNested = null; window.holdPreview = false; window.releasePreview = null;
+      window.next.config = { connected: true, server: 'https://s.de', username: 'anna', messengerConnected: false };
+      window.FederwerkApi.iservConfig = async () => structuredClone(window.next.config);
+      window.FederwerkApi.iservList = async (area, opts) => {
+        window.importListCalls.push([area, opts]);
+        if (window.holdNested && opts.folder === nestedId) return new Promise((resolve) => { window.releaseNested = () => resolve({ content: { data: children } }); });
+        if (opts.folder === b64('Files')) return { content: { data: roots } };
+        if (opts.folder === nestedId) return { content: { data: children } };
+        if (opts.folder === subId) return { content: { data: leaves } };
+        return { content: { data: [] } };
+      };
+      window.FederwerkApi.iservPreview = async (path) => {
+        window.importCalls.push(path);
+        if (window.holdPreview) return new Promise((resolve) => { window.releasePreview = () => resolve({ data: btoa('text from ' + path), mime: 'text/plain' }); });
+        return { data: btoa('text from ' + path), mime: 'text/plain' };
+      };
+      window.FederwerkMove = { pickImport(item, prepare) {
+        const run = Promise.resolve().then(() => prepare((name) => window.importCalls.push('report:' + name)))
+          .then((result) => window.importCalls.push({ item, result }), (error) => window.importCalls.push({ item, error: error.message }));
+        window.importPending.push(run);
+      } };
+      localStorage.setItem('federwerkIservDocumentActions', '1');
+    }, { nestedId: b64('Files/Nested'), subId: b64('Files/Nested/Sub') });
+    await page.evaluate(() => document.dispatchEvent(new Event('DOMContentLoaded')));
+    await new Promise((d) => setTimeout(d, 40));
+    await page.evaluate(() => FederwerkIserv.refreshConfig());
+    await new Promise((d) => setTimeout(d, 40));
+    await page.evaluate(() => FederwerkIserv.workspace([{ name: 'Home', area: 'folders', id: btoa('Files') }]));
+    await new Promise((d) => setTimeout(d, 35));
+    const affordance = await page.locator('#libraryGrid .iserv-copy-action').count();
+    if (!affordance) throw new Error(which + ' IServ copy action missing: ' + JSON.stringify(await page.evaluate(() => ({ grid: document.querySelector('#libraryGrid')?.innerHTML, mode: window.libraryMode, storage: localStorage.getItem('federwerkIservDocumentActions') }))));
+    if (changeScope === 'list') await page.evaluate(() => { window.holdNested = true; });
+    if (changeScope === 'preview') await page.evaluate(() => { window.holdPreview = true; });
+    await page.locator('#libraryGrid .iserv-copy-action').first().click();
+    if (changeScope) {
+      const releaseKey = changeScope === 'list' ? 'releaseNested' : 'releasePreview';
+      try { await page.waitForFunction((key) => !!window[key], releaseKey, { timeout: 3000 }); }
+      catch {
+        const detail = await page.evaluate(() => ({ calls: window.importListCalls, pending: window.importPending.length, buttons: [...document.querySelectorAll('#libraryGrid button')].map((x) => x.className) }));
+        throw new Error(which + ' nested list was not requested: ' + JSON.stringify(detail));
+      }
+      await page.evaluate(() => { window.next.config.username = 'ben'; });
+      await page.evaluate(() => FederwerkIserv.refreshConfig());
+      await new Promise((d) => setTimeout(d, 40));
+      await page.evaluate((key) => window[key](), releaseKey);
+    }
+    try { await page.waitForFunction(() => window.importPending.length > 0, null, { timeout: 3000 }); }
+    catch {
+      const detail = await page.evaluate(() => ({ calls: window.importListCalls, previews: window.importCalls, pending: window.importPending.length, buttons: [...document.querySelectorAll('#libraryGrid button')].map((x) => x.className) }));
+      throw new Error(which + ' copy callback did not run: ' + JSON.stringify(detail));
+    }
+    await page.evaluate(() => Promise.all(window.importPending));
+    const out = await page.evaluate(() => window.importCalls);
+    await context.close();
+    return out;
+  }
+  for (const changeScope of [false, 'list', 'preview']) {
+    const [original, blood] = await Promise.all([importScenario('original', changeScope), importScenario('blood', changeScope)]);
+    const normalize = rows => rows.map(x => x && typeof x === 'object' && x.item ? { ...x, item: (({ name, id, folder, path }) => ({ name, id, folder, path }))(x.item) } : x);
+    const left = JSON.stringify(normalize(original)), right = JSON.stringify(normalize(blood));
+    if (left !== right) {
+      if (bad++ < 5) console.log('IServ-Import', changeScope ? 'scope-change' : 'nested', T.diff(left, right));
+    }
+    const outcome = rows => rows.find(x => x && typeof x === 'object' && (x.result || x.error));
+    if (changeScope) {
+      const stale = outcome(blood);
+      const previews = blood.filter(x => typeof x === 'string' && x.startsWith('Files/') && /alpha\.txt|beta\.txt/.test(x));
+      if (!stale?.error || previews.length > (changeScope === 'preview' ? 1 : 0)) {
+        if (bad++ < 5) console.log('IServ-Import scope guard did not reject during ' + changeScope, JSON.stringify(blood));
+      }
+    } else {
+      const copied = outcome(blood)?.result;
+      if (!copied || copied.folders.length !== 2 || copied.books.length !== 2 || copied.skipped !== 1) {
+        if (bad++ < 5) console.log('IServ-Import nested copy result is incomplete', JSON.stringify(blood));
+      }
+    }
+  }
   await browser.close();
   console.log(bad ? 'ABWEICHUNGEN ' + bad : 'identisch', steps + ' Schritte', JSON.stringify(seen));
   process.exit(bad ? 1 : 0);

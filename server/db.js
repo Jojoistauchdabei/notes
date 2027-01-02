@@ -146,7 +146,8 @@ CREATE TABLE IF NOT EXISTS share_events (
   user_color TEXT NOT NULL DEFAULT '',
   kind       TEXT NOT NULL,
   payload    TEXT NOT NULL DEFAULT '{}',
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  sender_client TEXT NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_share_events_share ON share_events (share_id, seq);
 `;
@@ -173,6 +174,9 @@ function social() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   socialDb = new DatabaseSync(path.join(DATA_DIR, 'social.db'));
   socialDb.exec(SOCIAL_SCHEMA);
+  if (!socialDb.prepare('PRAGMA table_info(share_events)').all().some((c) => c.name === 'sender_client')) {
+    socialDb.exec("ALTER TABLE share_events ADD COLUMN sender_client TEXT NOT NULL DEFAULT ''");
+  }
   socialDb.exec('PRAGMA journal_mode = WAL');
   return socialDb;
 }

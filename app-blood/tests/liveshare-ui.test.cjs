@@ -91,3 +91,25 @@ test('Cursor anderer erscheinen als Text, fremde Farben ohne CSS-Einschleusung',
   assert.doesNotMatch(layer.html() + g.$('liveBar').html(), /position:fixed/);
   assert.match(g.$('liveBar').html(), /Live · 3/);
 });
+
+test('direkte SSE-Zeile schiebt den Delta-Cursor nicht an verpassten Events vorbei', async () => {
+  let onChange;
+  const g = open({
+    subscribe: (_channels, _code, fn) => {
+      onChange = fn;
+      return { es: { readyState: 1, close() {} } };
+    },
+    shareEvents: async (code, after, limit) => {
+      g.calls.push(['events', code, after, limit]);
+      return { items: [] };
+    },
+  });
+  await g.FederwerkLive.host();
+  onChange({ shareEvent: {
+    seq: 11, shareId: CODE, userId: 'remote', userName: 'Ada', userColor: '#123456',
+    kind: 'cursor', payload: JSON.stringify({ pageId: 'p', nx: 0.25, ny: 0.5 }), createdAt: 1,
+  } });
+  await g.FederwerkLive._pollOnce();
+  assert.equal(g.of('events').length, 1);
+  assert.equal(g.of('events')[0][2], null, 'der Poll holt kleinere Sequenzen weiterhin ab');
+});

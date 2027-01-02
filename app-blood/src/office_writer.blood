@@ -241,7 +241,9 @@ priv fn split(nodes: Vec<federapp.ui.Event>) -> str {
         let part: str = if kind == "h1" || kind == "h2" || kind == "h3" { "p" } else { kind.clone() }
         for r in 0..rows {
             if n > 0 { out.push(",") }
-            out.push("[${std.json.encode("$id:$n")},${std.json.encode(part)},$i,$r]")
+            let row_id = if r == 0 && nodes[i].flag("loose") { id.clone() } else { "$id:$n" }
+            let row_kind = if r == 0 && nodes[i].flag("loose") { kind.clone() } else { part.clone() }
+            out.push("[${std.json.encode(row_id)},${std.json.encode(row_kind)},$i,$r]")
             n += 1
         }
     }
@@ -295,6 +297,14 @@ pub fn call(input: str, mut out: std.bytes.Bytes) -> bool {
 test "Absaetze aus Enter-Zeilen" {
     let e = federapp.ui.Event { msg: "", data: std.json.Value.parse(r#"{"nodes":[{"id":"a","type":"h1","rows":2},{"id":"b","type":"hr","rows":3},{"id":"c","type":"quote"}]}"#)? }
     assert split(e.rows("nodes")) == r#"[["a:0","p",0,0],["a:1","p",0,1],["b","hr",1,-1],["c","quote",2,-1]]"#
+}
+test "erste lose Zeile behaelt ihre Absatz-ID" {
+    let e = federapp.ui.Event { msg: "", data: std.json.Value.parse(r#"{"nodes":[{"id":"a","type":"p","rows":2,"loose":true}]}"#)? }
+    assert split(e.rows("nodes")) == r#"[["a","p",0,0],["a:1","p",0,1]]"#
+}
+test "erste lose Ueberschrift behaelt ihren Typ" {
+    let e = federapp.ui.Event { msg: "", data: std.json.Value.parse(r#"{"nodes":[{"id":"a","type":"h1","rows":2,"loose":true}]}"#)? }
+    assert split(e.rows("nodes")) == r#"[["a","h1",0,0],["a:1","p",0,1]]"#
 }
 test "nur Links auf den eigenen Dateiabruf" {
     assert iserv_link("<b>", "/api/iserv/content?path=a&b\"") == "<a href=\"/api/iserv/content?path=a&amp;b&quot;\">b</a>"

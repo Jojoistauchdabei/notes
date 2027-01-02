@@ -8,6 +8,8 @@ pub struct State {
     scope: str = "",
     thumb: str = "",
     counts: std.json.Value = .Null,
+    actions: bool = false,
+    copy_enabled: bool = false,
     rows: Option<std.json.Value> = .None,
     error: str = "",
     reconnect: bool = false,
@@ -56,17 +58,36 @@ priv fn State.items(s: State) -> Vec<Item> {
 priv fn icon(id: str) -> federapp.dom.Node { federapp.dom.el("svg", [("class", "ico")], [federapp.dom.el("use", [("href", id.clone())], [])]) }
 priv fn span(class: str, s: str) -> federapp.dom.Node { federapp.dom.say("span", class, s) }
 
+priv fn importable(name: str) -> bool {
+    for ext in ["pdf", "png", "jpg", "jpeg", "gif", "webp", "docx", "txt", "md", "csv", "java", "py"] {
+        if federapp.iserv.has_ext(name, ext) { return true }
+    }
+    false
+}
+
+priv fn State.with_copy(s: State, x: Item, i: u64, move card: federapp.dom.Node) -> federapp.dom.Node {
+    if s.path.is_empty() || !s.actions || !s.copy_enabled || (!x.folder && !importable(x.name)) { return card }
+    let copy = federapp.dom.el("button", [("class", "iserv-copy-action")], [
+        federapp.dom.el("svg", [("class", "ico"), ("aria-hidden", "true")], [federapp.dom.el("use", [("href", "#i-copy")], [])]),
+    ])
+        .attr("type", "button").attr("title", "${x.name} kopieren oder einfügen")
+        .attr("aria-label", "${x.name} kopieren oder einfügen")
+        .on("click", "copy:${i}")
+    federapp.dom.el("div", [("class", "iserv-copy-card")], [card, copy])
+}
+
 priv fn State.card(s: State, x: Item, i: u64) -> federapp.dom.Node {
     if x.folder {
-        return federapp.dom.el("button", [("type", "button"), ("class", "explorer-folder-card"), ("style", "--folder-tint:${federapp.iserv.tint(x.id)}")], [
+        let card = federapp.dom.el("button", [("type", "button"), ("class", "explorer-folder-card"), ("style", "--folder-tint:${federapp.iserv.tint(x.id)}")], [
             federapp.iserv_view.n("span", "explorer-folder-icon", [icon("#i-folder")]),
             span("explorer-folder-name", x.name),
             span("explorer-folder-count", if x.info.is_empty() { "Ordner" } else { x.info.clone() }),
         ]).on("click", "item:$i").key(x.id)
+        return s.with_copy(x, i, move card)
     }
     let inner: Vec<federapp.dom.Node> = if x.thumb.is_empty() { [icon("#i-pages")] } else if s.bad.contains(x.thumb) { [federapp.dom.text("")] }
         else { [federapp.dom.el("img", [("loading", "lazy"), ("alt", ""), ("src", federapp.iserv_view.thumb_url(x.thumb, s.thumb))], []).on("error", "bad:${x.thumb}")] }
-        federapp.dom.el("button", [("type", "button"), ("class", "notebook-cover iserv-document")], [
+    let card = federapp.dom.el("button", [("type", "button"), ("class", "notebook-cover iserv-document")], [
         span("notebook-spine", ""),
         federapp.iserv_view.n("span", "notebook-body", [
             span("notebook-title", x.name),
@@ -74,6 +95,7 @@ priv fn State.card(s: State, x: Item, i: u64) -> federapp.dom.Node {
             federapp.iserv_view.n("span", "notebook-preview", inner),
         ]),
     ]).on("click", "item:$i").key(if x.id.is_empty() { x.path } else { x.id })
+    s.with_copy(x, i, move card)
 }
 
 priv fn State.grid(s: State) -> Vec<federapp.dom.Node> {
@@ -117,6 +139,8 @@ impl federapp.ui.Component for State {
                 s.scope = e.text("scope")
                 s.thumb = e.text("thumb")
                 s.counts = e.data.get("counts") ?? .Null
+                s.actions = e.flag("actions")
+                s.copy_enabled = e.flag("copyEnabled")
                 if !s.path.is_empty() { fx.push(job("iserv-cache", s.request(), "cached")) }
             },
             "cached" => {
@@ -173,6 +197,16 @@ priv fn State.on_item(mut s: State, e: federapp.ui.Event, mut fx: Vec<federapp.u
     if federapp.iserv_ui.after(e.msg, "crumb:") is .Some(k) {
         let n = federapp.iserv_ui.index(k)
         if n <= s.path.len() { fx.push(go(s.path.slice(0, n))) }
+        return
+    }
+    if federapp.iserv_ui.after(e.msg, "copy:") is .Some(k) {
+        let i = federapp.iserv_ui.index(k)
+        let .Some(x) = s.items().get_view(i) else { return }
+        let area = txt(s.path[0], "area")
+        fx.push(job("iserv-copy", [
+            ("area", s_(area)), ("scope", s_(s.scope)),
+            ("item", federapp.ui.obj([("name", s_(x.name)), ("id", s_(x.id)), ("folder", federapp.ui.bool_of(x.folder)), ("path", s_(x.path))])),
+        ], ""))
         return
     }
     let i = federapp.iserv_ui.index(federapp.iserv_ui.after(e.msg, "item:") ?? return)

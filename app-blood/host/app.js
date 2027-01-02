@@ -192,6 +192,7 @@ async function flushLibraryBeforeSwitch() {
   // A passive tab must not overwrite edits saved by the active tab on logout.
   if (librarySaver.pending(!!saveTimer || libraryWriteFailed, contentRevision())) persistNow('sync');
   await lastLibraryWrite;
+  if (libraryWriteFailed) throw new Error('Lokaler Zustand konnte nicht gespeichert werden. Synchronisierung wurde abgebrochen.');
 }
 // SPEC-25: Scribble-Trail (Radierer) für Scribble-Erase
 let eraseTrail = null;
@@ -326,15 +327,33 @@ function persistNow(origin) {
     besideSaving(syncSplitToState);
     besideSaving(ensureFoldersLocal);
     pushFoldersToMirror();
-    const write = GrimoireStore.saveNow(state).then(
-      () => { if (lastLibraryWrite === write) libraryWriteFailed = false; setSaveStatus(GrimoireStore.backupOnly() ? '⚠ Nur als Zweitkopie gespeichert – bitte neu laden' : 'Lokal gespeichert'); },
-      () => { if (lastLibraryWrite === write) libraryWriteFailed = true; setSaveStatus('⚠ Speichern fehlgeschlagen'); });
+    let pendingWrite;
+    try { pendingWrite = Promise.resolve(GrimoireStore.saveNow(state)); }
+    catch (error) { pendingWrite = Promise.reject(error); }
+    const write = pendingWrite.then(
+      () => {
+        if (lastLibraryWrite === write) {
+          libraryWriteFailed = false;
+          setSaveStatus(GrimoireStore.backupOnly() ? '⚠ Nur als Zweitkopie gespeichert – bitte neu laden' : 'Lokal gespeichert');
+          // Ein zuvor angehaltener Kontowechsel darf nach dem juengsten Save-Erfolg
+          // fortgesetzt werden. Ein aelterer Erfolg kann einen neuen Fehler nicht ueberholen.
+          if (globalThis.FederwerkScope && !globalThis.FederwerkScope.active()) {
+            Promise.resolve(globalThis.FederwerkScope.leave?.()).catch(() => {});
+          }
+        }
+        return true;
+      },
+      () => { if (lastLibraryWrite === write) { libraryWriteFailed = true; setSaveStatus('⚠ Speichern fehlgeschlagen'); } return false; });
     lastLibraryWrite = write;
   } catch {
+    // Ein synchroner Fehler ist ebenfalls der neueste Versuch. Ein aelterer,
+    // noch laufender Save darf ihn spaeter nicht als Erfolg ueberschreiben.
+    lastLibraryWrite = Promise.resolve(false);
     libraryWriteFailed = true;
     setSaveStatus('⚠ Speicher voll (Bilder verkleinern)');
   }
   if (foreign?.size) besideSaving(() => showOtherTabChanges(foreign));
+  return lastLibraryWrite;
 }
 /* Blood ist abgestuerzt: offene Eingaben uebernehmen, sichern und erst danach neu laden lassen. */
 if (typeof FederBlood !== 'undefined') FederBlood.rescue?.(async () => {
@@ -367,6 +386,7 @@ function showOtherTabChanges(changed) {
   else if ($('viewLibrary').classList.contains('active')) renderLibrary();
   window.refreshInkEditor?.();
 }
+GrimoireStore.onMerged = showOtherTabChanges;
 if (typeof window !== 'undefined') window.addEventListener?.('storage', e => {
   if (e.key && e.key.endsWith(GrimoireStore.STAMP_KEY)) void adoptOtherTab();
 });

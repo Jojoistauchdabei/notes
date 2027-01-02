@@ -470,7 +470,9 @@ impl federapp.ui.Component for State {
         let line: Vec<federapp.dom.Node> = [federapp.dom.text(s.status)]
         if s.unavailable && s.status.starts_with("IServ-Adresse nicht") { line.push(federapp.iserv_view.mini("Jetzt erneut prüfen", "retry-address").attr("disabled", "${s.syncing}")) }
         let tabs: Vec<federapp.dom.Node> = []
-        for a in ["folders", "wolke", "messages", "email", "tasks", "calendar"] { tabs.push(federapp.dom.say("button", "mini-button", label_of(a)).on("click", "tab:$a")) }
+        for a in ["folders", "wolke", "messages", "email", "tasks", "calendar"] {
+            tabs.push(federapp.dom.say("button", "", label_of(a)).attr("type", "button").attr("aria-pressed", "${s.c.area == a}").on("click", "tab:$a"))
+        }
         let unused: str = ""
         let kids: Vec<federapp.dom.Node> = match s.body {
             .Empty => [],
@@ -491,7 +493,7 @@ impl federapp.ui.Component for State {
             federapp.dom.el("#iservOverlay", [("class:active", "${s.open}")], []),
             federapp.dom.el("#iservTitle", [], [federapp.dom.text(label_of(s.c.area))]),
             federapp.dom.el("#iservClose", [], []).on("click", "close"),
-            federapp.dom.el("#iservTabs", [], tabs),
+            federapp.dom.el("#iservTabs", [("role", "group"), ("aria-label", "IServ-Bereiche")], tabs),
             federapp.dom.el("#iservModalStatus", [], [federapp.dom.text(s.modal_status)]),
             federapp.dom.el("#iservContent", [], kids),
         ] }

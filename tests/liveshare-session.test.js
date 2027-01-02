@@ -6,6 +6,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const EventEmitter = require('node:events');
+const liveEvents = require('../server/events.js');
 
 const SRC = fs.readFileSync(path.join(__dirname, '../js/liveshare.js'), 'utf8');
 const CODE = 's0123456789a';
@@ -60,6 +62,63 @@ test('Polling kommt auch an 200 eigenen und an ungültigen Events in Folge vorbe
   const owner = await member(srv, 'owner', ownBook([]));
   for (let i = 0; i < 3; i++) await owner.poll();
   assert.deepEqual(owner.page().strokes.map(s => s.id), ['g']);
+});
+
+test('SSE seq 3 vor Polling überspringt die noch fehlenden Zeilen 1–2 nicht', async () => {
+  const srv = server();
+  const guest = await member(srv, 'guest');
+  const row = (seq, id) => ({ seq, shareId: CODE, userId: 'owner', userName: 'owner', userColor: '',
+    kind: 'stroke-add', payload: JSON.stringify({ stroke: { id, updatedAt: Date.now() + seq, points: [{ x: seq, y: seq }] } }) });
+  const missing1 = row(101, 's1');
+  const missing2 = row(102, 's2');
+  srv.events.push(missing1, missing2);
+  guest.live._handleRemoteRow(row(103, 's3'));
+  assert.equal(guest.live._state.lastEventAt, null);
+  // Das sind die geordneten Zeilen, die der folgende Poll nach dem SSE-Reconnect liefert.
+  guest.live._handleRemoteRow(missing1, true);
+  guest.live._handleRemoteRow(missing2, true);
+  assert.ok(guest.live._state.seenEventSeqs.has(101));
+  assert.ok(guest.live._state.seenEventSeqs.has(102));
+  assert.ok(guest.live._state.seenEventSeqs.has(103));
+  assert.deepEqual(Array.from(guest.page().strokes, s => s.id), ['s3', 's1', 's2']);
+  assert.equal(guest.live._state.lastEventAt, 102);
+});
+
+test('ein geschlossener Tab entfernt den Watch eines zweiten Tabs desselben Nutzers nicht', () => {
+  liveEvents.shutdown();
+  const stream = () => {
+    let body = '';
+    const res = Object.assign(new EventEmitter(), { writeHead() {}, write(s) { body += s; }, end() {} });
+    liveEvents.subscribe(res, 'same-user', [], CODE);
+    return { res, get body() { return body; } };
+  };
+  const first = stream();
+  const second = stream();
+  first.res.emit('close');
+  liveEvents.notifyShare(CODE, 'same-user', { shareId: CODE, seq: 1, kind: 'stroke-add' });
+  assert.match(second.body, /event: share-event/);
+  second.res.emit('close');
+  liveEvents.shutdown();
+});
+
+test('Liveshare schickt eigene Events an ein zweites Geraet desselben Kontos', () => {
+  liveEvents.shutdown();
+  const stream = (page, session) => {
+    let body = '';
+    const res = Object.assign(new EventEmitter(), { writeHead() {}, write(s) { body += s; }, end() {} });
+    liveEvents.subscribe(res, 'same-user', [], CODE, page, session);
+    return { res, get body() { return body; } };
+  };
+  const senderPage = 'a'.repeat(32), receiverPage = 'b'.repeat(32);
+  const sender = stream(senderPage, 'sender-session');
+  const receiver = stream(receiverPage, 'receiver-session');
+  liveEvents.notifyShare(CODE, 'same-user', {
+    seq: 5, shareId: CODE, userId: 'same-user', senderClient: senderPage, kind: 'stroke-add', payload: '{}',
+  }, senderPage, 'sender-session');
+  assert.doesNotMatch(sender.body, /event: share-event/);
+  assert.match(receiver.body, /event: share-event/);
+  assert.match(receiver.body, /"senderClient":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"/);
+  liveEvents.shutdown();
 });
 
 test('gelöschte Striche und Texte verschwinden bei allen anderen', async () => {

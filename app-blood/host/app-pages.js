@@ -115,6 +115,17 @@ function recordHistory(entry) {
   redoStack = [];
   window.refreshInkEditor?.();
 }
+function recordPanePageHistory(idx, page, before) {
+  const book = paneBook(idx);
+  if (!book || !page || !before) return;
+  const ui = idx === activePaneIdx() ? { undo: undoStack, redo: redoStack } : paneUI[idx];
+  if (!ui) return;
+  ui.undo.push(JSON.stringify({ bookId: book.id, pageId: page.id, page: JSON.parse(before) }));
+  trimHistory(ui.undo);
+  if (idx === activePaneIdx()) redoStack = [];
+  else ui.redo = [];
+  window.refreshInkEditor?.();
+}
 /* Eine Sprachaufnahme entsteht neben den Strichen und steht nicht im Verlauf:
  * Undo eines Strichs darf sie nicht loeschen. */
 function keepAudio(page, current) {

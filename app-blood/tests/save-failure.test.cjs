@@ -16,6 +16,19 @@ test('nach gescheitertem Speichern schreibt der Kontowechsel erneut', async () =
   assert.equal(calls, 2, 'gespeichert: kein weiterer Versuch');
 });
 
+test('persistNow resolves only after its local write', async () => {
+  const t = load(true, { books: [book()] }); await t.settle();
+  let resolve;
+  t.g.GrimoireStore.saveNow = () => new Promise((ok) => { resolve = ok; });
+  let settled = false;
+  const write = t.g.persistNow().then((ok) => { settled = true; return ok; });
+  await t.settle();
+  assert.equal(settled, false);
+  resolve();
+  assert.equal(await write, true);
+  assert.equal(settled, true);
+});
+
 test('ein aelterer Erfolg verdeckt keinen neueren Fehlschlag', async () => {
   const t = load(true, { books: [book()] }); await t.settle();
   const store = t.g.GrimoireStore, open = []; let calls = 0;

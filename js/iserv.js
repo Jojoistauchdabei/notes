@@ -43,6 +43,7 @@
        const id=uid(),now=Date.now();
        folders.push({id,parentId,name:entry.name.slice(0,60),createdAt:now,updatedAt:now});
        const result=await FederwerkApi.iservList(area,{folder:entry.id});
+       check();
        const rows=result.content?.data;
        if(!Array.isArray(rows))throw new Error('Ordner konnte nicht gelesen werden.');
        for(const row of rows){

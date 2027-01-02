@@ -362,6 +362,33 @@ function bindInkDrag(panel, grip, rotate = false) {
   mobileTimer.setAttribute('aria-controls',timer.id);
   mobileTimer.setAttribute('aria-expanded','false');
   nav.append(mobileTimer);
+  // Keep the tool dock next to undo/redo while retaining its drag-to-detach behavior.
+  history.after(dock);
+  const tip = document.createElement('div');
+  tip.id = 'inkToolTip';
+  tip.setAttribute('role', 'tooltip');
+  tip.hidden = true;
+  document.body.append(tip);
+  let hoverTimer;
+  function hideTip() { clearTimeout(hoverTimer); tip.hidden = true; }
+  function showTip(event) {
+    const target = event.target.closest('button');
+    if (!target || event.pointerType === 'touch') return;
+    hideTip();
+    hoverTimer = setTimeout(() => {
+      const r = target.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      tip.textContent = target.title || target.getAttribute('aria-label') || target.textContent.trim();
+      tip.hidden = false;
+      tip.style.left = Math.max(6, Math.min(innerWidth - tip.offsetWidth - 6, r.left + (r.width - tip.offsetWidth) / 2)) + 'px';
+      tip.style.top = r.bottom + tip.offsetHeight + 12 < innerHeight ? r.bottom + 6 + 'px' : r.top - tip.offsetHeight - 6 + 'px';
+    }, event.type === 'focusin' ? 0 : 300);
+  }
+  nav.addEventListener('pointerover', showTip);
+  nav.addEventListener('focusin', showTip);
+  for (const name of ['pointerout', 'pointerdown', 'focusout', 'click', 'scroll']) nav.addEventListener(name, hideTip, true);
+  window.addEventListener('blur', hideTip);
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') hideTip(); });
   function syncTimer() {
     timer.querySelector('strong').textContent = get('focusTime').textContent;
     play.textContent = get('focusToggle').textContent;

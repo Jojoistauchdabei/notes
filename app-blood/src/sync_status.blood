@@ -112,7 +112,6 @@ priv fn sync_event(mut s: State, e: federapp.ui.Event) {
         "realtime" => {
             s.live_enabled = e.flag("enabled")
             s.live_connected = e.flag("connected")
-            if !s.live_connected { s.last = ""; s.pending = false }
         },
         _ => {},
     }
@@ -124,4 +123,10 @@ test "Vorrang der Meldungen" {
     assert shown(State { online: false, pending: true }).mode == "offline"
     assert shown(State { last: "error", server_error: "x" }).text == "Sync fehlgeschlagen"
     assert shown(State { authed: .Some(true), last: "success", last_time: "10:00", live_enabled: true, live_connected: true }).mode == "live"
+}
+test "Realtime-Abbruch behaelt den letzten Sync-Fehler" {
+    let s = State { authed: .Some(true) }
+    sync_event(mut s, federapp.ui.Event { msg: "sync", data: federapp.ui.object([("state", federapp.ui.string("error")), ("error", federapp.ui.string("Quota"))]) })
+    sync_event(mut s, federapp.ui.Event { msg: "sync", data: federapp.ui.object([("state", federapp.ui.string("realtime")), ("enabled", .Bool { value: true }), ("connected", .Bool { value: false })]) })
+    assert shown(s).mode == "error" && shown(s).text == "Sync fehlgeschlagen"
 }

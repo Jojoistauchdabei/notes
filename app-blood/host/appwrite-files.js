@@ -115,13 +115,14 @@
     throw new Error('unauflösbar');
   }
   // books: [{pages:[{images:[{src}], bg}], cards:[{frontImg, backImg}]}] – store: GrimoireStore-artig.
-  async function collectLocalEntries(books, store) {
+  async function collectLocalEntries(books, store, onUnresolved) {
     const refs = new Set();
     for (const b of books || []) {
       if (!b) continue;
       for (const p of b.pages || []) {
         for (const im of p.images || []) if (im && im.src) refs.add(im.src);
         if (p.bg) refs.add(p.bg);
+        if (p.audio && p.audio.src) refs.add(p.audio.src);
       }
       for (const c of b.cards || []) for (const ref of [c?.frontImg, c?.backImg]) if (ref) refs.add(ref);
     }
@@ -131,7 +132,7 @@
         const { mime, bytes } = await resolveLocalBytes(ref, store);
         const hash = await sha256Hex(bytes);
         if (!entries[hash]) entries[hash] = { hash, size: bytes.length, mime, ref };
-      } catch { /* einzelne defekte Refs überspringen */ }
+      } catch (error) { try { onUnresolved?.({ ref, error }); } catch { /* optionaler Fehlerbericht */ } }
     }
     return entries;
   }
@@ -174,6 +175,10 @@
     // Lädt jede lokal benutzte Datei hoch, auch bereits bekannte: Der Server
     // verwirft Duplikate und legt eine auf seiner Ablage verlorene Datei neu an.
     async syncNow(progress) {
+      if (typeof window !== 'undefined') {
+        await window.federwerkReady;
+        if (typeof window.flushLibraryBeforeSwitch === 'function') await window.flushLibraryBeforeSwitch();
+      }
       const cfg = loadConfig();
       const say = typeof progress === 'function' ? progress : () => {};
       const me = await Files.session();
@@ -188,10 +193,10 @@
         ? window.state.books : [];
       const store = (typeof window !== 'undefined' && window.GrimoireStore) ? window.GrimoireStore : null;
       say('Sammle lokale Dateien …');
-      const local = await collectLocalEntries(books, store);
+      const errors = [];
+      const local = await collectLocalEntries(books, store, ({ error }) => errors.push('Lokale Datei nicht lesbar: ' + (error?.message || String(error))));
       const hashes = Object.keys(local);
       let uploaded = 0, upToDate = 0;
-      const errors = [];
       for (const [i, hash] of hashes.entries()) {
         say(`Lade hoch ${i + 1}/${hashes.length} …`);
         try {
@@ -341,9 +346,8 @@
         try {
           const r = await Files.syncNow(s => UI._say('☁ ' + s));
           let s = `☁ Dateien fertig: ⬆${r.uploaded} ✓(${r.upToDate})`;
-          if (r.errors.length) s += ` | ⚠ ${r.errors.length} Fehler (Konsole)`;
+          if (r.errors.length) s += ` | ⚠ ${r.errors.length} Fehler: ${r.errors[0]}`;
           UI._say(s + ' · ' + new Date().toLocaleTimeString('de-DE'));
-          if (r.errors.length && typeof console !== 'undefined') console.warn(r.errors);
         } catch (e) {
           UI._say('☁ Datei-Sync fehlgeschlagen: ' + e.message);
           if (typeof alert !== 'undefined') alert('Datei-Sync fehlgeschlagen:\n' + e.message);

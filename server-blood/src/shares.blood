@@ -238,8 +238,8 @@ pub fn NewEvent.from_json(v: std.json.Value) -> NewEvent {
 }
 
 /// Prueft Freigabe, Art, Recht und Groesse - erst danach wird geschrieben. Innerhalb
-/// von `db.atomic` aufrufen. Liefert den Antworttext.
-pub fn append_event(user: str, id: str, ev: NewEvent) -> str
+/// von `db.atomic` aufrufen. Liefert die gespeicherte Zeile mit dem Delta-Pull-Schema.
+pub fn append_event(user: str, id: str, ev: NewEvent, sender_client: str = "") -> str
     needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock } fails { federwerk.web.HttpError }
 {
     let share = read(id, false)?
@@ -249,15 +249,23 @@ pub fn append_event(user: str, id: str, ev: NewEvent) -> str
     }
     if ev.payload.len() > MAX_PAYLOAD { fail federwerk.web.err(400, "Ereignis zu gross.") }
     let now = federwerk.web.now_ms()
-    let _ = exec("INSERT INTO share_events (share_id, user_id, user_name, user_color, kind, payload, created_at) VALUES (?,?,?,?,?,?,?)", [
-        .Text(share.id.clone()), .Text(user.clone()), .Text(federwerk.web.slice16(ev.user_name, 64)), .Text(federwerk.web.slice16(ev.user_color, 16)),
-        .Text(ev.kind.clone()), .Text(ev.payload.clone()), .Int(now),
+    let user_name = federwerk.web.slice16(ev.user_name, 64)
+    let user_color = federwerk.web.slice16(ev.user_color, 16)
+    let sender_client = federwerk.web.slice16(sender_client, 64)
+    let _ = exec("INSERT INTO share_events (share_id, user_id, user_name, user_color, kind, payload, created_at, sender_client) VALUES (?,?,?,?,?,?,?,?)", [
+        .Text(share.id.clone()), .Text(user.clone()), .Text(user_name.clone()), .Text(user_color.clone()),
+        .Text(ev.kind.clone()), .Text(ev.payload.clone()), .Int(now), .Text(sender_client.clone()),
     ])?
+    let seq = one("SELECT last_insert_rowid()", [])? ?? fail federwerk.web.err(500, "Ereignis-ID fehlt.")
     // Ringpuffer nachziehen: expires_at begrenzt nur die Sichtbarkeit, nicht den Speicher.
     if one("SELECT max(seq) FROM share_events WHERE share_id = ?", [.Text(share.id.clone())])? is .Some(r) && r.int(0) > MAX_EVENTS {
         let _ = exec("DELETE FROM share_events WHERE share_id = ? AND seq <= ?", [.Text(share.id.clone()), .Int(r.int(0) - MAX_EVENTS)])?
     }
-    "{\"shareId\":${federwerk.js.quote(share.id)},\"kind\":${federwerk.js.quote(ev.kind)},\"createdAt\":$now}"
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"seq\":${seq.int(0)},\"shareId\":${federwerk.js.quote(share.id)},\"userId\":${federwerk.js.quote(user)},\"userName\":${federwerk.js.quote(user_name)},\"userColor\":${federwerk.js.quote(user_color)},\"senderClient\":${federwerk.js.quote(sender_client)},\"kind\":${federwerk.js.quote(ev.kind)},\"payload\":")
+    std.json.push_str(mut out, ev.payload)
+    out.push_str(",\"createdAt\":$now}")
+    out.to_str() ?? "{}"
 }
 
 /// `Number(text) || fallback` fuer einen Query-Parameter.
@@ -273,7 +281,7 @@ pub fn events_json(req: http.Request, id: str) -> str
 {
     let share = read(id, false)?
     let limit = std.f64.min(std.f64.max(query_number(req, "limit", 200.0), 1.0), 1000.0)
-    let rows = all("SELECT seq, share_id, user_id, user_name, user_color, kind, payload, created_at FROM share_events WHERE share_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
+    let rows = all("SELECT seq, share_id, user_id, user_name, user_color, kind, payload, created_at, sender_client FROM share_events WHERE share_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
         [.Text(share.id.clone()), .Real(query_number(req, "after", 0.0)), .Real(limit)])?
     let out = std.bytes.Bytes.new()
     for r in mut rows {
@@ -283,6 +291,7 @@ pub fn events_json(req: http.Request, id: str) -> str
         push_text(mut out, ",\"userId\":", r.text(2))
         push_text(mut out, ",\"userName\":", r.text(3))
         push_text(mut out, ",\"userColor\":", r.text(4))
+        push_text(mut out, ",\"senderClient\":", r.text(8))
         push_text(mut out, ",\"kind\":", r.text(5))
         push_text(mut out, ",\"payload\":", r.take_text(6))
         out.push_str(",\"createdAt\":${r.int(7)}}")
@@ -352,12 +361,13 @@ pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.Use
         }
         if method == "POST" {
             let ev = NewEvent.from_json(federwerk.web.body_json(req)?)
+            let sender = federwerk.auth.sender(req)
             let done = federwerk.db.atomic() {
                 confirm(req, user.id)?
-                append_event(user.id, code, ev)?
+                append_event(user.id, code, ev, sender.page)?
             }?
-            // Alle anderen mit offener Freigabe; der Sender bekommt kein Echo.
-            federwerk.events.Live.notify_share(code, user.id)
+            // Alle anderen mit offener Freigabe erhalten genau diese gespeicherte Zeile.
+            federwerk.events.Live.notify_share(code, user.id, sender, done)
             return reply(201, done)
         }
     }

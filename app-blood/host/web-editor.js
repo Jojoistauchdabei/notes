@@ -94,6 +94,7 @@
       'web-share': () => later(async () => {
         const source = validate(book.office.source), expiresAt = Date.now() + Number(s.duration.value) * 3600000;
         const result = await FederwerkApi.guestWebCreate({ bookId: book.id, title: book.title, revision: book.office.revision || 1, source, expiresAt });
+        globalThis.posthog?.capture('share_link_created', { share_type: 'web_page', mode: 'read' });
         return { origin: location.origin, token: String(result.invitationToken) };
       }),
       'web-links': ({ open, after }) => (open && !s.sharing.open ? { skip: true } : later(async () => ({

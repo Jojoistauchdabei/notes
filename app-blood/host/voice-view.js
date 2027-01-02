@@ -128,7 +128,7 @@
       g.save();
       g.strokeStyle = s.color; g.lineWidth = s.size || 2;
       g.lineCap = 'round'; g.lineJoin = 'round';
-      if (s.tool === 'marker') g.globalAlpha = 0.35;
+      if (s.tool === 'marker') g.globalAlpha = 0.24;
       g.beginPath();
       g.moveTo(a.x, a.y);
       for (const p of rest) g.lineTo(p.x, p.y);

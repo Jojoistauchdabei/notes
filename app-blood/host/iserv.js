@@ -272,12 +272,49 @@
  /* Ordner in der Bibliothek */
  let locationTrail=[],folderVersion=0,shelf=null;
  function workspace(path=[]){close();locationTrail=path;libraryPage('iserv')}
+ function importPath(entry,name){
+  if(entry.id)try{const decoded=new TextDecoder().decode(Uint8Array.from(atob(entry.id),c=>c.charCodeAt(0)));if(/^(Files|Groups|Wolke)\//.test(decoded)&&decoded.endsWith('/'+name))return decoded}catch{}
+  let parent=String(entry.path?.text||entry.path||'').replace(/\\/g,'/').replace(/\/$/,'');
+  const marker='/iserv/file/-/';if(parent.includes(marker))parent=parent.slice(parent.indexOf(marker)+marker.length);
+  parent=parent.replace(/^\/+|\/+$/g,'');return parent===name||parent.endsWith('/'+name)?parent:(parent?parent+'/':'')+name;
+ }
+ function canImport(name){return /\.(pdf|png|jpe?g|gif|webp|docx|txt|md|csv|java|py)$/i.test(name)}
+ async function collectImport(item,area,check,report){
+  const folders=[],books=[],seen=new Set();let skipped=0,bytesRead=0;
+  async function visit(entry,parentId,depth){
+   check();if(depth>32||folders.length+books.length>=250)throw new Error('Bitte einen kleineren Ordner auswählen (max. 250 Einträge).');
+   if(entry.folder){
+    if(!entry.id||seen.has(entry.id))throw new Error('Ordnerstruktur ist nicht eindeutig.');seen.add(entry.id);
+    const id=uid(),now=Date.now();folders.push({id,parentId,name:entry.name.slice(0,60),createdAt:now,updatedAt:now});
+    const result=await FederwerkApi.iservList(area,{folder:entry.id});check();
+    const rows=result.content?.data;if(!Array.isArray(rows))throw new Error('Ordner konnte nicht gelesen werden.');
+    for(const row of rows){const name=String(row.name?.text||row.name||'Datei');await visit({name,id:row.id,folder:row.type?.id==='Folder',path:row.path?importPath(row,name):entry.path+'/'+name},id,depth+1)}
+    return;
+   }
+   if(!canImport(entry.name)){skipped++;return}report(entry.name);
+   const result=await FederwerkApi.iservPreview(entry.path);check();bytesRead+=result.data.length;
+   if(bytesRead>64*1024*1024)throw new Error('Auswahl zu groß. Bitte in kleineren Teilen kopieren.');
+   const bytes=Uint8Array.from(atob(result.data),c=>c.charCodeAt(0)),kind=PagesImport.documentKind(entry.name,result.mime);let book;
+   if(kind==='pdf')book=await buildBookFromArchivePdf(bytes,entry.name,parentId);
+   else if(kind==='image')book=await buildBookFromArchiveImage(bytes,entry.name,entry.name,parentId);
+   else {const sections=kind==='docx'?PagesImport.officeSections('docx',await GNZip.readZip(bytes,{maxEntry:PagesImport.DOCUMENT_LIMIT,maxTotal:PagesImport.DOCUMENT_LIMIT})):[{title:'Text',text:new TextDecoder('utf-8',{fatal:true}).decode(bytes)}];book={id:uid(),title:entry.name,folderId:parentId,paper:'',updatedAt:Date.now(),pages:PagesImport.documentTextPages(sections,entry.name)}}
+   books.push(book);
+  }
+  await visit(item,null,0);return {folders,books,skipped};
+ }
  function renderWorkspace(grid,trail,query){
   const version=++folderVersion,scope=account;
   shelf?.close(true);
   const active=()=>version===folderVersion&&scope===account&&libraryIs('iserv');
   const own={...loading,...previews(()=>$('libraryGrid')?.querySelector('.iserv-inline-preview')),
    'iserv-goto'({path}){workspace(path)},
+   'iserv-copy'({area,scope,item}){
+    if(!root.FederwerkMove?.pickImport||!enabled())return;
+    root.FederwerkMove.pickImport(item,async report=>{
+     const check=()=>{if(scope!==account||!enabled())throw new Error('IServ-Verbindung geändert.')};
+     const result=await collectImport(item,area,check,report);check();return result;
+    });
+   },
    async 'iserv-code'({path,name,lang}){
     try{
      const source=decodeText((await FederwerkApi.iservPreview(path)).data),handoff=crypto.randomUUID();
@@ -291,7 +328,7 @@
    }};
   // Zeigt die Bibliothek inzwischen etwas anderes, darf die Antwort nichts mehr malen.
   const jobs=Object.fromEntries(Object.entries(own).map(([name,fn])=>[name,args=>{const r=fn(args);return r?.then?r.then(x=>active()?x:{stale:true}):r}]));
-  shelf=Dom.attach(document,'iserv-workspace',{path:locationTrail,query,counts,scope,thumb:'&scope='+thumbnailScope+ownerParam()},jobs);
+  shelf=Dom.attach(document,'iserv-workspace',{path:locationTrail,query,counts,scope,thumb:'&scope='+thumbnailScope+ownerParam(),actions:enabled(),copyEnabled:!!root.FederwerkMove?.pickImport},jobs);
  }
 
  /* Dialoge */
@@ -382,7 +419,7 @@
  }
  function calendarGrid(raw){return pure('calendar',{data:localEvents(raw),today:day(new Date())})}
 
- const SHELL='<div class="editor-modal iserv-modal"><div class="editor-header"><strong id="iservTitle">IServ</strong><button class="mini-button" id="iservClose">Schließen</button></div><div class="settings-actions" id="iservTabs"></div><div class="iserv-modal-status" id="iservModalStatus" role="status" aria-live="polite"></div><div id="iservContent" class="iserv-content"></div></div>';
+ const SHELL='<div class="editor-modal iserv-modal"><div class="editor-header"><strong id="iservTitle">IServ</strong><button class="mini-button" id="iservClose">Schließen</button></div><div id="iservTabs"></div><div class="iserv-modal-status" id="iservModalStatus" role="status" aria-live="polite"></div><div id="iservContent" class="iserv-content"></div></div>';
  function init(){
   const modal=document.createElement('div');modal.id='iservOverlay';modal.className='editor-overlay';modal.innerHTML=SHELL;document.body.append(modal);
   ui=Dom.attach(document,'iserv',null,timed(windowJobs));

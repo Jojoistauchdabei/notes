@@ -1,6 +1,9 @@
 /// Pruefungen rund um Konto und Dateien, wie `js/appwrite-files.js`.
 namespace federapp.account
 
+/// Ein Kontowechsel darf erst nach bestaetigtem lokalem Save neu laden.
+pub fn scope_may_reload(save_ok: bool) -> bool { save_ok }
+
 /// Ohne Parameter, klein geschrieben, `image/jpg` berichtigt.
 pub fn mime(raw: str) -> str {
     let low = std.text.lower(raw.replace("İ", "i\u{307}"))
@@ -71,4 +74,7 @@ test "Konto" {
     assert is_email("a@b.c") && !is_email("a@b") && !is_email("a@@b.c") && !is_email("a b@c.d") && !is_email("a@.c") && is_email("a@b..c")
     assert strength("") == -1 && strength("abc") == 0 && strength("Abcdefgh1!xy") == 4
     assert data_head("data:image/JPG;x=1;base64") == "bimage/jpeg" && data_head("data:;base64") == "bimage/jpeg" && data_head("x") == ""
+}
+test "Kontowechsel behaelt ungespeicherten Stand" {
+    assert !scope_may_reload(false) && scope_may_reload(true)
 }

@@ -135,6 +135,53 @@ try {
     return JSON.stringify(out);
   }));
   if (live[0].replaceAll('; charset=utf-8', '') === live[1]) { same++; expected.push('Live-Kanal: Content-Type ohne "; charset=utf-8" (server.blood)'); } else diffs.push(`Live-Kanal\n   node  ${live[0]}\n   blood ${live[1]}`);
+  // Gleiche Seite bekommt kein Echo. Ist derselbe Login noch in einem anderen
+  // Tab offen, muessen beide Tabs das Event erhalten (gemeinsamer Sync-Stand).
+  const pageEcho = await Promise.all(sides.map(async (s) => {
+    const open = (client) => new Promise((ok, no) => {
+      const o = { got: '' };
+      const r = http.get({ host: '127.0.0.1', port: s.port,
+        path: `/api/events?channels=share_events&share=${s.v.se}&client=${client}`,
+        headers: { cookie: s.v.owner }, agent: false }, (res) => {
+        o.type = `${res.statusCode} ${res.headers['content-type']}`;
+        res.on('data', (d) => { o.got += d; }); res.on('error', () => {});
+        o.end = () => r.destroy(); ok(o);
+      });
+      r.on('error', no);
+    });
+    const hasEvent = (o) => o.got.includes('event: share-event\n');
+    const wait = async (o, want) => {
+      for (let i = 0; i < 20; i++) { if (hasEvent(o) === want) return; await sleep(10); }
+    };
+    const first = open('0123456789abcdef0123456789abcdef');
+    const a = await first; await sleep(100);
+    await s.req('POST', '/api/shares/' + s.v.se + '/events', {
+      headers: { cookie: s.v.owner, 'X-Federwerk-Client': '0123456789abcdef0123456789abcdef' },
+      body: { kind: 'cursor', payload: {} },
+    });
+    await sleep(200);
+    const firstSilent = !hasEvent(a);
+    const second = open('fedcba9876543210fedcba9876543210');
+    const b = await second; await sleep(100);
+    await s.req('POST', '/api/shares/' + s.v.se + '/events', {
+      headers: { cookie: s.v.owner, 'X-Federwerk-Client': '0123456789abcdef0123456789abcdef' },
+      body: { kind: 'cursor', payload: {} },
+    });
+    await wait(a, true); await wait(b, true);
+    const beforeClose = (b.got.match(/event: share-event\n/g) || []).length;
+    a.end(); await sleep(100);
+    await s.req('POST', '/api/shares/' + s.v.se + '/events', {
+      headers: { cookie: s.v.other }, body: { kind: 'cursor', payload: {} },
+    });
+    for (let i = 0; i < 20 && (b.got.match(/event: share-event\n/g) || []).length === beforeClose; i++) await sleep(10);
+    const secondTabSurvived = (b.got.match(/event: share-event\n/g) || []).length === beforeClose + 1;
+    const out = [firstSilent, hasEvent(a), hasEvent(b), secondTabSurvived];
+    b.end();
+    return out;
+  }));
+  if (JSON.stringify(pageEcho[0]) === JSON.stringify(pageEcho[1]) && pageEcho[0].every(Boolean)) {
+    same++;
+  } else diffs.push(`Echo der eigenen Seite\n   node  ${JSON.stringify(pageEcho[0])}\n   blood ${JSON.stringify(pageEcho[1])}`);
   await both('widerrufen', (s) => ['DELETE', S('se')(s), { headers: own(s.v) }]);
   for (const m of ['GET', 'PATCH', 'DELETE']) await both('nach Widerruf ' + m, (s) => [m, S('se')(s), { headers: own(s.v), body: m === 'GET' ? undefined : { revoked: false } }]);
   await both('/api/events widerrufen', (s) => ['GET', '/api/events?share=' + s.v.se, { headers: own(s.v) }]);

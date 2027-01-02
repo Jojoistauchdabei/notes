@@ -258,7 +258,7 @@
     call('GET', '/api/shares/' + encodeURIComponent(code) + '/events?after=' + (Number(after) || 0) +
                 (limit ? '&limit=' + limit : ''));
   const shareAppend = (code, ev) =>
-    call('POST', '/api/shares/' + encodeURIComponent(code) + '/events', ev);
+    call('POST', '/api/shares/' + encodeURIComponent(code) + '/events', ev, own);
 
   /* ---- Lernen: Mission-Fortschritt (XP / Level / Streak) -> Federwerk ---- */
   const saveLearnProgress = (p) => call('PUT', '/api/learn/progress', p).then((j) => j.progress);
@@ -301,8 +301,8 @@
    *
    * SSE statt WebSocket: Reconnect, Last-Event-ID und die HTTP-Semantik sind
    * schon drin, das alte handgebaute Ping/Reconnect-Geraet entfaellt. Der
-   * Kanal traegt bewusst keine Nutzdaten, sondern nur "zieh nach" - die
-   * Daten kommen immer ueber einen regulaeren GET.
+   * Der allgemeine Change-Kanal traegt nur "zieh nach"; autorisierte Liveshare-
+   * Kanaele koennen die Freigabezeile direkt als share-event liefern.
    */
   function subscribe(channels, shareId, onChange) {
     if (typeof EventSource === 'undefined') throw new Error('kein EventSource');
@@ -317,6 +317,10 @@
       if (scope && !scope.active()) return;
       try { onChange(JSON.parse(ev.data)); } catch { onChange({}); }
     });
+    es.addEventListener('share-event', (ev) => {
+      if (scope && !scope.active()) return;
+      try { onChange({ shareEvent: JSON.parse(ev.data) }); } catch { /* polling recovers */ }
+    });
     return {
       es,
       close: () => { try { es.close(); } catch { /* ignore */ } },
@@ -328,7 +332,7 @@
   const ping = () => call('GET', '/api/ping').then(() => call('GET', '/api/ping'));
 
   const api = {
-    cfg, call, session, login, register, logout,
+    cfg, call, session, login, register, logout, clientId,
     async pairDevice(button) {
       const out=document.getElementById('pairCode');
       button.disabled=true;

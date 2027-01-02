@@ -35,7 +35,7 @@
       a.href = u; a.download = 'WordCraft-Textkopie.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000);
     },
     'copy-links': ask(async () => ({ rows: (await api().sharedOfficeLinks(ownerId)).map((r) => ({ id: String(r.shareId), mode: r.mode, when: new Date(r.expiresAt).toLocaleString('de-DE') })) })),
-    'copy-invite': ask(async () => ({ origin: location.origin, token: String((await api().sharedOfficeInvite(ownerId, { mode: $('sharedRole').value, expiresAt: Date.now() + Number($('sharedExpiry').value) * 3600000 })).invitationToken) })),
+    'copy-invite': ask(async () => { const mode = $('sharedRole').value; const r = await api().sharedOfficeInvite(ownerId, { mode, expiresAt: Date.now() + Number($('sharedExpiry').value) * 3600000 }); globalThis.posthog?.capture('share_link_created', { share_type: 'office', mode }); return { origin: location.origin, token: String(r.invitationToken) }; }),
     'copy-revoke': ask(async (id) => { await api().shareRevoke(id); return {}; }),
     async 'copy-clipboard'() { try { await navigator.clipboard.writeText($('sharedLink').value); return { ok: true }; } catch { $('sharedLink').select(); return { ok: false }; } },
   };

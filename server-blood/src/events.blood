@@ -1,5 +1,5 @@
-/// Live-Kanal (SSE). Ein Ereignis traegt keine Nutzdaten, nur "zieh nach" - siehe
-/// `server/events.js`.
+/// Live-Kanal (SSE). Allgemeine Aenderungen tragen nur "zieh nach"; autorisierte
+/// Freigabe-Events koennen ihre bereits gepruefte Zeile direkt uebertragen.
 namespace federwerk.events
 
 /// `page` kennzeichnet eine geladene Seite (ungeprueft, nur gegen das eigene Echo),
@@ -32,8 +32,9 @@ pub shareable service Live {
     fn notify_from(user: str, channel: str, from: Sender)
     /// Trennt alle Verbindungen eines Nutzers.
     fn disconnect(user: str)
-    /// Meldet `share_events` an alle, die `share` offen haben, ausser `sender`.
-    fn notify_share(share: str, sender: str)
+    /// Meldet das bereits gespeicherte Event an offene Freigabe-Tabs. Gleiche Seite
+    /// derselben Sitzung wird ausgelassen, ausser dieselbe Sitzung hat einen zweiten Tab.
+    fn notify_share(share: str, user: str, from: Sender, row: str)
     /// Verbindungen, die gerade `share` beobachten.
     fn watching(share: str) -> u64
     /// (Verbindungen, beobachtete Freigaben)
@@ -45,6 +46,10 @@ priv fn clients_drop(move m: std.sync.Mutex<Vec<Client>>) { let _ = std.sync.Mut
 
 priv fn frame(channel: str) -> http.SseFrame needs { std.sys.Clock } {
     http.SseFrame { event: "change", data: "{\"channels\":[\"$channel\"],\"at\":${federwerk.web.now_ms()}}" }
+}
+
+priv fn share_frame(move row: str) -> http.SseFrame {
+    http.SseFrame { event: "share-event", data: row }
 }
 
 pub layer Live.Memory: Live needs { http.SseHub, std.sys.Clock } {
@@ -102,18 +107,29 @@ pub layer Live.Memory: Live needs { http.SseHub, std.sys.Clock } {
         clients.with { mut v => v.retain { c => c.user != user } }
     }
 
-    fn notify_share(share: str, sender: str) {
+    fn notify_share(share: str, user: str, from: Sender, row: str) {
+        let skip = from.page.clone()
+        if !skip.is_empty() {
+            let other_page = clients.with { mut v =>
+                let found = false
+                for c in v {
+                    if c.user == user && c.session == from.session && c.share == share && c.page != skip { found = true; break }
+                }
+                found
+            }
+            if other_page { skip = "" }
+        }
         let to = clients.with { mut v =>
-            let users: Vec<str> = []
-            for c in v { if c.share == share && c.user != sender && !users.contains(c.user) { users.push(c.user.clone()) } }
             let out: Vec<http.ConnId> = []
             for c in v {
-                if !users.contains(c.user) || (!c.share.is_empty() && c.share != share) { continue }
+                if c.share != share || (!skip.is_empty() && c.page == skip) { continue }
                 if c.channels.contains("share_events") || c.channels.contains("*") { out.push(c.conn) }
             }
             out
         }
-        for conn in to { let _ = http.SseHub.push_to(conn, frame("share_events")) }
+        for conn in to {
+            let _ = http.SseHub.push_to(conn, if row.is_empty() { frame("share_events") } else { share_frame(row.clone()) })
+        }
     }
 
     fn stats() -> (u64, u64) {

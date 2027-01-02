@@ -11,6 +11,7 @@ function fixture() {
     return {getItem:k=>data.get(k) ?? null, setItem:(k,v)=>data.set(k,v), removeItem:k=>data.delete(k)};
   }
   const localStorage = storage(), sessionStorage = storage();
+  let reloads = 0;
   function boot(user, fetch) {
     const listeners = {};
     const window = {};
@@ -26,11 +27,11 @@ function fixture() {
     }
     vm.runInNewContext(source, {
       window, document, fetch, localStorage, sessionStorage, navigator:{onLine:false},
-      location:{origin:'https://test.invalid',search:'',reload(){}},
+      location:{origin:'https://test.invalid',search:'',reload(){reloads++;}},
       URLSearchParams, XMLHttpRequest:Request, AbortController, crypto:require('node:crypto').webcrypto,
       addEventListener:(name,fn)=>{listeners[name]=fn;}
     });
-    return {scope:window.FederwerkScope, listeners, document};
+    return {scope:window.FederwerkScope, window, listeners, document, reloads:()=>reloads};
   }
   return {boot, localStorage};
 }
@@ -66,6 +67,17 @@ test('offline logout invalidates other tabs and prevents stale cookie restoratio
   assert.equal(other.document.documentElement.style.visibility,'hidden');
   assert.equal(boot().scope.id,'');
   assert.equal(boot('A').scope.id,'');
+});
+
+test('a failed local flush keeps the account view alive instead of discarding memory', async () => {
+  const page = fixture().boot('A');
+  // The account boundary may already have changed; the in-memory copy still
+  // must survive a failed flush so the user can retry its save.
+  page.window.flushLibraryBeforeSwitch = () => Promise.reject(new Error('full'));
+  assert.equal(await page.scope.leave(), false);
+  assert.equal(page.scope.signal.aborted, false);
+  assert.equal(page.document.documentElement.style.visibility, '');
+  assert.equal(page.reloads(), 0);
 });
 
 test('late response body is rejected without retry after an account switch', async () => {

@@ -98,13 +98,14 @@ priv fn segments(pts: [Point], size: f64, from: u64, mut out: std.bytes.Bytes) {
 /// Ausgabe `[Art, …]`: 0 Punkt `x,y,r`; 1 Strecke `w,x0,y0,x1,y1`; 2 Segmente mit Breite;
 /// 3 Kurve ohne Breite `x0,y0,mx,my,(cx,cy,ex,ey)*,x,y`; 4 = Huelle zeichnet Polygon.
 pub fn stroke(input: [u8], mut out: std.bytes.Bytes) {
-    let flags = federapp.inkbuf.index(input, 0, 3)
+    let flags = federapp.inkbuf.index(input, 0, 7)
     let size = federapp.inkbuf.at(input, 1)
     let pts = read_points(input, 2)
-    let with_pressure = flags & 2 != 0
+    let marker = flags & 4 != 0
+    let with_pressure = flags & 2 != 0 && !marker
     if flags & 1 != 0 && pts.len() >= 3 {
         pts = smooth(pts)
-        with_pressure = true
+        if !marker { with_pressure = true }
     }
     let n = pts.len()
     if n == 0 || (!with_pressure && n < 3) { federapp.inkbuf.put(mut out, 4.0); return }

@@ -1095,6 +1095,7 @@ async function flushLibraryBeforeSwitch() {
   // A passive tab must not overwrite edits saved by the active tab on logout.
   if (saveTimer || libraryWriteFailed || libraryRevision !== contentRevision()) persistNow('sync');
   await lastLibraryWrite;
+  if (libraryWriteFailed) throw new Error('Lokaler Zustand konnte nicht gespeichert werden. Synchronisierung wurde abgebrochen.');
 }
 // SPEC-25: Scribble-Trail (Radierer) für Scribble-Erase
 let eraseTrail = null;
@@ -1229,19 +1230,33 @@ function persistNow(origin) {
     ensureFoldersLocal();
     pushFoldersToMirror();
     // Nur der jüngste Versuch zählt: ein älterer Erfolg verdeckt keinen neueren Fehlschlag.
-    const write = GrimoireStore.saveNow(state).then(() => {
-      if (lastLibraryWrite === write) libraryWriteFailed = false;
-      setSaveStatus(GrimoireStore.backupOnly() ? '⚠ Nur als Zweitkopie gespeichert – bitte neu laden' : 'Lokal gespeichert');
+    let pendingWrite;
+    try { pendingWrite = Promise.resolve(GrimoireStore.saveNow(state)); }
+    catch (error) { pendingWrite = Promise.reject(error); }
+    const write = pendingWrite.then(() => {
+      if (lastLibraryWrite === write) {
+        libraryWriteFailed = false;
+        setSaveStatus(GrimoireStore.backupOnly() ? '⚠ Nur als Zweitkopie gespeichert – bitte neu laden' : 'Lokal gespeichert');
+        // Nur der juengste erfolgreiche Save darf einen angehaltenen Kontowechsel fortsetzen.
+        if (globalThis.FederwerkScope && !globalThis.FederwerkScope.active()) {
+          void globalThis.FederwerkScope.leave?.();
+        }
+      }
+      return true;
     }, () => {
-      if (lastLibraryWrite === write) libraryWriteFailed = true;
-      setSaveStatus('⚠ Speichern fehlgeschlagen');
+      if (lastLibraryWrite === write) { libraryWriteFailed = true; setSaveStatus('⚠ Speichern fehlgeschlagen'); }
+      return false;
     });
     lastLibraryWrite = write;
   } catch {
+    // Auch ein synchroner Fehler vor saveNow() ist der neueste Versuch. Ein
+    // älterer, noch laufender Write darf ihn später nicht als Erfolg markieren.
+    lastLibraryWrite = Promise.resolve(false);
     libraryWriteFailed = true;
     setSaveStatus('⚠ Speicher voll (Bilder verkleinern)');
   }
   if (foreign?.size) showOtherTabChanges(foreign);
+  return lastLibraryWrite;
 }
 /* Ein anderer Tab hat gespeichert: seine Änderungen übernehmen, damit dieser
  * Tab sie weder verdeckt noch beim nächsten Speichern zurücknimmt. */

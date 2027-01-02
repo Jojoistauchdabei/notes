@@ -31,7 +31,7 @@
 
   function requestSave(book) {
     book.updatedAt = Date.now();
-    if (typeof persistNow === 'function') persistNow();
+    return typeof persistNow === 'function' ? persistNow('writer') : Promise.resolve(false);
   }
 
   /* -- Rendern ----------------------------------------------------------- */
@@ -107,7 +107,7 @@ const host = block.parentNode;
       if (!node.dataset || !node.dataset.blockId) continue;
       const type = node.dataset.blockType || 'p';
       const lines = type === 'hr' ? [] : linesOf(node);
-      found.push({ id: node.dataset.blockId, type, rows: lines.length });
+      found.push({ id: node.dataset.blockId, type, rows: lines.length, loose: !!lines[0]?.__fwLooseLine });
       rows.push([node, lines]);
     }
     const out = JSON.parse(call('split', { nodes: found })).map(([id, type, n, line]) => {
@@ -128,7 +128,11 @@ const host = block.parentNode;
     const lines = []; let loose = null;
     for (const c of node.childNodes || Array.from(node.children).filter(isLine)) {
       if (isLine(c)) { loose = null; lines.push(c); continue; }
-      if (!loose) lines.push(loose = document.createElement('div'));
+      if (!loose) {
+        loose = document.createElement('div');
+        loose.__fwLooseLine = true;
+        lines.push(loose);
+      }
       loose.appendChild(c.cloneNode(true));
     }
     return lines.filter((l) => l.isConnected !== false || l.innerHTML.trim());
@@ -268,9 +272,9 @@ function rememberSelection() {
 
   // The explicitly confirmed preview is visible plain text, never raw rich
   // blocks, hidden metadata, old revisions or the entire document.
-  function openSharedText(book) {
+  async function openSharedText(book) {
     if (currentView()?.id!==book.id||book.office.kind!=='doc')return;
-    flushSave();
+    if (!await flushSave()) return;
     const dialog=document.createElement('dialog');
     // Ergebnis samt Stand nach dem Warten: ist der Dialog zu, bleibt es folgenlos.
     const later=async (fn,more)=>{let r;try{r=await fn();}catch (e){r={error:String((e&&e.message)||e)};}return {...more,...r,gone:!dialog.isConnected};};
@@ -366,11 +370,11 @@ function rememberSelection() {
     if (typeof renderLibrary === 'function') renderLibrary();
   }
 
-  function closeOffice() {
+  async function closeOffice() {
     const book = currentView();
     if (book) {
       if (book.office.kind === 'web') window.FederwerkWebEditor?.close();
-      else if (saveTimer) flushSave();
+      else await flushSave();
       if (typeof state !== 'undefined') state.openOfficeId = null;
       if (typeof renderLibrary === 'function') renderLibrary();
     }
@@ -382,7 +386,7 @@ function rememberSelection() {
 
   /* -- Taste ------------------------------------------------------------- */
 
-  function onKeydown(ev) {
+  async function onKeydown(ev) {
     const book = currentView();
     if (book?.office?.kind !== 'doc') return;
     const host = el('officeBlocks');
@@ -404,19 +408,20 @@ function rememberSelection() {
       return;
     }
     ev.preventDefault();
-    if (act === 'save') flushSave(); else execInline(book, act);
+    if (act === 'save') await flushSave(); else execInline(book, act);
   }
 
   /* Sofort sichern (Strg+S): Autosave-Timer leeren, nicht den 600-ms-Weg
    * abwarten – sonst schließt der Tab kurz danach und der Stand fehlt. */
-  function flushSave() {
+  async function flushSave() {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     const book = currentView();
     const host = el('officeBlocks');
-    if (!book || !host) return;
+    if (!book || !host) return true;
     if (host.querySelector('[data-block-id]')) readBack(book, host);
-    requestSave(book);
+    const saved = await requestSave(book);
     updateStatusBar();
+    return saved !== false;
   }
 
   /* Nach einem Ausfall von Blood: geaenderte Absaetze als reinen Text uebernehmen. */

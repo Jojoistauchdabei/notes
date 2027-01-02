@@ -67,6 +67,7 @@ pub fn run(op: u32, input: [u8], mut out: std.bytes.Bytes) -> bool {
         771 => { out.push_str(federapp.account.data_head(std.text.from_utf8_lossy(input))); true },
         772 => { out.push_str(std.json.encode(federapp.account.register(std.text.from_utf8_lossy(input)) ?? return false)); true },
         773 => { federapp.inkbuf.put(mut out, federapp.account.strength(std.text.from_utf8_lossy(input)).to_f64()); true },
+        775 => { out.push_byte(if federapp.account.scope_may_reload(input.len() > 0 && input[0] == 1) { 1 } else { 0 }); true },
         774 => { out.push_bytes(std.crypto.sha256(input)); true },
         780 => { federapp.handlines.group(input, mut out); true },
         _ => false,

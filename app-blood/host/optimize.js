@@ -249,6 +249,7 @@
     const store = W.GrimoireStore || null;
     let strokeStats = { strokes: 0, removed: 0, kept: 0 };
     let images = 0, imgSaved = 0;
+    const changedBooks = new Set();
     const totalBooks = state.books.length;
     // 1) Strokes: synchron, billig, immer möglich.
     for (let bi = 0; bi < state.books.length; bi++) {
@@ -256,6 +257,7 @@
       strokeStats.strokes += r.strokes;
       strokeStats.removed += r.removed;
       strokeStats.kept += r.kept;
+      if (r.removed) changedBooks.add(state.books[bi]);
     }
     // Grob: ~12 Byte pro entferntem Punkt (x,y,p + JSON-Overhead).
     let savedBytes = strokeStats.removed * 12;
@@ -292,6 +294,7 @@
                 } catch { newRef = null; }
                 if (newRef) {
                   slot.obj[slot.key] = newRef;
+                  changedBooks.add(book);
                   images++;
                   imgSaved += before - out.bytes.length;
                 }
@@ -301,6 +304,8 @@
         }
       }
     }
+    const changedAt = Date.now();
+    for (const book of changedBooks) book.updatedAt = Math.max(changedAt, Number(book.updatedAt || 0) + 1);
     savedBytes += imgSaved;
     const stats = {
       strokes: strokeStats.strokes,
@@ -309,18 +314,32 @@
       savedBytes,
       label: formatBytes(savedBytes) + ' gespart',
     };
+    let saveError = null;
     try {
-      if (store) await store.saveNow(state);
-    } catch { /* ignore */ }
+      if (typeof W.persistNow === 'function') {
+        const pending = W.persistNow();
+        if (typeof W.flushLibraryBeforeSwitch === 'function') await W.flushLibraryBeforeSwitch();
+        else await pending;
+      } else {
+        if (!store) throw new Error('Lokaler Speicher ist nicht verfügbar.');
+        await store.saveNow(state);
+      }
+    } catch (e) { saveError = e; }
     try {
       if (W.renderLibrary) W.renderLibrary();
       else if (W.renderAll) W.renderAll();
     } catch { /* ignore */ }
+    if (saveError) {
+      const failed = { ...stats, saved: false, saveError: String(saveError.message || saveError) };
+      say('Optimierung durchgeführt, aber Speichern fehlgeschlagen. Bitte erneut speichern, bevor du die App schließt.');
+      savedSay({ label: 'Nicht gespeichert' });
+      return failed;
+    }
     say('Bibliothek optimiert: ' + stats.label +
       ' (' + stats.removed + ' Punkte, ' + stats.images + ' Bilder, ' +
       totalBooks + ' Bücher) · ' + new Date().toLocaleTimeString('de-DE'));
     savedSay(stats);
-    return stats;
+    return { ...stats, saved: true };
   }
 
   if (typeof window !== 'undefined') {

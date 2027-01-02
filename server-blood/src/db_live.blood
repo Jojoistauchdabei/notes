@@ -77,6 +77,10 @@ pub layer Db.Live(data: str): Db needs { federwerk.native.Sys, std.sys.Fs } {
             if p.social == 0 {
                 std.sys.Fs.make_dir_all(data) ?? ()
                 p.social = open_with("$data/social.db", SOCIAL_SCHEMA)?
+                let h = Handle { raw: p.social }
+                if h.one("SELECT 1 FROM pragma_table_info('share_events') WHERE name = 'sender_client'", [])? is .None {
+                    h.script("ALTER TABLE share_events ADD COLUMN sender_client TEXT NOT NULL DEFAULT ''")?
+                }
             }
             Handle { raw: p.social }
         }
@@ -133,6 +137,23 @@ test "Oeffnen, Schreiben, Lesen, Transaktion" {
             assert row.is_null(1)
             assert row.int(2) == 2
             assert h.one("SELECT 1 FROM folders WHERE id = ?", [.Text("x")])? is .None
+            Db.close_all()
+        }
+    }
+}
+
+test "Social-DB migriert aeltere Share-Events fuer Client-Echos" {
+    provide { std.sys.Host, federwerk.native.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("fwdb-migrate")?
+        defer tmp.close_quiet()
+        let path = "${tmp.path()}/social.db"
+        let raw = federwerk.native.Sys.db_open(path)
+        assert raw != 0
+        assert federwerk.native.Sys.db_script(raw, "CREATE TABLE share_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, share_id TEXT NOT NULL, user_id TEXT NOT NULL, user_name TEXT NOT NULL DEFAULT '', user_color TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL)") == 0
+        federwerk.native.Sys.db_close(raw)
+        provide { Db.Live(tmp.path()) } {
+            let h = Db.social()?
+            assert h.one("SELECT 1 FROM pragma_table_info('share_events') WHERE name = 'sender_client'", [])? is .Some(_)
             Db.close_all()
         }
     }

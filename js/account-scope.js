@@ -58,11 +58,28 @@
   }
   async function leave() {
     if (controller.signal.aborted) return;
+    let saveOk = true;
+    try {
+      const pending = window.flushLibraryBeforeSwitch?.();
+      if (pending && typeof pending.then === 'function') await pending;
+    }
+    catch (error) {
+      saveOk = false;
+      // A failed local write must not be followed by a reload that discards
+      // the only remaining copy in memory. Keep the old account view available
+      // for export/retry; scope.active() is already false after an account
+      // change, so it cannot make requests with the new identity.
+      try {
+        window.setSaveStatus?.('⚠ Kontowechsel angehalten: lokal nicht gespeichert. Bitte Speicher freigeben und erneut versuchen.');
+      } catch { /* Statusanzeige optional */ }
+      document.documentElement.style.visibility = '';
+    }
+    try { if (window.FederBlood?.callBytes) saveOk = window.FederBlood.callBytes(775, Uint8Array.of(saveOk ? 1 : 0))[0] === 1; } catch { saveOk = false; }
+    if (!saveOk) return false;
     document.documentElement.style.visibility = 'hidden';
     controller.abort();
-    try {
-      await window.flushLibraryBeforeSwitch?.();
-    } finally { location.reload(); }
+    location.reload();
+    return true;
   }
   function change(loggedOut, nextId = '') {
     if (loggedOut) localStorage.setItem(pending, id);

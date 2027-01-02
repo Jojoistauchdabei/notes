@@ -7,7 +7,7 @@ const MAX_FOLDER_MOVE: i64 = 100
 const MAX_VIEW_PAGES: f64 = 40.0
 
 pub fn route(req: http.Request, path: str, method: str, user: federwerk.auth.User) -> Option<federwerk.router.Answer>
-    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Process }
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Process, std.sys.Fs }
     fails { federwerk.web.HttpError }
 {
     if method != "POST" || (path != "/api/mcp" && path != "/api/mcp/") { return .None }
@@ -43,7 +43,7 @@ priv fn rpc_result(id: [u8], result: [u8]) -> std.bytes.Bytes {
 }
 
 priv fn handle(user: federwerk.auth.User, body: [u8]) -> std.bytes.Bytes
-    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Process }
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Process, std.sys.Fs }
 {
     let q = federwerk.mcp_js.Obj.parse(body)
     // Wie `request && request.id`: ein leerer Wert ist selbst die Kennung.
@@ -117,7 +117,7 @@ priv fn required(name: [u8]) -> Option<Vec<str>> {
 }
 
 priv fn call(user: federwerk.auth.User, name: [u8], args: [u8]) -> std.bytes.Bytes
-    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Process }
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Process, std.sys.Fs }
     fails { federwerk.web.HttpError }
 {
     let input = federwerk.mcp_js.Obj.parse(args)
@@ -261,7 +261,7 @@ priv fn list_folders(user: str) -> std.bytes.Bytes needs { federwerk.native.Sys,
 }
 
 priv fn view_pages(user: str, input: federwerk.mcp_js.Obj) -> std.bytes.Bytes
-    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Process } fails { federwerk.web.HttpError }
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Fs, std.sys.Clock } fails { federwerk.web.HttpError }
 {
     let from = federwerk.mcp_js.number(input.get("fromPage"))
     let to = federwerk.mcp_js.number(input.get("toPage"))

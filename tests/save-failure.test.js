@@ -41,6 +41,20 @@ test('nach gescheitertem Speichern schreibt der Kontowechsel erneut', async () =
   assert.equal(calls, 2, 'gesichert: kein weiterer Versuch');
 });
 
+test('persistNow wartet auf den lokalen Write und liefert dessen Ergebnis', async () => {
+  let resolve;
+  const ctx = setup(() => new Promise((ok) => { resolve = ok; }));
+  let settled = false;
+  const write = ctx.persistNow().then((ok) => { settled = true; return ok; });
+  await settle();
+  assert.equal(settled, false, 'Save bleibt bis zum Storage-Commit offen');
+  resolve();
+  assert.equal(await write, true);
+  assert.equal(settled, true);
+  const failed = setup(async () => { throw new Error('voll'); });
+  assert.equal(await failed.persistNow(), false);
+});
+
 test('auch ein sofort geworfener Speicherfehler gilt als ungesichert', async () => {
   let calls = 0, fail = true;
   const ctx = setup(() => { calls++; if (fail) throw new Error('voll'); return Promise.resolve(); });
@@ -48,6 +62,12 @@ test('auch ein sofort geworfener Speicherfehler gilt als ungesichert', async () 
   fail = false;
   await ctx.flushLibraryBeforeSwitch();
   assert.equal(calls, 2);
+});
+
+test('ein weiter scheiternder Save blockiert den Kontowechsel/Sync', async () => {
+  const ctx = setup(async () => { throw new Error('voll'); });
+  ctx.persistNow(); await settle();
+  await assert.rejects(ctx.flushLibraryBeforeSwitch(), /nicht gespeichert/);
 });
 
 test('ein älterer Erfolg verdeckt keinen neueren Fehlschlag', async () => {
@@ -59,4 +79,14 @@ test('ein älterer Erfolg verdeckt keinen neueren Fehlschlag', async () => {
   const flush = ctx.flushLibraryBeforeSwitch(); await settle();
   assert.equal(open.length, 3);
   open[2].ok(); await flush;
+});
+
+test('ein älterer Erfolg verdeckt keinen synchronen Fehler vor saveNow', async () => {
+  let resolveOld;
+  const ctx = setup(() => new Promise(ok => { resolveOld = ok; }));
+  ctx.persistNow();
+  ctx.pushFoldersToMirror = () => { throw new Error('mirror'); };
+  ctx.persistNow();
+  resolveOld(); await settle();
+  await assert.rejects(ctx.flushLibraryBeforeSwitch(), /nicht gespeichert/);
 });

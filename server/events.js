@@ -8,10 +8,9 @@
  * eine Richtung, was hier genau der Fall ist: der Server sagt "da ist etwas
  * neu", der Client holt den Delta-Pull ueber normales HTTP.
  *
- * Die Absicht ist bewusst conservative: Ein Ereignis traegt KEINE Nutzdaten,
- * sondern nur den Hinweis "Zieh nach". Damit kann ein falsch zugeordneter
- * Kanal keine fremden Inhalte ausspucken, und die Client-Seite braucht
- * weiterhin genau den einen Pull-Pfad, den sie schon hat.
+ * Der allgemeine Change-Kanal traegt keine Nutzdaten. Share-Events laufen
+ * ueber einen separat auf die vorher autorisierte Freigabe begrenzten Kanal;
+ * so kann die bereits gepruefte Zeile ohne zusaetzlichen HTTP-Abruf ankommen.
  */
 
 const clients = new Set();
@@ -29,19 +28,30 @@ function addWatch(shareId, userId) {
 }
 
 function removeWatch(shareId, userId) {
+  // Ein Nutzer bleibt registriert, solange ein weiterer Tab/Client desselben
+  // Nutzers die Freigabe offen hat. drop() entfernt den aktuellen Client davor.
+  if ([...clients].some((c) => c.alive && c.shareId === shareId && c.userId === userId)) return;
   const s = watch.get(shareId);
   if (s) { s.delete(userId); if (!s.size) watch.delete(shareId); }
 }
 
 /* Alle angemeldeten Nutzer, die diese Freigabe offen haben. */
-function notifyShare(shareId, userId) {
+function notifyShare(shareId, userId, row, sender, session) {
   const watchers = watch.get(shareId);
   if (!watchers || !watchers.size) return;
-  // Auch der Absender sieht sein eigenes Ereignis nicht ueber den Kanal -
-  // er hat es gerade geschrieben, und ein Echo erzeugt bei jedem Strich eine
-  // zweite, identische Zeichnung auf dem Sendegerät.
-  const targets = [...watchers].filter((u) => u !== userId);
-  for (const u of targets) notify(u, ['share_events'], shareId);
+  if (!row || row.shareId !== shareId) {
+    for (const u of watchers) notify(u, ['share_events'], shareId, sender, session);
+    return;
+  }
+  let skip = pageId(sender);
+  if (skip && [...clients].some((c) => c.userId === userId && c.session === session &&
+      c.shareId === shareId && c.page !== skip)) skip = null;
+  const payload = JSON.stringify({ ...row, senderClient: row.senderClient || '' });
+  for (const c of [...clients]) {
+    if (!c.alive || !watchers.has(c.userId) || c.shareId !== shareId || (skip && c.page === skip)) continue;
+    try { c.res.write(`event: share-event\ndata: ${payload}\n\n`); }
+    catch { drop(c); }
+  }
 }
 
 /* Kennung einer geladenen Seite. Kommt ungeprueft aus dem Browser, dient nur
@@ -57,7 +67,7 @@ function subscribe(res, userId, channels, shareId, page, session) {
   });
   res.write('retry: 5000\n\n');
 
-  const client = { res, userId, channels, shareId: shareId || null, page: pageId(page), session, alive: true };
+  const client = { res, userId, channels, shareId: shareId || null, page: pageId(page), session, alive: true, beat: null };
   clients.add(client);
   if (client.shareId) addWatch(client.shareId, userId);
 
@@ -66,6 +76,7 @@ function subscribe(res, userId, channels, shareId, page, session) {
     if (!client.alive) return;
     try { res.write(': ping\n\n'); } catch { drop(client); }
   }, 25000);
+  client.beat = beat;
 
   const cleanup = () => { clearInterval(beat); drop(client); };
   res.on('close', cleanup);
@@ -73,6 +84,7 @@ function subscribe(res, userId, channels, shareId, page, session) {
 }
 
 function drop(client) {
+  if (client.beat) { clearInterval(client.beat); client.beat = null; }
   client.alive = false;
   clients.delete(client);
   if (client.shareId) removeWatch(client.shareId, client.userId);

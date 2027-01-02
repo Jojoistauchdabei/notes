@@ -25,6 +25,15 @@ function renderTextLayerFor(idx) {
   renderTextInto($(eid('textLayer', idx)), panePage(idx), sel, idx);
 }
 function renderTextLayer() { renderTextLayerFor(activePaneIdx()); }
+function renderTextChange(idx, page) {
+  renderTextLayerFor(idx);
+  redrawPageThumb(page.id, idx);
+  const other = 1 - idx;
+  if (!splitEnabled() || paneBookId(other) !== paneBookId(idx)) return;
+  const stage = stageForPageId(other, page.id);
+  if (stage) renderTextInto(stagePartOf(stage, 'textLayer'), page, paneUI[other].selBox, other);
+  redrawPageThumb(page.id, other);
+}
 /* SPEC-07 light: eingebetteter ```query-Block in Textboxen.
  * Rendert die Query als Live-Trefferliste (Titel + Snippet), max 5 Treffer
  * (limit unten). LIMIT (bewusst Anzeige-only):

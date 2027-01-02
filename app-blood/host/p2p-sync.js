@@ -243,6 +243,7 @@
       }
     }
     async function sendBook(book) {
+      if (typeof root.flushLibraryBeforeSwitch === 'function') await root.flushLibraryBeforeSwitch();
       let source = book;
       if (root.GrimoireStore && typeof root.GrimoireStore.inlineBook === 'function') {
         source = await root.GrimoireStore.inlineBook(book);
@@ -277,13 +278,14 @@
         else timer = setInterval(() => { drive('beat').catch(reject); }, 4000);
       },
       async begin() {
+        if (typeof root.flushLibraryBeforeSwitch === 'function') await root.flushLibraryBeforeSwitch();
         const s = state();
         if (!s) { setStatus('Lokale Bibliothek ist noch nicht geladen.'); return; }
         try { root.GrimoireFolders?.ensureFolders?.(s); } catch { /* ignore */ }
         await send({ t: 'hello', v: 1, folders: cleanFolders(s.folders), manifest: manifestOf(s.books) });
         setStatus('Verbunden – vergleiche Bibliotheken …');
       },
-      plan() {
+      async plan() {
         const s = state();
         if (!s) return { state: false };
         const api = root.GrimoireFolders, res = { state: true, folders: 0, failed: false };
@@ -293,7 +295,10 @@
             const merged = ensureRemoteFolders(s.folders, raw.folders, api);
             folderMap = merged.map;
             res.folders = merged.created;
-            if (merged.created) quietly('persistNow');
+            if (merged.created && typeof root.persistNow === 'function') {
+              root.persistNow();
+              if (typeof root.flushLibraryBeforeSwitch === 'function') await root.flushLibraryBeforeSwitch();
+            }
           } catch { res.failed = true; }
         }
         res.ids = planRequests(manifestOf(s.books), raw.manifest);
@@ -326,7 +331,11 @@
             if (root.GrimoireStore && root.GrimoireStore.extractBook) {
               try { await root.GrimoireStore.extractBook(res.book); } catch { /* Bilder bleiben inline */ }
             }
-            for (const name of ['persistNow', 'renderLibrary', 'renderAll']) quietly(name);
+            if (typeof root.persistNow === 'function') {
+              root.persistNow();
+              if (typeof root.flushLibraryBeforeSwitch === 'function') await root.flushLibraryBeforeSwitch();
+            }
+            for (const name of ['renderLibrary', 'renderAll']) quietly(name);
           }
           return { action: res.action };
         } catch (e) { return { action: '', fault: String((e && e.message) || e) }; }

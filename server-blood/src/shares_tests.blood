@@ -77,7 +77,13 @@ test "Ringpuffer haelt die Tabelle klein" {
         defer tmp.close_quiet()
         provide { federwerk.db.Db.Live(tmp.path()) } {
             let s = create("u_o", NewShare { book: "b1" })?
-            let _ = append_event("u_o", s.id, event("cursor"))?
+            let client = "0123456789abcdef0123456789abcdef"
+            let row = parse(append_event("u_o", s.id, NewEvent { kind: "cursor", payload: "{\"x\":1}", user_name: "Jonas", user_color: "#123456" }, client)?)
+            assert federwerk.web.int_or(row, "seq", 0) > 0
+            assert federwerk.web.text(row, "shareId") == s.id && federwerk.web.text(row, "userId") == "u_o"
+            assert federwerk.web.text(row, "userName") == "Jonas" && federwerk.web.text(row, "userColor") == "#123456"
+            assert federwerk.web.text(row, "senderClient") == client
+            assert federwerk.web.text(row, "kind") == "cursor" && federwerk.web.text(row, "payload") == "{\"x\":1}"
             let _ = exec("INSERT INTO share_events (seq, share_id, user_id, kind, created_at) VALUES (20050, ?, 'u_o', 'cursor', 1)", [.Text(s.id.clone())])?
             let _ = append_event("u_o", s.id, event("cursor"))?
             let left = one("SELECT COUNT(*) FROM share_events WHERE share_id = ?", [.Text(s.id.clone())])?

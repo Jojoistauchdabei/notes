@@ -144,6 +144,7 @@
     const res = api.createGame(b, gameId, { random: Math.random, now: Date.now(), cardIds: cards && cards.length ? cards : undefined, limit: 20 });
     if (!res.ok) { alert(res.reason || 'Spiel konnte nicht starten.'); return { ok: false }; }
     game = res.game;
+    globalThis.posthog?.capture('flashcard_game_started', { game_id: game.id });
     turnAt = Date.now();
     return { ok: true, game: gameView(b) };
   }
@@ -160,8 +161,10 @@
       const b = deck(id);
       if (!b) return { ok: false };
       session = new Map(FC.buildSession(b, { now: Date.now() }).map((c) => [String(c.id), c]));
+      if (session.size) globalThis.posthog?.capture('flashcard_study_started', { card_count: session.size });
       return { ok: true, ids: [...session.keys()] };
     },
+    'flash-study-completed'({ count, correct }) { globalThis.posthog?.capture('flashcard_study_completed', { card_count: count, correct_count: correct }); },
     'flash-grade'({ deck: id, id: card, grade }) { const b = deck(id); if (b) { FC.gradeAndLog(b, session.get(card).id, grade, Date.now()); touch(b); } },
     'flash-edit'({ deck: id, id: card }) {
       const c = find(deck(id), card);

@@ -63,8 +63,10 @@ async function start(name, cmd, args, extra = {}) {
 }
 const rpc = (method, params, id = 1) => JSON.stringify({ jsonrpc: '2.0', id, method, params });
 async function post(s, body, url = '/api/mcp', cookie = s.cookie) {
-  const r = await fetch(s.base + url, { method: 'POST', headers: { 'Content-Type': 'application/json', cookie }, body });
-  return { status: r.status, type: r.headers.get('content-type'), text: await r.text() };
+  try {
+    const r = await fetch(s.base + url, { method: 'POST', headers: { 'Content-Type': 'application/json', cookie }, body });
+    return { status: r.status, type: r.headers.get('content-type'), text: await r.text() };
+  } catch (e) { throw new Error(`${s.name} ${url} failed: ${e.message}\n${s.log()}`); }
 }
 
 const node = await start('node', process.execPath, [path.join(HERE, '../../.ref/server/index.js')]);
@@ -92,6 +94,12 @@ function same(label, a, b) {
   }
   return false;
 }
+function comparableTool(name, text) {
+  if (name !== 'view_pages') return text;
+  const parsed = JSON.parse(text);
+  for (const item of parsed.result?.content || []) if (item.type === 'image') item.data = '<renderer-specific-jpeg>';
+  return JSON.stringify(parsed);
+}
 async function raw(label, body, url, cookie) {
   const [a, b] = await Promise.all(both.map((s) => post(s, body, url, cookie === undefined ? s.cookie : cookie)));
   same(label, mask(node, `${a.status} ${a.type} ${a.text}`), mask(blood, `${b.status} ${b.type} ${b.text}`));
@@ -100,7 +108,13 @@ async function raw(label, body, url, cookie) {
 /* args darf eine Funktion sein: gleiche Rolle, aber je Server andere Kennungen. */
 async function tool(name, args = {}, label = '') {
   const res = await Promise.all(both.map((s, i) => post(s, rpc('tools/call', { name, arguments: typeof args === 'function' ? args(i) : args }))));
-  same(`${name} ${label || JSON.stringify(typeof args === 'function' ? args(0) : args).slice(0, 120)}`, mask(node, `${res[0].status} ${res[0].text}`), mask(blood, `${res[1].status} ${res[1].text}`));
+  same(`${name} ${label || JSON.stringify(typeof args === 'function' ? args(0) : args).slice(0, 120)}`, mask(node, `${res[0].status} ${comparableTool(name, res[0].text)}`), mask(blood, `${res[1].status} ${comparableTool(name, res[1].text)}`));
+  if (name === 'view_pages') for (const response of res) {
+    const body = JSON.parse(response.text);
+    if (!body.result || body.result.isError) continue;
+    const image = body.result?.content?.find((c) => c.type === 'image');
+    if (!image || image.mimeType !== 'image/jpeg' || !Buffer.from(image.data, 'base64').subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) throw new Error('view_pages liefert kein gueltiges JPEG');
+  }
   return res.map((r) => { const v = JSON.parse(r.text); return v.result ? v.result.structuredContent : v; });
 }
 const put = (id, title, content, o = {}) => {
@@ -145,6 +159,7 @@ put('muell', 'Muell danach', JSON.stringify(html('Bruch')) + ' x');
 put('zahl', '', '5'); put('nullinhalt', 'Null', 'null'); put('liste', 'Liste', JSON.stringify([{ texts: ['<b>direkt</b> Bruch', 5, null, { html: 7 }] }, null, 5, 'x', { texts: 'y' }]));
 put('doppelt', 'Doppelt', '{"pages":[{"texts":["alt"]}],"p\\u0061ges":[{"texts":["neu Bruch"],"te\\u0078ts":["neuer \\u003cb\\u003efett\\u003c/b\\u003e \\ud83d Bruch"]}],"kind":"pdf","9":1,"1":2}');
 put('voll', 'Voll', { v: 7, craftType: 'notebook', cards: [], pages: [{ id: 'p1', type: 'text', paper: 'blank', text: 'Hallo', strokes: [{ points: [[0.1, 1e-7, 1.5e21], [100, -0, 0.30000000000000004]] }], neu: 1 }], office: { kind: 'word', key: 'k1' }, drawing: { elements: [{ id: 'e1' }] }, conflictSource: 'c1', zukunft: { a: [1] } });
+put('text-only', 'Text', { v: 1, paper: 'blank-a4', pages: [{ id: 'p1', texts: [{ x: 0.1, y: 0.1, fontSize: 17, color: '#0f172a', html: '<h1>Titel &amp; Text</h1><p>Eine kurze Zeile</p>' }], strokes: [], images: [], bg: null }] });
 put('seltsam', 'Seltsam', '{"b":1.0,"10":2,"2":3,"__proto__":{"x":1},"v":"4","kind":"eigen","pages":[{"id":"p","texts":{"a":1}}],"reviewLog":[],"deckOptions":{"newPerDay":3}}');
 put('bilder', 'Bilder', { v: 1, pages: [{ id: 'a', bg: 'awfile:' + sha, texts: [], images: [{ src: `${'cd'.repeat(32)}.png` }], strokes: [] }] });
 const T0 = 1650000000000, DAY = 86400000;
@@ -188,9 +203,40 @@ for (const s of both) s.db.exec("DELETE FROM docs WHERE id = 'nullkarte'");
 
 // ---- Seitenansicht ----
 const png = createRequire(fs.realpathSync(path.join(HERE, '../../.ref/server/index.js')))('@napi-rs/canvas').createCanvas(200, 283).toBuffer('image/png');
+const canvasApi = createRequire(fs.realpathSync(path.join(HERE, '../../.ref/server/index.js')))('@napi-rs/canvas');
+const bgCanvas = canvasApi.createCanvas(4, 4); bgCanvas.getContext('2d').fillStyle = '#2244ee'; bgCanvas.getContext('2d').fillRect(0, 0, 4, 4);
+const fgCanvas = canvasApi.createCanvas(200, 283); fgCanvas.getContext('2d').fillStyle = '#ee2211'; fgCanvas.getContext('2d').fillRect(0, 0, 200, 283);
+const bgRef = 'data:image/png;base64,' + bgCanvas.toBuffer('image/png').toString('base64');
+const imageRef = 'data:image/png;base64,' + fgCanvas.toBuffer('image/png').toString('base64');
+put('image-only', 'Bild', { v: 1, paper: 'blank-a4', pages: [{ id: 'p1', bg: bgRef, texts: [], strokes: [], images: [{ src: imageRef, x: 0.2, y: 0.2, w: 0.5 }] }] });
 put('seiten', 'Seiten', { v: 1, paper: 'lined', pages: Array.from({ length: 45 }, (_, i) => ({ id: 'p' + i, bg: i % 2 ? 'data:image/png;base64,' + png.toString('base64') : null, texts: [{ x: 0.1, y: 0.1, html: `<h1>Seite ${i + 1}</h1><p>Äöü</p>` }], strokes: [{ points: [{ x: 10, y: 10, p: 0.5 }, { x: 300, y: 400, p: 0.7 }], color: '#ff0000', size: 4 }], images: i === 3 ? [{ src: 'awfile:' + sha, x: 0, y: 0, w: 0.5 }] : [] })) });
 for (const [fromPage, toPage] of [[1, 3], [1, 45], [41, 99], [45, 45], [46, 50], [3, 2], [0, 2], [1.5, 2], ['2', '3'], [1, 1e300], [1e300, 1e300], ['x', 2], [true, 2]]) await tool('view_pages', { id: 'seiten', fromPage, toPage });
-for (const id of ['leer', 'nix', 'liste', 'deck', 'voll']) await tool('view_pages', { id, fromPage: 1, toPage: 2 });
+for (const id of ['leer', 'nix', 'liste', 'deck', 'voll', 'bilder']) await tool('view_pages', { id, fromPage: 1, toPage: 2 });
+// Textboxen besitzen absichtlich eigene native Blood-Renderpfade; hier vergleichen wir das
+// strukturierte Ergebnis und pruefen das Bildformat, ohne verschiedene Rasterizer-JPEGs gleichzusetzen.
+const textSheets = await Promise.all(both.map((s) => post(s, rpc('tools/call', { name: 'view_pages', arguments: { id: 'text-only', fromPage: 1, toPage: 1 } }))));
+const textEnvelopes = textSheets.map((r) => JSON.parse(r.text));
+same('view_pages Text-Metadaten', JSON.stringify(textEnvelopes[0].result.structuredContent), JSON.stringify(textEnvelopes[1].result.structuredContent));
+for (const sheet of textEnvelopes) {
+  const image = sheet.result.content.find((c) => c.type === 'image');
+  if (!image || image.mimeType !== 'image/jpeg' || !Buffer.from(image.data, 'base64').subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) throw new Error('view_pages Text liefert kein JPEG');
+}
+const textCanvas = canvasApi.createCanvas(1000, 1430);
+const textCtx = textCanvas.getContext('2d'); textCtx.drawImage(await canvasApi.loadImage(Buffer.from(textEnvelopes[1].result.content.find((c) => c.type === 'image').data, 'base64')), 0, 0);
+const textPixels = textCtx.getImageData(100, 145, 420, 100).data;
+let darkText = 0; for (let i = 0; i < textPixels.length; i += 4) if (textPixels[i] < 100 && textPixels[i + 1] < 100) darkText++;
+if (darkText < 80) throw new Error('Blood-Renderer hat keinen lesbaren Text gezeichnet');
+const imageSheets = await Promise.all(both.map((s) => post(s, rpc('tools/call', { name: 'view_pages', arguments: { id: 'image-only', fromPage: 1, toPage: 1 } }))));
+const imageEnvelopes = imageSheets.map((r) => JSON.parse(r.text));
+same('view_pages Bild-Metadaten', JSON.stringify(imageEnvelopes[0].result.structuredContent), JSON.stringify(imageEnvelopes[1].result.structuredContent));
+for (const sheet of imageEnvelopes) {
+  const image = sheet.result.content.find((c) => c.type === 'image');
+  if (!image || image.mimeType !== 'image/jpeg' || !Buffer.from(image.data, 'base64').subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) throw new Error('view_pages Bild liefert kein JPEG');
+}
+const imageCanvas = canvasApi.createCanvas(1000, 1430);
+const imageCtx = imageCanvas.getContext('2d'); imageCtx.drawImage(await canvasApi.loadImage(Buffer.from(imageEnvelopes[1].result.content.find((c) => c.type === 'image').data, 'base64')), 0, 0);
+const [red, green, blue] = imageCtx.getImageData(400, 416, 1, 1).data;
+if (red < 150 || green > 100 || blue > 100) throw new Error(`Blood-Renderer hat die eingebettete Seite nicht composited (${red},${green},${blue})`);
 
 // ---- Schreiben ----
 const made = [];

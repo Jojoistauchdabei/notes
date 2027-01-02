@@ -47,9 +47,15 @@ describe('appwrite-files/collect', () => {
     const entries = await F.collectLocalEntries([{ pages: [], cards: [{ frontImg: null, backImg: du }] }], null);
     assert.deepEqual(Object.keys(entries), [H1]);
   });
-  it('defekte Refs werden übersprungen', async () => {
-    const entries = await F.collectLocalEntries([{ pages: [{ images: [{ src: 'kaputt' }] }] }], null);
+  it('sammelt auch Audio-Refs und meldet defekte Refs', async () => {
+    const du = 'data:audio/webm;base64,YWJj';
+    const audio = await F.collectLocalEntries([{ pages: [{ audio: { src: du } }] }], null);
+    assert.ok(audio[H1]);
+    const errors = [];
+    const entries = await F.collectLocalEntries([{ pages: [{ images: [{ src: 'kaputt' }] }] }], null, e => errors.push(e));
     assert.deepEqual(entries, {});
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].ref, 'kaputt');
   });
 });
 

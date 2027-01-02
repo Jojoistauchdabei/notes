@@ -1,65 +1,462 @@
 /// Dokumentseiten als Sammelbild (`view_pages`).
 ///
-/// Gezeichnet wird mit demselben Strich-Renderer wie in der App, also in einem kurzlebigen
-/// Node-Prozess (`helpers/page-render-cli.js`). Der Server haelt dafuer nichts im Speicher.
-/// `FW_RENDER_HELPER` und `FW_NODE` ueberschreiben Skript und Programm.
+/// MCP-Seiten werden direkt in Blood zu Kontaktbögen gerastert. Bilder stammen nur aus
+/// nutzereigenen Dateien oder eingebetteten Daten-URLs; externe URLs werden nie geladen.
 namespace federwerk.mcp_view
 
 pub struct Sheet { pub jpeg: std.bytes.Bytes, pub page_width: std.bytes.Bytes, pub missing: std.bytes.Bytes }
 
-const TIMEOUT_NS: u64 = 60_000_000_000
-const MAX_OUTPUT: u64 = 67_108_864
-
 priv fn unavailable() -> federwerk.web.HttpError {
-    federwerk.web.err(503, "Seitenansicht auf diesem Server nicht installiert (npm ci und js/ pruefen).")
+    federwerk.web.err(503, "Seitenansicht konnte auf diesem Server nicht gerendert werden.")
 }
 
-/// Startet das Hilfsskript, reicht `input` hinein und liest bis zum Ende.
-priv fn run(input: [u8]) -> std.bytes.Bytes needs { std.sys.Process, federwerk.web.Vars } fails { std.sys.IoError } {
-    let cmd = std.sys.command(federwerk.web.env_or("FW_NODE", "node"))
-    std.sys.arg(mut cmd, federwerk.web.env_or("FW_RENDER_HELPER", "${federwerk.web.env_or("FW_APP_DIR", "/srv/federwerk/app")}/helpers/page-render-cli.js"))
-    std.sys.timeout(mut cmd, TIMEOUT_NS)
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true })?
-    let out = std.bytes.Bytes.new()
-    let fault: Option<std.sys.IoError> = .None
-    try {
-        child.write_all(input)?
-        child.close_stdin()
-        while child.read_stdout_some(mut out)? > 0 {
-            if out.len() > MAX_OUTPUT { break }
-        }
-    } catch {
-        // Beendet sich das Skript, ohne alles zu lesen, zaehlt seine Ausgabe.
-        std.sys.IoError { path, kind } => { if !(kind is .BrokenPipe) { fault = .Some(std.sys.IoError { path, kind }) } },
+const MAX_EDGE: f64 = 2000.0
+const MAX_PAGE_W: f64 = 1000.0
+const LABEL_H: f64 = 16.0
+const GAP: f64 = 4.0
+
+struct Page { raw: std.bytes.Bytes, w: f64, h: f64 }
+struct Point { x: f64, y: f64 }
+
+priv fn num(mut out: std.bytes.Bytes, x: f64) {
+    let value = std.text.with_capacity(24)
+    if std.f64.is_finite(x) { std.text.push_f64_shortest(mut value, x) } else { value.push_byte('0') }
+    out.push_str(value)
+}
+
+priv fn page_dims(page: [u8], paper: str) -> (f64, f64) {
+    let size = federwerk.mcp_js.Obj.parse(federwerk.mcp_js.Obj.parse(page).get("size"))
+    let w = federwerk.mcp_js.number(size.get("w"))
+    let h = federwerk.mcp_js.number(size.get("h"))
+    if w >= 200.0 && w <= 2400.0 && h >= 200.0 && h <= 2400.0 { return (std.f64.floor(w + 0.5), std.f64.floor(h + 0.5)) }
+    match paper {
+        "blank-square" => (1000.0, 1000.0),
+        "blank-a5" => (1000.0, 1419.0),
+        "blank-letter" => (1000.0, 1294.0),
+        _ => (1000.0, 1414.0),
     }
-    std.sys.IoChild.abort(move child)
-    if fault is .Some(e) { fail std.sys.io(e.kind, e.path) }
+}
+
+priv fn paper_color(paper: str) -> str {
+    if paper == "grid-a4" || paper == "grid-large-a4" || paper == "grid" { "#ffffff" } else { "#fffdf6" }
+}
+
+priv fn points(raw: [u8]) -> Vec<Point> {
+    let out: Vec<Point> = []
+    for p in federwerk.mcp_js.elements(raw) {
+        let o = federwerk.mcp_js.Obj.parse(p)
+        out.push(Point { x: federwerk.mcp_js.number(o.get("x")), y: federwerk.mcp_js.number(o.get("y")) })
+    }
     out
 }
 
-/// Zeichnet `pages` (JSON-Liste); `first` ist die Nummer der ersten Seite.
-pub fn render(user: str, pages: [u8], first: u64, paper: [u8]) -> Sheet
-    needs { federwerk.native.Sys, std.sys.Process, federwerk.web.Vars } fails { federwerk.web.HttpError }
-{
-    // Jeder Prozess kostet ueber 100 MB.
-    if federwerk.native.Sys.outside_enter(1, 15_000) != 1 { fail federwerk.web.err(503, "Seitenansicht ist gerade ausgelastet. Bitte erneut versuchen.") }
-    defer federwerk.native.Sys.outside_leave(1)
-    let input = std.bytes.Bytes.with_capacity(pages.len() + 200)
-    input.push_str("{\"userId\":")
-    federwerk.mcp_js.put_text(mut input, user)
-    input.push_str(",\"firstPage\":$first,\"paper\":")
-    input.push_bytes(paper)
-    input.push_str(",\"pages\":")
-    input.push_bytes(pages)
-    input.push_byte('}')
-    let out = run(input) catch {
-        std.sys.IoError { kind, .. } => fail if kind is .TimedOut { federwerk.web.err(503, "Seitenansicht hat zu lange gebraucht.") } else { unavailable() },
+priv fn path_point(mut out: std.bytes.Bytes, x: f64, y: f64) {
+    num(mut out, x); out.push_byte(' '); num(mut out, y)
+}
+
+priv fn stroke_path(mut out: std.bytes.Bytes, pts: Vec<Point>, smooth: bool, closed: bool) {
+    if pts.is_empty() { return }
+    out.push_str("M "); path_point(mut out, pts[0].x, pts[0].y)
+    if smooth && pts.len() >= 3 {
+        out.push_str(" L ")
+        path_point(mut out, (pts[0].x + pts[1].x) / 2.0, (pts[0].y + pts[1].y) / 2.0)
+        for i in 1..pts.len() - 1 {
+            let mx = (pts[i].x + pts[i + 1].x) / 2.0
+            let my = (pts[i].y + pts[i + 1].y) / 2.0
+            out.push_str(" Q "); path_point(mut out, pts[i].x, pts[i].y)
+            out.push_byte(' '); path_point(mut out, mx, my)
+        }
+        out.push_str(" L "); path_point(mut out, pts[pts.len() - 1].x, pts[pts.len() - 1].y)
+    } else {
+        for i in 1..pts.len() { out.push_str(" L "); path_point(mut out, pts[i].x, pts[i].y) }
     }
-    // Erste Zeile: Angaben als JSON, danach das Bild.
-    let end = std.bytes.find_byte(out, 0, out.len(), '\n')
-    if end == out.len() { fail unavailable() }
-    let info = federwerk.mcp_js.Obj.parse(federwerk.mcp_js.canonical(out.view_range(0, end)) ?? std.bytes.Bytes.new())
-    if federwerk.mcp_js.is_text(info.get("error")) { fail federwerk.web.err(500, federwerk.mcp_js.to_str(federwerk.mcp_js.text(info.get("error")))) }
-    if federwerk.mcp_js.is_missing(info.get("pageWidth")) || end + 1 == out.len() { fail unavailable() }
-    Sheet { jpeg: federwerk.mcp_js.of(out.view_range(end + 1, out.len())), page_width: federwerk.mcp_js.of(info.get("pageWidth")), missing: federwerk.mcp_js.of(info.get("missing")) }
+    if closed { out.push_str(" Z") }
+}
+
+priv fn valid_color(raw: [u8], fallback: str) -> str {
+    let color = federwerk.mcp_js.to_str(federwerk.mcp_js.text(raw))
+    if color.is_empty() || color.len() > 9 { return fallback.clone() }
+    if color.byte(0) != '#' { return fallback.clone() }
+    for i in 1..color.len() { let c = color.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return fallback.clone() } }
+    color
+}
+
+priv fn render_strokes(mut out: std.bytes.Bytes, page: [u8]) {
+    for raw in federwerk.mcp_js.elements(federwerk.mcp_js.Obj.parse(page).get("strokes")) {
+        let s = federwerk.mcp_js.Obj.parse(raw)
+        let pts = points(s.get("points"))
+        if pts.is_empty() { continue }
+        let size = federwerk.mcp_js.number(s.get("size"))
+        if size <= 0.0 || !std.f64.is_finite(size) { continue }
+        let color = valid_color(s.get("color"), "#000000")
+        let closed = federwerk.mcp_js.truthy(s.get("closed")) || (federwerk.mcp_js.truthy(s.get("fill")) && pts.len() > 2)
+        let dash = federwerk.mcp_js.elements(s.get("dash"))
+        let smooth = !closed && dash.is_empty() && pts.len() >= 3
+        let path = std.bytes.Bytes.with_capacity(pts.len() * 22)
+        stroke_path(mut path, pts, smooth, closed)
+        let marker = federwerk.mcp_js.to_str(federwerk.mcp_js.text(s.get("tool"))) == "marker"
+        let alpha = if federwerk.mcp_js.truthy(s.get("alpha")) { std.f64.min(1.0, std.f64.max(0.0, federwerk.mcp_js.number(s.get("alpha")))) } else { 1.0 }
+        out.push_str("<path d=\""); out.push_bytes(path.view_of()); out.push_str("\" fill=\"none\" stroke=\""); out.push_str(color)
+        out.push_str("\" stroke-width=\""); num(mut out, size); out.push_str("\" stroke-linecap=\"round\" stroke-linejoin=\"round\"")
+        if marker { out.push_str(" stroke-opacity=\"0.24\"") }
+        if alpha < 1.0 { out.push_str(" opacity=\""); num(mut out, alpha); out.push_str("\"") }
+        if !dash.is_empty() {
+            out.push_str(" stroke-dasharray=\"")
+            for i in 0..dash.len() { if i > 0 { out.push_byte(',') }; num(mut out, federwerk.mcp_js.number(dash[i])) }
+            out.push_byte('"')
+        }
+        if federwerk.mcp_js.truthy(s.get("fill")) {
+            out.push_str(" fill=\""); out.push_str(valid_color(s.get("fill"), "none")); out.push_str("\"")
+            let fa = federwerk.mcp_js.number_or(s.get("fillAlpha"), 1.0)
+            if fa < 1.0 { out.push_str(" fill-opacity=\""); num(mut out, std.f64.max(0.0, fa)); out.push_str("\"") }
+        }
+        out.push_str("/>")
+    }
+}
+
+/// Keeps text content while discarding HTML markup. The renderer only accepts inline text; the
+/// small entity set matches the entities emitted by the editor and common pasted HTML.
+priv fn plain_text(raw: [u8]) -> str {
+    let out = std.text.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == '<' {
+            let start = i + 1
+            while i < raw.len() && raw[i] != '>' { i += 1 }
+            let tag = raw[start..i]
+            if federwerk.mcp_js.starts(tag, "br") || federwerk.mcp_js.starts(tag, "/p") || federwerk.mcp_js.starts(tag, "/div") || federwerk.mcp_js.starts(tag, "/li") || federwerk.mcp_js.starts(tag, "/h") { out.push_byte('\n') }
+            else if !(federwerk.mcp_js.starts(tag, "p") || federwerk.mcp_js.starts(tag, "div") || federwerk.mcp_js.starts(tag, "li") || federwerk.mcp_js.starts(tag, "h")) { out.push_byte(' ') }
+            if i < raw.len() { i += 1 }
+        } else if raw[i] == '&' {
+            let stop = if raw.len() < i + 12 { raw.len() } else { i + 12 }
+            let end = std.bytes.find_byte(raw, i, stop, ';')
+            if end < raw.len() {
+                let entity = raw[i + 1..end]
+                if std.bytes.eq(entity, "amp") { out.push_byte('&') }
+                else if std.bytes.eq(entity, "lt") { out.push_byte('<') }
+                else if std.bytes.eq(entity, "gt") { out.push_byte('>') }
+                else if std.bytes.eq(entity, "quot") { out.push_byte('"') }
+                else if std.bytes.eq(entity, "apos") { out.push_byte('\'') }
+                else if std.bytes.eq(entity, "nbsp") { out.push_byte(' ') }
+                else if std.bytes.eq(entity, "auml") { out.push("ä") }
+                else if std.bytes.eq(entity, "ouml") { out.push("ö") }
+                else if std.bytes.eq(entity, "uuml") { out.push("ü") }
+                else if std.bytes.eq(entity, "Auml") { out.push("Ä") }
+                else if std.bytes.eq(entity, "Ouml") { out.push("Ö") }
+                else if std.bytes.eq(entity, "Uuml") { out.push("Ü") }
+                else if std.bytes.eq(entity, "szlig") { out.push("ß") }
+                else { for j in i..end + 1 { out.push_byte(raw[j]) } }
+                i = end + 1
+            } else { out.push_byte(raw[i]); i += 1 }
+        } else if raw[i] < 0x80u8 { out.push_byte(raw[i]); i += 1 }
+        else {
+            let count = if raw[i] < 0xE0u8 { 2u64 } else if raw[i] < 0xF0u8 { 3u64 } else { 4u64 }
+            let end = if raw.len() < i + count { raw.len() } else { i + count }
+            let part = std.bytes.Bytes.with_capacity(count)
+            part.push_bytes(raw[i..end])
+            let value = std.text.from_utf8(std.bytes.Bytes.into_vec(move part)) catch { _ => "�" }
+            out.push(value)
+            i = end
+        }
+    }
+    out
+}
+
+struct GlyphPath { out: std.bytes.Bytes, scale: f64, x: f64, y: f64 }
+
+priv fn font_coord(v: f32, scale: f64) -> f64 { v.to_f64() * scale }
+priv fn glyph_xy(mut p: GlyphPath, x: f32, y: f32) {
+    num(mut p.out, p.x + font_coord(x, p.scale)); p.out.push_byte(' ')
+    num(mut p.out, p.y - font_coord(y, p.scale))
+}
+
+impl text.font.OutlineSink for GlyphPath {
+    fn move_to(mut p: GlyphPath, x: f32, y: f32) { p.out.push_str("M "); glyph_xy(mut p, x, y) }
+    fn line_to(mut p: GlyphPath, x: f32, y: f32) { p.out.push_str(" L "); glyph_xy(mut p, x, y) }
+    fn quad_to(mut p: GlyphPath, cx: f32, cy: f32, x: f32, y: f32) {
+        p.out.push_str(" Q "); glyph_xy(mut p, cx, cy); p.out.push_byte(' '); glyph_xy(mut p, x, y)
+    }
+    fn cubic_to(mut p: GlyphPath, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        p.out.push_str(" C "); glyph_xy(mut p, c1x, c1y); p.out.push_byte(' '); glyph_xy(mut p, c2x, c2y); p.out.push_byte(' '); glyph_xy(mut p, x, y)
+    }
+    fn close(mut p: GlyphPath) { p.out.push_str(" Z") }
+}
+
+priv fn glyph_width(face: text.font.Face, cp: u32, size: f64) -> f64 {
+    let .Some(glyph) = face.glyph_id(cp) else { return size * 0.55 }
+    size * face.advance_width(glyph).to_f64() / face.metrics().units_per_em.to_f64()
+}
+
+priv fn draw_line(mut out: std.bytes.Bytes, line: str, face: text.font.Face, mut scratch: text.font.Scratch, x: f64, baseline: f64, size: f64, color: str) {
+    let cursor = x
+    let upm = face.metrics().units_per_em.to_f64()
+    let scale = size / upm
+    for c in line.chars() {
+        let cp = c
+        if face.glyph_id(cp) is .Some(glyph) {
+            let sink = GlyphPath { out: std.bytes.Bytes.with_capacity(128), scale, x: cursor, y: baseline }
+            face.outline_into(glyph, mut scratch, mut sink) catch { _ => () }
+            let path = sink.out
+            if !path.is_empty() {
+                out.push_str("<path fill=\""); out.push_str(color); out.push_str("\" d=\""); out.push_bytes(path.view_of()); out.push_str("\"/>")
+            }
+        }
+        cursor += glyph_width(face, cp, size)
+    }
+}
+
+priv fn draw_texts(mut out: std.bytes.Bytes, page: [u8], dims: (f64, f64), face: text.font.Face, mut scratch: text.font.Scratch) {
+    for raw in federwerk.mcp_js.elements(federwerk.mcp_js.Obj.parse(page).get("texts")) {
+        let t = federwerk.mcp_js.Obj.parse(raw)
+        let text = plain_text(federwerk.mcp_js.text(t.get("html")))
+        if text.is_empty() { continue }
+        let x = federwerk.mcp_js.number_or(t.get("x"), 0.0) * dims.0 + 6.0
+        let max_w = std.f64.max(40.0, std.f64.min(dims.0 * 0.86, dims.0 - x) - 12.0)
+        let size = if federwerk.mcp_js.number(t.get("fontSize")) > 0.0 { federwerk.mcp_js.number(t.get("fontSize")) } else { 17.0 }
+        let y = federwerk.mcp_js.number_or(t.get("y"), 0.0) * dims.1 + 4.0
+        let color = valid_color(t.get("color"), "#0f172a")
+        let line = std.text.with_capacity(text.len())
+        let width: f64 = 0.0
+        let baseline = y
+        for c in text.chars() {
+            if c == '\n' {
+                if !line.is_empty() { baseline += size; draw_line(mut out, line, face, mut scratch, x, baseline, size, color); baseline += size * 0.4; line = ""; width = 0.0 }
+                continue
+            }
+            let word = std.text.from_scalar(c)
+            let advance = glyph_width(face, c, size)
+            if width + advance > max_w && !line.is_empty() {
+                draw_line(mut out, line, face, mut scratch, x, baseline + size, size, color)
+                baseline += size * 1.4; line = ""; width = 0.0
+            }
+            line.push(word); width += advance
+        }
+        if !line.is_empty() { draw_line(mut out, line, face, mut scratch, x, baseline + size, size, color) }
+    }
+}
+
+priv fn load_font() -> Option<Vec<u8>> needs { std.sys.Fs, federwerk.web.Vars } {
+    let app = federwerk.web.env_or("FW_APP_DIR", "/srv/federwerk/app")
+    let paths = [federwerk.web.env("FW_RENDER_FONT"), "$app/js/vendor/pdfjs-4.10.38/standard_fonts/LiberationSans-Regular.ttf", "$app/dist/js/vendor/pdfjs-4.10.38/standard_fonts/LiberationSans-Regular.ttf"]
+    for path in paths {
+        let bytes = std.sys.Fs.read_regular_bounded(path, 8_000_000) catch { _ => continue }
+        if !bytes.is_empty() { return .Some(std.bytes.Bytes.into_vec(move bytes)) }
+    }
+    .None
+}
+
+priv fn image_bytes(user: str, ref: [u8]) -> Option<Vec<u8>>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Fs }
+{
+    let value = federwerk.mcp_js.to_str(federwerk.mcp_js.text(ref))
+    if federwerk.mcp_js.starts(value, "awfile:") {
+        if value.len() < 71 { return .None }
+        let sha = value[7..71].clone()
+        let (bytes, _) = federwerk.files.get(user, sha) catch { _ => return .None }
+        return .Some(std.bytes.Bytes.into_vec(move bytes))
+    }
+    if !federwerk.mcp_js.starts(value, "data:image/") { return .None }
+    let comma = std.bytes.find_byte(value, 0, value.len(), ',')
+    if comma == value.len() || !federwerk.mcp_js.starts(value[0..comma], "data:image/") { return .None }
+    let meta = value[0..comma]
+    if meta.len() < 7 || !std.bytes.eq(meta[meta.len() - 7..meta.len()], ";base64") { return .None }
+    let encoded = value[comma + 1..value.len()]
+    let decoded = std.enc.base64_decode_vec_with(encoded, .Standard, .Lenient) catch { _ => return .None }
+    if decoded.len() > 64_000_000 { return .None }
+    .Some(decoded)
+}
+
+priv fn load_image(user: str, ref: [u8]) -> Option<image.Image>
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Fs }
+{
+    let .Some(data) = image_bytes(user, ref) else { return .None }
+    let decoded = image.decode(data.view_of(), image.Caps { max_pixels: 64_000_000 }) catch { _ => return .None }
+    .Some(decoded)
+}
+
+/// Resamples one image into the contact sheet while clipping it to its page rectangle.
+priv fn composite_image(mut dst: image.Image, src: image.Image, x: f64, y: f64, w: f64, h: f64, clip_x: u64, clip_y: u64, clip_w: u64, clip_h: u64) {
+    if w <= 0.0 || h <= 0.0 || src.w == 0u32 || src.h == 0u32 { return }
+    let target_w = std.f64.max(1.0, std.f64.floor(w + 0.5)).to_u32()
+    let target_h = std.f64.max(1.0, std.f64.floor(h + 0.5)).to_u32()
+    let scaled = image.resample(src, target_w, target_h, .Lanczos) catch { _ => return }
+    let left = std.f64.floor(x).to_i64()
+    let top = std.f64.floor(y).to_i64()
+    let clip_left = clip_x.to_i64()
+    let clip_top = clip_y.to_i64()
+    let clip_right = (clip_x + clip_w).to_i64()
+    let clip_bottom = (clip_y + clip_h).to_i64()
+    let right = std.num.min(left + target_w.to_i64(), clip_right)
+    let bottom = std.num.min(top + target_h.to_i64(), clip_bottom)
+    let start_x = std.num.max(left, clip_left)
+    let start_y = std.num.max(top, clip_top)
+    for py in start_y..bottom {
+        for px in start_x..right {
+            let si = ((py - top).to_u64() * target_w.to_u64() + (px - left).to_u64()) * 4u64
+            let di = (py.to_u64() * dst.w.to_u64() + px.to_u64()) * 4u64
+            let alpha = scaled.pixels[si + 3].to_u32()
+            if alpha == 0u32 { continue }
+            let inv = 255u32 - alpha
+            dst.pixels[di] = ((scaled.pixels[si].to_u32() * alpha + dst.pixels[di].to_u32() * inv + 127u32) / 255u32).to_u8()
+            dst.pixels[di + 1] = ((scaled.pixels[si + 1].to_u32() * alpha + dst.pixels[di + 1].to_u32() * inv + 127u32) / 255u32).to_u8()
+            dst.pixels[di + 2] = ((scaled.pixels[si + 2].to_u32() * alpha + dst.pixels[di + 2].to_u32() * inv + 127u32) / 255u32).to_u8()
+            dst.pixels[di + 3] = 255u8
+        }
+    }
+}
+
+priv fn composite_layer(mut dst: image.Image, src: image.Image) {
+    let n = std.num.min(dst.pixels.len(), src.pixels.len()) / 4u64
+    for i in 0..n {
+        let at = i * 4u64
+        let alpha = src.pixels[at + 3].to_u32()
+        if alpha == 0u32 { continue }
+        let inv = 255u32 - alpha
+        dst.pixels[at] = ((src.pixels[at].to_u32() * alpha + dst.pixels[at].to_u32() * inv + 127u32) / 255u32).to_u8()
+        dst.pixels[at + 1] = ((src.pixels[at + 1].to_u32() * alpha + dst.pixels[at + 1].to_u32() * inv + 127u32) / 255u32).to_u8()
+        dst.pixels[at + 2] = ((src.pixels[at + 2].to_u32() * alpha + dst.pixels[at + 2].to_u32() * inv + 127u32) / 255u32).to_u8()
+        dst.pixels[at + 3] = 255u8
+    }
+}
+
+priv fn native_render(user: str, pages: [u8], first: u64, paper_json: [u8]) -> Sheet
+    needs { federwerk.native.Sys, federwerk.db.Db, federwerk.web.Vars, std.sys.Clock, std.sys.Fs }
+    fails { federwerk.web.HttpError }
+{
+    let paper = federwerk.mcp_js.to_str(federwerk.mcp_js.text(paper_json))
+    let rows = federwerk.mcp_js.elements(pages)
+    if rows.is_empty() || rows.len() > 40 { fail federwerk.web.err(400, "Ein Sammelbild fasst 1 bis 40 Seiten.") }
+    let items: Vec<Page> = []
+    let ratios: Vec<f64> = []
+    let has_text = false
+    for raw in rows {
+        let o = federwerk.mcp_js.Obj.parse(raw.view_of())
+        if !federwerk.mcp_js.elements(o.get("texts")).is_empty() { has_text = true }
+        let (w, h) = page_dims(raw.view_of(), paper)
+        items.push(Page { raw: raw.clone(), w, h }); ratios.push(w / h)
+    }
+    let font_data: Vec<u8> = if has_text {
+        match load_font() { .Some(data) => data, .None => fail unavailable() }
+    } else { [] }
+    let face: Option<text.font.Face> = if has_text {
+        .Some(text.font.Face.from_bytes(font_data.view_of()) catch { _ => fail unavailable() })
+    } else { .None }
+    ratios.sort_by { a, b => a.cmp(b) }
+    let ratio = std.f64.min(4.0, std.f64.max(0.25, ratios[ratios.len() / 2]))
+    let n = items.len().to_f64()
+    let cols: f64 = 1.0
+    let best_w: f64 = 0.0
+    let c = 1.0
+    while c <= n {
+        let r = std.f64.ceil(n / c)
+        let w = std.f64.min(MAX_PAGE_W, std.f64.min(MAX_EDGE / c - GAP, (MAX_EDGE / r - LABEL_H - GAP) * ratio))
+        if w > 0.0 && (best_w == 0.0 || w > best_w + 0.5) { best_w = w; cols = c }
+        c += 1.0
+    }
+    let cell_w = std.f64.max(1.0, std.f64.floor(best_w))
+    let cell_h = std.f64.max(1.0, std.f64.floor(best_w / ratio))
+    let row_count = std.f64.ceil(n / cols)
+    let width = cols * (cell_w + GAP) - GAP
+    let height = row_count * (cell_h + LABEL_H + GAP) - GAP
+    let back = std.bytes.Bytes.with_capacity((width * height * 2.0).to_u64())
+    back.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""); num(mut back, width); back.push_str("\" height=\""); num(mut back, height); back.push_str("\" viewBox=\"0 0 "); num(mut back, width); back.push_byte(' '); num(mut back, height); back.push_str("\"><rect width=\"100%\" height=\"100%\" fill=\"#5b6472\"/>")
+    let out = std.bytes.Bytes.with_capacity((width * height).to_u64())
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""); num(mut out, width); out.push_str("\" height=\""); num(mut out, height); out.push_str("\" viewBox=\"0 0 "); num(mut out, width); out.push_byte(' '); num(mut out, height); out.push_str("\">")
+    for i in 0..items.len() {
+        let page = items[i]
+        let col = i.to_f64() % cols
+        let r = std.f64.floor(i.to_f64() / cols)
+        let left = col * (cell_w + GAP)
+        let top = r * (cell_h + LABEL_H + GAP)
+        let scale = std.f64.min(cell_w / page.w, cell_h / page.h)
+        let w = std.f64.max(1.0, std.f64.floor(page.w * scale + 0.5))
+        let h = std.f64.max(1.0, std.f64.floor(page.h * scale + 0.5))
+        let x = left + std.f64.floor((cell_w - w) / 2.0)
+        let y = top + LABEL_H
+        back.push_str("<rect x=\""); num(mut back, x); back.push_str("\" y=\""); num(mut back, y); back.push_str("\" width=\""); num(mut back, w); back.push_str("\" height=\""); num(mut back, h); back.push_str("\" fill=\""); back.push_str(paper_color(paper)); back.push_str("\"/>")
+        out.push_str("<g transform=\"translate("); num(mut out, x); out.push_byte(' '); num(mut out, y); out.push_str(") scale("); num(mut out, w / page.w); out.push_byte(' '); num(mut out, h / page.h); out.push_str(")\">")
+        render_strokes(mut out, page.raw.view_of())
+        if face is .Some(font) {
+            let scratch = text.font.Scratch.new()
+            draw_texts(mut out, page.raw.view_of(), (page.w, page.h), font, mut scratch)
+        }
+        out.push_str("</g>")
+        // A small native bitmap label preserves the page number without depending on system fonts.
+        let label = first + i
+        draw_number(mut out, left + 3.0, top + 3.0, label)
+    }
+    back.push_str("</svg>")
+    out.push_str("</svg>")
+    let surface = svg.render(back.view_of(), width.to_u64(), height.to_u64()) catch { _ => fail unavailable() }
+    let raster = image.Image { w: surface.width.to_u32(), h: surface.height.to_u32(), pixels: move surface.pixels }
+    let missing_pages: Vec<std.bytes.Bytes> = []
+    for i in 0..items.len() {
+        let page = items[i]
+        let col = i.to_f64() % cols
+        let row = std.f64.floor(i.to_f64() / cols)
+        let left = col * (cell_w + GAP)
+        let top = row * (cell_h + LABEL_H + GAP)
+        let scale = std.f64.min(cell_w / page.w, cell_h / page.h)
+        let w = std.f64.max(1.0, std.f64.floor(page.w * scale + 0.5))
+        let h = std.f64.max(1.0, std.f64.floor(page.h * scale + 0.5))
+        let x = left + std.f64.floor((cell_w - w) / 2.0)
+        let y = top + LABEL_H
+        let clip_x = x.to_u64(); let clip_y = y.to_u64(); let clip_w = w.to_u64(); let clip_h = h.to_u64()
+        let obj = federwerk.mcp_js.Obj.parse(page.raw.view_of())
+        let missing = false
+        if federwerk.mcp_js.truthy(obj.get("bg")) {
+            match load_image(user, obj.get("bg")) {
+                .Some(img) => composite_image(mut raster, img, x, y, w, h, clip_x, clip_y, clip_w, clip_h),
+                .None => missing = true,
+            }
+        }
+        for imraw in federwerk.mcp_js.elements(obj.get("images")) {
+            let im = federwerk.mcp_js.Obj.parse(imraw)
+            if !federwerk.mcp_js.truthy(im.get("src")) { continue }
+            match load_image(user, im.get("src")) {
+                .Some(img) => {
+                    let img_w = federwerk.mcp_js.number(im.get("w")) * page.w * scale
+                    let img_h = if img.w > 0u32 { img.h.to_f64() * img_w / img.w.to_f64() } else { 0.0 }
+                    let img_x = x + federwerk.mcp_js.number(im.get("x")) * page.w * scale
+                    let img_y = y + federwerk.mcp_js.number(im.get("y")) * page.h * scale
+                    composite_image(mut raster, img, img_x, img_y, img_w, img_h, clip_x, clip_y, clip_w, clip_h)
+                },
+                .None => missing = true,
+            }
+        }
+        if missing { missing_pages.push(federwerk.mcp_js.of("${first + i}")) }
+    }
+    let overlay_surface = svg.render(out.view_of(), width.to_u64(), height.to_u64()) catch { _ => fail unavailable() }
+    let overlay = image.Image { w: overlay_surface.width.to_u32(), h: overlay_surface.height.to_u32(), pixels: move overlay_surface.pixels }
+    composite_layer(mut raster, overlay)
+    let flat = image.flatten_rgba(raster, 0x005b6472u32) catch { _ => fail unavailable() }
+    let jpeg = image.jpeg_encode(flat, 72) catch { _ => fail unavailable() }
+    let missing = federwerk.mcp_js.list_json(missing_pages)
+    let page_width = federwerk.mcp_js.of("${cell_w.to_u64()}")
+    Sheet { jpeg: federwerk.mcp_js.of(jpeg), page_width, missing }
+}
+
+priv fn draw_number(mut out: std.bytes.Bytes, x: f64, y: f64, n: u64) {
+    let text = "$n"
+    let digits = std.bytes.of_str(text)
+    let patterns = ["111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001", "111100111001111", "111100111101111", "111001001001001", "111101111101111", "111101111001111"]
+    for i in 0..digits.len() {
+        if digits[i] < '0' || digits[i] > '9' { continue }
+        let p = patterns[(digits[i] - '0').to_u64()]
+        for bit in 0..15 {
+            if p.byte(bit) != '1' { continue }
+            out.push_str("<rect x=\""); num(mut out, x + i.to_f64() * 10.0 + (bit % 3).to_f64() * 2.0); out.push_str("\" y=\""); num(mut out, y + (bit / 3).to_f64() * 2.0); out.push_str("\" width=\"2\" height=\"2\" fill=\"#ffffff\"/>")
+        }
+    }
+}
+
+/// Zeichnet Kontaktbögen, Hintergründe, Bilder, Tinte und Text vollständig in Blood.
+pub fn render(user: str, pages: [u8], first: u64, paper: [u8]) -> Sheet
+    needs { federwerk.native.Sys, federwerk.db.Db, std.sys.Clock, federwerk.web.Vars, std.sys.Fs } fails { federwerk.web.HttpError }
+{
+    native_render(user, pages, first, paper)?
+}
+
+test "mcp text blocks strip markup and preserve paragraph breaks" {
+    assert plain_text("<h1>Titel &amp; Text</h1><p>Zeile eins<br>Zeile zwei</p>") == "Titel & Text\nZeile eins\nZeile zwei\n"
 }

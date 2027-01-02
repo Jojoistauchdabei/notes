@@ -53,7 +53,7 @@
 
   function requestSave(book) {
     book.updatedAt = Date.now();
-    if (typeof persistNow === 'function') persistNow();
+    return typeof persistNow === 'function' ? persistNow('writer') : Promise.resolve(false);
   }
 
   /* -- Rendern ----------------------------------------------------------- */
@@ -305,9 +305,9 @@ function rememberSelection() {
 
   // The explicitly confirmed preview is visible plain text, never raw rich
   // blocks, hidden metadata, old revisions or the entire document.
-  function openSharedText(book) {
+  async function openSharedText(book) {
     if (currentView()?.id!==book.id||book.office.kind!=='doc')return;
-    flushSave();
+    if (!await flushSave()) return;
     const dialog=document.createElement('dialog');dialog.setAttribute('aria-label','Geteilte Textkopie (WordCraft)');
     Object.assign(dialog.style,{maxWidth:'min(92vw,42rem)',width:'100%'});
     const make=(tag,text)=>{const x=document.createElement(tag);if (text)x.textContent=text;return x;};
@@ -404,11 +404,11 @@ function rememberSelection() {
     if (typeof renderLibrary === 'function') renderLibrary();
   }
 
-  function closeOffice() {
+  async function closeOffice() {
     const book = currentView();
     if (book) {
       if (book.office.kind === 'web') window.FederwerkWebEditor?.close();
-      else if (saveTimer) flushSave();
+      else await flushSave();
       if (typeof state !== 'undefined') state.openOfficeId = null;
       if (typeof renderLibrary === 'function') renderLibrary();
     }
@@ -420,7 +420,7 @@ function rememberSelection() {
 
   /* -- Taste ------------------------------------------------------------- */
 
-  function onKeydown(ev) {
+  async function onKeydown(ev) {
     const book = currentView();
     if (book?.office?.kind !== 'doc') return;
     const host = el('officeBlocks');
@@ -430,7 +430,7 @@ function rememberSelection() {
     // Strg+S: sofort sichern statt den Browsern "Seite speichern" zu ueberlassen.
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
       ev.preventDefault();
-      flushSave();
+      await flushSave();
       return;
     }
 
@@ -460,14 +460,15 @@ function rememberSelection() {
 
   /* Sofort sichern (Strg+S): Autosave-Timer leeren, nicht den 600-ms-Weg
    * abwarten – sonst schließt der Tab kurz danach und der Stand fehlt. */
-  function flushSave() {
+  async function flushSave() {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     const book = currentView();
     const host = el('officeBlocks');
-    if (!book || !host) return;
+    if (!book || !host) return true;
     if (host.querySelector('[data-block-id]')) readBack(book, host);
-    requestSave(book);
+    const saved = await requestSave(book);
     updateStatusBar();
+    return saved !== false;
   }
 
   /* -- DOCX rein und raus (office-bridge.js + office-engine.js) ----------- */
